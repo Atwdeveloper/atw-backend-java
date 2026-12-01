@@ -11,9 +11,10 @@ import java.util.UUID;
  * this id exist at all", same as {@code IndustryLookupService.exists}/{@code DesignationLookupService.exists},
  * not "is it currently active/ACTIVE".
  *
- * <p>A future consumer that genuinely needs to gate on company status (e.g. a vacancy module
- * checking "is this company still ACTIVE before accepting a new posting") should extend this
- * interface then, with a real caller to validate the shape against - not have it guessed at now.</p>
+ * <p>A consumer that genuinely needs to gate on company status (e.g. the vacancy module checking "is
+ * this company still ACTIVE before accepting a new posting") extends {@link CompanyLookupService}
+ * itself for that - see {@link CompanyLookupService#isActive} - rather than this record ever growing
+ * a status field.</p>
  */
 public record CompanySummary(UUID id, String companyCode, String name, UUID industryId) {
 }

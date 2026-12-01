@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationReque
 import in.anytimework.atwbackend.masterdata.api.admin.dto.DesignationIndustryRef;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.DesignationResponse;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationStatutorySettingsRequest;
 import in.anytimework.atwbackend.masterdata.domain.Designation;
 import in.anytimework.atwbackend.masterdata.domain.DesignationIndustry;
 import in.anytimework.atwbackend.masterdata.domain.DesignationIndustryRepository;
@@ -32,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -173,6 +175,39 @@ public class DesignationService {
         Designation designation = findOrThrow(id);
         designation.assignSkillCategory(null);
         return toDto(designations.save(designation));
+    }
+
+    /**
+     * Super-Admin-only (enforced at the controller via {@code @authz.isSuperAdmin()}, not a
+     * {@code designation.*} permission - see {@code AdminDesignationController}) full replace of the
+     * four statutory-settings fields. Separate from {@link #update} for the same reason
+     * {@link #assignSkillCategory} is: folding these into the general update would make "caller
+     * didn't mention it" indistinguishable from "turn it off", and - unlike every other Designation
+     * mutation - this one also needs a strictly narrower authorization gate than
+     * {@code designation.edit} grants, which the general Update endpoint cannot carry without
+     * weakening it for every other field.
+     *
+     * <p>Unlike most numeric validation elsewhere in this module (which commonly leaves positivity
+     * entirely to Bean Validation + the DB CHECK constraint), the non-positive
+     * {@code maxDailyGrossPayCap} rejection below is deliberately duplicated here in the service itself,
+     * not left to {@link UpdateDesignationStatutorySettingsRequest}'s {@code @DecimalMin} alone - so this
+     * business rule is enforced regardless of caller and is directly unit-testable without a Spring
+     * context. {@code chk_designation_max_daily_gross_pay_cap_positive} (V50) is the final backstop.</p>
+     */
+    @Transactional
+    public DesignationResponse updateStatutorySettings(UUID id, UpdateDesignationStatutorySettingsRequest request) {
+        Designation designation = findOrThrow(id);
+        requireValidMaxDailyGrossPayCap(request.maxDailyGrossPayCap());
+        designation.updateStatutorySettings(request.pfEnabled(), request.esicEnabled(), request.gratuityEnabled(),
+                request.maxDailyGrossPayCap());
+        return toDto(designations.save(designation));
+    }
+
+    /** Nullable (no cap); when present, must be strictly positive - a zero or negative cap can never be satisfied. */
+    private void requireValidMaxDailyGrossPayCap(BigDecimal maxDailyGrossPayCap) {
+        if (maxDailyGrossPayCap != null && maxDailyGrossPayCap.signum() <= 0) {
+            throw new ValidationException("maxDailyGrossPayCap must be greater than zero.");
+        }
     }
 
     @Transactional
@@ -331,7 +366,9 @@ public class DesignationService {
     private DesignationResponse toDto(Designation designation, String skillCategoryName, List<DesignationIndustryRef> industryRefs) {
         return new DesignationResponse(designation.getId(), designation.getName(), designation.getStatus(),
                 images.urlOrNull(designation.getImageDocumentId()), industryRefs,
-                designation.getSkillCategoryId(), skillCategoryName);
+                designation.getSkillCategoryId(), skillCategoryName,
+                designation.isPfEnabled(), designation.isEsicEnabled(), designation.isGratuityEnabled(),
+                designation.getMaxDailyGrossPayCap());
     }
 
     private static DesignationIndustryRef toRef(DesignationIndustry link, Map<UUID, Industry> industryById) {

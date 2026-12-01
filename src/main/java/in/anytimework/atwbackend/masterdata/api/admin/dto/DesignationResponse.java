@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.masterdata.api.admin.dto;
 import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,6 +24,22 @@ public record DesignationResponse(
         UUID skillCategoryId,
         @Schema(description = "Resolved skill category name, for convenience - null exactly when skillCategoryId is null.",
                 nullable = true, example = "Skilled")
-        String skillCategoryName
+        String skillCategoryName,
+        @Schema(description = "Whether a vacancy posted under this designation includes employer PF "
+                + "contribution in its cost calculation. Super-Admin-only to change - see "
+                + "`PUT /{id}/statutory-settings`.", example = "true")
+        boolean pfEnabled,
+        @Schema(description = "Whether a vacancy posted under this designation includes employer ESIC "
+                + "contribution in its cost calculation. Super-Admin-only to change - see "
+                + "`PUT /{id}/statutory-settings`.", example = "true")
+        boolean esicEnabled,
+        @Schema(description = "Whether a vacancy posted under this designation includes employer Gratuity "
+                + "contribution in its cost calculation. Super-Admin-only to change - see "
+                + "`PUT /{id}/statutory-settings`.", example = "true")
+        boolean gratuityEnabled,
+        @Schema(description = "Optional ceiling on the total DAILY gross pay a vacancy posted under this "
+                + "designation may offer, or null for no cap. Super-Admin-only to change - see "
+                + "`PUT /{id}/statutory-settings`.", nullable = true, example = "25000.00")
+        BigDecimal maxDailyGrossPayCap
 ) {
 }

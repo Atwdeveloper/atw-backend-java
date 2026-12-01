@@ -29,4 +29,25 @@ public class PermissionChecker {
         }
         return false;
     }
+
+    /**
+     * True only for a super-admin - unlike {@link #has}, holding a specific permission code is never
+     * enough to pass this one. For an endpoint that must stay restricted to super-admins specifically
+     * regardless of what any staff role is granted (e.g. {@code AdminDesignationController}'s
+     * {@code statutory-settings} update, which turns off a designation's employer PF/ESIC/Gratuity
+     * contribution platform-wide - more sensitive than anything a regular {@code designation.*}
+     * permission is meant to allow).
+     */
+    public boolean isSuperAdmin() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return false;
+        }
+        for (GrantedAuthority authority : authentication.getAuthorities()) {
+            if (SUPER_ADMIN.equals(authority.getAuthority())) {
+                return true;
+            }
+        }
+        return false;
+    }
 }
