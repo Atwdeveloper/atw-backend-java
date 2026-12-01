@@ -70,5 +70,14 @@ public enum PayrollRateType {
     TRIAL_MAX_HOURS_OTHER,
 
     /** Consecutive absence days after which a worker is auto-exited - attendance auto-exit checks. */
-    AUTO_EXIT_ABSENCE_DAYS
+    AUTO_EXIT_ABSENCE_DAYS,
+
+    /** Admin-configured default company-level check-in grace window, in minutes - seeds a company's {@code attendance_setting} before it customizes its own value. */
+    GRACE_PERIOD_DEFAULT_MINUTES,
+
+    /** The lowest grace-window value (minutes) any company is allowed to configure for itself. */
+    GRACE_PERIOD_MIN_MINUTES,
+
+    /** The highest grace-window value (minutes) any company is allowed to configure for itself. */
+    GRACE_PERIOD_MAX_MINUTES
 }

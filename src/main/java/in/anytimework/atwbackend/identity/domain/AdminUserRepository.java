@@ -45,6 +45,19 @@ public interface AdminUserRepository extends JpaRepository<AdminUser, UUID>, Jpa
     @Query("select distinct r.id from AdminUser a join a.roles r")
     List<UUID> findDistinctAssignedRoleIds();
 
+    /**
+     * True if some OTHER admin (not {@code excludingAdminId}) is a super-admin - a super-admin implicitly
+     * holds every permission (see {@code shared.security.PermissionChecker#has}), so counts as an eligible
+     * approver for any permission code. Backs {@code AdminActorLookupService#existsOtherAdminWithPermission}
+     * together with {@link #existsOtherAdminWithPermission}.
+     */
+    boolean existsByIdNotAndSuperAdminTrue(UUID excludingAdminId);
+
+    /** True if some OTHER admin (not {@code excludingAdminId}) directly holds {@code permissionCode} via any assigned role - same join shape as {@link #findPermissionCodes}, just existence-checked for one code instead of listing every code for one admin. */
+    @Query("select count(distinct a) > 0 from AdminUser a join a.roles r join r.permissions p "
+            + "where a.id <> :excludingAdminId and p.code = :permissionCode")
+    boolean existsOtherAdminWithPermission(@Param("excludingAdminId") UUID excludingAdminId, @Param("permissionCode") String permissionCode);
+
     interface SecurityProjection {
         int getSecurityVersion();
 

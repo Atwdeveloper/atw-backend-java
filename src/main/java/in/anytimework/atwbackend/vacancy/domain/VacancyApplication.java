@@ -14,19 +14,25 @@ import java.util.UUID;
 /**
  * One worker's application-or-assignment against one {@link Vacancy}.
  *
- * <p><strong>Phase 2 scope - schema only.</strong> {@code V45__vacancy.sql} creates this table now
- * (forward FK consistency - {@code vacancy}/{@code worker} already exist to reference), but no
- * service, controller, or business logic is built this round, by design: the real direct-assign
- * workflow (e.g. whether a true {@code PENDING} state is ever reachable, or every row Phase 2 writes
- * arrives already-decided) is not yet confirmed - see the migration's own comment. This entity
- * therefore has only the constructor needed to represent a freshly-created, undecided row faithfully;
- * no transition method ({@code accept}/{@code reject}/{@code withdraw}/assignment) is added
- * speculatively ahead of that design being confirmed.</p>
+ * <p><strong>{@code status} vs. {@code assignmentEndedAt}/{@code assignmentEndedReason} - two
+ * independent facts, deliberately not folded into one.</strong> {@code status} records the DECISION
+ * outcome this application ever reached (still {@link VacancyApplicationStatus#PENDING}, or decided
+ * {@code ACCEPTED}/{@code REJECTED}/{@code WITHDRAWN}) and, once {@code ACCEPTED}, never changes again -
+ * it is a historical fact, not a live state. Whether an {@code ACCEPTED} row still represents a
+ * currently ACTIVE assignment is instead read from {@code assignmentEndedAt} (null = still active); see
+ * {@code V52__vacancy_application_assignment.sql}'s own comment for why the original V45 partial unique
+ * index had to be corrected once this distinction was introduced - a worker whose assignment ended can
+ * be directly re-assigned to the same vacancy later (e.g. an auto-refilled slot), which a NEW
+ * {@code ACCEPTED} row with the SAME (vacancy, worker) pair represents correctly only because the index
+ * now also requires {@code assignment_ended_at IS NULL}.</p>
  *
- * <p>{@code vacancyId}/{@code workerId} are plain UUIDs - {@code worker} is a different module, and
- * {@code vacancy} (same module) is deliberately kept as a plain id here too, consistent with how
- * {@link Vacancy} itself never holds a collection of its applications (the FK direction is
- * child-to-parent only, same reasoning as every other satellite table in this codebase).</p>
+ * <p>{@code source} ({@link ApplicationSource}) distinguishes a worker's own application from an admin's
+ * direct assignment - see that enum's own Javadoc for why this is a real column, not derived from
+ * {@code assignedByAdminId}'s nullability. {@code vacancyId}/{@code workerId} are plain UUIDs -
+ * {@code worker} is a different module, and {@code vacancy} (same module) is deliberately kept as a
+ * plain id here too, consistent with how {@link Vacancy} itself never holds a collection of its
+ * applications (the FK direction is child-to-parent only, same reasoning as every other satellite table
+ * in this codebase).</p>
  */
 @Getter
 @Entity
@@ -43,20 +49,111 @@ public class VacancyApplication extends BaseEntity {
     @Column(name = "status", nullable = false, length = 20)
     private VacancyApplicationStatus status;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source", nullable = false, length = 20)
+    private ApplicationSource source;
+
     @Column(name = "assigned_by_admin_id")
     private UUID assignedByAdminId;
 
     @Column(name = "responded_at")
     private Instant respondedAt;
 
+    /** Null while this {@code ACCEPTED} assignment is still active - see class Javadoc. */
+    @Column(name = "assignment_ended_at")
+    private Instant assignmentEndedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "assignment_ended_reason", length = 30)
+    private AssignmentEndedReason assignmentEndedReason;
+
+    @Column(name = "assignment_ended_by_admin_id")
+    private UUID assignmentEndedByAdminId;
+
+    /** 1-5, required for a worker-fault removal, optional when {@code companyCaused} - see {@link #recordCompanyRemoval}. */
+    @Column(name = "exit_rating")
+    private Integer exitRating;
+
+    /** {@code COMPANY_REMOVAL}-specific - see {@link WorkerRemovalReason}'s own Javadoc. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "removal_reason", length = 20)
+    private WorkerRemovalReason removalReason;
+
+    @Column(name = "company_caused", nullable = false)
+    private boolean companyCaused;
+
     protected VacancyApplication() {
         // required by JPA
     }
 
-    /** A fresh, undecided application - {@code status} starts {@link VacancyApplicationStatus#PENDING}, matching the DB default. */
+    /**
+     * A fresh, undecided WORKER-INITIATED application - {@code status} starts
+     * {@link VacancyApplicationStatus#PENDING} (matching the DB default), {@code source} is
+     * {@link ApplicationSource#WORKER_APPLIED}. No admin/direct-assign path uses this constructor - see
+     * {@link #VacancyApplication(UUID, UUID, UUID, Instant)}. No service in this codebase calls this one
+     * yet (a worker-facing self-apply flow does not exist this round); it is kept because nothing about
+     * it is specific to the now-implemented direct-assign workflow.
+     */
     public VacancyApplication(UUID vacancyId, UUID workerId) {
         this.vacancyId = vacancyId;
         this.workerId = workerId;
         this.status = VacancyApplicationStatus.PENDING;
+        this.source = ApplicationSource.WORKER_APPLIED;
+    }
+
+    /**
+     * An admin's DIRECT ASSIGNMENT - arrives already-decided: {@code status} starts
+     * {@link VacancyApplicationStatus#ACCEPTED} (an admin assigning a worker is an immediate placement,
+     * never a pending request awaiting the worker's own response), {@code source} is
+     * {@link ApplicationSource#ADMIN_ASSIGNED}, and {@code respondedAt} is stamped to the same instant
+     * (the "response" - an admin's decision - and the creation of this row are the same event). Takes
+     * an externally-resolved {@code respondedAt} rather than calling {@code Instant.now()} itself, the
+     * same testable-clock convention as {@code Vacancy#publish}.
+     */
+    public VacancyApplication(UUID vacancyId, UUID workerId, UUID assignedByAdminId, Instant respondedAt) {
+        this.vacancyId = vacancyId;
+        this.workerId = workerId;
+        this.status = VacancyApplicationStatus.ACCEPTED;
+        this.source = ApplicationSource.ADMIN_ASSIGNED;
+        this.assignedByAdminId = assignedByAdminId;
+        this.respondedAt = respondedAt;
+    }
+
+    /**
+     * Records a COMPANY-INITIATED removal - the only {@link AssignmentEndedReason} with a real caller
+     * this round (see that enum's own Javadoc for the other four, seeded but not yet wired). Deliberately
+     * does NOT itself enforce "{@code exitRating}/{@code removalReason} required unless
+     * {@code companyCaused}" - that is {@code VacancyApplicationService.removeWorker}'s job, the same
+     * "dumb setter, service owns the EXTERNAL rule" convention {@link Vacancy}'s own class Javadoc
+     * documents for that entity. Never clears or changes {@code status} - see this class's own Javadoc
+     * for why {@code status} and "is the assignment still active" are deliberately independent facts.
+     */
+    public void recordCompanyRemoval(Instant endedAt, WorkerRemovalReason removalReason, Integer exitRating,
+                                     boolean companyCaused, UUID endedByAdminId) {
+        this.assignmentEndedAt = endedAt;
+        this.assignmentEndedReason = AssignmentEndedReason.COMPANY_REMOVAL;
+        this.assignmentEndedByAdminId = endedByAdminId;
+        this.removalReason = removalReason;
+        this.exitRating = exitRating;
+        this.companyCaused = companyCaused;
+    }
+
+    /**
+     * Records a SYSTEM/attendance-driven ending - {@link AssignmentEndedReason#AUTO_EXIT_ABSENCE} (the
+     * 3-consecutive-unannounced-absence rule) or {@link AssignmentEndedReason#DAY1_NO_SHOW} (a worker's
+     * very first scheduled day with no show at all). The counterpart to {@link #recordCompanyRemoval} for
+     * the two {@link AssignmentEndedReason} values that entry never writes - deliberately leaves
+     * {@code removalReason}/{@code exitRating}/{@code companyCaused}/{@code assignmentEndedByAdminId}
+     * untouched (all stay null/false): per the governing spec neither an auto-exit nor a day-1 no-show
+     * carries a rating impact or a human "who removed them" actor - there is no admin decision here, a
+     * system rule simply fired. This still satisfies every V52 CHECK constraint on this table: {@code
+     * chk_vacancy_application_removal_fields_require_company_removal}/{@code
+     * chk_vacancy_application_removal_requires_reason_and_rating} both only constrain rows where {@code
+     * assignmentEndedReason = COMPANY_REMOVAL}, which this method never writes. Never clears or changes
+     * {@code status} - same reasoning as {@link #recordCompanyRemoval}.
+     */
+    public void recordAttendanceDrivenEnd(Instant endedAt, AssignmentEndedReason reason) {
+        this.assignmentEndedAt = endedAt;
+        this.assignmentEndedReason = reason;
     }
 }

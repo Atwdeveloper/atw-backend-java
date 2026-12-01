@@ -14,4 +14,13 @@ public interface AdminActorLookupService {
     /** Ids with no matching (or soft-deleted) admin are simply absent from the result - callers fall
      *  back to a generic label rather than this throwing or returning a placeholder string. */
     Map<UUID, String> findNames(Set<UUID> adminIds);
+
+    /**
+     * True if at least one admin OTHER than {@code excludingAdminId} currently holds {@code permissionCode}
+     * directly, or is a super-admin (who implicitly holds every permission) - the "does a genuinely
+     * distinct eligible approver exist" check a manual-attendance self-approval decision depends on, so
+     * that caller never needs to query {@code AdminUser}/{@code AdminRole} itself (this module owns that
+     * join - see {@code AdminUserRepository#existsOtherAdminWithPermission}).
+     */
+    boolean existsOtherAdminWithPermission(UUID excludingAdminId, String permissionCode);
 }

@@ -1,0 +1,295 @@
+package in.anytimework.atwbackend.attendance.application;
+
+import in.anytimework.atwbackend.attendance.domain.LeaveApplication;
+import in.anytimework.atwbackend.attendance.domain.LeaveApplicationRepository;
+import in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus;
+import in.anytimework.atwbackend.attendance.domain.WorkerElBalance;
+import in.anytimework.atwbackend.attendance.domain.WorkerElBalanceRepository;
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
+import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.shared.exception.ValidationException;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
+import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Pure unit tests (no Spring context, no DB) for {@link LeaveApplicationService}. */
+class LeaveApplicationServiceTest {
+
+    private final LeaveApplicationRepository leaveApplications = mock(LeaveApplicationRepository.class);
+    private final WorkerElBalanceRepository elBalances = mock(WorkerElBalanceRepository.class);
+    private final VacancyApplicationLookupService vacancyApplicationLookup = mock(VacancyApplicationLookupService.class);
+    private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
+    private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
+
+    private final UUID vacancyApplicationId = UUID.randomUUID();
+    private final UUID vacancyId = UUID.randomUUID();
+    private final UUID workerId = UUID.randomUUID();
+    private final UUID companyId = UUID.randomUUID();
+    private final UUID decidedByAdminId = UUID.randomUUID();
+
+    private LeaveApplicationService service() {
+        return new LeaveApplicationService(leaveApplications, elBalances, vacancyApplicationLookup, workerLookup, adminActorLookup, clock);
+    }
+
+    private VacancyApplicationSummary summary(VacancyType vacancyType) {
+        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, vacancyType,
+                LocalTime.of(9, 0), LocalTime.of(18, 0), true);
+    }
+
+    private void stubCommonLookups() {
+        when(workerLookup.get(workerId)).thenReturn(new WorkerSummary(workerId, "WRK0000001", "Jane Worker", WorkerStatus.ACTIVE));
+        when(adminActorLookup.findNames(any())).thenReturn(Map.of());
+        when(leaveApplications.save(any())).thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    // =================================================================================================
+    // apply
+    // =================================================================================================
+
+    @Test
+    void apply_whenLeaveDateNull_throwsValidationException() {
+        assertThatThrownBy(() -> service().apply(vacancyApplicationId, null)).isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void apply_whenLeaveDateIsToday_throwsValidationException() {
+        assertThatThrownBy(() -> service().apply(vacancyApplicationId, LocalDate.of(2026, 12, 1)))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("future");
+    }
+
+    @Test
+    void apply_whenLeaveDateInPast_throwsValidationException() {
+        assertThatThrownBy(() -> service().apply(vacancyApplicationId, LocalDate.of(2026, 11, 1)))
+                .isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void apply_whenVacancyApplicationNotFound_throwsResourceNotFound() {
+        when(vacancyApplicationLookup.exists(vacancyApplicationId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service().apply(vacancyApplicationId, LocalDate.of(2026, 12, 10)))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(leaveApplications, never()).save(any());
+    }
+
+    @Test
+    void apply_whenDuplicateExists_throwsBusinessRuleException_regardlessOfExistingStatus() {
+        when(vacancyApplicationLookup.exists(vacancyApplicationId)).thenReturn(true);
+        LeaveApplication rejectedExisting = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        rejectedExisting.reject(decidedByAdminId, clock.instant());
+        when(leaveApplications.findByVacancyApplicationIdAndLeaveDate(vacancyApplicationId, LocalDate.of(2026, 12, 10)))
+                .thenReturn(Optional.of(rejectedExisting));
+
+        assertThatThrownBy(() -> service().apply(vacancyApplicationId, LocalDate.of(2026, 12, 10)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("already exists");
+        verify(leaveApplications, never()).save(any());
+    }
+
+    @Test
+    void apply_happyPath_createsApplication() {
+        stubCommonLookups();
+        when(vacancyApplicationLookup.exists(vacancyApplicationId)).thenReturn(true);
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        when(leaveApplications.findByVacancyApplicationIdAndLeaveDate(any(), any())).thenReturn(Optional.empty());
+
+        LeaveApplicationView result = service().apply(vacancyApplicationId, LocalDate.of(2026, 12, 10));
+
+        assertThat(result.status()).isEqualTo(LeaveApplicationStatus.PENDING);
+        assertThat(result.elApplied()).isFalse();
+    }
+
+    // =================================================================================================
+    // decide
+    // =================================================================================================
+
+    @Test
+    void decide_whenNotFound_throwsResourceNotFound() {
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service().decide(UUID.randomUUID(), true, decidedByAdminId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void decide_whenNotPending_throwsBusinessRuleException() {
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        application.reject(decidedByAdminId, clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+
+        assertThatThrownBy(() -> service().decide(UUID.randomUUID(), true, decidedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("already been resolved");
+    }
+
+    @Test
+    void decide_approved_salaryVacancyWithBalance_consumesOneDayAndMarksElApplied() {
+        stubCommonLookups();
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("5"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+        when(elBalances.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        LeaveApplicationView result = service().decide(UUID.randomUUID(), true, decidedByAdminId);
+
+        assertThat(result.status()).isEqualTo(LeaveApplicationStatus.APPROVED);
+        assertThat(result.elApplied()).isTrue();
+        assertThat(balance.getElDaysUsed()).isEqualByComparingTo("1");
+        verify(elBalances).save(balance);
+    }
+
+    @Test
+    void decide_approved_salaryVacancyNoBalanceRow_doesNotConsumeButStillApproved() {
+        stubCommonLookups();
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.empty());
+
+        LeaveApplicationView result = service().decide(UUID.randomUUID(), true, decidedByAdminId);
+
+        assertThat(result.status()).isEqualTo(LeaveApplicationStatus.APPROVED);
+        assertThat(result.elApplied()).isFalse();
+        verify(elBalances, never()).save(any());
+    }
+
+    @Test
+    void decide_approved_salaryVacancyZeroBalance_doesNotConsume() {
+        stubCommonLookups();
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(new WorkerElBalance(workerId, companyId)));
+
+        LeaveApplicationView result = service().decide(UUID.randomUUID(), true, decidedByAdminId);
+
+        assertThat(result.elApplied()).isFalse();
+        verify(elBalances, never()).save(any());
+    }
+
+    @Test
+    void decide_approved_nonSalaryVacancy_doesNotConsumeEvenWithBalance() {
+        stubCommonLookups();
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.DAILY));
+
+        LeaveApplicationView result = service().decide(UUID.randomUUID(), true, decidedByAdminId);
+
+        assertThat(result.status()).isEqualTo(LeaveApplicationStatus.APPROVED);
+        assertThat(result.elApplied()).isFalse();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
+    }
+
+    @Test
+    void decide_rejected_doesNotConsumeEvenIfBalanceAvailable() {
+        stubCommonLookups();
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        when(leaveApplications.findByIdForUpdate(any())).thenReturn(Optional.of(application));
+        // toView always resolves the owning assignment to render the result (workerCode/workerName), even
+        // on a rejection - this is the one real lookup call rejecting still makes; what rejecting must NOT
+        // do is the SECOND lookup applyElIfEligible would make, asserted below via elBalances directly.
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+
+        LeaveApplicationView result = service().decide(UUID.randomUUID(), false, decidedByAdminId);
+
+        assertThat(result.status()).isEqualTo(LeaveApplicationStatus.REJECTED);
+        assertThat(result.elApplied()).isFalse();
+        verify(vacancyApplicationLookup, times(1)).get(vacancyApplicationId);
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
+    }
+
+    // =================================================================================================
+    // resolveSilentApprovals
+    // =================================================================================================
+
+    @Test
+    void resolveSilentApprovals_flipsPendingDueApplications_andAppliesElIfEligible() {
+        stubCommonLookups();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
+        when(leaveApplications.findByStatusAndLeaveDateLessThanEqual(LeaveApplicationStatus.PENDING, LocalDate.of(2026, 12, 1)))
+                .thenReturn(List.of(due));
+        when(leaveApplications.findByIdForUpdate(due.getId())).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.DAILY));
+
+        int resolved = service().resolveSilentApprovals();
+
+        assertThat(resolved).isEqualTo(1);
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+    }
+
+    @Test
+    void resolveSilentApprovals_skipsAlreadyDecidedConcurrently() {
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
+        when(leaveApplications.findByStatusAndLeaveDateLessThanEqual(any(), any())).thenReturn(List.of(due));
+        // Re-read under lock shows it was already decided (e.g. an admin's explicit decide() won the race).
+        LeaveApplication alreadyApproved = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
+        alreadyApproved.approve(decidedByAdminId, clock.instant());
+        when(leaveApplications.findByIdForUpdate(due.getId())).thenReturn(Optional.of(alreadyApproved));
+
+        int resolved = service().resolveSilentApprovals();
+
+        assertThat(resolved).isZero();
+        verify(leaveApplications, never()).save(any());
+    }
+
+    // =================================================================================================
+    // hasApprovedOrPendingLeave / isElCovered
+    // =================================================================================================
+
+    @Test
+    void hasApprovedOrPendingLeave_delegatesToRepositoryStatusNotRejected() {
+        when(leaveApplications.existsByVacancyApplicationIdAndLeaveDateAndStatusNot(
+                vacancyApplicationId, LocalDate.of(2026, 12, 10), LeaveApplicationStatus.REJECTED)).thenReturn(true);
+
+        assertThat(service().hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 10))).isTrue();
+    }
+
+    @Test
+    void isElCovered_trueOnlyWhenElApplied() {
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 10), clock.instant());
+        application.approve(decidedByAdminId, clock.instant());
+        application.markElApplied();
+        when(leaveApplications.findByVacancyApplicationIdAndLeaveDate(vacancyApplicationId, LocalDate.of(2026, 12, 10)))
+                .thenReturn(Optional.of(application));
+
+        assertThat(service().isElCovered(vacancyApplicationId, LocalDate.of(2026, 12, 10))).isTrue();
+    }
+
+    @Test
+    void isElCovered_falseWhenNoApplicationExists() {
+        when(leaveApplications.findByVacancyApplicationIdAndLeaveDate(any(), any())).thenReturn(Optional.empty());
+
+        assertThat(service().isElCovered(vacancyApplicationId, LocalDate.of(2026, 12, 10))).isFalse();
+    }
+}

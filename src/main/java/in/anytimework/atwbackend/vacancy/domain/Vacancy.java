@@ -54,15 +54,18 @@ import java.util.UUID;
  *       {@link #updateHeadcountRequired} (increase-only, never below {@code headcountFilled}),
  *       {@link #updateEndDate} (extend-only, never earlier). These compare against the row's OWN
  *       previous persisted value - a rule only the service can apply, not a plain setter.</li>
- *   <li><strong>System-maintained only, never directly settable by any update request:</strong>
- *       {@code headcountFilled} - starts at 0 (see constructor) and has no public mutator at all this
- *       phase; Phase 2's direct-assign logic will be the first code that ever changes it.</li>
+ *   <li><strong>System-maintained only, never part of any update REQUEST</strong> (i.e. never a field on
+ *       {@code UpdateVacancyCommand}, unlike every field above): {@code headcountFilled} - starts at 0
+ *       (see constructor) and is mutated ONLY by {@link #incrementHeadcountFilled}/
+ *       {@link #decrementHeadcountFilled}, called exclusively by {@code VacancyApplicationService}'s
+ *       direct-assign/remove-worker flows (see that class's own Javadoc) - never by any admin request
+ *       that edits a vacancy's own fields.</li>
  * </ul>
  *
- * <p>{@code firstApplicantAt} stays {@code null} throughout Phase 1 (nothing calls
- * {@link #markFirstApplicant} yet - no application logic exists this phase), but the column and the
- * gating method both exist now so Phase 2 has a real, already-correct hook to call rather than a schema
- * change. {@code publishedAt} and the four {@code cost*}/{@code minimumWageRateSnapshot} columns are
+ * <p>{@code firstApplicantAt} is non-null from the instant {@code VacancyApplicationService.directAssign}
+ * records this vacancy's first-ever accepted application onward (see {@link #markFirstApplicant}) - still
+ * {@code null} for any vacancy nothing has ever been assigned to. {@code publishedAt} and the four
+ * {@code cost*}/{@code minimumWageRateSnapshot} columns are
  * stamped exactly once, by {@link #publish}, and never change again afterward even if the underlying
  * payroll rates change later - see the application layer's {@code VacancyCostCalculator} for how they
  * are computed. {@code costBeforeFeePerWorkerSnapshot} is deliberately a PER-WORKER figure, never
@@ -108,7 +111,7 @@ public class Vacancy extends BaseEntity {
     @Column(name = "headcount_required", nullable = false)
     private int headcountRequired;
 
-    /** System-maintained only - see class Javadoc. Starts at 0; no public mutator exists this phase. */
+    /** System-maintained only - see class Javadoc. Starts at 0; mutated only via {@link #incrementHeadcountFilled}/{@link #decrementHeadcountFilled}. */
     @Column(name = "headcount_filled", nullable = false)
     private int headcountFilled;
 
@@ -342,11 +345,44 @@ public class Vacancy extends BaseEntity {
     // ---- Lifecycle ----
 
     /**
-     * Records that a worker has now joined, gating Tier 2 from here on. Not called anywhere this
-     * phase (Phase 2's direct-assign logic is the first real caller) - see class Javadoc.
+     * Records that a worker has now joined, gating Tier 2 from here on. {@code VacancyApplicationService.directAssign}
+     * is the first real caller, calling this exactly once - the first time this vacancy ever gets an
+     * accepted application, never again afterward - see class Javadoc.
      */
     public void markFirstApplicant(Instant firstApplicantAt) {
         this.firstApplicantAt = firstApplicantAt;
+    }
+
+    // ---- System-maintained counter (vacancy_application activation, V52) ----
+
+    /**
+     * Increments the system-maintained {@code headcountFilled} counter - the FIRST code to ever touch
+     * this field (see class Javadoc). Unlike every other mutator on this entity (deliberately "dumb
+     * setters" that leave ALL rule enforcement to the service, because those rules depend on EXTERNAL
+     * context - e.g. "is this vacancy published?" - the entity itself has no way to know), this one
+     * self-validates: "never exceed headcountRequired" is a self-contained invariant of this entity's own
+     * two fields, not dependent on anything outside it, so there is no external context missing here.
+     * {@code VacancyApplicationService.directAssign} is expected to have already verified an open slot
+     * exists (under the same pessimistic vacancy-row lock) before calling this - this check is a
+     * defense-in-depth backstop against that invariant ever being violated, not the primary guard.
+     */
+    public void incrementHeadcountFilled() {
+        if (headcountFilled >= headcountRequired) {
+            throw new IllegalStateException("Cannot increment headcountFilled (" + headcountFilled
+                    + ") beyond headcountRequired (" + headcountRequired + ").");
+        }
+        headcountFilled++;
+    }
+
+    /**
+     * The counterpart decrement, called by {@code VacancyApplicationService.removeWorker} - see
+     * {@link #incrementHeadcountFilled}'s Javadoc for the full reasoning. Never goes below zero.
+     */
+    public void decrementHeadcountFilled() {
+        if (headcountFilled <= 0) {
+            throw new IllegalStateException("Cannot decrement headcountFilled below zero.");
+        }
+        headcountFilled--;
     }
 
     /**

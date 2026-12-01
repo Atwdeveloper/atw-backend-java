@@ -1,0 +1,117 @@
+package in.anytimework.atwbackend.attendance.application;
+
+import in.anytimework.atwbackend.attendance.domain.AttendanceSetting;
+import in.anytimework.atwbackend.attendance.domain.AttendanceSettingRepository;
+import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
+import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.shared.exception.ValidationException;
+import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * One company's check-in grace window and per-condition approval-routing mode - read (with a
+ * platform-default fallback) and Super-Admin-only update (authorization itself is the controller's job,
+ * same "never checked in the service layer" convention as every other service in this codebase).
+ *
+ * <p>See {@link AttendanceSetting}'s own class Javadoc for why this table is a LIGHTER effective-dated
+ * shape than {@code payroll.domain.PayrollRate}/{@code PayrollSetting} - no {@code ACTIVE}/{@code INACTIVE}
+ * status, because the only mutation path here ({@link #update}) always schedules a change for TOMORROW,
+ * never an arbitrary backdated correction.</p>
+ */
+@Service
+public class AttendanceSettingService {
+
+    private final AttendanceSettingRepository settings;
+    private final CompanyLookupService companyLookup;
+    private final PayrollRateLookupService payrollRateLookup;
+    private final Clock clock;
+
+    public AttendanceSettingService(AttendanceSettingRepository settings, CompanyLookupService companyLookup,
+                                    PayrollRateLookupService payrollRateLookup, Clock clock) {
+        this.settings = settings;
+        this.companyLookup = companyLookup;
+        this.payrollRateLookup = payrollRateLookup;
+        this.clock = clock;
+    }
+
+    /** Convenience overload resolving "as of today" - see {@link #getEffective(UUID, LocalDate)}. */
+    @Transactional(readOnly = true)
+    public AttendanceSettingView getEffective(UUID companyId) {
+        return getEffective(companyId, LocalDate.now(clock));
+    }
+
+    /**
+     * The setting in force for this company as of {@code asOf} - its own customized row if one is
+     * effective by then, else the platform-wide default ({@code PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES}
+     * and {@link ApprovalMode#AUTO} for all three approval modes - the governing spec's own "auto by
+     * default" wording). Never throws for an unknown {@code companyId} on this read path - callers that
+     * need to validate the company itself exists do so separately (see {@link #update}).
+     */
+    @Transactional(readOnly = true)
+    public AttendanceSettingView getEffective(UUID companyId, LocalDate asOf) {
+        Optional<AttendanceSetting> row = settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(companyId, asOf);
+        if (row.isPresent()) {
+            return toView(row.get(), true);
+        }
+        int defaultGrace = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES, asOf).intValue();
+        return new AttendanceSettingView(companyId, defaultGrace, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, null, false);
+    }
+
+    /**
+     * Schedules a new grace/approval-mode configuration for this company - ALWAYS effective from tomorrow
+     * (relative to the clock), never today and never an arbitrary admin-chosen date: the governing spec's
+     * own "effective from the next day only" rule, applied uniformly even for a company's very first-ever
+     * customization (no special case for "nothing existed before this") - the simplest rule that is
+     * trivially correct and easy to reason about, at the acceptable cost of a company's first customization
+     * also waiting until tomorrow to take effect.
+     *
+     * <p>If this company already has a row scheduled for that exact same tomorrow (e.g. the admin changed
+     * their mind twice in the same day, before tomorrow arrived), this EDITS that row in place rather than
+     * inserting a second one - both attempts would otherwise collide on
+     * {@code uq_attendance_setting_company_effective} (same (company, effective_from) pair), and
+     * "whichever was saved last wins" is the natural, expected behavior for a still-pending, not-yet-live
+     * change.</p>
+     *
+     * @throws ValidationException if {@code companyId} does not exist, or {@code graceMinutes} falls
+     *         outside the admin-configured platform-wide allowed range
+     */
+    @Transactional
+    public AttendanceSettingView update(UUID companyId, UpdateAttendanceSettingCommand command) {
+        if (!companyLookup.exists(companyId)) {
+            throw new ValidationException("Unknown company.");
+        }
+        LocalDate today = LocalDate.now(clock);
+        BigDecimal min = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_MIN_MINUTES, today);
+        BigDecimal max = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_MAX_MINUTES, today);
+        BigDecimal requested = BigDecimal.valueOf(command.graceMinutes());
+        if (requested.compareTo(min) < 0 || requested.compareTo(max) > 0) {
+            throw new ValidationException("graceMinutes must be between " + min + " and " + max + " minutes (platform-configured range).");
+        }
+
+        LocalDate effectiveFrom = today.plusDays(1);
+        AttendanceSetting setting = settings.findByCompanyIdAndEffectiveFrom(companyId, effectiveFrom)
+                .orElse(null);
+        if (setting != null) {
+            setting.applyScheduledChange(command.graceMinutes(), command.lateArrivalApprovalMode(),
+                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode());
+        } else {
+            setting = new AttendanceSetting(companyId, command.graceMinutes(), command.lateArrivalApprovalMode(),
+                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode(), effectiveFrom);
+        }
+        setting = settings.save(setting);
+        return toView(setting, true);
+    }
+
+    private static AttendanceSettingView toView(AttendanceSetting setting, boolean companyOverride) {
+        return new AttendanceSettingView(setting.getCompanyId(), setting.getGraceMinutes(), setting.getLateArrivalApprovalMode(),
+                setting.getOvertimeApprovalMode(), setting.getWeekOffWorkApprovalMode(), setting.getEffectiveFrom(), companyOverride);
+    }
+}
