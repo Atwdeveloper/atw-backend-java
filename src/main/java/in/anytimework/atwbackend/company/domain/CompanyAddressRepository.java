@@ -16,6 +16,9 @@ public interface CompanyAddressRepository extends JpaRepository<CompanyAddress, 
 
     Optional<CompanyAddress> findByCompanyIdAndPrimaryTrue(UUID companyId);
 
+    /** Pure ownership check (ignores the address's own nullable {@code stateId}) - backs {@code CompanyLookupService.addressBelongsToCompany}. */
+    boolean existsByIdAndCompanyId(UUID id, UUID companyId);
+
     /** The earliest-created surviving address for a company - used by {@code CompanyAddressService.delete} to auto-promote a replacement primary when the current primary is soft-deleted. */
     Optional<CompanyAddress> findFirstByCompanyIdOrderByCreatedAtAsc(UUID companyId);
 }

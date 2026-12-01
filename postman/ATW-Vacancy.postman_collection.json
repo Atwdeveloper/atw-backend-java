@@ -1,0 +1,1040 @@
+{
+  "info": {
+    "name": "ATW Backend — Vacancy",
+    "description": "# ATW Backend — Vacancy\n\nAdmin-facing vacancy lifecycle management: vacancy CRUD (always starts `DRAFT`), the `DRAFT -> PUBLISHED` fail-closed publish gate, its status-history audit trail, and the vacancy-type dynamic-field-config sub-resource.\n\nDirect-assign, applicant visibility, cancellation, leave requests, notifications, and any worker-facing API are a separate, not-yet-built slice (Phase 2) - every endpoint below is admin-side only. The `vacancy.cancel`/`vacancy.view_applicants`/`vacancy.assign_worker` permission codes are already seeded (see `V47__vacancy_platform_rate_permissions.sql`) but deliberately unwired to any endpoint here.\n\n**Run order:** Get a bearer token first (Login / Verify OTP in ATW-Auth-Account), then from ATW-Company create a company (`{{companyId}}`) and an address (`{{addressId}}`), and from ATW-Masterdata create a designation (`{{designationId}}`). **Vacancies -> Create Vacancy** then populates `{{vacancyId}}`, which every other request in this collection depends on. Before **Publish Vacancy** will succeed, seed, via ATW-Masterdata's Minimum Wage Rates folder, a minimum wage rate for this designation's skill category + this address's state - the only manual prerequisite left. Every other publish-time input (employer PF/ESIC/gratuity, the statutory minimum bonus, day/hour constants) is resolved from the new `payroll` module's `payroll_rate` table, which migration `V49` seeds with working defaults automatically - nothing else needs manual configuration first.\n\n**Shared conventions across every request in this collection:**\n- Every endpoint - read or write - requires `Authorization: Bearer {{accessToken}}` **and** its own specific `vacancy.*` permission; there is no endpoint here usable by a bare authenticated caller.\n- `{id}` in every path below is a vacancy id (UUID); an unknown one always comes back `404 RESOURCE_NOT_FOUND`, message \"Vacancy not found\" - documented once here, not repeated on every request.\n- One shared `VacancyResponse` shape is used for BOTH List and Get (this codebase's locked list-vs-view DTO rule) - there is no separate, lighter summary shape.\n- **Known, flagged limitation:** `company.companyCode` is always `null` in every response this phase - the service-layer read model only batch-resolves the company's display name, not its code. See the code's own `CompanyRef` class Javadoc for the full reasoning and the (small, deliberately deferred) follow-up.\n- Field locking on Update is driven entirely by this vacancy's CURRENT status (and, for Tier 2, whether a first applicant has joined) - see Update Vacancy's own description for the full tier breakdown. A submitted value equal to the current value for a locked field is always a no-op, never a rejection.\n- Publish is a **fail-closed gate**: every precondition (the hourly-equivalent minimum-wage floor for every vacancy type, the statutory bonus floor, night-shift transport safety, an optional per-designation gross-pay cap) must already be satisfied, or it rejects naming exactly which one failed - nothing is ever silently skipped or defaulted. A missing `payroll_rate` input (an ATW-side configuration gap, not a caller mistake) is the one exception - that fails closed too, but as a `500 PAYROLL_RATE_NOT_CONFIGURED`, not a `422`.\n- Deleting a **vacancy** is a **hard** delete (a real SQL `DELETE`, unlike most entities in this codebase) - and only while still `DRAFT`. Once `PUBLISHED`, a vacancy is never deleted, only cancelled (Phase 2).\n- The vacancy-type field-config sub-resource is purely descriptive of the frontend FORM - the backend never enforces a hidden field's visibility as a validation rule.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`. `traceId` echoes the `X-Correlation-Id` request header when present.\n\n## Running this collection\n\nSelect the **ATW Backend - Local** environment first.\n\n1. Run **Login** / **Verify OTP** from **ATW-Auth-Account.postman_collection.json** to populate `{{accessToken}}` - every request below requires it, plus its own `vacancy.*` permission.\n2. From **ATW-Company.postman_collection.json**: **Create Company** (-> `{{companyId}}`), then **Add Company Address** (-> `{{addressId}}`).\n3. From **ATW-Masterdata.postman_collection.json**: **Create Designation** (-> `{{designationId}}`), plus (before Publish will succeed) a Minimum Wage Rate for that designation's skill category + the address's state - the `payroll` module's own rates are already seeded by migration, so nothing else needs configuring first.\n4. **Vacancies -> Create Vacancy** populates `{{vacancyId}}` - every request below needs it.\n5. **Vacancies -> Update Vacancy**, **Vacancy Lifecycle -> Publish Vacancy** / **Vacancy Status History**, and **Vacancy Type Field Config**'s two requests can then run in any order.\n6. Run **Vacancies -> Delete Vacancy** last, and only against a still-`DRAFT` vacancy (publish first if you want to see the 422 guard instead).\n\n## Error codes that can appear on (almost) any endpoint\n\nThese are produced centrally - by `GlobalExceptionHandler`, by Spring Security's entry point/access-denied handler, or by security filters that run before a controller is even reached - so they are **not** re-documented on every individual request below; only an endpoint's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` request-body field failed Bean Validation (`fieldErrors[]` present), or a service-level input check failed (no `fieldErrors`). |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON, or a path segment isn't a valid enum literal. |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version has moved on since it was issued (password changed, account disabled) - discard tokens and log in again. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific `vacancy.*` permission the endpoint requires. |\n| `RESOURCE_NOT_FOUND` | 404 | The id in the URL doesn't exist (or, for the field-config PUT, the should-never-happen case its row is missing). |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically well-formed but violates a business rule (a lock-tier violation, a directional-field reversal, a publish precondition, or deleting a published vacancy). |\n| `CONFLICT` | 409 | Not produced by any endpoint in this collection - a vacancy has no unique business key of its own beyond its server-generated `vacancyCode`. |\n| `INTERNAL_ERROR` | 500 | Unexpected failure. Full detail is logged server-side against the same `traceId` returned to the client. |\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `vacancy.*` permissions this collection exercises. None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them).\n- **ATW-Company.postman_collection.json** - `{{companyId}}`/`{{addressId}}` are created there; Create Vacancy needs both.\n- **ATW-Masterdata.postman_collection.json** - `{{designationId}}` is created there; Publish Vacancy needs a Minimum Wage Rate seeded there first.\n",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Vacancies",
+      "description": "Core vacancy CRUD under `/api/v1/admin/vacancies` - list/search, single-vacancy detail, create (always starts `DRAFT`), full-replace update (subject to the field-locking rules described on Update Vacancy below), and hard delete (`DRAFT` only). Permission is per request: `vacancy.view` (List, Get), `vacancy.create` (Create), `vacancy.edit` (Update), `vacancy.delete` (Delete). The publish action and status-history audit trail live in the separate **Vacancy Lifecycle** folder below.",
+      "item": [
+        {
+          "name": "List Vacancies",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies?status=DRAFT&status=PUBLISHED&vacancyType=DAILY&companyId={{companyId}}&designationId={{designationId}}&search=VAC&sort=createdAt,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "DRAFT"
+                },
+                {
+                  "key": "status",
+                  "value": "PUBLISHED"
+                },
+                {
+                  "key": "vacancyType",
+                  "value": "DAILY"
+                },
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}"
+                },
+                {
+                  "key": "designationId",
+                  "value": "{{designationId}}"
+                },
+                {
+                  "key": "search",
+                  "value": "VAC"
+                },
+                {
+                  "key": "sort",
+                  "value": "createdAt,desc"
+                }
+              ]
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nPaginated, multiselect-filterable (`status`, `vacancyType`, `designationId`), single-valued-filterable (`companyId`), free-text-searchable (`search` matches `vacancyCode`, case-insensitive substring) list, returned as the same `VacancyResponse` the single-GET endpoint uses (this codebase's locked list-vs-view DTO rule - `company`/`designation` names are cheap to batch-resolve for a whole page, so there is no separate summary shape). Default sort is `createdAt,desc`.\n\n**Filters** (all optional, all independent, repeat a query param for multiselect e.g. `?status=DRAFT&status=PUBLISHED`): a non-empty multiselect filter matches ANY of its own values (OR within the filter); every non-empty filter is ANDed together with the others. `companyId` is single-valued (not repeatable) - a tenant-scope filter, unlike every other filter here.\n\n**Pagination/sort:** standard Spring pagination (`page`, `size`, `sort`). `sort` only accepts real, directly-queryable columns: `vacancyCode`, `status`, `vacancyType`, `payRate`, `startDate`, `endDate`, `createdAt`.\n\n**Known limitation:** `company.companyCode` in every response is always `null` this phase - see Get Vacancy's description for why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies?status=DRAFT&sort=createdAt,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "DRAFT"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "createdAt,desc"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n        \"vacancyCode\": \"VAC0000045\",\n        \"company\": {\n          \"id\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n          \"companyCode\": null,\n          \"name\": \"Acme Builders Pvt Ltd\"\n        },\n        \"companyAddressId\": \"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b\",\n        \"designation\": {\n          \"id\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n          \"name\": \"Mason\"\n        },\n        \"vacancyType\": \"DAILY\",\n        \"status\": \"DRAFT\",\n        \"headcountRequired\": 5,\n        \"headcountFilled\": 0,\n        \"payRate\": 650.0,\n        \"startDate\": \"2026-12-01\",\n        \"endDate\": \"2027-05-31\",\n        \"shiftStartTime\": \"09:00:00\",\n        \"shiftEndTime\": \"18:00:00\",\n        \"lunchDurationMinutes\": 30,\n        \"lunchPaid\": false,\n        \"foodProvided\": true,\n        \"weekOffDays\": [\n          \"SUNDAY\"\n        ],\n        \"overtimeAllowed\": true,\n        \"overtimeRateMultiplier\": 1.5,\n        \"overtimeMinimumHours\": null,\n        \"overtimeBase\": null,\n        \"payoutFrequency\": \"DAILY\",\n        \"bonusPercent\": 8.33,\n        \"elAmount\": 0.0,\n        \"transportSafetyConfirmed\": true,\n        \"trialPeriodDays\": 7,\n        \"trialPeriodHours\": null,\n        \"trialPeriodPaid\": false,\n        \"autoRefillEnabled\": true,\n        \"minimumRating\": 3.5,\n        \"nightAllowanceAmount\": 50.0,\n        \"firstApplicantAt\": null,\n        \"publishedAt\": null,\n        \"minimumWageRateSnapshot\": null,\n        \"costPfPercentUsed\": null,\n        \"costEsiPercentUsed\": null,\n        \"costGratuityPercentUsed\": null,\n        \"costBeforeFeePerWorkerSnapshot\": null,\n        \"hourlyEquivalentWageBase\": null,\n        \"warnings\": [],\n        \"createdAt\": \"2026-11-27T06:30:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "400 - Unsupported sort property",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies?sort=companyId",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies"
+                  ],
+                  "query": [
+                    {
+                      "key": "sort",
+                      "value": "companyId"
+                    }
+                  ]
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'companyId'. Allowed fields: createdAt, endDate, payRate, startDate, status, vacancyCode, vacancyType\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"293a4b5c6d7e0f18\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Vacancy",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}"
+              ]
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nFull single-vacancy detail, including the cost/compliance snapshot stamped at publish time (every `cost*`/`minimumWageRateSnapshot` field, plus `publishedAt`, stays `null` until then and is frozen forever once set).\n\n**Known limitation, flagged for the developer:** `company.companyCode` is always `null` in this response. `VacancyView` (the service-layer read model) only batch-resolves the company's display NAME, not its code - adding `companyCode` is a small, zero-extra-query follow-up (the same lookup call already returns it) if a caller needs it populated; see `CompanyRef`'s own class Javadoc in the code for the full reasoning.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"vacancyCode\": \"VAC0000045\",\n    \"company\": {\n      \"id\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyCode\": null,\n      \"name\": \"Acme Builders Pvt Ltd\"\n    },\n    \"companyAddressId\": \"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b\",\n    \"designation\": {\n      \"id\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n      \"name\": \"Mason\"\n    },\n    \"vacancyType\": \"DAILY\",\n    \"status\": \"DRAFT\",\n    \"headcountRequired\": 5,\n    \"headcountFilled\": 0,\n    \"payRate\": 650.0,\n    \"startDate\": \"2026-12-01\",\n    \"endDate\": \"2027-05-31\",\n    \"shiftStartTime\": \"09:00:00\",\n    \"shiftEndTime\": \"18:00:00\",\n    \"lunchDurationMinutes\": 30,\n    \"lunchPaid\": false,\n    \"foodProvided\": true,\n    \"weekOffDays\": [\n      \"SUNDAY\"\n    ],\n    \"overtimeAllowed\": true,\n    \"overtimeRateMultiplier\": 1.5,\n    \"overtimeMinimumHours\": null,\n    \"overtimeBase\": null,\n    \"payoutFrequency\": \"DAILY\",\n    \"bonusPercent\": 8.33,\n    \"elAmount\": 0.0,\n    \"transportSafetyConfirmed\": true,\n    \"trialPeriodDays\": 7,\n    \"trialPeriodHours\": null,\n    \"trialPeriodPaid\": false,\n    \"autoRefillEnabled\": true,\n    \"minimumRating\": 3.5,\n    \"nightAllowanceAmount\": 50.0,\n    \"firstApplicantAt\": null,\n    \"publishedAt\": null,\n    \"minimumWageRateSnapshot\": null,\n    \"costPfPercentUsed\": null,\n    \"costEsiPercentUsed\": null,\n    \"costGratuityPercentUsed\": null,\n    \"costBeforeFeePerWorkerSnapshot\": null,\n    \"hourlyEquivalentWageBase\": null,\n    \"warnings\": [],\n    \"createdAt\": \"2026-11-27T06:30:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown vacancy id",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/00000000-0000-4000-8000-000000000000",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "00000000-0000-4000-8000-000000000000"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Vacancy not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f60718\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Create Vacancy",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies"
+              ]
+            },
+            "description": "**Permission:** `vacancy.create`.\n\nCreates the vacancy in status `DRAFT` - `vacancyCode` is server-generated (never supplied by the caller), `headcountFilled` always starts 0, and no lock tier applies yet (every field below is freely, bidirectionally editable via Update while this vacancy stays `DRAFT`). The minimum-wage floor, bonus floor, and platform-rate checks do NOT run here - only later, at Publish - so you can start drafting before every rate is configured.\n\n**Validation, checked in this order:**\n1. `companyId` must reference an existing company that is currently `ACTIVE`.\n2. `companyAddressId` must be an address belonging to that company.\n3. `designationId` must reference an existing designation.\n4. `endDate` must not be before `startDate`; `headcountRequired`/`payRate` must be positive (Bean Validation, `fieldErrors[]` on failure).\n5. `weekOffDays`, when given, must name real days of the week (enforced by this field's JSON type - an invalid value is rejected before validation even runs).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| A `@Valid` field failed (missing/negative/malformed) | `VALIDATION_ERROR` | 400 |\n| Unknown or inactive `companyId` | `VALIDATION_ERROR` | 400 |\n| `companyAddressId` doesn't belong to `companyId` | `VALIDATION_ERROR` | 400 |\n| Unknown `designationId` | `VALIDATION_ERROR` | 400 |\n\nThis request's Tests script saves the new id to `{{vacancyId}}` - every other request in this collection depends on it. Needs `{{companyId}}`/`{{addressId}}` (ATW-Company collection's Create Company / Add Company Address) and `{{designationId}}` (ATW-Masterdata's Create Designation) already set.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"vacancyType\": \"DAILY\",\n  \"headcountRequired\": 5,\n  \"payRate\": 650.0,\n  \"startDate\": \"2026-12-01\",\n  \"endDate\": \"2027-05-31\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('vacancyId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"vacancyType\": \"DAILY\",\n  \"headcountRequired\": 5,\n  \"payRate\": 650.0,\n  \"startDate\": \"2026-12-01\",\n  \"endDate\": \"2027-05-31\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"vacancyCode\": \"VAC0000045\",\n    \"company\": {\n      \"id\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyCode\": null,\n      \"name\": \"Acme Builders Pvt Ltd\"\n    },\n    \"companyAddressId\": \"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b\",\n    \"designation\": {\n      \"id\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n      \"name\": \"Mason\"\n    },\n    \"vacancyType\": \"DAILY\",\n    \"status\": \"DRAFT\",\n    \"headcountRequired\": 5,\n    \"headcountFilled\": 0,\n    \"payRate\": 650.0,\n    \"startDate\": \"2026-12-01\",\n    \"endDate\": \"2027-05-31\",\n    \"shiftStartTime\": \"09:00:00\",\n    \"shiftEndTime\": \"18:00:00\",\n    \"lunchDurationMinutes\": 30,\n    \"lunchPaid\": false,\n    \"foodProvided\": true,\n    \"weekOffDays\": [\n      \"SUNDAY\"\n    ],\n    \"overtimeAllowed\": true,\n    \"overtimeRateMultiplier\": 1.5,\n    \"overtimeMinimumHours\": null,\n    \"overtimeBase\": null,\n    \"payoutFrequency\": \"DAILY\",\n    \"bonusPercent\": 8.33,\n    \"elAmount\": 0.0,\n    \"transportSafetyConfirmed\": true,\n    \"trialPeriodDays\": 7,\n    \"trialPeriodHours\": null,\n    \"trialPeriodPaid\": false,\n    \"autoRefillEnabled\": true,\n    \"minimumRating\": 3.5,\n    \"nightAllowanceAmount\": 50.0,\n    \"firstApplicantAt\": null,\n    \"publishedAt\": null,\n    \"minimumWageRateSnapshot\": null,\n    \"costPfPercentUsed\": null,\n    \"costEsiPercentUsed\": null,\n    \"costGratuityPercentUsed\": null,\n    \"costBeforeFeePerWorkerSnapshot\": null,\n    \"hourlyEquivalentWageBase\": null,\n    \"warnings\": [],\n    \"createdAt\": \"2026-11-27T06:30:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "400 - Unknown or inactive company",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"00000000-0000-4000-8000-000000000000\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"vacancyType\": \"DAILY\",\n  \"headcountRequired\": 5,\n  \"payRate\": 650.0,\n  \"startDate\": \"2026-12-01\",\n  \"endDate\": \"2027-05-31\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0\n}"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Unknown or inactive company.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"d4e5f60718293a4b\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Update Vacancy",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}"
+              ]
+            },
+            "description": "**Permission:** `vacancy.edit`.\n\nA full replacement of every editable field (not a partial PATCH) - submit the complete desired new state every time, even for fields you don't intend to change. Which fields may actually change depends on this vacancy's CURRENT status, re-checked against a freshly-locked row so a concurrent update/publish can never be missed:\n\n- **While `DRAFT`:** every field below is freely, bidirectionally editable.\n- **Tier 1 - locked forever the instant status first becomes `PUBLISHED`:** `designationId`, `companyAddressId`, `vacancyType`, shift times, lunch terms, `weekOffDays` (compared as an order-independent set), overtime terms, `payoutFrequency`, `bonusPercent`, `elAmount`, `transportSafetyConfirmed`.\n- **Tier 2 - locked only once `PUBLISHED` *and* a worker has already joined (`firstApplicantAt` is set):** `startDate`, trial-period terms, `minimumRating`, `nightAllowanceAmount`.\n- **Directional once `PUBLISHED` (freely bidirectional while `DRAFT`):** `payRate` (increase-only), `headcountRequired` (increase-only, and never below the number of workers already filled, in every status), `endDate` (extend-only, never moved earlier).\n\nA submitted value equal to the vacancy's current value for a locked field always succeeds as a no-op - only an ACTUAL change to a locked field is rejected (422). `companyId` can never be changed at all (no field for it here); status/publish have their own dedicated actions.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| A `@Valid` field failed, or `endDate` before `startDate` | `VALIDATION_ERROR` | 400 |\n| A Tier 1/Tier 2 locked field was actually changed, or `payRate`/`headcountRequired`/`endDate` moved the wrong direction, once `PUBLISHED` | `BUSINESS_RULE_VIOLATION` | 422 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"designationId\": \"{{designationId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"vacancyType\": \"DAILY\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"startDate\": \"2026-12-01\",\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0,\n  \"payRate\": 700.0,\n  \"headcountRequired\": 6,\n  \"endDate\": \"2027-06-30\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK (still DRAFT)",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"designationId\": \"{{designationId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"vacancyType\": \"DAILY\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"startDate\": \"2026-12-01\",\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0,\n  \"payRate\": 700.0,\n  \"headcountRequired\": 6,\n  \"endDate\": \"2027-06-30\"\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"vacancyCode\": \"VAC0000045\",\n    \"company\": {\n      \"id\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyCode\": null,\n      \"name\": \"Acme Builders Pvt Ltd\"\n    },\n    \"companyAddressId\": \"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b\",\n    \"designation\": {\n      \"id\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n      \"name\": \"Mason\"\n    },\n    \"vacancyType\": \"DAILY\",\n    \"status\": \"DRAFT\",\n    \"headcountRequired\": 6,\n    \"headcountFilled\": 0,\n    \"payRate\": 700.0,\n    \"startDate\": \"2026-12-01\",\n    \"endDate\": \"2027-06-30\",\n    \"shiftStartTime\": \"09:00:00\",\n    \"shiftEndTime\": \"18:00:00\",\n    \"lunchDurationMinutes\": 30,\n    \"lunchPaid\": false,\n    \"foodProvided\": true,\n    \"weekOffDays\": [\n      \"SUNDAY\"\n    ],\n    \"overtimeAllowed\": true,\n    \"overtimeRateMultiplier\": 1.5,\n    \"overtimeMinimumHours\": null,\n    \"overtimeBase\": null,\n    \"payoutFrequency\": \"DAILY\",\n    \"bonusPercent\": 8.33,\n    \"elAmount\": 0.0,\n    \"transportSafetyConfirmed\": true,\n    \"trialPeriodDays\": 7,\n    \"trialPeriodHours\": null,\n    \"trialPeriodPaid\": false,\n    \"autoRefillEnabled\": true,\n    \"minimumRating\": 3.5,\n    \"nightAllowanceAmount\": 50.0,\n    \"firstApplicantAt\": null,\n    \"publishedAt\": null,\n    \"minimumWageRateSnapshot\": null,\n    \"costPfPercentUsed\": null,\n    \"costEsiPercentUsed\": null,\n    \"costGratuityPercentUsed\": null,\n    \"costBeforeFeePerWorkerSnapshot\": null,\n    \"hourlyEquivalentWageBase\": null,\n    \"warnings\": [],\n    \"createdAt\": \"2026-11-27T06:30:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Locked field changed on a PUBLISHED vacancy",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"designationId\": \"{{designationId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"vacancyType\": \"HOURLY\",\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 30,\n  \"lunchPaid\": false,\n  \"foodProvided\": true,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"overtimeRateMultiplier\": 1.5,\n  \"overtimeMinimumHours\": 1,\n  \"overtimeBase\": \"GROSS\",\n  \"payoutFrequency\": \"DAILY\",\n  \"bonusPercent\": 8.33,\n  \"elAmount\": 0.0,\n  \"transportSafetyConfirmed\": true,\n  \"startDate\": \"2026-12-01\",\n  \"trialPeriodDays\": 7,\n  \"trialPeriodHours\": null,\n  \"trialPeriodPaid\": false,\n  \"autoRefillEnabled\": true,\n  \"minimumRating\": 3.5,\n  \"nightAllowanceAmount\": 50.0,\n  \"payRate\": 700.0,\n  \"headcountRequired\": 6,\n  \"endDate\": \"2027-06-30\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"'vacancyType' cannot be changed once a vacancy is published.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"e5f60718293a4b5c\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete Vacancy",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}"
+              ]
+            },
+            "description": "**Permission:** `vacancy.delete`.\n\n**Hard**-deletes the vacancy (a real SQL `DELETE`, not a soft delete) - nothing references a `DRAFT` vacancy yet, so there is no history worth preserving.\n\n**Precondition:** rejected with a 422 unless this vacancy is currently `DRAFT`. Once `PUBLISHED`, a vacancy is never deleted - the only way out is cancellation (not yet available this phase).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| Vacancy is not `DRAFT` (already published) | `BUSINESS_RULE_VIOLATION` | 422 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": null,\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Cannot delete a published vacancy",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}"
+                  ]
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Cannot delete a vacancy once it is published - a published vacancy can only be cancelled, not deleted (cancellation is not yet available this phase).\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"f60718293a4b5c6d\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vacancy Lifecycle",
+      "description": "The `DRAFT -> PUBLISHED` action (`vacancy.publish`) - a fail-closed gate that refuses to publish until minimum-wage, bonus-floor, and payroll-rate configuration, plus night-shift transport safety, all check out - and the append-only, never-edited status-history audit trail (`vacancy.view`) that records every transition. No cancellation/completion transition exists yet (Phase 2).",
+      "item": [
+        {
+          "name": "Publish Vacancy",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/publish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "publish"
+              ]
+            },
+            "description": "**Permission:** `vacancy.publish`.\n\nNo request body. The single Phase 1 lifecycle transition: `DRAFT` -> `PUBLISHED`. A **fail-closed gate** - every check below runs in order and the FIRST one that fails rejects; nothing is ever silently skipped or defaulted just because a rate happens to be missing:\n\n1. Must currently be `DRAFT`.\n2. Resolves the applicable minimum wage rate for this vacancy's designation (skill category) and company address (state) - missing entirely (including a designation with no skill category assigned) rejects. Converts `payRate` to its hourly equivalent (`payRate / STANDARD_MONTH_DAYS / NORMAL_WORKING_DAY_HOURS` for `SALARY`, `/ NORMAL_WORKING_DAY_HOURS` for `DAILY`, unchanged for `HOURLY`/`PIECE_RATE`), subtracts the hourly-equivalent of whichever pay components the admin-configurable `pay_component_statutory_mapping` matrix currently excludes (`BONUS`/`EL` by default), and compares against the minimum wage rate's own hourly equivalent - hard-blocks `SALARY`/`DAILY`/`HOURLY`; for `PIECE_RATE` this is never a hard block (no principled time basis for a per-piece rate), only informational (`hourlyEquivalentWageBase` on the response).\n3. If `bonusPercent` is set (zero counts as set), it must be at least the current `STATUTORY_MIN_BONUS_PERCENT` payroll rate - missing entirely, or below it, both reject.\n4. If the shift overlaps the hardcoded 22:00-06:00 night window, `transportSafetyConfirmed` must already be true.\n5. Resolves employer PF (sum of 4 sub-rates: EPF+EPS+EDLI+Admin)/ESIC/gratuity percentages from the `payroll` module - each individually ZERO, and never even resolved, when this vacancy's designation has that statutory switch (`pfEnabled`/`esicEnabled`/`gratuityEnabled`) disabled. The PF percentage applies only up to `PF_WAGE_CEILING` (converted into this vacancy's own pay period).\n6. **Only for a `SALARY` or `DAILY` vacancy** (never `HOURLY`/`PIECE_RATE` - this whole step, including resolving the designation's cap and the enforcement setting, is skipped entirely for those two types regardless of pay rate): if the designation has a `maxDailyGrossPayCap`, converts `payRate + bonus + EL` to its DAILY equivalent (a `SALARY` figure is divided by `STANDARD_MONTH_DAYS`; a `DAILY` figure is already daily) and, when that exceeds the cap, resolves the `GROSS_PAY_CAP_ENFORCEMENT` payroll setting: `WARN` (the pilot default) allows publishing with a warning on the response (\"Gross pay per day (...) exceeds this designation's maximum daily gross pay cap (...)\"); `BLOCK` rejects with the same message.\n7. On success: computes and permanently freezes the per-worker cost snapshot (every `cost*`/`minimumWageRateSnapshot` field on the response, now including `costGratuityPercentUsed` and `costBeforeFeePerWorkerSnapshot` - platform fee/GST are no longer part of this flow at all), stamps `publishedAt`, and records this transition in Vacancy Status History below.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| Not currently `DRAFT` | `BUSINESS_RULE_VIOLATION` | 422 |\n| No applicable minimum wage rate configured | `BUSINESS_RULE_VIOLATION` | 422 |\n| Hourly-equivalent pay (after excluded components) below the minimum wage rate's hourly equivalent (`PIECE_RATE` never blocks) | `BUSINESS_RULE_VIOLATION` | 422 |\n| `bonusPercent` set but below the statutory minimum bonus rate | `BUSINESS_RULE_VIOLATION` | 422 |\n| Night shift but `transportSafetyConfirmed` is false | `BUSINESS_RULE_VIOLATION` | 422 |\n| Gross pay per day exceeds the designation's `maxDailyGrossPayCap` (SALARY/DAILY vacancies only) and enforcement is `BLOCK` | `BUSINESS_RULE_VIOLATION` | 422 |\n| A required `payroll_rate`/`payroll_setting` row is missing (an ATW-side configuration gap, not a caller mistake) | `PAYROLL_RATE_NOT_CONFIGURED` | 500 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Published",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/publish",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "publish"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"vacancyCode\": \"VAC0000045\",\n    \"company\": {\n      \"id\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyCode\": null,\n      \"name\": \"Acme Builders Pvt Ltd\"\n    },\n    \"companyAddressId\": \"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b\",\n    \"designation\": {\n      \"id\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n      \"name\": \"Mason\"\n    },\n    \"vacancyType\": \"DAILY\",\n    \"status\": \"PUBLISHED\",\n    \"headcountRequired\": 5,\n    \"headcountFilled\": 0,\n    \"payRate\": 650.0,\n    \"startDate\": \"2026-12-01\",\n    \"endDate\": \"2027-05-31\",\n    \"shiftStartTime\": \"09:00:00\",\n    \"shiftEndTime\": \"18:00:00\",\n    \"lunchDurationMinutes\": 30,\n    \"lunchPaid\": false,\n    \"foodProvided\": true,\n    \"weekOffDays\": [\n      \"SUNDAY\"\n    ],\n    \"overtimeAllowed\": true,\n    \"overtimeRateMultiplier\": 1.5,\n    \"overtimeMinimumHours\": 1,\n    \"overtimeBase\": \"GROSS\",\n    \"payoutFrequency\": \"DAILY\",\n    \"bonusPercent\": 8.33,\n    \"elAmount\": 0.0,\n    \"transportSafetyConfirmed\": true,\n    \"trialPeriodDays\": 7,\n    \"trialPeriodHours\": null,\n    \"trialPeriodPaid\": false,\n    \"autoRefillEnabled\": true,\n    \"minimumRating\": 3.5,\n    \"nightAllowanceAmount\": 50.0,\n    \"firstApplicantAt\": null,\n    \"publishedAt\": \"2026-11-27T07:00:00Z\",\n    \"minimumWageRateSnapshot\": 650.0,\n    \"costPfPercentUsed\": 13.0,\n    \"costEsiPercentUsed\": 3.25,\n    \"costGratuityPercentUsed\": 4.81,\n    \"costBeforeFeePerWorkerSnapshot\": 831.55,\n    \"hourlyEquivalentWageBase\": 74.48,\n    \"warnings\": [],\n    \"createdAt\": \"2026-11-27T06:30:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "500 - Required payroll rate not configured",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/publish",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "publish"
+                  ]
+                }
+              },
+              "status": "Internal Server Error",
+              "code": 500,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"PAYROLL_RATE_NOT_CONFIGURED\",\n    \"message\": \"No active payroll rate configured for PF_WAGE_CEILING as of 2026-12-01.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"071829303a4b5c6d\"\n  }\n}"
+            },
+            {
+              "name": "422 - Already published",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/publish",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "publish"
+                  ]
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Only a DRAFT vacancy can be published (current status: PUBLISHED).\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"18293a4b5c6d7e0f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Vacancy Status History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/status-history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "status-history"
+              ]
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nEvery lifecycle transition this vacancy has ever had, newest first - an immutable audit trail, paginated the same way as List Vacancies.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/status-history",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "status-history"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e\",\n        \"fromStatus\": \"DRAFT\",\n        \"toStatus\": \"PUBLISHED\",\n        \"reason\": null,\n        \"changedBy\": {\n          \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n          \"name\": \"Rahul Prajapat\",\n          \"userType\": \"ADMIN\"\n        },\n        \"changedAt\": \"2026-11-27T07:00:00Z\"\n      },\n      {\n        \"id\": \"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n        \"fromStatus\": null,\n        \"toStatus\": \"DRAFT\",\n        \"reason\": null,\n        \"changedBy\": {\n          \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n          \"name\": \"Rahul Prajapat\",\n          \"userType\": \"ADMIN\"\n        },\n        \"changedAt\": \"2026-11-27T06:30:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown vacancy id",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/00000000-0000-4000-8000-000000000000/status-history",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "00000000-0000-4000-8000-000000000000",
+                    "status-history"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Vacancy not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-27T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f60718\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Vacancy Type Field Config",
+      "description": "Pure frontend-configuration data: for each (vacancy type, field) pair, whether that field should be shown on the vacancy create/edit form and what to pre-fill when it's hidden. Always exactly 32 rows (4 vacancy types x 8 fields), seeded by migration - no create/delete endpoint exists. Never enforced as a backend validation rule.",
+      "item": [
+        {
+          "name": "List Vacancy Type Field Config",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/type-field-config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "type-field-config"
+              ]
+            },
+            "description": "**Permission:** `vacancy.manage_field_config`.\n\nAll 32 rows (4 vacancy types x 8 configurable fields), ordered by `vacancyType` then `fieldKey` - effectively already grouped by type. Unpaginated: this table can never grow past 32 rows (no create/delete endpoint exists for it). Purely descriptive of the vacancy create/edit FORM for the frontend - whether a field should be shown, and what to pre-fill when it is hidden. The backend never enforces `visible` as a validation rule; a hidden field's submitted value on Create/Update is still accepted.\n\nThe response below shows a few representative rows for brevity - a real call returns all 32 (`SALARY`/`DAILY`/`HOURLY`/`PIECE_RATE` x `OVERTIME_TERMS`/`BONUS_PERCENT`/`EL_AMOUNT`/`PAYOUT_FREQUENCY`/`NIGHT_ALLOWANCE`/`TRIAL_PERIOD`/`WEEK_OFF_DAYS`/`LUNCH_TERMS`). `NIGHT_ALLOWANCE` is hidden for every type; `WEEK_OFF_DAYS` is visible only for `SALARY`; `OVERTIME_TERMS` is visible only for `SALARY`/`DAILY`; `LUNCH_TERMS` is visible only for `HOURLY`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Caller lacks `vacancy.manage_field_config` | `ACCESS_DENIED` | 403 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK (5 of 32 rows shown)",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/type-field-config",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "type-field-config"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d\",\n      \"vacancyType\": \"DAILY\",\n      \"fieldKey\": \"BONUS_PERCENT\",\n      \"visible\": true,\n      \"defaultValue\": null\n    },\n    {\n      \"id\": \"5b6c7d8e-9f0a-4b2c-8d3e-4f5a6b7c8d9e\",\n      \"vacancyType\": \"DAILY\",\n      \"fieldKey\": \"EL_AMOUNT\",\n      \"visible\": true,\n      \"defaultValue\": null\n    },\n    {\n      \"id\": \"6c7d8e9f-0a1b-4c3d-8e4f-5a6b7c8d9e0f\",\n      \"vacancyType\": \"DAILY\",\n      \"fieldKey\": \"NIGHT_ALLOWANCE\",\n      \"visible\": false,\n      \"defaultValue\": \"0.00\"\n    },\n    {\n      \"id\": \"7d8e9f0a-1b2c-4d4e-8f5a-6b7c8d9e0f1a\",\n      \"vacancyType\": \"SALARY\",\n      \"fieldKey\": \"NIGHT_ALLOWANCE\",\n      \"visible\": false,\n      \"defaultValue\": \"0.00\"\n    },\n    {\n      \"id\": \"8e9f0a1b-2c3d-4e5f-8a6b-7c8d9e0f1a2b\",\n      \"vacancyType\": \"HOURLY\",\n      \"fieldKey\": \"LUNCH_TERMS\",\n      \"visible\": true,\n      \"defaultValue\": null\n    }\n  ],\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Update Vacancy Type Field Config",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/type-field-config/SALARY/NIGHT_ALLOWANCE",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "type-field-config",
+                "SALARY",
+                "NIGHT_ALLOWANCE"
+              ]
+            },
+            "description": "**Permission:** `vacancy.manage_field_config`.\n\nUpdates one (`vacancyType`, `fieldKey`) pair's `visible`/`defaultValue` - both path segments, see `VacancyType`/`VacancyTypeFieldKey` for the full enum catalogs. Every pair always has exactly one existing row (all 32 are seeded upfront), so this is always an in-place update - never a true insert.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown `vacancyType`/`fieldKey` enum literal in the path | `MALFORMED_REQUEST` | 400 |\n| The (should-never-happen) case the pair's row is somehow missing | `RESOURCE_NOT_FOUND` | 404 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"visible\": false,\n  \"defaultValue\": \"0.00\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/type-field-config/SALARY/NIGHT_ALLOWANCE",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "type-field-config",
+                    "SALARY",
+                    "NIGHT_ALLOWANCE"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"visible\": false,\n  \"defaultValue\": \"0.00\"\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"7d8e9f0a-1b2c-4d4e-8f5a-6b7c8d9e0f1a\",\n    \"vacancyType\": \"SALARY\",\n    \"fieldKey\": \"NIGHT_ALLOWANCE\",\n    \"visible\": false,\n    \"defaultValue\": \"0.00\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

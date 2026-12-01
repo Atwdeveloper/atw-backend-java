@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
@@ -41,6 +42,32 @@ public class Designation extends BaseEntity {
     @Column(name = "skill_category_id")
     private UUID skillCategoryId;
 
+    /**
+     * Employer statutory-contribution opt-outs for this designation - Super-Admin-only (see
+     * {@code AdminDesignationController}'s {@code statutory-settings} endpoint), since turning these
+     * off changes the employer cost every vacancy posted under this designation computes at publish
+     * time, not just this one row. All three default {@code true} (every contribution applies, same as
+     * today's behavior) - see V50's migration for the backfill of pre-existing rows.
+     */
+    @Column(name = "pf_enabled", nullable = false)
+    private boolean pfEnabled;
+
+    @Column(name = "esic_enabled", nullable = false)
+    private boolean esicEnabled;
+
+    @Column(name = "gratuity_enabled", nullable = false)
+    private boolean gratuityEnabled;
+
+    /**
+     * Optional ceiling on the total DAILY gross pay a vacancy posted under this designation may offer -
+     * {@code null} means no cap. "Daily" is explicit in the name for the same reason as
+     * {@code MinimumWageRateSummary.minDailyRate} - a floor and a ceiling, both daily, both money. Same
+     * {@code NUMERIC(10, 2)} precision/scale as other money columns in this codebase (e.g.
+     * {@code Vacancy.payRate}) - see V50's migration.
+     */
+    @Column(name = "max_daily_gross_pay_cap", precision = 10, scale = 2)
+    private BigDecimal maxDailyGrossPayCap;
+
     protected Designation() {
         // required by JPA
     }
@@ -48,6 +75,12 @@ public class Designation extends BaseEntity {
     public Designation(String name) {
         this.name = name;
         this.status = ActiveStatus.ACTIVE;
+        // Matches the DB column defaults (V50) - Hibernate always inserts the Java field's current
+        // value (it never relies on the DB DEFAULT firing on its own), so this has to be set here
+        // explicitly or a newly-created designation would persist every contribution as OFF.
+        this.pfEnabled = true;
+        this.esicEnabled = true;
+        this.gratuityEnabled = true;
     }
 
     public void rename(String name) {
@@ -69,5 +102,20 @@ public class Designation extends BaseEntity {
     /** Nullable: a designation isn't required to carry a minimum-wage classification. */
     public void assignSkillCategory(UUID skillCategoryId) {
         this.skillCategoryId = skillCategoryId;
+    }
+
+    /**
+     * Full replace of the four statutory-settings fields - same "caller supplies the whole new state"
+     * shape as {@link #rename}/the general update, not an individual per-field setter. Validation
+     * (rejecting a non-positive {@code maxDailyGrossPayCap}) is the caller's job - see
+     * {@code DesignationService.updateStatutorySettings}, same division of responsibility as
+     * {@link #assignSkillCategory} and {@code DesignationService.requireSkillCategoryExistsIfPresent}.
+     */
+    public void updateStatutorySettings(boolean pfEnabled, boolean esicEnabled, boolean gratuityEnabled,
+                                         BigDecimal maxDailyGrossPayCap) {
+        this.pfEnabled = pfEnabled;
+        this.esicEnabled = esicEnabled;
+        this.gratuityEnabled = gratuityEnabled;
+        this.maxDailyGrossPayCap = maxDailyGrossPayCap;
     }
 }

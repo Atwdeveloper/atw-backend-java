@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationReque
 import in.anytimework.atwbackend.masterdata.api.admin.dto.DesignationResponse;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateActiveStatusRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationStatutorySettingsRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationSearchCriteria;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.shared.api.ApiError;
@@ -339,6 +340,44 @@ public class AdminDesignationController {
     })
     public ApiResponse<DesignationResponse> clearSkillCategory(@Parameter(description = "Designation id.", required = true) @PathVariable UUID id) {
         return ApiResponse.ok(designationService.clearSkillCategory(id));
+    }
+
+    /**
+     * Super-Admin-only, not {@code designation.edit} - these settings change the employer cost every
+     * vacancy posted under this designation computes at publish time, not just this one row, so no
+     * regular {@code designation.*} permission grants it. See {@code PermissionChecker.isSuperAdmin}'s
+     * Javadoc.
+     */
+    @PutMapping("/{id}/statutory-settings")
+    @PreAuthorize("@authz.isSuperAdmin()")
+    @Operation(summary = "Update a designation's statutory contribution settings (Super-Admin only)", description = """
+            Permission: Super-Admin only - holding every other `designation.*` permission, including \
+            `designation.edit`, is NOT enough to call this endpoint.
+
+            Full replace of all four fields every time - there is no partial patch and no implicit \
+            carry-forward of whatever was set before, same as the general Update endpoint's \
+            `industryIds`/`primaryIndustryId`. Lets a super-admin turn off employer PF/ESIC/Gratuity \
+            contribution for every vacancy posted under this designation, and optionally cap the total \
+            DAILY gross pay such a vacancy may offer. `maxDailyGrossPayCap` is optional - omit or send \
+            `null` for no cap - but when provided must be strictly greater than zero (up to 8 integer and \
+            2 fraction digits) or this is rejected with 400.""")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Statutory settings updated",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = DesignationResponse.class), examples = @ExampleObject(value = """
+                            { "success": true, "data": { "id": "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b", "name": "Mason", "status": "ACTIVE", "imageUrl": null, "industries": [ { "id": "6f5e4d3c-2b1a-4f8e-9d7c-6b5a4f3e2d1c", "name": "Construction", "code": "IND0000001", "primary": true } ], "skillCategoryId": null, "skillCategoryName": null, "pfEnabled": false, "esicEnabled": true, "gratuityEnabled": true, "maxDailyGrossPayCap": 25000.00 }, "error": null }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`maxDailyGrossPayCap` was zero or negative, or a required field was missing",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "maxDailyGrossPayCap must be greater than zero.", "fieldErrors": null, "timestamp": "2026-12-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Caller is not a super-admin",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Unknown designation id",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "RESOURCE_NOT_FOUND", "message": "Designation not found", "fieldErrors": null, "timestamp": "2026-12-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }""")))
+    })
+    public ApiResponse<DesignationResponse> updateStatutorySettings(
+            @Parameter(description = "Designation id.", required = true) @PathVariable UUID id,
+            @Valid @RequestBody UpdateDesignationStatutorySettingsRequest request) {
+        return ApiResponse.ok(designationService.updateStatutorySettings(id, request));
     }
 
     private static byte[] readBytes(MultipartFile file) {
