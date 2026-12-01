@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.document.application.DocumentService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceEnrollmentDto;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceIdentificationCandidate;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceIdentificationResult;
+import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
 import in.anytimework.atwbackend.faceauth.domain.WorkerFaceEnrollment;
 import in.anytimework.atwbackend.faceauth.domain.WorkerFaceEnrollmentRepository;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -151,17 +152,7 @@ class FaceAuthServiceImpl implements FaceAuthService {
             throw new BusinessRuleException("There is no one enrolled yet to compare against.");
         }
 
-        FaceEmbeddingResult probe = faceAuthPort.embed(imageBytes, contentType);
-        if (probe.embedding() == null || probe.embedding().length != EMBEDDING_DIMENSIONS) {
-            throw new BusinessRuleException("Face-auth service returned an unexpected embedding size.");
-        }
-        if (!probe.quality().acceptable()) {
-            throw new BusinessRuleException("Image quality is insufficient to identify a worker"
-                    + (probe.quality().reasons().isEmpty() ? "." : ": " + String.join(", ", probe.quality().reasons())));
-        }
-        if (!probe.live()) {
-            throw new BusinessRuleException("Liveness check failed - please retake the photo in person.");
-        }
+        FaceEmbeddingResult probe = embedValidatedProbe(imageBytes, contentType, "identify a worker");
 
         List<RankedMatch> ranked = rankCandidates(probe.embedding(), candidates);
 
@@ -179,6 +170,63 @@ class FaceAuthServiceImpl implements FaceAuthService {
         String matchedName = matched ? nameOf(displayInfoById, best.workerId()) : null;
         return new FaceIdentificationResult(matched, matched ? best.workerId() : null, matchedName, best.score(),
                 ambiguous, topMatches);
+    }
+
+    /**
+     * 1:1 counterpart to {@link #identify} - see {@link FaceAuthService#verify}'s Javadoc for the
+     * full contract. Resolves the ONE claimed worker's own enrollment via
+     * {@link WorkerFaceEnrollmentRepository#findByWorkerIdAndExcludedFromMatchingAtIsNull} (never
+     * fetches or ranks anyone else's), failing fast with a {@link BusinessRuleException} if that
+     * worker has nothing eligible to compare against - before paying for the vendor embedding call -
+     * same "fail fast on an empty candidate pool" precedent as {@code identify}'s own "nobody enrolled
+     * yet" check, just scoped to one worker instead of the whole table. Reuses
+     * {@link #identifyProperties}'s {@code threshold} alone - no ambiguity/margin check applies here
+     * since there is only ever one candidate, never a runner-up to be too close to call against.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public FaceVerificationResult verify(UUID workerId, byte[] imageBytes, String contentType) {
+        photoSupport.validate(contentType, imageBytes);
+
+        WorkerFaceEnrollment enrollment = enrollments.findByWorkerIdAndExcludedFromMatchingAtIsNull(workerId)
+                .orElseThrow(() -> new BusinessRuleException(
+                        "Worker " + workerId + " has no eligible face enrollment on file to verify against."));
+
+        FaceEmbeddingResult probe = embedValidatedProbe(imageBytes, contentType, "verify a worker's identity");
+
+        double score = cosineSimilarity(probe.embedding(), enrollment.getEmbedding());
+        boolean matched = score >= identifyProperties.threshold();
+        return new FaceVerificationResult(matched, score);
+    }
+
+    /**
+     * The probe-photo embedding pipeline shared by {@link #identify} and {@link #verify}: the
+     * face-auth provider's embedding-size sanity check, then its own quality/liveness assessment -
+     * both methods must reject a bad probe photo identically rather than risk two near-duplicate
+     * copies silently drifting apart. {@code action} (e.g. "identify a worker"/"verify a worker's
+     * identity") is folded into the quality-rejection message only, so each caller's existing wording
+     * is preserved verbatim rather than genericized into something less specific; the liveness message
+     * doesn't vary by caller today, so it isn't parameterized. Deliberately does NOT include
+     * {@link FaceEnrollmentPhotoSupport#validate} - both callers run that first, before this, so a
+     * structurally malformed request is rejected before anyone pays for the DB lookup or the vendor
+     * call this method itself makes.
+     *
+     * @throws BusinessRuleException if the embedding size is unexpected, quality is unacceptable, or
+     *         liveness fails.
+     */
+    private FaceEmbeddingResult embedValidatedProbe(byte[] imageBytes, String contentType, String action) {
+        FaceEmbeddingResult probe = faceAuthPort.embed(imageBytes, contentType);
+        if (probe.embedding() == null || probe.embedding().length != EMBEDDING_DIMENSIONS) {
+            throw new BusinessRuleException("Face-auth service returned an unexpected embedding size.");
+        }
+        if (!probe.quality().acceptable()) {
+            throw new BusinessRuleException("Image quality is insufficient to " + action
+                    + (probe.quality().reasons().isEmpty() ? "." : ": " + String.join(", ", probe.quality().reasons())));
+        }
+        if (!probe.live()) {
+            throw new BusinessRuleException("Liveness check failed - please retake the photo in person.");
+        }
+        return probe;
     }
 
     /**

@@ -1,0 +1,168 @@
+package in.anytimework.atwbackend.attendance.application;
+
+import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.shared.api.PageResponse;
+import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.shared.exception.ValidationException;
+import in.anytimework.atwbackend.shared.persistence.Specifications;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The two reports the governing spec asks for: a daily attendance listing and a monthly register grid -
+ * both PLAIN, paginated-or-bounded query endpoints against the {@code attendance} table, never any
+ * aggregation/export/BI system. {@code attendance} itself only carries {@code vacancyApplicationId}
+ * (never a company/vacancy/worker id directly - see {@link Attendance}'s own class Javadoc), so a
+ * "by vacancy" or "by company" filter is resolved into the underlying set of {@code
+ * vacancyApplicationId}s via {@code vacancy.application.lookup.VacancyApplicationLookupService} first -
+ * this codebase's standing cross-module-reference convention, never a direct reach into the vacancy
+ * module's own repositories.
+ */
+@Service
+@Transactional(readOnly = true)
+public class AttendanceReportService {
+
+    private final AttendanceRepository attendances;
+    private final VacancyApplicationLookupService vacancyApplicationLookup;
+    private final WorkerLookupService workerLookup;
+
+    public AttendanceReportService(AttendanceRepository attendances, VacancyApplicationLookupService vacancyApplicationLookup,
+                                   WorkerLookupService workerLookup) {
+        this.attendances = attendances;
+        this.vacancyApplicationLookup = vacancyApplicationLookup;
+        this.workerLookup = workerLookup;
+    }
+
+    /**
+     * Every attendance row for one calendar date ({@code attendanceDate} is REQUIRED - this report is
+     * never "every attendance row ever", only ever one day's worth), optionally narrowed to one
+     * assignment, one vacancy posting (every worker ever assigned to it), or one company (every vacancy
+     * posting it owns) - the MOST SPECIFIC id filter given wins (application &gt; vacancy &gt; company);
+     * see {@link #resolveVacancyApplicationIdFilter}.
+     */
+    public PageResponse<AttendanceView> dailyReport(AttendanceSearchCriteria criteria, Pageable pageable) {
+        if (criteria.attendanceDate() == null) {
+            throw new ValidationException("attendanceDate is required.");
+        }
+        List<Specification<Attendance>> predicates = new ArrayList<>();
+        predicates.add(AttendanceSpecifications.hasAttendanceDate(criteria.attendanceDate()));
+        if (criteria.status() != null) {
+            predicates.add(AttendanceSpecifications.hasStatus(criteria.status()));
+        }
+        if (criteria.approvalStatus() != null) {
+            predicates.add(AttendanceSpecifications.hasApprovalStatus(criteria.approvalStatus()));
+        }
+        Set<UUID> idFilter = resolveVacancyApplicationIdFilter(criteria.vacancyApplicationId(), criteria.vacancyId(), criteria.companyId());
+        if (idFilter != null) {
+            // A filter was requested but resolved to nothing (e.g. an unknown/empty vacancy) - matches
+            // zero rows by definition; skip the query entirely rather than send an empty SQL IN-list.
+            if (idFilter.isEmpty()) {
+                return PageResponse.from(Page.empty(pageable));
+            }
+            predicates.add(AttendanceSpecifications.hasVacancyApplicationIdIn(idFilter));
+        }
+        Page<Attendance> page = attendances.findAll(Specifications.allOf(predicates), pageable);
+        BatchContext ctx = resolveBatchContext(page.getContent());
+        return PageResponse.from(page.map(a -> toView(a, ctx)));
+    }
+
+    /**
+     * One worker's or one assignment's attendance across a calendar month, oldest first - exactly one of
+     * {@code vacancyApplicationId}/{@code workerId} must be given. For a worker, resolves every assignment
+     * ({@code vacancy_application_id}) they have EVER held (not just a currently-active one - a worker who
+     * changed assignments mid-month should still see both in the same grid) via {@code
+     * VacancyApplicationLookupService#applicationIdsForWorker}. Not paginated - bounded by a calendar
+     * month's own day count (at most 31 rows), consistent with "plain query, no aggregation system".
+     */
+    public List<AttendanceView> monthlyRegister(UUID vacancyApplicationId, UUID workerId, YearMonth month) {
+        if (month == null) {
+            throw new ValidationException("month is required.");
+        }
+        if ((vacancyApplicationId == null) == (workerId == null)) {
+            throw new ValidationException("Exactly one of vacancyApplicationId or workerId must be given.");
+        }
+        List<UUID> vacancyApplicationIds;
+        if (vacancyApplicationId != null) {
+            if (!vacancyApplicationLookup.exists(vacancyApplicationId)) {
+                throw new ResourceNotFoundException("Vacancy application not found");
+            }
+            vacancyApplicationIds = List.of(vacancyApplicationId);
+        } else {
+            vacancyApplicationIds = vacancyApplicationLookup.applicationIdsForWorker(workerId);
+        }
+        if (vacancyApplicationIds.isEmpty()) {
+            return List.of();
+        }
+        List<Attendance> rows = attendances.findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                vacancyApplicationIds, month.atDay(1), month.atEndOfMonth());
+        BatchContext ctx = resolveBatchContext(rows);
+        return rows.stream().map(a -> toView(a, ctx)).toList();
+    }
+
+    /** Most-specific-wins expansion of an optional id filter into the underlying {@code vacancy_application_id}s this table can actually query on - {@code null} means "no id filter requested" (distinct from an empty, but requested-and-empty, result). */
+    private Set<UUID> resolveVacancyApplicationIdFilter(UUID vacancyApplicationId, UUID vacancyId, UUID companyId) {
+        if (vacancyApplicationId != null) {
+            return Set.of(vacancyApplicationId);
+        }
+        if (vacancyId != null) {
+            return new HashSet<>(vacancyApplicationLookup.applicationIdsForVacancy(vacancyId));
+        }
+        if (companyId != null) {
+            return new HashSet<>(vacancyApplicationLookup.applicationIdsForCompany(companyId));
+        }
+        return null;
+    }
+
+    /** Everything {@link #toView} needs, resolved ONCE per whole page/range - never once per row. */
+    private record BatchContext(Map<UUID, VacancyApplicationSummary> appSummaries, Map<UUID, WorkerSummary> workers) {
+    }
+
+    private BatchContext resolveBatchContext(List<Attendance> rows) {
+        Map<UUID, VacancyApplicationSummary> appSummaries = vacancyApplicationLookup.getAll(
+                rows.stream().map(Attendance::getVacancyApplicationId).distinct().toList());
+        Map<UUID, WorkerSummary> workers = resolveWorkers(
+                appSummaries.values().stream().map(VacancyApplicationSummary::workerId).distinct().toList());
+        return new BatchContext(appSummaries, workers);
+    }
+
+    private static AttendanceView toView(Attendance attendance, BatchContext ctx) {
+        VacancyApplicationSummary appSummary = ctx.appSummaries().get(attendance.getVacancyApplicationId());
+        UUID workerId = appSummary != null ? appSummary.workerId() : null;
+        WorkerSummary worker = workerId != null ? ctx.workers().get(workerId) : null;
+        return new AttendanceView(attendance.getId(), attendance.getVacancyApplicationId(), workerId,
+                worker != null ? worker.workerCode() : "Unknown worker", worker != null ? worker.fullName() : "Unknown worker",
+                attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
+                attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
+                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry());
+    }
+
+    /** Deduplicated, tolerant-of-missing worker resolution - same precedent as {@code vacancy.application.VacancyApplicationService#resolveWorkers} (no bulk method exists on {@code WorkerLookupService}; see that interface's own Javadoc on why not). */
+    private Map<UUID, WorkerSummary> resolveWorkers(List<UUID> workerIds) {
+        Map<UUID, WorkerSummary> result = new HashMap<>();
+        for (UUID workerId : workerIds) {
+            try {
+                result.put(workerId, workerLookup.get(workerId));
+            } catch (ResourceNotFoundException e) {
+                // Left absent - toView falls back to a generic label.
+            }
+        }
+        return result;
+    }
+}

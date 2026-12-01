@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.faceauth.application;
 
 import in.anytimework.atwbackend.faceauth.application.dto.FaceEnrollmentDto;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceIdentificationResult;
+import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
 
@@ -12,7 +13,7 @@ import java.util.UUID;
 
 /**
  * Public API of the faceauth module. Admin endpoints call this to enroll/view/remove a worker's face
- * template and run 1:N identify. {@code worker.application.WorkerService} also calls
+ * template and run 1:N identify or 1:1 verify. {@code worker.application.WorkerService} also calls
  * {@link #getEnrollment}/{@link #getEnrollmentDates} (built 2026-11-13) to show an enrollment badge on
  * a worker's admin view/listing, the same way it already calls {@code KycService.getStatus} - this is
  * the one and only direction a dependency between {@code worker} and this module may ever go, since
@@ -67,8 +68,8 @@ public interface FaceAuthService {
     void removeEnrollment(UUID workerId);
 
     /**
-     * 1:N face identification - "whose face is this", as opposed to 1:1 "is this worker X" (not yet
-     * built - nothing calls for it today). Compares the probe photo's embedding against every
+     * 1:N face identification - "whose face is this", as opposed to {@link #verify}'s 1:1 "is this
+     * worker X". Compares the probe photo's embedding against every
      * enrolled, not-excluded worker (brute-force cosine similarity in application code, same approach
      * legacy itself used - fine at today's scale; see repo memory for why pgvector/indexed search was
      * deferred rather than built up front). See {@link #excludeFromMatching}'s Javadoc for what
@@ -84,9 +85,34 @@ public interface FaceAuthService {
     FaceIdentificationResult identify(byte[] imageBytes, String contentType);
 
     /**
+     * 1:1 face verification - "is this worker X", as opposed to {@link #identify}'s 1:N "whose face
+     * is this". Used for an online check-in/check-out punch, where the caller already has a claimed
+     * identity (e.g. the worker on an active vacancy assignment) and only needs to confirm the live
+     * probe photo belongs to that one worker - compares against that single worker's own enrolled
+     * embedding only, never searched or ranked against anyone else's.
+     *
+     * <p>Reuses {@link #identify}'s own match threshold ({@code atw.face-auth.identify.threshold}) -
+     * "does this score clear the match bar" is the same question at the same calibration, just asked
+     * against a single candidate instead of ranked across every enrolled worker. There is no
+     * equivalent of {@code identify}'s margin/ambiguity guard: that exists to catch two DIFFERENT
+     * candidates scoring too close together to confidently pick one, which cannot happen here since
+     * there is only ever the one claimed worker's embedding to compare against.</p>
+     *
+     * @throws BusinessRuleException if the probe photo itself fails quality/liveness (same checks as
+     *         {@link #identify}), or if {@code workerId} has no eligible enrollment to compare
+     *         against - either no enrollment row at all, or one that exists but has been
+     *         {@link #excludeFromMatching excluded from matching} (e.g. a soft-deleted worker). This
+     *         mirrors {@link #identify}'s own "nobody eligible enrolled yet at all" case, scoped down
+     *         to one worker instead of the whole candidate pool - a genuinely different, actionable
+     *         situation from "compared and did not match". A confident-but-not-matching result (score
+     *         below the threshold) is NOT an exception - see {@link FaceVerificationResult#matched()}.
+     */
+    FaceVerificationResult verify(UUID workerId, byte[] imageBytes, String contentType);
+
+    /**
      * Marks this worker's face template (if any; a no-op otherwise) as permanently excluded from
-     * {@link #identify} and {@link #enroll}'s duplicate-face check - it can never again come up as a
-     * match, though the row itself is never deleted (preserved for audit/reconciliation, same as
+     * {@link #identify}, {@link #verify}, and {@link #enroll}'s duplicate-face check - it can never
+     * again come up as a match, though the row itself is never deleted (preserved for audit/reconciliation, same as
      * every other worker satellite table on a soft-delete - see {@code V27__worker_soft_delete.sql}).
      *
      * <p>Called by {@code worker.application.WorkerService.delete} the moment a worker is

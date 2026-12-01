@@ -28,4 +28,11 @@ class AdminActorLookupServiceImpl implements AdminActorLookupService {
         return adminUsers.findAllById(adminIds).stream()
                 .collect(Collectors.toMap(AdminUser::getId, AdminUser::getFullName));
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean existsOtherAdminWithPermission(UUID excludingAdminId, String permissionCode) {
+        return adminUsers.existsByIdNotAndSuperAdminTrue(excludingAdminId)
+                || adminUsers.existsOtherAdminWithPermission(excludingAdminId, permissionCode);
+    }
 }

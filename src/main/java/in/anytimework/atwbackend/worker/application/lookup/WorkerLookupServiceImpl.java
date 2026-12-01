@@ -1,0 +1,54 @@
+package in.anytimework.atwbackend.worker.application.lookup;
+
+import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.worker.domain.Worker;
+import in.anytimework.atwbackend.worker.domain.WorkerRepository;
+import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+@Service
+@Transactional(readOnly = true)
+class WorkerLookupServiceImpl implements WorkerLookupService {
+
+    private final WorkerRepository workers;
+
+    WorkerLookupServiceImpl(WorkerRepository workers) {
+        this.workers = workers;
+    }
+
+    @Override
+    public WorkerSummary get(UUID workerId) {
+        return workers.findById(workerId).map(WorkerLookupServiceImpl::toSummary)
+                .orElseThrow(() -> new ResourceNotFoundException("Worker not found"));
+    }
+
+    @Override
+    public boolean exists(UUID workerId) {
+        return workers.existsById(workerId);
+    }
+
+    @Override
+    public boolean isActive(UUID workerId) {
+        return workers.findById(workerId).map(worker -> worker.getStatus() == WorkerStatus.ACTIVE).orElse(false);
+    }
+
+    private static WorkerSummary toSummary(Worker worker) {
+        return new WorkerSummary(worker.getId(), worker.getWorkerCode(), composeFullName(worker), worker.getStatus());
+    }
+
+    /**
+     * Same first-[middle-]last composition {@code WorkerDisplayLookupAdapter} already uses for the
+     * faceauth module's display needs - duplicated here rather than shared, since that adapter's own
+     * mapper is a package-private method of a package-private class in the sibling
+     * {@code worker.application} package (not reachable from here), and the rule is two lines; keep the
+     * two in sync if it ever changes.
+     */
+    private static String composeFullName(Worker worker) {
+        return worker.getMiddleName() == null || worker.getMiddleName().isBlank()
+                ? worker.getFirstName() + " " + worker.getLastName()
+                : worker.getFirstName() + " " + worker.getMiddleName() + " " + worker.getLastName();
+    }
+}
