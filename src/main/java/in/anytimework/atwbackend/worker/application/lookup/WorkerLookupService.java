@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.worker.application.lookup;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -35,4 +36,15 @@ public interface WorkerLookupService {
      * reasoning).
      */
     boolean isActive(UUID workerId);
+
+    /**
+     * {@code workerId}'s UAN/ESIC numbers - from this phase, read by the payroll module's anomaly
+     * detector (missing-UAN/missing-ESIC worklist entries) and its ECR/ESIC report. Empty (not a summary
+     * with two null fields) when this worker has no {@code worker_statutory_detail} row at ALL yet -
+     * lets a caller tell "never recorded anything" apart from "recorded one of the two, not the other"
+     * if it ever needs to, though today's only callers treat both the same way (each field independently
+     * null or not). Never throws for an unknown/soft-deleted worker - returns empty, same "not found
+     * reads as absent" convention {@link #isActive} documents for itself.
+     */
+    Optional<WorkerStatutorySummary> statutoryDetail(UUID workerId);
 }

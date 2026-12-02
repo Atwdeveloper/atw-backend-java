@@ -11,8 +11,8 @@ import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupSer
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -29,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,7 +49,7 @@ class ManualAttendanceServiceTest {
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final AttendanceAdjustmentRepository adjustments = mock(AttendanceAdjustmentRepository.class);
-    private final VacancyApplicationLookupService vacancyApplicationLookup = mock(VacancyApplicationLookupService.class);
+    private final VacancyAssignmentLookupService vacancyApplicationLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
@@ -71,14 +73,16 @@ class ManualAttendanceServiceTest {
 
     // ---- fixtures ---------------------------------------------------------------------------------
 
-    private VacancyApplicationSummary dayShiftSummary() {
-        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, VacancyType.DAILY,
-                LocalTime.of(9, 0), LocalTime.of(18, 0), true);
+    private VacancyAssignmentSummary dayShiftSummary() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
     }
 
-    private VacancyApplicationSummary nightShiftSummary() {
-        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, VacancyType.DAILY,
-                LocalTime.of(22, 0), LocalTime.of(6, 0), true);
+    private VacancyAssignmentSummary nightShiftSummary() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                VacancyType.DAILY, LocalTime.of(22, 0), LocalTime.of(6, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
     }
 
     private void stubCommonLookups() {
@@ -178,8 +182,9 @@ class ManualAttendanceServiceTest {
         stubCommonLookups();
         UUID goodId = UUID.randomUUID();
         UUID badId = UUID.randomUUID();
-        when(vacancyApplicationLookup.get(goodId)).thenReturn(new VacancyApplicationSummary(goodId, vacancyId, workerId, companyId,
-                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), true));
+        when(vacancyApplicationLookup.get(goodId)).thenReturn(new VacancyAssignmentSummary(goodId, vacancyId, workerId, companyId,
+                true, Instant.EPOCH, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
+                null, null, false, null, null, null, null, null, null, false, false, null, null, null));
         when(vacancyApplicationLookup.get(badId)).thenThrow(new ResourceNotFoundException("Vacancy application not found"));
         when(attendances.findByVacancyApplicationIdAndAttendanceDateForUpdate(any(), any())).thenReturn(Optional.empty());
         when(adminActorLookup.existsOtherAdminWithPermission(any(), any())).thenReturn(false);

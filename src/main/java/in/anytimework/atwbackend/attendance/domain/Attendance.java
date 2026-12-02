@@ -34,10 +34,10 @@ import java.util.UUID;
  * {@code false}, never an explicit {@code NULL}).</p>
  *
  * <p>{@code vacancyApplicationId} is a plain UUID into the {@code vacancy} module's own
- * {@code vacancy_application} table - never a JPA relationship, resolved via
- * {@code vacancy.application.lookup.VacancyScheduleLookup} (the online-punch engine's own shift/trial/
- * week-off needs) or {@code vacancy.application.lookup.VacancyApplicationLookupService} (the manual-entry/
- * leave/report side's needs) - this codebase's standing cross-module-reference convention.</p>
+ * {@code vacancy_application} table - never a JPA relationship, resolved via {@code
+ * vacancy.application.lookup.VacancyAssignmentLookupService} (the one consolidated lookup covering both
+ * the online-punch engine's own shift/trial/week-off needs and the manual-entry/leave/report side's needs)
+ * - this codebase's standing cross-module-reference convention.</p>
  */
 @Getter
 @Entity

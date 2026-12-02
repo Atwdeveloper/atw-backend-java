@@ -16,8 +16,15 @@ import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
@@ -32,6 +39,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -43,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,12 +67,15 @@ class VacancyServiceTest {
 
     private final VacancyRepository vacancies = mock(VacancyRepository.class);
     private final VacancyStatusHistoryRepository statusHistory = mock(VacancyStatusHistoryRepository.class);
+    private final VacancyApplicationRepository applications = mock(VacancyApplicationRepository.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final DesignationLookupService designationLookup = mock(DesignationLookupService.class);
     private final MinimumWageRateLookupService minimumWageRateLookup = mock(MinimumWageRateLookupService.class);
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
     private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
+    private final VacancyAssignmentEndingService assignmentEndingService = mock(VacancyAssignmentEndingService.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
@@ -74,8 +86,9 @@ class VacancyServiceTest {
     private final UUID skillCategoryId = UUID.randomUUID();
 
     private VacancyService service() {
-        return new VacancyService(vacancies, statusHistory, companyLookup, designationLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, currentAdmin, clock);
+        return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
+                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, assignmentLookup,
+                assignmentEndingService, currentAdmin, clock);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -784,6 +797,202 @@ class VacancyServiceTest {
         assertThatCode(() -> service().update(UUID.randomUUID(), withEndDate(vacancy, extended)))
                 .doesNotThrowAnyException();
         assertThat(vacancy.getEndDate()).isEqualTo(extended);
+    }
+
+    // ---- update(): end-date extension overlap check (governing spec Sec 6.5 - "a worker whose extended
+    // days overlap another booking keeps his old end date; his slot refills after it") -------------------
+
+    private VacancyApplication activeApplicationOn(UUID vacancyId, UUID workerId) {
+        return new VacancyApplication(vacancyId, workerId, UUID.randomUUID(), clock.instant());
+    }
+
+    /** The overlap check compares against {@code vacancy.getId()} (set by JPA on a real loaded row) - a freshly-constructed test fixture never has one, so every overlap test must stamp it to match the id {@code service().update(...)} is called with. */
+    private void stubVacancyId(Vacancy vacancy, UUID vacancyId) {
+        ReflectionTestUtils.setField(vacancy, "id", vacancyId);
+    }
+
+    private VacancyAssignmentSummary otherActiveAssignment(UUID otherVacancyId, UUID workerId, LocalDate otherStart, LocalDate otherEnd) {
+        return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
+                otherStart.atStartOfDay(clock.getZone()).toInstant(), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                Set.of(), new BigDecimal("600.00"), null, null, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
+                false, true, otherEnd, null, null);
+    }
+
+    @Test
+    void update_endDateExtension_noActiveWorkers_doesNotCallEndAssignment() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of());
+
+        service().update(UUID.randomUUID(), withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithNoOtherAssignment_isNotEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of());
+
+        service().update(vacancyId, withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithNonOverlappingOtherAssignment_isNotEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate(); // 2026-12-31
+        LocalDate extended = originalEnd.plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // The other booking ends well BEFORE the extended window even starts (originalEnd + 1) - no overlap.
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, workerId, originalEnd.minusDays(30), originalEnd.minusDays(5))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithOverlappingOtherAssignment_endsThatWorkersAssignment() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate(); // 2026-12-31
+        LocalDate extended = originalEnd.plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // The other booking starts (originalEnd + 3) - squarely inside the extended window (originalEnd+1 .. extended).
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService).endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+    }
+
+    @Test
+    void update_endDateExtension_otherAssignmentOnTheSameVacancy_isIgnored_neverSelfConflicts() {
+        // VacancyAssignmentSummary.vacancyId() equal to the vacancy being updated must never count as an
+        // "other booking" - that would spuriously end every active worker on every extension.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // Same vacancyId as the one being extended - must be ignored, even though its dates would otherwise overlap.
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(vacancyId, workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_inactiveOtherAssignment_isIgnored() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        VacancyAssignmentSummary inactiveOverlapping = new VacancyAssignmentSummary(otherApplicationId, otherVacancyId,
+                workerId, UUID.randomUUID(), false /* NOT active */, originalEnd.plusDays(3).atStartOfDay(clock.getZone()).toInstant(),
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"), null, null,
+                false, null, null, null, PayoutFrequency.WEEKLY, null, null, false, true, originalEnd.plusDays(20), null, null);
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId, inactiveOverlapping));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_multipleActiveWorkers_onlyTheConflictingOneIsEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID conflictingWorkerId = UUID.randomUUID();
+        UUID cleanWorkerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, conflictingWorkerId), activeApplicationOn(vacancyId, cleanWorkerId)));
+        when(assignmentLookup.applicationIdsForWorker(conflictingWorkerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.applicationIdsForWorker(cleanWorkerId)).thenReturn(List.of());
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, conflictingWorkerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, times(1)).endAssignment(any(), any(), any());
+        verify(assignmentEndingService).endAssignment(vacancyId, conflictingWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+        verify(assignmentEndingService, never()).endAssignment(vacancyId, cleanWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+    }
+
+    @Test
+    void update_endDate_noOpResubmit_neverChecksForExtensionConflicts() {
+        // Resubmitting the SAME endDate is not an extension at all - the overlap check must not even query.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), updateCommandFrom(vacancy));
+
+        verify(applications, never()).findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), any());
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
     }
 
     @Test

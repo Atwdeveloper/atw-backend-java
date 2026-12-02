@@ -13,10 +13,12 @@ import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
+import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import in.anytimework.atwbackend.vacancy.domain.WageBase;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyScheduleLookup;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyScheduleSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -57,7 +59,7 @@ class AttendanceServiceTest {
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
-    private final VacancyScheduleLookup scheduleLookup = mock(VacancyScheduleLookup.class);
+    private final VacancyAssignmentLookupService scheduleLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEnding = mock(VacancyAssignmentEndingService.class);
     private final AttendanceSettingService settingService = mock(AttendanceSettingService.class);
     private final FaceAuthService faceAuthService = mock(FaceAuthService.class);
@@ -98,10 +100,11 @@ class AttendanceServiceTest {
         Instant assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
         LocalDate vacancyEndDate = LocalDate.of(2027, 12, 31);
 
-        VacancyScheduleSummary build() {
-            return new VacancyScheduleSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
-                    assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, overtimeAllowed,
-                    overtimeMinimumHours, trialPeriodDays, trialPeriodHours, vacancyEndDate);
+        VacancyAssignmentSummary build() {
+            return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
+                    assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"), null, null,
+                    overtimeAllowed, new BigDecimal("1.50"), overtimeMinimumHours, WageBase.BASIC, PayoutFrequency.DAILY,
+                    trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null);
         }
 
         void stub() {

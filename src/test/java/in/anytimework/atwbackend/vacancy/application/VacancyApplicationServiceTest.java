@@ -60,6 +60,7 @@ class VacancyApplicationServiceTest {
     private final VacancyRepository vacancies = mock(VacancyRepository.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    private final VacancyRefillSignalService refillSignalService = mock(VacancyRefillSignalService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyId = UUID.randomUUID();
@@ -70,7 +71,7 @@ class VacancyApplicationServiceTest {
     private final UUID adminActorId = UUID.randomUUID();
 
     private VacancyApplicationService service() {
-        return new VacancyApplicationService(applications, vacancies, workerLookup, adminActorLookup, clock);
+        return new VacancyApplicationService(applications, vacancies, workerLookup, adminActorLookup, refillSignalService, clock);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -218,6 +219,20 @@ class VacancyApplicationServiceTest {
     }
 
     @Test
+    void directAssign_happyPath_closesAnyOpenRefillSignalForThisVacancy() {
+        // "The slot was refilled" per the governing spec - see VacancyRefillSignalService's own class Javadoc.
+        Vacancy vacancy = publishedVacancy(5);
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+
+        service().directAssign(vacancyId, workerId, adminActorId);
+
+        verify(refillSignalService).closeOpenSignal(vacancyId);
+    }
+
+    @Test
     void directAssign_usesPessimisticLock_neverPlainFindById() {
         stubVacancyForUpdate(publishedVacancy(5));
         when(workerLookup.isActive(any())).thenReturn(true);
@@ -357,6 +372,22 @@ class VacancyApplicationServiceTest {
         assertThat(view.exitRating()).isNull();
         assertThat(view.companyCaused()).isTrue();
         assertThat(vacancy.getHeadcountFilled()).isEqualTo(0);
+    }
+
+    @Test
+    void removeWorker_happyPath_callsRefillSignalTriggerWithCompanyRemovalReason() {
+        Vacancy vacancy = publishedVacancy(5);
+        vacancy.incrementHeadcountFilled();
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        VacancyApplication application = new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant());
+        when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
+                vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
+        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+
+        service().removeWorker(vacancyId, workerId, WorkerRemovalReason.OTHER, 3, false, adminActorId);
+
+        verify(refillSignalService).triggerIfEligible(vacancy, AssignmentEndedReason.COMPANY_REMOVAL);
     }
 
     @Test

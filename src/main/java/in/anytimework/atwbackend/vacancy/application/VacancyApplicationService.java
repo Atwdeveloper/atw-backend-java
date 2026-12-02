@@ -51,13 +51,14 @@ import java.util.stream.Stream;
  * a removal against the same vacancy, and two concurrent removals of two DIFFERENT workers on the same
  * vacancy (both need the one vacancy-row lock to decrement {@code headcountFilled} safely).</p>
  *
- * <p><strong>Auto-refill - explicitly out of scope here.</strong> {@link #removeWorker} decrements
- * {@code vacancy.headcountFilled} and nothing more; it does NOT search for, queue, or notify a
- * replacement worker - that is a separate, not-yet-built concern. {@code headcountFilled} dropping back
- * below {@code headcountRequired} on a {@code PUBLISHED} vacancy with {@code autoRefillEnabled} true IS
- * itself the "needs a replacement" signal a later phase can query for (see {@code Vacancy}'s own class
- * Javadoc on {@code autoRefillEnabled}) - no separate flag/queue table is introduced by this class; this
- * method only has to make sure the decrement genuinely happens, which it does unconditionally.</p>
+ * <p><strong>Auto-refill - the TRIGGER-DETECTION half only, from this phase.</strong> {@link #removeWorker}
+ * decrements {@code vacancy.headcountFilled} and, from this phase on, also calls
+ * {@link VacancyRefillSignalService#triggerIfEligible} right after - it does NOT itself search for, queue,
+ * or notify a replacement worker (that candidate-outreach/matching engine does not exist in this codebase
+ * at all and is explicitly out of scope - see {@link VacancyRefillSignalService}'s own class Javadoc for
+ * the full "detect/expose, defer the downstream action" reasoning). {@link #directAssign} calls
+ * {@link VacancyRefillSignalService#closeOpenSignal} on every successful assignment - "the slot was
+ * refilled" per the governing spec.</p>
  */
 @Service
 public class VacancyApplicationService {
@@ -66,15 +67,17 @@ public class VacancyApplicationService {
     private final VacancyRepository vacancies;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
+    private final VacancyRefillSignalService refillSignalService;
     private final Clock clock;
 
     public VacancyApplicationService(VacancyApplicationRepository applications, VacancyRepository vacancies,
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
-                                     Clock clock) {
+                                     VacancyRefillSignalService refillSignalService, Clock clock) {
         this.applications = applications;
         this.vacancies = vacancies;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
+        this.refillSignalService = refillSignalService;
         this.clock = clock;
     }
 
@@ -127,6 +130,7 @@ public class VacancyApplicationService {
             vacancy.markFirstApplicant(now);
         }
         vacancies.save(vacancy);
+        refillSignalService.closeOpenSignal(vacancyId);
 
         return toView(application);
     }
@@ -172,6 +176,7 @@ public class VacancyApplicationService {
 
         vacancy.decrementHeadcountFilled();
         vacancies.save(vacancy);
+        refillSignalService.triggerIfEligible(vacancy, AssignmentEndedReason.COMPANY_REMOVAL);
 
         return toView(application);
     }

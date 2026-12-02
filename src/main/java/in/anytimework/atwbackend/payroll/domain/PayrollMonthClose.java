@@ -1,0 +1,92 @@
+package in.anytimework.atwbackend.payroll.domain;
+
+import in.anytimework.atwbackend.shared.persistence.BaseEntity;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Table;
+import lombok.Getter;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.UUID;
+
+/**
+ * One company's one calendar month's own position in the Sec 9.2 two-step close - see
+ * {@link PayrollMonthCloseState}'s own Javadoc for the three states and what each means. {@code
+ * periodMonth} stores the month's FIRST DAY ({@code java.time.YearMonth} has no direct JPA mapping in this
+ * codebase, so a plain {@code DATE} pinned to day 1 - see {@code chk_payroll_month_close_period_is_month_start}
+ * - is the simplest faithful representation; {@link #getYearMonth()} is the real accessor callers use).
+ */
+@Getter
+@Entity
+@Table(name = "payroll_month_close")
+public class PayrollMonthClose extends BaseEntity {
+
+    @Column(name = "company_id", nullable = false)
+    private UUID companyId;
+
+    @Column(name = "period_month", nullable = false)
+    private LocalDate periodMonth;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "state", nullable = false, length = 20)
+    private PayrollMonthCloseState state;
+
+    @Column(name = "earnings_closed_at")
+    private Instant earningsClosedAt;
+
+    @Column(name = "fully_closed_at")
+    private Instant fullyClosedAt;
+
+    /** Sec 9.4: post-filing banking reconciliation details, always a manual admin entry - never computed. See {@link #recordChallanDetails}. */
+    @Column(name = "trrn")
+    private String trrn;
+
+    @Column(name = "challan_number")
+    private String challanNumber;
+
+    @Column(name = "challan_filed_at")
+    private LocalDate challanFiledAt;
+
+    protected PayrollMonthClose() {
+        // required by JPA
+    }
+
+    public PayrollMonthClose(UUID companyId, YearMonth yearMonth) {
+        this.companyId = companyId;
+        this.periodMonth = yearMonth.atDay(1);
+        this.state = PayrollMonthCloseState.OPEN;
+    }
+
+    public YearMonth getYearMonth() {
+        return YearMonth.from(periodMonth);
+    }
+
+    /** @throws IllegalStateException if not currently {@link PayrollMonthCloseState#OPEN} - {@code PayrollMonthCloseService} checks this itself first; this is a defensive backstop, not the primary validation path. */
+    public void closeEarnings(Instant at) {
+        if (state != PayrollMonthCloseState.OPEN) {
+            throw new IllegalStateException("Cannot close earnings - this month is not OPEN (current state: " + state + ").");
+        }
+        this.state = PayrollMonthCloseState.EARNINGS_CLOSED;
+        this.earningsClosedAt = at;
+    }
+
+    /** @throws IllegalStateException if not currently {@link PayrollMonthCloseState#EARNINGS_CLOSED} - same reasoning as {@link #closeEarnings}. */
+    public void closeFully(Instant at) {
+        if (state != PayrollMonthCloseState.EARNINGS_CLOSED) {
+            throw new IllegalStateException("Cannot fully close - earnings are not yet closed for this month (current state: " + state + ").");
+        }
+        this.state = PayrollMonthCloseState.FULLY_CLOSED;
+        this.fullyClosedAt = at;
+    }
+
+    /** A dumb setter, always a full replace - {@code PayrollMonthCloseService} is the only caller; never validated against {@link #state} (a correction may need recording before or after close). */
+    public void recordChallanDetails(String trrn, String challanNumber, LocalDate challanFiledAt) {
+        this.trrn = trrn;
+        this.challanNumber = challanNumber;
+        this.challanFiledAt = challanFiledAt;
+    }
+}

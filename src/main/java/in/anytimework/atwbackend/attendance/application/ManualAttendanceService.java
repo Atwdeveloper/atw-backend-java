@@ -15,8 +15,8 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.springframework.stereotype.Service;
@@ -79,14 +79,14 @@ public class ManualAttendanceService {
 
     private final AttendanceRepository attendances;
     private final AttendanceAdjustmentRepository adjustments;
-    private final VacancyApplicationLookupService vacancyApplicationLookup;
+    private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
     public ManualAttendanceService(AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
-                                   VacancyApplicationLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
+                                   VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
                                    AdminActorLookupService adminActorLookup, Clock clock, PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.adjustments = adjustments;
@@ -161,7 +161,7 @@ public class ManualAttendanceService {
         }
         // Also the existence check for vacancyApplicationId (throws ResourceNotFoundException) - its
         // result is unused here but reused by toDetailView below, so this is not a wasted lookup.
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
 
         Attendance attendance = attendances
                 .findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, attendanceDate)
@@ -196,7 +196,7 @@ public class ManualAttendanceService {
      * check-in at all (nothing to approve a "forgotten checkout" against) or one that already carries a
      * REAL (non-prefilled) check-out time. Pre-fills {@link Attendance#getCheckOutAt()} with the vacancy's
      * own scheduled shift-end INSTANT, correctly resolved against the night-shift "belongs to the date it
-     * starts" rule (see {@code VacancyApplicationSummary}'s own Javadoc) - never the worker's actual
+     * starts" rule (see {@code VacancyAssignmentSummary}'s own Javadoc) - never the worker's actual
      * departure time, since by definition there is none recorded.
      */
     @Transactional
@@ -209,7 +209,7 @@ public class ManualAttendanceService {
         if (attendance.getCheckOutAt() != null && !attendance.isCheckOutPrefilled()) {
             throw new BusinessRuleException("This row already has a real check-out time recorded.");
         }
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
         attendance.markForgottenCheckout(scheduledShiftEndInstant(attendance.getAttendanceDate(), summary));
         attendance = attendances.save(attendance);
         return toDetailView(attendance, summary);
@@ -245,7 +245,7 @@ public class ManualAttendanceService {
             throw new BusinessRuleException("The admin who recorded this entry cannot also approve it; a different admin must approve.");
         }
 
-        VacancyApplicationSummary summary = null;
+        VacancyAssignmentSummary summary = null;
         if (editedCheckOutAt != null && !editedCheckOutAt.equals(attendance.getCheckOutAt())) {
             if (attendance.getApprovalReason() == ApprovalReason.FORGOTTEN_CHECKOUT) {
                 summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
@@ -266,7 +266,7 @@ public class ManualAttendanceService {
     }
 
     /** The scheduled shift-end INSTANT for {@code attendanceDate}, honoring "a night shift belongs to the date it starts" - the end time falls on the NEXT calendar day whenever it is earlier-in-the-day than the start time. */
-    private Instant scheduledShiftEndInstant(LocalDate attendanceDate, VacancyApplicationSummary summary) {
+    private Instant scheduledShiftEndInstant(LocalDate attendanceDate, VacancyAssignmentSummary summary) {
         LocalDate shiftEndDate = summary.shiftEndTime().isBefore(summary.shiftStartTime())
                 ? attendanceDate.plusDays(1) : attendanceDate;
         return LocalDateTime.of(shiftEndDate, summary.shiftEndTime()).atZone(clock.getZone()).toInstant();
@@ -276,7 +276,7 @@ public class ManualAttendanceService {
         return toDetailView(attendance, vacancyApplicationLookup.get(attendance.getVacancyApplicationId()));
     }
 
-    private AttendanceDetailView toDetailView(Attendance attendance, VacancyApplicationSummary appSummary) {
+    private AttendanceDetailView toDetailView(Attendance attendance, VacancyAssignmentSummary appSummary) {
         WorkerSummary worker = resolveWorkerOrNull(appSummary.workerId());
         List<AttendanceAdjustment> adjustmentRows = adjustments.findByAttendanceIdOrderByCreatedAtAsc(attendance.getId());
 

@@ -14,7 +14,7 @@ import java.util.UUID;
  * {@code vacancyId}/{@code companyId} is actually used - the MOST SPECIFIC one given wins (application >
  * vacancy > company); see {@code AttendanceReportService#resolveVacancyApplicationIdFilter} for exactly
  * how each expands into the underlying {@code vacancy_application_id} column this table can actually
- * filter on (resolved via {@code vacancy.application.lookup.VacancyApplicationLookupService}, never a
+ * filter on (resolved via {@code vacancy.application.lookup.VacancyAssignmentLookupService}, never a
  * cross-module repository reach).
  */
 public record AttendanceSearchCriteria(

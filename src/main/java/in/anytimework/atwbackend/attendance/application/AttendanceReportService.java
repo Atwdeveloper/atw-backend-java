@@ -6,8 +6,8 @@ import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.persistence.Specifications;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.springframework.data.domain.Page;
@@ -31,7 +31,7 @@ import java.util.UUID;
  * aggregation/export/BI system. {@code attendance} itself only carries {@code vacancyApplicationId}
  * (never a company/vacancy/worker id directly - see {@link Attendance}'s own class Javadoc), so a
  * "by vacancy" or "by company" filter is resolved into the underlying set of {@code
- * vacancyApplicationId}s via {@code vacancy.application.lookup.VacancyApplicationLookupService} first -
+ * vacancyApplicationId}s via {@code vacancy.application.lookup.VacancyAssignmentLookupService} first -
  * this codebase's standing cross-module-reference convention, never a direct reach into the vacancy
  * module's own repositories.
  */
@@ -40,10 +40,10 @@ import java.util.UUID;
 public class AttendanceReportService {
 
     private final AttendanceRepository attendances;
-    private final VacancyApplicationLookupService vacancyApplicationLookup;
+    private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
 
-    public AttendanceReportService(AttendanceRepository attendances, VacancyApplicationLookupService vacancyApplicationLookup,
+    public AttendanceReportService(AttendanceRepository attendances, VacancyAssignmentLookupService vacancyApplicationLookup,
                                    WorkerLookupService workerLookup) {
         this.attendances = attendances;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
@@ -88,7 +88,7 @@ public class AttendanceReportService {
      * {@code vacancyApplicationId}/{@code workerId} must be given. For a worker, resolves every assignment
      * ({@code vacancy_application_id}) they have EVER held (not just a currently-active one - a worker who
      * changed assignments mid-month should still see both in the same grid) via {@code
-     * VacancyApplicationLookupService#applicationIdsForWorker}. Not paginated - bounded by a calendar
+     * VacancyAssignmentLookupService#applicationIdsForWorker}. Not paginated - bounded by a calendar
      * month's own day count (at most 31 rows), consistent with "plain query, no aggregation system".
      */
     public List<AttendanceView> monthlyRegister(UUID vacancyApplicationId, UUID workerId, YearMonth month) {
@@ -131,19 +131,19 @@ public class AttendanceReportService {
     }
 
     /** Everything {@link #toView} needs, resolved ONCE per whole page/range - never once per row. */
-    private record BatchContext(Map<UUID, VacancyApplicationSummary> appSummaries, Map<UUID, WorkerSummary> workers) {
+    private record BatchContext(Map<UUID, VacancyAssignmentSummary> appSummaries, Map<UUID, WorkerSummary> workers) {
     }
 
     private BatchContext resolveBatchContext(List<Attendance> rows) {
-        Map<UUID, VacancyApplicationSummary> appSummaries = vacancyApplicationLookup.getAll(
+        Map<UUID, VacancyAssignmentSummary> appSummaries = vacancyApplicationLookup.getAll(
                 rows.stream().map(Attendance::getVacancyApplicationId).distinct().toList());
         Map<UUID, WorkerSummary> workers = resolveWorkers(
-                appSummaries.values().stream().map(VacancyApplicationSummary::workerId).distinct().toList());
+                appSummaries.values().stream().map(VacancyAssignmentSummary::workerId).distinct().toList());
         return new BatchContext(appSummaries, workers);
     }
 
     private static AttendanceView toView(Attendance attendance, BatchContext ctx) {
-        VacancyApplicationSummary appSummary = ctx.appSummaries().get(attendance.getVacancyApplicationId());
+        VacancyAssignmentSummary appSummary = ctx.appSummaries().get(attendance.getVacancyApplicationId());
         UUID workerId = appSummary != null ? appSummary.workerId() : null;
         WorkerSummary worker = workerId != null ? ctx.workers().get(workerId) : null;
         return new AttendanceView(attendance.getId(), attendance.getVacancyApplicationId(), workerId,

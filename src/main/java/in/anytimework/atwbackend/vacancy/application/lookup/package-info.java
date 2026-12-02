@@ -2,7 +2,7 @@
  * Public, read-only API of the vacancy module (Spring Modulith named interface "api"): other modules
  * resolving a {@code vacancy_application_id} to the detail they need (its owning vacancy/worker/company,
  * pay-structure type, scheduled shift-end, whether the assignment is still active) go through {@link
- * in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService} here, never the
+ * in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService} here, never the
  * full-CRUD {@code VacancyApplicationService}/{@code VacancyService} or anything in {@code vacancy.domain}
  * directly - mirrors every other module's identical {@code application.lookup} split (e.g. {@code
  * company.application.lookup}, {@code worker.application.lookup}).

@@ -15,8 +15,8 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyScheduleLookup;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyScheduleSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,7 +40,7 @@ import java.util.UUID;
  * trial-period pass/fail determination ({@link #isTrialPassed}). Zero permission checks (the controller's
  * job, same precedent as {@code VacancyService}/{@code VacancyApplicationService}).
  *
- * <p>Depends on the vacancy module ONLY through {@link VacancyScheduleLookup} (reads) and
+ * <p>Depends on the vacancy module ONLY through {@link VacancyAssignmentLookupService} (reads) and
  * {@link VacancyAssignmentEndingService} (the one write, ending an assignment for an attendance-driven
  * reason) - never a direct repository/entity reference, this codebase's standing cross-module-reference
  * convention. Depends on the leave module ONLY through {@link LeaveLookup} - see that interface's own
@@ -58,7 +58,7 @@ import java.util.UUID;
 public class AttendanceService {
 
     private final AttendanceRepository attendances;
-    private final VacancyScheduleLookup scheduleLookup;
+    private final VacancyAssignmentLookupService scheduleLookup;
     private final VacancyAssignmentEndingService assignmentEnding;
     private final AttendanceSettingService settingService;
     private final FaceAuthService faceAuthService;
@@ -66,7 +66,7 @@ public class AttendanceService {
     private final PayrollRateLookupService payrollRateLookup;
     private final Clock clock;
 
-    public AttendanceService(AttendanceRepository attendances, VacancyScheduleLookup scheduleLookup,
+    public AttendanceService(AttendanceRepository attendances, VacancyAssignmentLookupService scheduleLookup,
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
                              PayrollRateLookupService payrollRateLookup, Clock clock) {
@@ -116,7 +116,7 @@ public class AttendanceService {
     @Transactional
     public AttendanceFactView checkIn(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
                                   Double longitude, boolean mockLocation, String deviceId) {
-        VacancyScheduleSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         requireActiveAssignment(assignment);
         if (attendances.existsByVacancyApplicationIdAndCheckOutAtIsNull(vacancyApplicationId)) {
             throw new BusinessRuleException("This assignment already has an open check-in awaiting check-out.");
@@ -164,7 +164,7 @@ public class AttendanceService {
     @Transactional
     public AttendanceFactView checkOut(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
                                    Double longitude, boolean mockLocation, String deviceId) {
-        VacancyScheduleSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         Attendance fact = attendances.findOpenPunchForUpdate(vacancyApplicationId)
                 .orElseThrow(() -> new BusinessRuleException("No open check-in to check out of on this assignment."));
 
@@ -219,7 +219,7 @@ public class AttendanceService {
     }
 
     private int closeOutMissedDaysForAssignment(UUID vacancyApplicationId) {
-        VacancyScheduleSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         if (!assignment.active()) {
             return 0;
         }
@@ -252,7 +252,7 @@ public class AttendanceService {
     }
 
     /** @return false if this call ended the assignment (auto-exit or day-1-no-show), true otherwise */
-    private boolean closeOutOneDay(UUID vacancyApplicationId, LocalDate date, VacancyScheduleSummary assignment, boolean isFirstExpectedDay) {
+    private boolean closeOutOneDay(UUID vacancyApplicationId, LocalDate date, VacancyAssignmentSummary assignment, boolean isFirstExpectedDay) {
         if (attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, date).isPresent()) {
             return true; // already covered (e.g. a punch recorded after all) - nothing to derive
         }
@@ -297,7 +297,7 @@ public class AttendanceService {
      */
     @Transactional(readOnly = true)
     public boolean isTrialPassed(UUID vacancyApplicationId) {
-        VacancyScheduleSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         Long thresholdMinutes = trialThresholdMinutes(assignment);
         if (thresholdMinutes == null) {
             return true;
@@ -320,7 +320,7 @@ public class AttendanceService {
      * variants - flagged for explicit confirmation). Every other type expresses its trial directly in
      * HOURS. {@code null} when this vacancy has no trial configured at all for its own type.
      */
-    private Long trialThresholdMinutes(VacancyScheduleSummary assignment) {
+    private Long trialThresholdMinutes(VacancyAssignmentSummary assignment) {
         if (assignment.vacancyType() == VacancyType.SALARY) {
             if (assignment.trialPeriodDays() == null) {
                 return null;
@@ -341,7 +341,7 @@ public class AttendanceService {
     }
 
     /** The first day on/after {@code assignmentStartDate} that is NOT one of the vacancy's own week-off days - the day-1-no-show check's own "day 1" (never literally the start date if that happens to be a week-off day). */
-    private static LocalDate firstNonWeekOffDayOnOrAfter(LocalDate assignmentStartDate, VacancyScheduleSummary assignment) {
+    private static LocalDate firstNonWeekOffDayOnOrAfter(LocalDate assignmentStartDate, VacancyAssignmentSummary assignment) {
         LocalDate candidate = assignmentStartDate;
         while (assignment.weekOffDays().contains(candidate.getDayOfWeek())) {
             candidate = candidate.plusDays(1);
@@ -349,7 +349,7 @@ public class AttendanceService {
         return candidate;
     }
 
-    private static void requireActiveAssignment(VacancyScheduleSummary assignment) {
+    private static void requireActiveAssignment(VacancyAssignmentSummary assignment) {
         if (!assignment.active()) {
             throw new BusinessRuleException("This assignment is not currently active (already ended, or never accepted).");
         }
@@ -390,7 +390,7 @@ public class AttendanceService {
      * applies" is the only escape); beyond grace WITH overtime applying (the full actual time past shift
      * end is paid/recorded, not just the configured minimum, once that minimum is actually met).
      */
-    private CheckOutComputation computeCheckOut(Instant checkOutAt, LocalDate attendanceDate, VacancyScheduleSummary assignment,
+    private CheckOutComputation computeCheckOut(Instant checkOutAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
                                                 AttendanceSettingView settings) {
         LocalDateTime scheduledEnd = scheduledEndDateTime(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime());
         Instant scheduledEndInstant = scheduledEnd.atZone(clock.getZone()).toInstant();

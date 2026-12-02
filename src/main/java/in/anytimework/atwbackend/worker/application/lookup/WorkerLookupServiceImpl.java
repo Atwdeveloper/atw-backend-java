@@ -4,9 +4,12 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.worker.domain.Worker;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetail;
+import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -14,9 +17,11 @@ import java.util.UUID;
 class WorkerLookupServiceImpl implements WorkerLookupService {
 
     private final WorkerRepository workers;
+    private final WorkerStatutoryDetailRepository statutoryDetails;
 
-    WorkerLookupServiceImpl(WorkerRepository workers) {
+    WorkerLookupServiceImpl(WorkerRepository workers, WorkerStatutoryDetailRepository statutoryDetails) {
         this.workers = workers;
+        this.statutoryDetails = statutoryDetails;
     }
 
     @Override
@@ -33,6 +38,12 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
     @Override
     public boolean isActive(UUID workerId) {
         return workers.findById(workerId).map(worker -> worker.getStatus() == WorkerStatus.ACTIVE).orElse(false);
+    }
+
+    @Override
+    public Optional<WorkerStatutorySummary> statutoryDetail(UUID workerId) {
+        return statutoryDetails.findByWorkerId(workerId)
+                .map(d -> new WorkerStatutorySummary(d.getUanNumber(), d.getEsicNumber()));
     }
 
     private static WorkerSummary toSummary(Worker worker) {
