@@ -1,0 +1,30 @@
+name: Start Dev Postgres (cost saving)
+
+on:
+  schedule:
+    - cron: '30 3 * * *' # 09:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  start:
+    name: Start Postgres
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Start Postgres Flexible Server
+        run: |
+          az postgres flexible-server start \
+            --resource-group ${{ vars.AZURE_RESOURCE_GROUP }} \
+            --name psql-atw-dev-ci-01
