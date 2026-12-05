@@ -150,7 +150,8 @@ public class AttendanceReportService {
                 worker != null ? worker.workerCode() : "Unknown worker", worker != null ? worker.fullName() : "Unknown worker",
                 attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
                 attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
-                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry());
+                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry(),
+                attendance.getUnitsCompleted(), attendance.getUnitsApprovalStatus());
     }
 
     /** Deduplicated, tolerant-of-missing worker resolution - same precedent as {@code vacancy.application.VacancyApplicationService#resolveWorkers} (no bulk method exists on {@code WorkerLookupService}; see that interface's own Javadoc on why not). */

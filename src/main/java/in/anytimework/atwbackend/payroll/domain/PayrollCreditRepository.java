@@ -29,10 +29,20 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      * native-aggregate-query precedent so this scales with a worker's credit history rather than memory.
      * {@code NULL} (an OVERTIME credit's own {@code employee_pf}) is excluded from the sum automatically by
      * plain SQL semantics - no extra filter needed.
+     *
+     * <p><strong>Excludes {@code HELD}/{@code FORFEITED} credits</strong> - a held credit's PF has not
+     * actually been deducted from anyone yet (its trial outcome is still pending), and a forfeited one
+     * never will be; counting either toward this cap would wrongly reserve headroom against money that may
+     * never move, understating what OTHER, unrelated credits this worker/month are allowed to deduct. See
+     * {@link PayrollCreditStatus#HELD}'s own Javadoc.</p>
      */
     @Query(value = "SELECT COALESCE(SUM(employee_pf), 0) FROM payroll_credit "
-            + "WHERE worker_id = :workerId AND credit_date BETWEEN :from AND :to", nativeQuery = true)
+            + "WHERE worker_id = :workerId AND credit_date BETWEEN :from AND :to AND status NOT IN ('HELD', 'FORFEITED')",
+            nativeQuery = true)
     BigDecimal sumEmployeePf(@Param("workerId") UUID workerId, @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /** Every currently-{@code HELD} credit for one assignment - lets {@code PayrollCreditService#releaseHeldCredits}/{@code #forfeitHeldCredits} resolve them once the trial's outcome becomes known (see {@link PayrollCreditStatus#HELD}'s own Javadoc). */
+    List<PayrollCredit> findByVacancyApplicationIdAndStatus(UUID vacancyApplicationId, PayrollCreditStatus status);
 
     /**
      * Acquires a Postgres transaction-scoped advisory lock ({@code pg_advisory_xact_lock}) keyed on

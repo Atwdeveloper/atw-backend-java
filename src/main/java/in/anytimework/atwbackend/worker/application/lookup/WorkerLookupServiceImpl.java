@@ -9,8 +9,11 @@ import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true)
@@ -33,6 +36,15 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
     @Override
     public boolean exists(UUID workerId) {
         return workers.existsById(workerId);
+    }
+
+    @Override
+    public Map<UUID, WorkerSummary> getAll(Collection<UUID> workerIds) {
+        if (workerIds.isEmpty()) {
+            return Map.of();
+        }
+        return workers.findAllById(workerIds).stream()
+                .collect(Collectors.toMap(Worker::getId, WorkerLookupServiceImpl::toSummary));
     }
 
     @Override

@@ -34,4 +34,20 @@ public interface PayrollCreditIngestionService {
      * attendance-approval workflow at all; it trusts {@code request} represents a settled fact.</p>
      */
     void ingestWorkingDay(PayrollIngestionRequest request);
+
+    /**
+     * Releases every currently-{@code HELD} credit for this assignment back to {@code OPEN} - called by the
+     * sweep orchestrator once {@code attendance.application.AttendanceService#isTrialPassed} reports the
+     * trial has passed (see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc). A no-op (and
+     * cheap) when no credit is currently held for this assignment - safe to call every sweep run.
+     */
+    void releaseHeldCredits(UUID vacancyApplicationId);
+
+    /**
+     * Forfeits every currently-{@code HELD} credit for this assignment - called by the sweep orchestrator
+     * when the assignment has ended WITHOUT the trial ever passing (see {@code
+     * payroll.domain.PayrollCreditStatus#FORFEITED}'s own Javadoc). A no-op (and cheap) when no credit is
+     * currently held for this assignment - safe to call every sweep run.
+     */
+    void forfeitHeldCredits(UUID vacancyApplicationId);
 }

@@ -149,6 +149,21 @@ public class PayrollCredit extends BaseEntity {
         this.status = PayrollCreditStatus.OPEN;
     }
 
+    /** Marks this just-computed credit HELD instead of OPEN - called right after construction, before the first save, when this credit belongs to an unpaid trial window whose outcome is not yet known (see {@link PayrollCreditStatus#HELD}'s own Javadoc). Reversed by {@link #release} or {@link #forfeit}. */
+    public void hold() {
+        this.status = PayrollCreditStatus.HELD;
+    }
+
+    /** HELD -&gt; OPEN: the trial this credit was held against has now passed. */
+    public void release() {
+        this.status = PayrollCreditStatus.OPEN;
+    }
+
+    /** HELD -&gt; FORFEITED: the trial this credit was held against failed (the assignment ended first without passing). */
+    public void forfeit() {
+        this.status = PayrollCreditStatus.FORFEITED;
+    }
+
     /** Sec 9.2 stage 1 - see {@link PayrollCreditStatus#EARNINGS_CLOSED}'s own Javadoc. A dumb setter: {@code PayrollMonthCloseService} owns the "only an OPEN credit for this exact company+month" rule. */
     public void markEarningsClosed(UUID payrollMonthCloseId) {
         this.status = PayrollCreditStatus.EARNINGS_CLOSED;

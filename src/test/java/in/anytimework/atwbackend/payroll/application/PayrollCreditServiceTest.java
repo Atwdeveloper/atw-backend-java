@@ -19,6 +19,7 @@ import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerStatutorySummary;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -171,17 +173,23 @@ class PayrollCreditServiceTest {
         String overtimeBase = "BASIC";
         Integer trialPeriodDays = null;
         Integer trialPeriodHours = null;
+        // Default true/true so the new HELD/release/forfeit trial-pay logic never fires unless a test
+        // deliberately sets one of these - preserves every pre-existing test's OPEN-from-the-start behavior.
+        boolean trialPeriodPaid = true;
+        boolean trialPassed = true;
         Instant assignmentStartedAt = Instant.parse("2025-01-01T03:30:00Z");
         boolean onLeavePaid = false;
         Instant checkInAt = Instant.parse("2026-01-15T03:30:00Z");
         Instant checkOutAt = Instant.parse("2026-01-15T11:30:00Z"); // 09:00-17:00 IST, full shift
         Integer overtimeMinutes = null;
+        BigDecimal unitsCompleted = null;
 
         PayrollIngestionRequest build() {
             return new PayrollIngestionRequest(vacancyApplicationId, workerId, companyId, designationId, companyAddressId,
                     UUID.randomUUID(), creditDate, vacancyType, shiftStart, shiftEnd, weekOffDays, payRate, bonusPercent,
                     elAmount, overtimeAllowed, overtimeRateMultiplier, overtimeBase, trialPeriodDays, trialPeriodHours,
-                    assignmentStartedAt, onLeavePaid, checkInAt, checkOutAt, overtimeMinutes);
+                    trialPeriodPaid, trialPassed, assignmentStartedAt, onLeavePaid, checkInAt, checkOutAt, overtimeMinutes,
+                    unitsCompleted);
         }
     }
 
@@ -259,6 +267,68 @@ class PayrollCreditServiceTest {
         // spuriously fail from independent per-component rounding at the 6th decimal place.
         BigDecimal expectedGross = saved.getBasic().add(saved.getHra()).add(saved.getConveyance()).add(saved.getBonus()).add(saved.getEl());
         assertThat(saved.getGrossEarning()).isEqualByComparingTo(expectedGross);
+    }
+
+    // =================================================================================================
+    // PIECE_RATE (Sec 2.2) - grossEarning = unitsCompleted * payRate, topped up to the prorated minimum-wage
+    // floor BEFORE the split, via PayrollSplitCalculator.splitLowEarning (HRA/Conveyance always zero - see
+    // PayrollCreditService's own class Javadoc on why that formula is treated as PIECE_RATE's only split
+    // rule). bonusPercent/elPercent are zeroed out in these tests to isolate the gross-earning computation
+    // itself from splitLowEarning's own arithmetic, which PayrollSplitCalculatorTest already covers.
+    // =================================================================================================
+
+    @Test
+    void ingestWorkingDay_pieceRate_grossEarningIsUnitsCompletedTimesPayRate_whenAboveTheFloor() {
+        stubHappyPathDefaults(BigDecimal.ZERO); // floor=0, never binds.
+        rate(PayrollRateType.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
+        rate(PayrollRateType.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
+        Req req = new Req();
+        req.vacancyType = "PIECE_RATE";
+        req.payRate = new BigDecimal("50"); // rupees per unit.
+        req.unitsCompleted = new BigDecimal("10");
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        PayrollCredit saved = capturedDayCredit();
+        assertThat(saved.getGrossEarning()).isEqualByComparingTo("500.000000"); // 10 units * 50/unit.
+        assertThat(saved.getBasic()).isEqualByComparingTo("500.000000"); // divisor=1 since bonus/el are both zeroed here.
+        assertThat(saved.getHra()).isEqualByComparingTo("0.000000");
+        assertThat(saved.getConveyance()).isEqualByComparingTo("0.000000");
+    }
+
+    @Test
+    void ingestWorkingDay_pieceRate_grossEarningIsToppedUpToTheMinimumWageFloor_whenUnitsAreLow() {
+        stubHappyPathDefaults(new BigDecimal("500")); // minDailyRate=500; NORMAL_WORKING_DAY_HOURS=8 via stubRealRates().
+        rate(PayrollRateType.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
+        rate(PayrollRateType.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
+        Req req = new Req();
+        req.vacancyType = "PIECE_RATE";
+        req.payRate = new BigDecimal("10");
+        req.unitsCompleted = new BigDecimal("5"); // raw earning = 50, far below the floor.
+        req.overtimeMinutes = null;
+        // Req's own default checkInAt/checkOutAt already cover the full scheduled 09:00-17:00 shift (480
+        // minutes), so the prorated floor equals the full daily floor: 500/8*480/60 = 500.000000.
+
+        service().ingestWorkingDay(req.build());
+
+        PayrollCredit saved = capturedDayCredit();
+        assertThat(saved.getGrossEarning()).isEqualByComparingTo("500.000000"); // topped up from the raw 50.
+        assertThat(saved.getBasic()).isEqualByComparingTo("500.000000");
+    }
+
+    @Test
+    void ingestWorkingDay_pieceRate_nullUnitsCompleted_throwsBusinessRuleException() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        Req req = new Req();
+        req.vacancyType = "PIECE_RATE";
+        req.unitsCompleted = null;
+        req.overtimeMinutes = null;
+
+        assertThatThrownBy(() -> service().ingestWorkingDay(req.build()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("units-completed");
+        verify(payrollCredits, never()).save(any());
     }
 
     // =================================================================================================
@@ -535,6 +605,99 @@ class PayrollCreditServiceTest {
         service().ingestWorkingDay(req.build());
 
         assertThat(capturedDayCredit().getCreditType()).isEqualTo(CreditType.DAY);
+    }
+
+    // =================================================================================================
+    // Trial hold/release/forfeit (Sec 5.5) - shouldHold(request) = !trialPeriodPaid && !trialPassed,
+    // applied uniformly to every credit type a day can produce (DAY/WEEK_OFF_WORK/TRIAL/OVERTIME).
+    // =================================================================================================
+
+    @Test
+    void ingestWorkingDay_unpaidTrialNotYetPassed_savesCreditAsHeld() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        Req req = new Req();
+        req.trialPeriodPaid = false;
+        req.trialPassed = false;
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        assertThat(capturedDayCredit().getStatus()).isEqualTo(PayrollCreditStatus.HELD);
+    }
+
+    @Test
+    void ingestWorkingDay_paidTrial_isNeverHeld_savedOpen_evenWhileNotYetPassed() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        Req req = new Req();
+        req.trialPeriodPaid = true;
+        req.trialPassed = false;
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        assertThat(capturedDayCredit().getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+    }
+
+    @Test
+    void ingestWorkingDay_unpaidTrialAlreadyPassed_isNeverHeld_savedOpen() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        Req req = new Req();
+        req.trialPeriodPaid = false;
+        req.trialPassed = true;
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        assertThat(capturedDayCredit().getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+    }
+
+    @Test
+    void ingestWorkingDay_unpaidTrialNotYetPassed_overtimeCreditIsAlsoHeld() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        Req req = new Req();
+        req.trialPeriodPaid = false;
+        req.trialPassed = false;
+        req.overtimeMinutes = 60;
+
+        service().ingestWorkingDay(req.build());
+
+        assertThat(capturedCreditOfType(CreditType.OVERTIME).getStatus()).isEqualTo(PayrollCreditStatus.HELD);
+    }
+
+    @Test
+    void releaseHeldCredits_releasesEveryHeldCreditForTheAssignment() {
+        PayrollCredit held1 = mock(PayrollCredit.class);
+        PayrollCredit held2 = mock(PayrollCredit.class);
+        when(payrollCredits.findByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(held1, held2));
+
+        service().releaseHeldCredits(vacancyApplicationId);
+
+        verify(held1).release();
+        verify(held2).release();
+        verify(payrollCredits).saveAll(List.of(held1, held2));
+    }
+
+    @Test
+    void releaseHeldCredits_nothingHeld_isANoOp() {
+        when(payrollCredits.findByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD))
+                .thenReturn(List.of());
+
+        service().releaseHeldCredits(vacancyApplicationId);
+
+        verify(payrollCredits).saveAll(List.of());
+    }
+
+    @Test
+    void forfeitHeldCredits_forfeitsEveryHeldCreditForTheAssignment() {
+        PayrollCredit held1 = mock(PayrollCredit.class);
+        when(payrollCredits.findByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(held1));
+
+        service().forfeitHeldCredits(vacancyApplicationId);
+
+        verify(held1).forfeit();
+        verify(payrollCredits).saveAll(List.of(held1));
     }
 
     // =================================================================================================

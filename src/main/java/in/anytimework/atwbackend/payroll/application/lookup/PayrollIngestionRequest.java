@@ -44,7 +44,7 @@ public record PayrollIngestionRequest(
         UUID companyAddressId,
         UUID attendanceId,
         LocalDate creditDate,
-        /** {@code "SALARY"}, {@code "DAILY"}, {@code "HOURLY"} or {@code "PIECE_RATE"} - never actually PIECE_RATE in practice, the sweep orchestrator never calls this for one (see that class's own Javadoc). */
+        /** {@code "SALARY"}, {@code "DAILY"}, {@code "HOURLY"} or {@code "PIECE_RATE"}. */
         String vacancyType,
         LocalTime shiftStartTime,
         LocalTime shiftEndTime,
@@ -60,6 +60,10 @@ public record PayrollIngestionRequest(
         String overtimeBase,
         Integer trialPeriodDays,
         Integer trialPeriodHours,
+        /** The vacancy's own configured flag - whether its trial window pays the worker regardless of pass/fail outcome. Drives the hold/release/forfeit rule together with {@link #trialPassed} - see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc. */
+        boolean trialPeriodPaid,
+        /** Whether {@code attendance.application.AttendanceService#isTrialPassed} currently reports this assignment's trial as passed - re-evaluated fresh by the sweep orchestrator every call, never cached. Meaningless (ignored) when {@link #trialPeriodPaid} is {@code true}, since nothing is ever held in that case. */
+        boolean trialPassed,
         Instant assignmentStartedAt,
         /**
          * {@code true} for an {@code ON_LEAVE_PAID} day - no real check-in/check-out exists for one (the
@@ -71,6 +75,8 @@ public record PayrollIngestionRequest(
         Instant checkInAt,
         Instant checkOutAt,
         /** Copied verbatim from the source attendance row - see {@code Attendance#overtimeMinutes}'s own Javadoc. Null/zero means no overtime credit this day. */
-        Integer overtimeMinutes
+        Integer overtimeMinutes,
+        /** PIECE_RATE-only input: the admin-recorded, approved units-completed count for this day (see {@code attendance.application.ManualAttendanceService#recordUnitsCompleted}) - null and never read for any other vacancy type. */
+        BigDecimal unitsCompleted
 ) {
 }

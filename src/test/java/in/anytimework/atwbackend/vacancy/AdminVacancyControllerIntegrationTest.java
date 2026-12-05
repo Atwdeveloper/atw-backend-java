@@ -346,7 +346,7 @@ class AdminVacancyControllerIntegrationTest {
         UpdateVacancyRequest changeEverything = new UpdateVacancyRequest(newDesignationId, draft.companyAddressId(),
                 VacancyType.HOURLY, LocalTime.of(10, 0), LocalTime.of(19, 0), 45, false, false,
                 Set.of(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), true, new BigDecimal("1.50"), 8, null, PayoutFrequency.WEEKLY,
-                new BigDecimal("8.50"), new BigDecimal("1000.00"), true, draft.startDate(), 15, 40, true, false,
+                new BigDecimal("8.50"), new BigDecimal("1000.00"), true, draft.startDate(), 15, 3, true, false,
                 new BigDecimal("4.0"), new BigDecimal("50.00"), new BigDecimal("400.00"), 3, draft.endDate());
 
         VacancyResponse updated = controller.update(draft.id(), changeEverything).data();
@@ -358,7 +358,7 @@ class AdminVacancyControllerIntegrationTest {
         assertThat(updated.payoutFrequency()).isEqualTo(PayoutFrequency.WEEKLY);
         assertThat(updated.weekOffDays()).containsExactlyInAnyOrder(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY);
         assertThat(updated.trialPeriodDays()).isEqualTo(15);
-        assertThat(updated.trialPeriodHours()).isEqualTo(40);
+        assertThat(updated.trialPeriodHours()).isEqualTo(3);
         assertThat(updated.overtimeMinimumHours()).isEqualTo(8);
         assertThat(updated.autoRefillEnabled()).isFalse();
         assertThat(updated.status()).isEqualTo(VacancyStatus.DRAFT);

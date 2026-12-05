@@ -18,6 +18,7 @@ import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
 import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -68,20 +69,31 @@ import java.util.UUID;
  * reasoning and why it is not a redundant duplication of {@code VacancyAssignmentSummary}/{@code
  * AttendanceFactSummary}.</p>
  *
- * <p><strong>Scope boundary - explicitly deferred this phase</strong>:
+ * <p><strong>PIECE_RATE credit generation</strong> - wired end-to-end: the attendance module captures an
+ * admin-recorded, maker-checker-approved units-completed count per day ({@code
+ * attendance.application.ManualAttendanceService#recordUnitsCompleted}/{@code #approveUnits}), the sweep
+ * orchestrator gates a PIECE_RATE day on that approval the same way it gates an ordinary day on check-out
+ * (see {@code PayrollCreditSweepService}'s own Javadoc), and this class resolves gross earning as
+ * {@code unitsCompleted * payRate}, topped up to the minimum-wage floor (prorated to actual worked minutes,
+ * same formula HOURLY uses) BEFORE the split - see {@link #resolveNonSalaryGrossEarning}/
+ * {@link PayrollSplitCalculator#splitLowEarning} (Sec 2.2's "low-earning day" formula, used for EVERY
+ * PIECE_RATE credit, not only a per-day-conditional "low" case - the only PIECE_RATE-specific split formula
+ * this codebase has, so treated as PIECE_RATE's one and only split rule; flagged as an interpretation, not a
+ * literal spec quote, since the source document never explicitly reconciles a "high-earning" piece-rate day
+ * against a separate formula).
+ *
+ * <p><strong>{@link CreditType#TRIAL}'s Sec 5.5 paid/unpaid-trial rule</strong> - also wired: a credit
+ * computed while an UNPAID trial ({@code trialPeriodPaid == false}) has not yet passed (per {@code
+ * attendance.application.AttendanceService#isTrialPassed}'s own actual-worked-time logic, re-evaluated
+ * fresh every sweep run - never the calendar-based {@link #isWithinTrialWindow} LABEL) is computed and
+ * saved in full, but {@link PayrollCreditStatus#HELD} rather than immediately payable - released to
+ * {@code OPEN} the moment the trial passes, or {@link PayrollCreditStatus#FORFEITED} if the assignment ends
+ * first without passing. A PAID trial ({@code trialPeriodPaid == true}) never holds anything - the worker
+ * is paid as an ordinary credit throughout, merely LABELED {@code TRIAL} while within the calendar window.
+ * See {@link PayrollCreditStatus#HELD}'s own Javadoc for the full state machine.
+ *
+ * <p><strong>Scope boundary - still explicitly deferred</strong>:
  * <ul>
- *   <li>{@code PIECE_RATE} credit generation end-to-end - no pieces-produced count exists anywhere in the
- *       attendance module to compute an earning from. The sweep orchestrator never calls
- *       {@link #ingestWorkingDay} for one; {@link PayrollSplitCalculator#splitLowEarning} (Sec 2.2) is
- *       implemented and unit-tested anyway, for a later phase to wire.</li>
- *   <li>{@link CreditType#TRIAL}'s full Sec 5.5 paid/unpaid-trial-retroactive-payment rule - every working
- *       day is paid as an ordinary credit regardless of {@code trialPeriodPaid}/pass-state, merely LABELED
- *       {@code TRIAL} (via {@link #isWithinTrialWindow}, a calendar-based LABEL-ONLY approximation of
- *       {@code AttendanceService#isTrialPassed}'s own actual-worked-time logic - a different module's
- *       application service, not a lookup, so unreachable from here even if it were architecturally safe
- *       to depend on). <strong>If {@code trialPeriodPaid} is actually false, this means a worker is paid
- *       for trial days even before their trial officially passes</strong> - a genuine, deliberately
- *       deferred behavioral gap, not an oversight.</li>
  *   <li>{@link CreditType#CORRECTION}/{@link CreditType#FESTIVAL} - seeded, unwired (see
  *       {@link CreditType}'s own Javadoc).</li>
  *   <li>Gratuity's held-pool/eligibility-period/exit-payout lifecycle (Sec 3.4) - only the flat per-credit
@@ -149,6 +161,22 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     @Transactional(readOnly = true)
     public Optional<LocalDate> latestCreditDate(UUID vacancyApplicationId) {
         return payrollCredits.findLatestCreditDate(vacancyApplicationId);
+    }
+
+    @Override
+    @Transactional
+    public void releaseHeldCredits(UUID vacancyApplicationId) {
+        List<PayrollCredit> held = payrollCredits.findByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD);
+        held.forEach(PayrollCredit::release);
+        payrollCredits.saveAll(held);
+    }
+
+    @Override
+    @Transactional
+    public void forfeitHeldCredits(UUID vacancyApplicationId) {
+        List<PayrollCredit> held = payrollCredits.findByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD);
+        held.forEach(PayrollCredit::forfeit);
+        payrollCredits.saveAll(held);
     }
 
     /** Admin read of one credit - {@code payroll.view_credits}, gated at the controller. */
@@ -247,9 +275,17 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             BigDecimal dailyCeiling = PayrollSplitCalculator.dailyBonusBaseCeiling(
                     bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
             long regularMinutes = regularWorkedMinutes(request, vacancyType);
-            grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes);
             BigDecimal minimumWageFloor = resolveNonSalaryMinimumWageFloor(vacancyType, minimumWage, normalWorkingDayHours, regularMinutes);
-            split = PayrollSplitCalculator.splitCarveOut(grossEarning, minimumWageFloor, bonusPercent, elPercent, dailyCeiling);
+            if (vacancyType == RequestVacancyType.PIECE_RATE) {
+                // Sec 2.2's "low-earning day" formula - topped up to the minimum-wage floor BEFORE the
+                // split (never a plain carve-out of Basic alone, unlike DAILY/HOURLY) - see this class's
+                // own Javadoc and PayrollSplitCalculator.splitLowEarning's.
+                grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes).max(minimumWageFloor);
+                split = PayrollSplitCalculator.splitLowEarning(grossEarning, bonusPercent, elPercent);
+            } else {
+                grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes);
+                split = PayrollSplitCalculator.splitCarveOut(grossEarning, minimumWageFloor, bonusPercent, elPercent, dailyCeiling);
+            }
         }
 
         Set<String> wageBaseExcludedCodes = payComponentLookup.wageBaseExcludedComponentCodes(creditDate);
@@ -278,6 +314,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                 request.attendanceId(), creditDate, creditType, grossEarning, split.basic(), split.hra(), split.conveyance(),
                 split.bonus(), split.el(), employeePf, employeeEsic, employerPfTotal, employerEsic, gratuity,
                 appliedDeduction, netAmount, null);
+        if (shouldHold(request)) {
+            credit.hold();
+        }
         credit = payrollCredits.save(credit);
 
         for (DeductionAmount deduction : deductions) {
@@ -324,8 +363,12 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         BigDecimal dailyCeiling = PayrollSplitCalculator.dailyBonusBaseCeiling(
                 bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
         long regularMinutes = regularWorkedMinutes(request, vacancyType);
-        BigDecimal grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes);
         BigDecimal minimumWageFloor = resolveNonSalaryMinimumWageFloor(vacancyType, minimumWage, normalWorkingDayHours, regularMinutes);
+        if (vacancyType == RequestVacancyType.PIECE_RATE) {
+            BigDecimal grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes).max(minimumWageFloor);
+            return PayrollSplitCalculator.splitLowEarning(grossEarning, bonusPercent, elPercent);
+        }
+        BigDecimal grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes);
         return PayrollSplitCalculator.splitCarveOut(grossEarning, minimumWageFloor, bonusPercent, elPercent, dailyCeiling);
     }
 
@@ -352,7 +395,24 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         PayrollCredit credit = new PayrollCredit(request.vacancyApplicationId(), request.workerId(), request.companyId(),
                 request.attendanceId(), request.creditDate(), CreditType.OVERTIME, overtimeGross, null, null, null, null, null,
                 null, null, null, null, null, ZERO, overtimeGross, request.overtimeMinutes());
+        if (shouldHold(request)) {
+            credit.hold();
+        }
         payrollCredits.save(credit);
+    }
+
+    /**
+     * Whether a just-computed credit should be saved {@link PayrollCreditStatus#HELD} rather than
+     * immediately {@code OPEN} - true only for an unpaid trial window whose pass/fail outcome is not yet
+     * known (see {@link PayrollCreditStatus#HELD}'s own Javadoc). Applied uniformly to every credit type a
+     * day can produce (DAY/WEEK_OFF_WORK/TRIAL/OVERTIME) - Sec 5.5's rule is about the worker's pay for the
+     * day as a whole, not about any one credit type specifically. Keys off {@code request.trialPassed()}
+     * (the REAL, worked-time-based fact), never {@link #isWithinTrialWindow}'s calendar-based label - a day
+     * can fall outside that approximate label while the trial has still genuinely not resolved yet (e.g.
+     * absences delaying worked-time accumulation), and such a day must still be held.
+     */
+    private static boolean shouldHold(PayrollIngestionRequest request) {
+        return !request.trialPeriodPaid() && !request.trialPassed();
     }
 
     // ================================================================================================
@@ -376,18 +436,29 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             case DAILY -> request.payRate().setScale(PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
             case HOURLY -> request.payRate().multiply(BigDecimal.valueOf(regularMinutes))
                     .divide(SIXTY, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
-            case SALARY, PIECE_RATE -> throw new IllegalStateException("Not applicable to " + vacancyType);
+            case PIECE_RATE -> resolvePieceRateGrossEarning(request);
+            case SALARY -> throw new IllegalStateException("Not applicable to " + vacancyType);
         };
     }
 
-    /** "Minimum wage pro-rated to shift hours" (Sec 2.1) - DAILY uses the full daily floor; HOURLY scales the hourly-equivalent floor by the SAME regular hours this credit actually pays for. */
+    /** {@code unitsCompleted * payRate} - the sweep never calls {@link #ingestWorkingDay} for a PIECE_RATE day until an approved units figure exists (see {@code PayrollCreditSweepService}'s own gate), so a null here is an invariant violation by the caller, not a normal "not yet recorded" state. */
+    private static BigDecimal resolvePieceRateGrossEarning(PayrollIngestionRequest request) {
+        if (request.unitsCompleted() == null) {
+            throw new BusinessRuleException(
+                    "No approved units-completed figure on file for this PIECE_RATE day - cannot compute its earning.");
+        }
+        return request.unitsCompleted().multiply(request.payRate()).setScale(PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
+    }
+
+    /** "Minimum wage pro-rated to shift hours" (Sec 2.1) - DAILY uses the full daily floor; HOURLY/PIECE_RATE scale the hourly-equivalent floor by the SAME regular minutes this credit actually covers. */
     private BigDecimal resolveNonSalaryMinimumWageFloor(RequestVacancyType vacancyType, MinimumWageRateSummary minimumWage,
                                                         BigDecimal normalWorkingDayHours, long regularMinutes) {
         return switch (vacancyType) {
             case DAILY -> minimumWage.minDailyRate();
-            case HOURLY -> minimumWage.minDailyRate().divide(normalWorkingDayHours, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP)
+            case HOURLY, PIECE_RATE -> minimumWage.minDailyRate()
+                    .divide(normalWorkingDayHours, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP)
                     .multiply(BigDecimal.valueOf(regularMinutes)).divide(SIXTY, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
-            case SALARY, PIECE_RATE -> throw new IllegalStateException("Not applicable to " + vacancyType);
+            case SALARY -> throw new IllegalStateException("Not applicable to " + vacancyType);
         };
     }
 
@@ -401,7 +472,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
      * credit.
      */
     private long regularWorkedMinutes(PayrollIngestionRequest request, RequestVacancyType vacancyType) {
-        if (vacancyType != RequestVacancyType.HOURLY) {
+        if (vacancyType != RequestVacancyType.HOURLY && vacancyType != RequestVacancyType.PIECE_RATE) {
             return 0; // not applicable to any other type - resolveNonSalaryGrossEarning never reads this for them.
         }
         long scheduled = shiftDurationMinutes(request.shiftStartTime(), request.shiftEndTime());

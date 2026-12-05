@@ -219,6 +219,7 @@ public class VacancyService {
         }
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
+        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
 
         Vacancy vacancy = new Vacancy(generateVacancyCode(), command.companyId(), command.companyAddressId(),
                 command.designationId(), command.vacancyType(), command.headcountRequired(), command.payRate(),
@@ -269,6 +270,7 @@ public class VacancyService {
 
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
+        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
 
         if (tier1Locked) {
             rejectIfChanged("vacancyType", vacancy.getVacancyType(), command.vacancyType(), TIER1_REASON);
@@ -767,6 +769,33 @@ public class VacancyService {
             } catch (IllegalArgumentException | NullPointerException e) {
                 throw new ValidationException("'" + day + "' is not a valid day of week (expected one of "
                         + Arrays.toString(DayOfWeek.values()) + ").");
+            }
+        }
+    }
+
+    /**
+     * Enforces {@link PayrollRateType#TRIAL_MAX_DAYS_SALARY}/{@link PayrollRateType#TRIAL_MAX_HOURS_OTHER} -
+     * simple, global, always-seeded constants (unlike minimum-wage/gross-pay-cap, which need THIS vacancy's
+     * own company-address-state/designation-skill-category to resolve and are therefore deferred to {@link
+     * #publish}) - so, unlike those two, this runs at {@link #create}/{@link #update} time too. Running it
+     * at update time as well (not only create) closes a gap a TIER2 field change would otherwise leave open:
+     * {@code trialPeriodDays}/{@code trialPeriodHours} stay freely editable once published but before the
+     * first applicant, so a value that was valid at create time could otherwise be changed past the cap
+     * without ever being re-validated.
+     */
+    private void validateTrialPeriodCaps(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours, LocalDate asOf) {
+        if (vacancyType == VacancyType.SALARY && trialPeriodDays != null) {
+            BigDecimal maxDays = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_DAYS_SALARY, asOf);
+            if (BigDecimal.valueOf(trialPeriodDays).compareTo(maxDays) > 0) {
+                throw new BusinessRuleException("'trialPeriodDays' (" + trialPeriodDays
+                        + ") exceeds the maximum allowed for a SALARY vacancy (" + maxDays + " days).");
+            }
+        }
+        if (vacancyType != VacancyType.SALARY && trialPeriodHours != null) {
+            BigDecimal maxHours = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_HOURS_OTHER, asOf);
+            if (BigDecimal.valueOf(trialPeriodHours).compareTo(maxHours) > 0) {
+                throw new BusinessRuleException("'trialPeriodHours' (" + trialPeriodHours
+                        + ") exceeds the maximum allowed for a non-SALARY vacancy (" + maxHours + " hours).");
             }
         }
     }

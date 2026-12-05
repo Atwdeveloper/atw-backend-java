@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.worker.application.lookup;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -27,6 +29,15 @@ public interface WorkerLookupService {
 
     /** {@code false} for a non-existent id or a soft-deleted worker - same {@code @SQLRestriction} reasoning as {@link #get}. */
     boolean exists(UUID workerId);
+
+    /**
+     * Batch form of {@link #get} - one {@code findAllById} query, never one per id (consumed by the
+     * uniform module's admin order list, to resolve worker display names for a whole page at once,
+     * mirroring {@code vacancy.application.lookup.VacancyAssignmentLookupService#getAll}'s identical
+     * batching). An id with no matching (or soft-deleted) worker is simply absent from the result, never
+     * throws.
+     */
+    Map<UUID, WorkerSummary> getAll(Collection<UUID> workerIds);
 
     /**
      * {@code true} only if the worker exists, is not soft-deleted, and its current status is ACTIVE.

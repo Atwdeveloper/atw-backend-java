@@ -309,6 +309,16 @@ class VacancyServiceTest {
                 b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
+    private UpdateVacancyCommand withTrialPeriodHours(Vacancy v, Integer trialPeriodHours) {
+        UpdateVacancyCommand b = updateCommandFrom(v);
+        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
+                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
+                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
+                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.trialPeriodDays(), trialPeriodHours, b.trialPeriodPaid(), b.autoRefillEnabled(),
+                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+    }
+
     private UpdateVacancyCommand withMinimumRating(Vacancy v, BigDecimal minimumRating) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
@@ -345,6 +355,15 @@ class VacancyServiceTest {
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
                 List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
                 false, null, null, false, true, null, null);
+    }
+
+    /** Like {@link #createCommand()} but with a caller-chosen {@code vacancyType}/{@code trialPeriodDays}/{@code trialPeriodHours} - needed for {@code validateTrialPeriodCaps} tests. */
+    private CreateVacancyCommand createCommand(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours) {
+        return new CreateVacancyCommand(companyId, companyAddressId, designationId, vacancyType,
+                5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
+                LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
+                List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
+                false, trialPeriodDays, trialPeriodHours, false, true, null, null);
     }
 
     // ---- create(): cross-module validation ---------------------------------------------------------
@@ -415,6 +434,77 @@ class VacancyServiceTest {
         assertThat(view.headcountFilled()).isZero();
         assertThat(view.autoRefillEnabled()).isTrue();
         verify(statusHistory).save(any());
+    }
+
+    // ---- create(): trial-period length caps (TRIAL_MAX_DAYS_SALARY / TRIAL_MAX_HOURS_OTHER) ----------
+
+    @Test
+    void create_salaryVacancy_trialPeriodDaysExceedsCap_throwsBusinessRuleException() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+
+        assertThatThrownBy(() -> service().create(createCommand(VacancyType.SALARY, 3, null)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodDays");
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void create_salaryVacancy_trialPeriodDaysAtCap_succeeds() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, 2, null)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void create_nonSalaryVacancy_trialPeriodHoursExceedsCap_throwsBusinessRuleException() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatThrownBy(() -> service().create(createCommand(VacancyType.DAILY, null, 5)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodHours");
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void create_nonSalaryVacancy_trialPeriodHoursAtCap_succeeds() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.DAILY, null, 4)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void create_salaryVacancy_trialPeriodHoursIsIgnoredByTheCapCheck_sinceSalaryUsesTrialPeriodDaysInstead() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        // No TRIAL_MAX_HOURS_OTHER stub at all - if the check wrongly validated hours for SALARY too,
+        // the unstubbed lookup would return null and this would NPE instead of succeeding.
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, null, 999)))
+                .doesNotThrowAnyException();
     }
 
     // ---- update(): Tier 1 - locks the instant status first becomes PUBLISHED ------------------------
@@ -642,6 +732,34 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodDays(vacancy, 30)))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("trialPeriodDays");
+    }
+
+    // ---- update(): trial-period length caps enforced even while TIER2 is still unlocked (closes the
+    // gap a publish()-only check would leave open - see VacancyService.validateTrialPeriodCaps's Javadoc) -
+
+    @Test
+    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_pastTheCap_isRejected() {
+        Vacancy vacancy = draftVacancy(); // DAILY, trialPeriodHours = null, firstApplicantAt stays null
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 5)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodHours");
+    }
+
+    @Test
+    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_atCap_succeeds() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatCode(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 4)))
+                .doesNotThrowAnyException();
+        assertThat(vacancy.getTrialPeriodHours()).isEqualTo(4);
     }
 
     @Test

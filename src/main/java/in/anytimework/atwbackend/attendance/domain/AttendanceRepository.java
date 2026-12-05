@@ -91,4 +91,13 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
             + "WHERE vacancy_application_id = :vacancyApplicationId AND status = 'PRESENT' "
             + "AND check_in_at IS NOT NULL AND check_out_at IS NOT NULL", nativeQuery = true)
     BigDecimal sumPresentWorkedMinutes(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+
+    /**
+     * Backs {@code attendance.application.lookup.AttendanceLookupServiceImpl#countDistinctWorkedDays} -
+     * the uniform module's free-uniform-eligibility threshold (requirement #1). DB-side COUNT DISTINCT,
+     * never loads rows into Java.
+     */
+    @Query("select count(distinct a.attendanceDate) from Attendance a where a.vacancyApplicationId in :vacancyApplicationIds and a.status = :status")
+    long countDistinctAttendanceDateByVacancyApplicationIdInAndStatus(
+            @Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds, @Param("status") AttendanceStatus status);
 }

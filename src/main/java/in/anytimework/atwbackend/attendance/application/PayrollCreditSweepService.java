@@ -59,23 +59,38 @@ import java.util.stream.Collectors;
  * <p>Each assignment is processed in its own {@code REQUIRES_NEW} transaction (mirrors {@code
  * payroll.application.DeductionService.createBulk}'s identical per-item isolation reasoning) so one
  * assignment's failure never rolls back another's already-computed credits - a financial sweep across many
- * independent assignments, partial progress must survive. {@link VacancyType#PIECE_RATE} assignments are
- * skipped entirely (zero credits, every run) - no pieces-produced count exists anywhere in this codebase
- * to compute an earning from; see {@code PayrollCreditService}'s own Javadoc for the full scope boundary.
+ * independent assignments, partial progress must survive.</p>
+ *
+ * <p><strong>{@link VacancyType#PIECE_RATE} days</strong> additionally gate on their own units-completed
+ * approval (see {@link ApprovalStatus}) before being ingested - a {@code PRESENT} PIECE_RATE day with no
+ * approved units figure yet is treated the same as "not final yet" (the walk stops there, retried on the
+ * next run), exactly like a still-{@code PENDING_APPROVAL} day-level fact or a missing check-out.</p>
+ *
+ * <p><strong>Trial hold/release/forfeit</strong> - before anything else, every assignment with a trial
+ * configured at all is checked against {@link AttendanceService#isTrialPassed}: if passed, any credit
+ * currently {@code HELD} for it is released; if not passed AND the assignment has ended, every held credit
+ * is forfeited instead (see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc for the full
+ * state machine). This is evaluated ONCE per {@link #sweepAssignment} call and reused for every day's own
+ * {@link PayrollIngestionRequest#trialPassed}, including days about to be ingested in the SAME call - safe,
+ * since {@code isTrialPassed} already reflects every attendance fact on file up to today, including the
+ * very days this call is about to sweep.</p>
  */
 @Service
 public class PayrollCreditSweepService {
 
     private final AttendanceRepository attendances;
+    private final AttendanceService attendanceService;
     private final VacancyAssignmentLookupService assignmentLookup;
     private final PayrollCreditIngestionService payrollCreditIngestion;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
-    public PayrollCreditSweepService(AttendanceRepository attendances, VacancyAssignmentLookupService assignmentLookup,
+    public PayrollCreditSweepService(AttendanceRepository attendances, AttendanceService attendanceService,
+                                     VacancyAssignmentLookupService assignmentLookup,
                                      PayrollCreditIngestionService payrollCreditIngestion, Clock clock,
                                      PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
+        this.attendanceService = attendanceService;
         this.assignmentLookup = assignmentLookup;
         this.payrollCreditIngestion = payrollCreditIngestion;
         this.clock = clock;
@@ -108,7 +123,18 @@ public class PayrollCreditSweepService {
 
     private int sweepAssignment(UUID vacancyApplicationId) {
         VacancyAssignmentSummary assignment = assignmentLookup.get(vacancyApplicationId);
-        if (!assignment.active() || assignment.vacancyType() == VacancyType.PIECE_RATE) {
+
+        boolean hasTrialConfigured = assignment.trialPeriodDays() != null || assignment.trialPeriodHours() != null;
+        boolean trialPassed = !hasTrialConfigured || attendanceService.isTrialPassed(vacancyApplicationId);
+        if (hasTrialConfigured) {
+            if (trialPassed) {
+                payrollCreditIngestion.releaseHeldCredits(vacancyApplicationId);
+            } else if (!assignment.active()) {
+                payrollCreditIngestion.forfeitHeldCredits(vacancyApplicationId);
+            }
+        }
+
+        if (!assignment.active()) {
             return 0;
         }
 
@@ -141,8 +167,12 @@ public class PayrollCreditSweepService {
             if (present && fact.getCheckOutAt() == null) {
                 break; // shift not yet completed (or a forgotten checkout not yet resolved) - retry later.
             }
+            if (present && assignment.vacancyType() == VacancyType.PIECE_RATE
+                    && (fact.getUnitsApprovalStatus() == null || fact.getUnitsApprovalStatus() == ApprovalStatus.PENDING_APPROVAL)) {
+                break; // units not yet recorded/approved for this day - retry on the next sweep run.
+            }
             if (present || onLeavePaid) {
-                payrollCreditIngestion.ingestWorkingDay(toRequest(assignment, fact, cursor, onLeavePaid));
+                payrollCreditIngestion.ingestWorkingDay(toRequest(assignment, fact, cursor, onLeavePaid, trialPassed));
                 processed++;
             }
             // ABSENT_EXCUSED/ABSENT_UNEXCUSED: never calls the payroll engine, but a settled, terminal fact - advance past it.
@@ -152,14 +182,15 @@ public class PayrollCreditSweepService {
     }
 
     private static PayrollIngestionRequest toRequest(VacancyAssignmentSummary assignment, Attendance fact, LocalDate creditDate,
-                                                     boolean onLeavePaid) {
+                                                     boolean onLeavePaid, boolean trialPassed) {
         return new PayrollIngestionRequest(
                 assignment.vacancyApplicationId(), assignment.workerId(), assignment.companyId(), assignment.designationId(),
                 assignment.companyAddressId(), fact.getId(), creditDate, assignment.vacancyType().name(),
                 assignment.shiftStartTime(), assignment.shiftEndTime(), assignment.weekOffDays(), assignment.payRate(),
                 assignment.bonusPercent(), assignment.elAmount(), assignment.overtimeAllowed(), assignment.overtimeRateMultiplier(),
                 assignment.overtimeBase() != null ? assignment.overtimeBase().name() : null,
-                assignment.trialPeriodDays(), assignment.trialPeriodHours(), assignment.assignmentStartedAt(), onLeavePaid,
-                fact.getCheckInAt(), fact.getCheckOutAt(), fact.getOvertimeMinutes());
+                assignment.trialPeriodDays(), assignment.trialPeriodHours(), assignment.trialPeriodPaid(), trialPassed,
+                assignment.assignmentStartedAt(), onLeavePaid,
+                fact.getCheckInAt(), fact.getCheckOutAt(), fact.getOvertimeMinutes(), fact.getUnitsCompleted());
     }
 }
