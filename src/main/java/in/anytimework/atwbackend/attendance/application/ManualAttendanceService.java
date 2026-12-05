@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustment;
 import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustmentRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalReason;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
@@ -15,8 +16,9 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.springframework.stereotype.Service;
@@ -25,6 +27,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -79,14 +82,14 @@ public class ManualAttendanceService {
 
     private final AttendanceRepository attendances;
     private final AttendanceAdjustmentRepository adjustments;
-    private final VacancyApplicationLookupService vacancyApplicationLookup;
+    private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
     public ManualAttendanceService(AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
-                                   VacancyApplicationLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
+                                   VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
                                    AdminActorLookupService adminActorLookup, Clock clock, PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.adjustments = adjustments;
@@ -161,7 +164,7 @@ public class ManualAttendanceService {
         }
         // Also the existence check for vacancyApplicationId (throws ResourceNotFoundException) - its
         // result is unused here but reused by toDetailView below, so this is not a wasted lookup.
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
 
         Attendance attendance = attendances
                 .findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, attendanceDate)
@@ -196,7 +199,7 @@ public class ManualAttendanceService {
      * check-in at all (nothing to approve a "forgotten checkout" against) or one that already carries a
      * REAL (non-prefilled) check-out time. Pre-fills {@link Attendance#getCheckOutAt()} with the vacancy's
      * own scheduled shift-end INSTANT, correctly resolved against the night-shift "belongs to the date it
-     * starts" rule (see {@code VacancyApplicationSummary}'s own Javadoc) - never the worker's actual
+     * starts" rule (see {@code VacancyAssignmentSummary}'s own Javadoc) - never the worker's actual
      * departure time, since by definition there is none recorded.
      */
     @Transactional
@@ -209,7 +212,7 @@ public class ManualAttendanceService {
         if (attendance.getCheckOutAt() != null && !attendance.isCheckOutPrefilled()) {
             throw new BusinessRuleException("This row already has a real check-out time recorded.");
         }
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
         attendance.markForgottenCheckout(scheduledShiftEndInstant(attendance.getAttendanceDate(), summary));
         attendance = attendances.save(attendance);
         return toDetailView(attendance, summary);
@@ -245,7 +248,7 @@ public class ManualAttendanceService {
             throw new BusinessRuleException("The admin who recorded this entry cannot also approve it; a different admin must approve.");
         }
 
-        VacancyApplicationSummary summary = null;
+        VacancyAssignmentSummary summary = null;
         if (editedCheckOutAt != null && !editedCheckOutAt.equals(attendance.getCheckOutAt())) {
             if (attendance.getApprovalReason() == ApprovalReason.FORGOTTEN_CHECKOUT) {
                 summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
@@ -265,8 +268,64 @@ public class ManualAttendanceService {
         return summary != null ? toDetailView(attendance, summary) : toDetailView(attendance);
     }
 
+    /**
+     * Records a PIECE_RATE day's completed-units count - same admin-proxy/maker-checker shape as
+     * {@link #recordManualAttendance} (see this class's own Javadoc on self-approval detection), applied to
+     * the row's SEPARATE units-approval track (see {@link Attendance#recordUnitsCompleted}'s own Javadoc for
+     * why this is not the same column pair the day-level approval already uses). Rejects a non-PIECE_RATE
+     * assignment, a non-{@code PRESENT} day (units only make sense for a day actually worked), and a
+     * negative units count.
+     */
+    @Transactional
+    public AttendanceDetailView recordUnitsCompleted(UUID attendanceId, BigDecimal unitsCompleted, UUID recordedByAdminId) {
+        if (unitsCompleted == null || unitsCompleted.signum() < 0) {
+            throw new ValidationException("unitsCompleted is required and cannot be negative.");
+        }
+        Attendance attendance = attendances.findByIdForUpdate(attendanceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+        if (attendance.getStatus() != AttendanceStatus.PRESENT) {
+            throw new BusinessRuleException(
+                    "Units-completed can only be recorded for a PRESENT day (current status: " + attendance.getStatus() + ").");
+        }
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
+        if (summary.vacancyType() != VacancyType.PIECE_RATE) {
+            throw new BusinessRuleException("Units-completed can only be recorded for a PIECE_RATE assignment.");
+        }
+        attendance.recordUnitsCompleted(unitsCompleted, recordedByAdminId);
+        if (!adminActorLookup.existsOtherAdminWithPermission(recordedByAdminId, ATTENDANCE_APPROVE_PERMISSION)) {
+            attendance.markUnitsSelfApproved(recordedByAdminId, clock.instant());
+        }
+        attendance = attendances.save(attendance);
+        return toDetailView(attendance, summary);
+    }
+
+    /**
+     * Approves a {@code PENDING_APPROVAL} units-completed figure - the units counterpart of
+     * {@link #approveAttendance}, with the identical self-approval/same-admin/not-pending rejections (see
+     * that method's own Javadoc), operating on {@link Attendance#getUnitsApprovalStatus()} instead.
+     */
+    @Transactional
+    public AttendanceDetailView approveUnits(UUID attendanceId, UUID approvingAdminId) {
+        Attendance attendance = attendances.findByIdForUpdate(attendanceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+        if (attendance.getUnitsApprovalStatus() == ApprovalStatus.SELF_APPROVED) {
+            throw new BusinessRuleException("This row's units were already self-approved at creation (no other "
+                    + "eligible admin existed) and need no further approval.");
+        }
+        if (attendance.getUnitsApprovalStatus() != ApprovalStatus.PENDING_APPROVAL) {
+            throw new BusinessRuleException("This row's units are not pending approval (current unitsApprovalStatus: "
+                    + attendance.getUnitsApprovalStatus() + ").");
+        }
+        if (Objects.equals(attendance.getUnitsRecordedByAdminId(), approvingAdminId)) {
+            throw new BusinessRuleException("The admin who recorded the units cannot also approve them; a different admin must approve.");
+        }
+        attendance.approveUnits(approvingAdminId, clock.instant());
+        attendance = attendances.save(attendance);
+        return toDetailView(attendance);
+    }
+
     /** The scheduled shift-end INSTANT for {@code attendanceDate}, honoring "a night shift belongs to the date it starts" - the end time falls on the NEXT calendar day whenever it is earlier-in-the-day than the start time. */
-    private Instant scheduledShiftEndInstant(LocalDate attendanceDate, VacancyApplicationSummary summary) {
+    private Instant scheduledShiftEndInstant(LocalDate attendanceDate, VacancyAssignmentSummary summary) {
         LocalDate shiftEndDate = summary.shiftEndTime().isBefore(summary.shiftStartTime())
                 ? attendanceDate.plusDays(1) : attendanceDate;
         return LocalDateTime.of(shiftEndDate, summary.shiftEndTime()).atZone(clock.getZone()).toInstant();
@@ -276,7 +335,7 @@ public class ManualAttendanceService {
         return toDetailView(attendance, vacancyApplicationLookup.get(attendance.getVacancyApplicationId()));
     }
 
-    private AttendanceDetailView toDetailView(Attendance attendance, VacancyApplicationSummary appSummary) {
+    private AttendanceDetailView toDetailView(Attendance attendance, VacancyAssignmentSummary appSummary) {
         WorkerSummary worker = resolveWorkerOrNull(appSummary.workerId());
         List<AttendanceAdjustment> adjustmentRows = adjustments.findByAttendanceIdOrderByCreatedAtAsc(attendance.getId());
 
@@ -294,7 +353,8 @@ public class ManualAttendanceService {
                 worker != null ? worker.workerCode() : "Unknown worker", worker != null ? worker.fullName() : "Unknown worker",
                 attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
                 attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
-                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry());
+                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry(),
+                attendance.getUnitsCompleted(), attendance.getUnitsApprovalStatus());
 
         // Unlike ActorRefs.fromAdminId's own "null means SYSTEM" convention (right for an automatic
         // transition), a null recordedBy/approvedBy here genuinely means "nobody yet" (not yet approved) -

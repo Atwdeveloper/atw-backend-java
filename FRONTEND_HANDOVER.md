@@ -13,8 +13,11 @@ module rather than bundled into one file:
 | `ATW-RBAC-Staff.postman_collection.json` | Permission catalog, role management, and full staff account administration (profile/address/KYC/bank-detail) |
 | `ATW-Masterdata.postman_collection.json` | Geography, departments, industries, designations, skills, skill categories, and minimum wage rates |
 | `ATW-Health.postman_collection.json` | The unauthenticated health check |
+| `ATW-Vacancy.postman_collection.json` | Vacancy lifecycle — full endpoint reference in `docs/vacancy-api.md` |
+| `ATW-Attendance.postman_collection.json` | Attendance approval/reporting — full endpoint reference in `docs/attendance-api.md` |
+| `ATW-Payroll.postman_collection.json` | Payroll credits/processing — full endpoint reference in `docs/payroll-api.md` |
 
-Import all four alongside the one shared `ATW-Local.postman_environment.json` — every request matches
+Import alongside the one shared `ATW-Local.postman_environment.json` — every request matches
 this document exactly, and the Login/Verify OTP/Refresh requests auto-save tokens into the environment
 via their Tests scripts, so you can click through the whole flow without copy-pasting tokens by hand
 even though it's a different collection than the one you started in.

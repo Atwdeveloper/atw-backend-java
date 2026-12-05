@@ -18,7 +18,7 @@ import org.springframework.modulith.NamedInterface;
  *
  * <p>Explicitly annotated {@code @NamedInterface("api")} even though it lives in {@code vacancy.domain}
  * (not the {@code vacancy.application.lookup} named-interface package) - {@code
- * VacancyApplicationSummary.vacancyType()} (the attendance module's one legitimate reason to know a
+ * VacancyAssignmentSummary.vacancyType()} (the attendance module's one legitimate reason to know a
  * vacancy's pay-structure type, for the SALARY-only EL-eligibility rule) takes this type, so any other
  * module calling that lookup necessarily references this enum too. Same precedent as {@code
  * payroll.domain.PayrollRateType}'s identical annotation - see that enum's own Javadoc for the full

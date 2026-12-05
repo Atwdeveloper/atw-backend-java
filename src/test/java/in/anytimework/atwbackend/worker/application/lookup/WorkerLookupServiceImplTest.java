@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.Worker;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetail;
+import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -30,7 +32,8 @@ import static org.mockito.Mockito.when;
 class WorkerLookupServiceImplTest {
 
     private final WorkerRepository workers = mock(WorkerRepository.class);
-    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers);
+    private final WorkerStatutoryDetailRepository statutoryDetails = mock(WorkerStatutoryDetailRepository.class);
+    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers, statutoryDetails);
 
     // ---- get ----
 
@@ -140,6 +143,31 @@ class WorkerLookupServiceImplTest {
         when(workers.findById(workerId)).thenReturn(Optional.empty());
 
         assertThat(service.isActive(workerId)).isFalse();
+    }
+
+    // ---- statutoryDetail ----
+
+    @Test
+    void statutoryDetail_returnsBothNumbers_whenRowExists() {
+        UUID workerId = UUID.randomUUID();
+        WorkerStatutoryDetail detail = new WorkerStatutoryDetail(workerId);
+        detail.updateUan("UAN123", "hash1");
+        detail.updateEsic("ESIC456", "hash2");
+        when(statutoryDetails.findByWorkerId(workerId)).thenReturn(Optional.of(detail));
+
+        Optional<WorkerStatutorySummary> result = service.statutoryDetail(workerId);
+
+        assertThat(result).isPresent();
+        assertThat(result.get().uanNumber()).isEqualTo("UAN123");
+        assertThat(result.get().esicNumber()).isEqualTo("ESIC456");
+    }
+
+    @Test
+    void statutoryDetail_empty_whenNoRowOnFileAtAll() {
+        UUID workerId = UUID.randomUUID();
+        when(statutoryDetails.findByWorkerId(workerId)).thenReturn(Optional.empty());
+
+        assertThat(service.statutoryDetail(workerId)).isEmpty();
     }
 
     private boolean isActiveFor(WorkerStatus status) {

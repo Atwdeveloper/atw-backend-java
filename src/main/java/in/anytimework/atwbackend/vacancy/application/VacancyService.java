@@ -18,7 +18,14 @@ import in.anytimework.atwbackend.shared.kernel.ActorRefs;
 import in.anytimework.atwbackend.shared.persistence.SortValidation;
 import in.anytimework.atwbackend.shared.persistence.Specifications;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistory;
@@ -105,28 +112,35 @@ public class VacancyService {
 
     private final VacancyRepository vacancies;
     private final VacancyStatusHistoryRepository statusHistory;
+    private final VacancyApplicationRepository applications;
     private final CompanyLookupService companyLookup;
     private final DesignationLookupService designationLookup;
     private final MinimumWageRateLookupService minimumWageRateLookup;
     private final PayrollRateLookupService payrollRateLookup;
     private final PayComponentLookupService payComponentLookup;
     private final AdminActorLookupService adminActorLookup;
+    private final VacancyAssignmentLookupService assignmentLookup;
+    private final VacancyAssignmentEndingService assignmentEndingService;
     private final CurrentAdmin currentAdmin;
     private final Clock clock;
 
     public VacancyService(VacancyRepository vacancies, VacancyStatusHistoryRepository statusHistory,
-                          CompanyLookupService companyLookup, DesignationLookupService designationLookup,
-                          MinimumWageRateLookupService minimumWageRateLookup, PayrollRateLookupService payrollRateLookup,
-                          PayComponentLookupService payComponentLookup, AdminActorLookupService adminActorLookup,
-                          CurrentAdmin currentAdmin, Clock clock) {
+                          VacancyApplicationRepository applications, CompanyLookupService companyLookup,
+                          DesignationLookupService designationLookup, MinimumWageRateLookupService minimumWageRateLookup,
+                          PayrollRateLookupService payrollRateLookup, PayComponentLookupService payComponentLookup,
+                          AdminActorLookupService adminActorLookup, VacancyAssignmentLookupService assignmentLookup,
+                          VacancyAssignmentEndingService assignmentEndingService, CurrentAdmin currentAdmin, Clock clock) {
         this.vacancies = vacancies;
         this.statusHistory = statusHistory;
+        this.applications = applications;
         this.companyLookup = companyLookup;
         this.designationLookup = designationLookup;
         this.minimumWageRateLookup = minimumWageRateLookup;
         this.payrollRateLookup = payrollRateLookup;
         this.payComponentLookup = payComponentLookup;
         this.adminActorLookup = adminActorLookup;
+        this.assignmentLookup = assignmentLookup;
+        this.assignmentEndingService = assignmentEndingService;
         this.currentAdmin = currentAdmin;
         this.clock = clock;
     }
@@ -205,6 +219,7 @@ public class VacancyService {
         }
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
+        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
 
         Vacancy vacancy = new Vacancy(generateVacancyCode(), command.companyId(), command.companyAddressId(),
                 command.designationId(), command.vacancyType(), command.headcountRequired(), command.payRate(),
@@ -242,6 +257,10 @@ public class VacancyService {
      * already makes it structurally impossible to persist a mismatched pair, so this is a UX-polish
      * trade-off (a DB constraint violation instead of a friendly 400) rather than a data-integrity gap;
      * see this implementation's final report for the explicit call-out.</p>
+     *
+     * <p><strong>From this phase: a genuine {@code endDate} EXTENSION also runs
+     * {@link #resolveExtensionConflicts}</strong> - see that private method's own Javadoc for the full
+     * "a worker whose extended days overlap another booking keeps his old end date" rule.</p>
      */
     @Transactional
     public VacancyView update(UUID id, UpdateVacancyCommand command) {
@@ -251,6 +270,7 @@ public class VacancyService {
 
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
+        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
 
         if (tier1Locked) {
             rejectIfChanged("vacancyType", vacancy.getVacancyType(), command.vacancyType(), TIER1_REASON);
@@ -306,6 +326,8 @@ public class VacancyService {
                     + "filled (" + vacancy.getHeadcountFilled() + ").");
         }
 
+        LocalDate previousEndDate = vacancy.getEndDate();
+
         vacancy.updateRoleAndLocation(command.designationId(), command.companyAddressId(), command.vacancyType());
         vacancy.updateShiftAndAmenities(command.shiftStartTime(), command.shiftEndTime(), command.lunchDurationMinutes(),
                 command.lunchPaid(), command.foodProvided(), weekOffDays.toArray(new String[0]));
@@ -318,8 +340,77 @@ public class VacancyService {
         vacancy.updateHeadcountRequired(command.headcountRequired());
         vacancy.updateEndDate(command.endDate());
 
+        // Extend-only once PUBLISHED (the precondition above already rejects any decrease), so reaching
+        // here with an actual date change always means a genuine EXTENSION - see this method's own Javadoc
+        // and resolveExtensionConflicts's.
+        if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
+            resolveExtensionConflicts(vacancy, previousEndDate, command.endDate());
+        }
+
         vacancies.save(vacancy);
         return toView(vacancy);
+    }
+
+    /**
+     * The spec's one extra end-date-extension rule: "a worker whose extended days overlap another
+     * booking keeps his old end date; his slot refills after it." Lives here, inside {@link #update}
+     * itself, rather than as a separate public method - the overlap check only ever makes sense as part
+     * of processing an end-date extension, it needs the OLD and NEW end dates {@link #update} already has
+     * in hand, and it runs under the exact same pessimistically-locked {@code vacancy} row {@link #update}
+     * already holds for the rest of the transaction (re-acquiring that same lock from inside
+     * {@link VacancyAssignmentEndingService#endAssignment} below is safe - Postgres lets a transaction
+     * re-request a row lock it already holds; it is never a self-deadlock).
+     *
+     * <p>For every worker CURRENTLY actively assigned to this vacancy, resolves their OTHER
+     * currently-active assignments (if any, on a different vacancy) via {@link VacancyAssignmentLookupService}
+     * and checks whether any of them overlaps the newly-ADDED period only (from the day after the OLD end
+     * date through the NEW end date - the days already covered before this extension were never in
+     * question). "Overlaps" is judged against that other assignment's own effective working window -
+     * {@link VacancyAssignmentSummary#assignmentStartedAt()} through {@link VacancyAssignmentSummary#vacancyEndDate()} -
+     * since {@code VacancyAssignmentSummary} deliberately carries no separate "worker-specific end date"
+     * concept (a worker's own participation is governed by the vacancy's shared {@code endDate}, exactly
+     * like this very rule).
+     *
+     * <p>On a genuine overlap: ends that worker's assignment HERE AND NOW via
+     * {@link VacancyAssignmentEndingService#endAssignment} (reason {@link AssignmentEndedReason#EXTENSION_CONFLICT} -
+     * see that enum's own Javadoc for why this is a new, more specific reason rather than
+     * {@code VACANCY_ENDED}), which also raises an auto-refill signal if eligible (same entry point the
+     * attendance module's own system-driven endings use - see {@code VacancyAssignmentLookupServiceImpl}).
+     * This codebase has no mechanism for a FUTURE-dated/deferred assignment ending (every ending here is
+     * recorded at the instant it is decided - see {@link AssignmentEndedReason#EXTENSION_CONFLICT}'s own
+     * Javadoc), so "keeps his old end date" is realized as "his assignment ends now, with the vacancy's own
+     * (already-extended) {@code endDate} giving the auto-refill signal a full runway to work with" rather
+     * than literally continuing him on paper until the old date then stopping - a deliberate, documented
+     * interpretation given what this codebase can actually express, not an oversight.</p>
+     */
+    private void resolveExtensionConflicts(Vacancy vacancy, LocalDate previousEndDate, LocalDate newEndDate) {
+        LocalDate extendedPeriodStart = previousEndDate.plusDays(1);
+        List<VacancyApplication> activeOnThisVacancy = applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(
+                vacancy.getId(), VacancyApplicationStatus.ACCEPTED);
+        for (VacancyApplication application : activeOnThisVacancy) {
+            if (hasConflictingBookingElsewhere(application.getWorkerId(), vacancy.getId(), extendedPeriodStart, newEndDate)) {
+                assignmentEndingService.endAssignment(vacancy.getId(), application.getWorkerId(), AssignmentEndedReason.EXTENSION_CONFLICT);
+            }
+        }
+    }
+
+    private boolean hasConflictingBookingElsewhere(UUID workerId, UUID thisVacancyId, LocalDate windowStart, LocalDate windowEnd) {
+        List<UUID> otherApplicationIds = assignmentLookup.applicationIdsForWorker(workerId);
+        if (otherApplicationIds.isEmpty()) {
+            return false;
+        }
+        Map<UUID, VacancyAssignmentSummary> summaries = assignmentLookup.getAll(otherApplicationIds);
+        for (VacancyAssignmentSummary summary : summaries.values()) {
+            if (!summary.active() || summary.vacancyId().equals(thisVacancyId)) {
+                continue;
+            }
+            LocalDate otherAssignmentStart = summary.assignmentStartedAt().atZone(clock.getZone()).toLocalDate();
+            LocalDate otherAssignmentEnd = summary.vacancyEndDate();
+            if (!windowStart.isAfter(otherAssignmentEnd) && !otherAssignmentStart.isAfter(windowEnd)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -678,6 +769,33 @@ public class VacancyService {
             } catch (IllegalArgumentException | NullPointerException e) {
                 throw new ValidationException("'" + day + "' is not a valid day of week (expected one of "
                         + Arrays.toString(DayOfWeek.values()) + ").");
+            }
+        }
+    }
+
+    /**
+     * Enforces {@link PayrollRateType#TRIAL_MAX_DAYS_SALARY}/{@link PayrollRateType#TRIAL_MAX_HOURS_OTHER} -
+     * simple, global, always-seeded constants (unlike minimum-wage/gross-pay-cap, which need THIS vacancy's
+     * own company-address-state/designation-skill-category to resolve and are therefore deferred to {@link
+     * #publish}) - so, unlike those two, this runs at {@link #create}/{@link #update} time too. Running it
+     * at update time as well (not only create) closes a gap a TIER2 field change would otherwise leave open:
+     * {@code trialPeriodDays}/{@code trialPeriodHours} stay freely editable once published but before the
+     * first applicant, so a value that was valid at create time could otherwise be changed past the cap
+     * without ever being re-validated.
+     */
+    private void validateTrialPeriodCaps(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours, LocalDate asOf) {
+        if (vacancyType == VacancyType.SALARY && trialPeriodDays != null) {
+            BigDecimal maxDays = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_DAYS_SALARY, asOf);
+            if (BigDecimal.valueOf(trialPeriodDays).compareTo(maxDays) > 0) {
+                throw new BusinessRuleException("'trialPeriodDays' (" + trialPeriodDays
+                        + ") exceeds the maximum allowed for a SALARY vacancy (" + maxDays + " days).");
+            }
+        }
+        if (vacancyType != VacancyType.SALARY && trialPeriodHours != null) {
+            BigDecimal maxHours = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_HOURS_OTHER, asOf);
+            if (BigDecimal.valueOf(trialPeriodHours).compareTo(maxHours) > 0) {
+                throw new BusinessRuleException("'trialPeriodHours' (" + trialPeriodHours
+                        + ") exceeds the maximum allowed for a non-SALARY vacancy (" + maxHours + " hours).");
             }
         }
     }

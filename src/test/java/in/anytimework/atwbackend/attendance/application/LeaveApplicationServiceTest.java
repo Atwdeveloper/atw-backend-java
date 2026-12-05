@@ -9,8 +9,8 @@ import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupSer
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
@@ -26,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,7 +43,7 @@ class LeaveApplicationServiceTest {
 
     private final LeaveApplicationRepository leaveApplications = mock(LeaveApplicationRepository.class);
     private final WorkerElBalanceRepository elBalances = mock(WorkerElBalanceRepository.class);
-    private final VacancyApplicationLookupService vacancyApplicationLookup = mock(VacancyApplicationLookupService.class);
+    private final VacancyAssignmentLookupService vacancyApplicationLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
@@ -57,9 +58,10 @@ class LeaveApplicationServiceTest {
         return new LeaveApplicationService(leaveApplications, elBalances, vacancyApplicationLookup, workerLookup, adminActorLookup, clock);
     }
 
-    private VacancyApplicationSummary summary(VacancyType vacancyType) {
-        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, vacancyType,
-                LocalTime.of(9, 0), LocalTime.of(18, 0), true);
+    private VacancyAssignmentSummary summary(VacancyType vacancyType) {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                vacancyType, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
     }
 
     private void stubCommonLookups() {

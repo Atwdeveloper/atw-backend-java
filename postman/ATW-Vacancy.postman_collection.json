@@ -1035,6 +1035,587 @@
           ]
         }
       ]
+    },
+    {
+      "name": "Vacancy Applications",
+      "description": "Admin direct-assign / remove-worker / list-applications over `vacancy_application` rows, under `/api/v1/admin/vacancies/{vacancyId}/applications...` - a separate controller from the **Vacancies** folder's own CRUD, gated by the newer `vacancy_application.*` permission codes (`V52__vacancy_application_assignment.sql`), not the older, still-unwired `vacancy.assign_worker`/`vacancy.view_applicants` seeded by `V47`. Permission is per request: `vacancy_application.assign` (Directly Assign Worker), `vacancy_application.remove` (Remove Worker), `vacancy_application.view` (List Vacancy Applications).\n\n**Not implemented anywhere in this codebase:** a worker applying to a vacancy themselves, or an admin accepting/rejecting a pending application. Directly Assign Worker below always creates an already-decided (`status=ACCEPTED`) row directly - the `PENDING` status and `WORKER_APPLIED` source exist on the entity purely as forward-looking scaffolding for a future worker-portal apply flow, with zero callers today.\n\nAll three requests below share one `VacancyApplicationResponse` shape (this codebase's locked list-vs-view DTO rule - every field, including the batch-resolved worker/admin display names, is cheap to resolve for a whole page) - there is no separate summary shape, and no standalone single-GET-by-id endpoint for one application exists to compare against.",
+      "item": [
+        {
+          "name": "Directly Assign Worker",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/assign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "applications",
+                "assign"
+              ]
+            },
+            "description": "**Permission:** `vacancy_application.assign`.\n\nPlaces a worker into this vacancy immediately - the new `vacancy_application` row arrives already-decided (`status=ACCEPTED`, `source=ADMIN_ASSIGNED`, `respondedAt` stamped to now), never a pending request awaiting the worker's own response (no worker-initiated apply flow exists anywhere in this codebase to compare against).\n\n**Validated in this exact order** (first failure wins): (1) the vacancy exists and is currently `PUBLISHED`; (2) it has an open slot (`headcountFilled < headcountRequired`); (3) the worker exists and is currently `ACTIVE`; (4) the worker is not ALREADY actively assigned to this same vacancy (an existing `ACCEPTED` row with `assignmentEndedAt` still null).\n\nOn success: increments `headcountFilled`; the FIRST time this vacancy ever gets an accepted application also stamps the vacancy's own `firstApplicantAt` (a one-way gate - see Update Vacancy's Tier 2 field locks in the **Vacancies** folder); and unconditionally closes this vacancy's currently-`OPEN` auto-refill signal, if any (see **Refill Signals** below) - a placement always counts as \"the slot was refilled\", regardless of whether this was the vacancy's last open slot. The whole operation runs under one pessimistic lock held on the parent vacancy row for the entire transaction - this, not the headcount check alone, is what actually prevents two concurrent assigns from ever overfilling the same vacancy.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| Vacancy is not currently `PUBLISHED` | `BUSINESS_RULE_VIOLATION` | 422 |\n| No open slot (`headcountFilled` already equals `headcountRequired`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| Worker is already actively assigned to this vacancy | `BUSINESS_RULE_VIOLATION` | 422 |\n| `workerId` does not exist, is soft-deleted, or isn't currently `ACTIVE` | `VALIDATION_ERROR` | 400 |\n| `workerId` missing (Bean Validation) | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workerId\": \"{{workerId}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Worker assigned",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/assign",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "assign"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\"\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"1e2d3c4b-5a6f-4e7d-8c9b-0a1f2e3d4c5b\",\n    \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"worker\": {\n      \"id\": \"4d3c2b1a-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n      \"workerCode\": \"WRK0000238\",\n      \"name\": \"Suresh Kumar\"\n    },\n    \"status\": \"ACCEPTED\",\n    \"source\": \"ADMIN_ASSIGNED\",\n    \"assignedBy\": {\n      \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n      \"name\": \"Rahul Prajapat\",\n      \"userType\": \"ADMIN\"\n    },\n    \"respondedAt\": \"2026-11-28T09:15:00Z\",\n    \"assignmentEndedAt\": null,\n    \"assignmentEndedReason\": null,\n    \"assignmentEndedBy\": null,\n    \"removalReason\": null,\n    \"exitRating\": null,\n    \"companyCaused\": false,\n    \"createdAt\": \"2026-11-28T09:15:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - No open slot",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/assign",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "assign"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This vacancy has no open slots (headcountFilled already equals headcountRequired: 5).\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-28T10:00:00Z\",\n    \"traceId\": \"293a4b5c6d7e0f29\"\n  }\n}"
+            },
+            {
+              "name": "400 - Unknown or inactive worker",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/assign",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "assign"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"00000000-0000-4000-8000-000000000000\"\n}"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Unknown or inactive worker.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-28T10:00:00Z\",\n    \"traceId\": \"3a4b5c6d7e0f1829\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Remove Worker",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/remove",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "applications",
+                "remove"
+              ]
+            },
+            "description": "**Permission:** `vacancy_application.remove`.\n\nEnds the worker's CURRENTLY-ACTIVE assignment on this vacancy - company/admin-initiated, independent of attendance (the attendance-driven endings, 3-consecutive-unannounced-absence auto-exit and day-1 no-show, are a different, out-of-scope entry point reached only through the attendance module, not this endpoint). Looks up the active row for this exact (vacancyId, workerId) pair (`status=ACCEPTED` and `assignmentEndedAt` still null) after first locking the parent vacancy row - rejected if none exists.\n\n`removalReason` and `exitRating` (1-5) are each independently REQUIRED unless `companyCaused=true` - a cross-field rule enforced in the service layer (not Bean Validation), rejecting with whichever specific field is missing. `companyCaused=true` means the removal is due to the COMPANY itself (e.g. suspended/ended), not the worker's fault - in that case both fields are genuinely optional and carry no rating impact.\n\nOn success: stamps `assignmentEndedAt`/`assignmentEndedBy` and sets `assignmentEndedReason=COMPANY_REMOVAL` (the only `assignmentEndedReason` this endpoint ever writes) - `status` itself stays `ACCEPTED` forever; status (the decision outcome) and \"is this assignment still active\" are deliberately independent facts in this schema, and removal never changes status. Decrements `headcountFilled`, then - in the same transaction, under the same already-held vacancy lock - evaluates this vacancy for a new auto-refill signal (see **Refill Signals** below). Does NOT itself search for, queue, or notify a replacement worker.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| Worker has no currently-active assignment on this vacancy | `BUSINESS_RULE_VIOLATION` | 422 |\n| `removalReason` missing while `companyCaused` is false | `VALIDATION_ERROR` | 400 |\n| `exitRating` missing while `companyCaused` is false | `VALIDATION_ERROR` | 400 |\n| `exitRating` outside 1-5, or `workerId` missing (Bean Validation) | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"removalReason\": \"PERFORMANCE\",\n  \"exitRating\": 3,\n  \"companyCaused\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Worker removed",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/remove",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "remove"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"removalReason\": \"PERFORMANCE\",\n  \"exitRating\": 3,\n  \"companyCaused\": false\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"1e2d3c4b-5a6f-4e7d-8c9b-0a1f2e3d4c5b\",\n    \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"worker\": {\n      \"id\": \"4d3c2b1a-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n      \"workerCode\": \"WRK0000238\",\n      \"name\": \"Suresh Kumar\"\n    },\n    \"status\": \"ACCEPTED\",\n    \"source\": \"ADMIN_ASSIGNED\",\n    \"assignedBy\": {\n      \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n      \"name\": \"Rahul Prajapat\",\n      \"userType\": \"ADMIN\"\n    },\n    \"respondedAt\": \"2026-11-28T09:15:00Z\",\n    \"assignmentEndedAt\": \"2026-11-30T12:00:00Z\",\n    \"assignmentEndedReason\": \"COMPANY_REMOVAL\",\n    \"assignmentEndedBy\": {\n      \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n      \"name\": \"Rahul Prajapat\",\n      \"userType\": \"ADMIN\"\n    },\n    \"removalReason\": \"PERFORMANCE\",\n    \"exitRating\": 3,\n    \"companyCaused\": false,\n    \"createdAt\": \"2026-11-28T09:15:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - No active assignment",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/remove",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "remove"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"removalReason\": \"PERFORMANCE\",\n  \"exitRating\": 3,\n  \"companyCaused\": false\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This worker has no currently-active assignment on this vacancy.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-30T12:00:00Z\",\n    \"traceId\": \"4b5c6d7e0f18293a\"\n  }\n}"
+            },
+            {
+              "name": "400 - removalReason required",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications/remove",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications",
+                    "remove"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"companyCaused\": false\n}"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"'removalReason' is required unless this removal is companyCaused.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-30T12:00:00Z\",\n    \"traceId\": \"5c6d7e0f18293a4b\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List Vacancy Applications",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "applications"
+              ]
+            },
+            "description": "**Permission:** `vacancy_application.view`.\n\nEvery `vacancy_application` row ever recorded against this vacancy - NOT filtered to only currently-active rows (an ended assignment stays in this list forever; tell whether a row is still active purely by reading `assignmentEndedAt == null`). Returned as the same `VacancyApplicationResponse` shape the two mutating endpoints above return (this codebase's locked list-vs-view DTO rule - `workerCode`/`workerName` and the `assignedBy`/`assignmentEndedBy` admin display names are batch-resolved once per page, never once per row - so there is no separate summary shape, and no standalone single-GET-by-id endpoint for one application exists to compare against). 404s if the vacancy itself doesn't exist, before any application row is queried.\n\n**Pagination/sort:** standard Spring Data `page`/`size`/`sort` - sort/paging come entirely from the caller's request, with no endpoint-specific default order; size defaults/caps come from the application-wide Spring Data default (`default-page-size=100`, `max-page-size=500`).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown vacancy id | `RESOURCE_NOT_FOUND` | 404 |\n| `vacancyId` path segment isn't a parseable UUID | `VALIDATION_ERROR` | 400 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/applications",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "applications"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n        \"worker\": {\n          \"id\": \"8f7e6d5c-4b3a-4c2d-9e1f-0a9b8c7d6e5f\",\n          \"workerCode\": \"WRK0000199\",\n          \"name\": \"Anita Sharma\"\n        },\n        \"status\": \"ACCEPTED\",\n        \"source\": \"ADMIN_ASSIGNED\",\n        \"assignedBy\": {\n          \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n          \"name\": \"Rahul Prajapat\",\n          \"userType\": \"ADMIN\"\n        },\n        \"respondedAt\": \"2026-11-27T08:00:00Z\",\n        \"assignmentEndedAt\": null,\n        \"assignmentEndedReason\": null,\n        \"assignmentEndedBy\": null,\n        \"removalReason\": null,\n        \"exitRating\": null,\n        \"companyCaused\": false,\n        \"createdAt\": \"2026-11-27T08:00:00Z\"\n      },\n      {\n        \"id\": \"1e2d3c4b-5a6f-4e7d-8c9b-0a1f2e3d4c5b\",\n        \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n        \"worker\": {\n          \"id\": \"4d3c2b1a-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n          \"workerCode\": \"WRK0000238\",\n          \"name\": \"Suresh Kumar\"\n        },\n        \"status\": \"ACCEPTED\",\n        \"source\": \"ADMIN_ASSIGNED\",\n        \"assignedBy\": {\n          \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n          \"name\": \"Rahul Prajapat\",\n          \"userType\": \"ADMIN\"\n        },\n        \"respondedAt\": \"2026-11-28T09:15:00Z\",\n        \"assignmentEndedAt\": \"2026-11-30T12:00:00Z\",\n        \"assignmentEndedReason\": \"COMPANY_REMOVAL\",\n        \"assignmentEndedBy\": {\n          \"id\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n          \"name\": \"Rahul Prajapat\",\n          \"userType\": \"ADMIN\"\n        },\n        \"removalReason\": \"PERFORMANCE\",\n        \"exitRating\": 3,\n        \"companyCaused\": false,\n        \"createdAt\": \"2026-11-28T09:15:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown vacancy id",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/00000000-0000-4000-8000-000000000000/applications",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "00000000-0000-4000-8000-000000000000",
+                    "applications"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Vacancy not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-30T12:00:00Z\",\n    \"traceId\": \"6d7e0f18293a4b5c\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Refill Signals",
+      "description": "Read-only visibility over the auto-refill TRIGGER signal introduced alongside **Vacancy Applications** above - a pure \"detect the condition and expose it as queryable data\" layer, explicitly NOT a candidate-outreach/matching/notification engine (no such engine exists anywhere in this codebase). A signal is raised `OPEN` the moment a worker's assignment ends (via Remove Worker above, or two other out-of-scope entry points) while the vacancy still has `autoRefillEnabled=true`, still has an unfilled slot, and still has at least the admin-configured `AUTO_REFILL_MIN_DAYS_REMAINING` days left before its own `endDate` (a pilot default of 7 days, explicitly flagged in its own migration as needing business confirmation) - and is closed automatically the next time Directly Assign Worker above succeeds against that same vacancy. Permission: `vacancy_refill.view` for the one endpoint below - there is no mutating endpoint over this resource at all.",
+      "item": [
+        {
+          "name": "List Open Refill Signals",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/refill-signals?companyId={{companyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "refill-signals"
+              ],
+              "query": [
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}"
+                }
+              ]
+            },
+            "description": "**Permission:** `vacancy_refill.view`.\n\nEvery vacancy currently flagged `OPEN` (its slot opened up - a worker exited or was removed - and it is still worth refilling) - this endpoint only ever shows `OPEN` signals; there is no separate 'closed history' view anywhere in this codebase, and no single-GET-by-id endpoint for one signal either (this is the only endpoint over this resource, so there is no List-vs-single-Get DTO decision actually in play here - just the one view record for the one endpoint).\n\n`companyId` (optional) restricts to one company's own vacancies via an explicit join to `vacancy`. An unrecognized/non-existent `companyId` is NOT validated or rejected - it simply yields an empty page, never a 404.\n\nA signal is raised the instant a worker's assignment ends (Remove Worker above, or two other out-of-scope entry points: the attendance module's auto-exit/day-1-no-show endings, and Update Vacancy's end-date-extension overlap check) when ALL of: `autoRefillEnabled` is true; a genuine open slot remains (`headcountFilled < headcountRequired`); and at least `AUTO_REFILL_MIN_DAYS_REMAINING` days remain before the vacancy's own `endDate` (an admin-configurable payroll rate, pilot default 7 days - explicitly flagged in its own migration for business confirmation; the day-count boundary is inclusive). At most one `OPEN` signal can exist per vacancy at a time. Closed exclusively by the next successful Directly Assign Worker call against that same vacancy, regardless of whether it was this particular signal's own replacement - there is no scheduled sweep that auto-closes a stale signal once a vacancy's `endDate` later drifts too close without ever being refilled (a documented, deliberately deferred gap, not a silent omission).\n\n**Pagination:** same application-wide Spring Data default as List Vacancy Applications (`default-page-size=100`, `max-page-size=500`).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `companyId` query param present but not a parseable UUID | `VALIDATION_ERROR` | 400 |"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/refill-signals?companyId={{companyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "refill-signals"
+                  ],
+                  "query": [
+                    {
+                      "key": "companyId",
+                      "value": "{{companyId}}"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"3a4b5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d\",\n        \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n        \"vacancyCode\": \"VAC0000045\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"triggeredAt\": \"2026-11-30T12:00:00Z\",\n        \"triggeredReason\": \"COMPANY_REMOVAL\",\n        \"status\": \"OPEN\",\n        \"closedAt\": null,\n        \"createdAt\": \"2026-11-30T12:00:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "400 - Invalid companyId",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/vacancies/refill-signals?companyId=not-a-uuid",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "vacancies",
+                    "refill-signals"
+                  ],
+                  "query": [
+                    {
+                      "key": "companyId",
+                      "value": "not-a-uuid"
+                    }
+                  ]
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Invalid value for parameter 'companyId'\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-11-30T12:00:00Z\",\n    \"traceId\": \"7e0f18293a4b5c6d\"\n  }\n}"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

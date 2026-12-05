@@ -24,7 +24,7 @@ import java.util.UUID;
  *
  * <p>{@code vacancyApplicationId} is a plain UUID into the {@code vacancy} module's own
  * {@code vacancy_application} table - never a JPA relationship, resolved via {@code
- * vacancy.application.lookup.VacancyApplicationLookupService} wherever this module needs the owning
+ * vacancy.application.lookup.VacancyAssignmentLookupService} wherever this module needs the owning
  * worker/company/vacancy-type (this codebase's standing cross-module-reference convention).</p>
  */
 @Getter

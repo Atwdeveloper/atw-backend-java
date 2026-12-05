@@ -13,8 +13,8 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
@@ -69,13 +69,13 @@ public class LeaveApplicationService implements LeaveLookup {
 
     private final LeaveApplicationRepository leaveApplications;
     private final WorkerElBalanceRepository elBalances;
-    private final VacancyApplicationLookupService vacancyApplicationLookup;
+    private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
 
     public LeaveApplicationService(LeaveApplicationRepository leaveApplications, WorkerElBalanceRepository elBalances,
-                                   VacancyApplicationLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
+                                   VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
                                    AdminActorLookupService adminActorLookup, Clock clock) {
         this.leaveApplications = leaveApplications;
         this.elBalances = elBalances;
@@ -199,7 +199,7 @@ public class LeaveApplicationService implements LeaveLookup {
     /** Every leave application ever recorded against one assignment, newest first by default (sort/paging from the caller's {@link Pageable}). */
     @Transactional(readOnly = true)
     public PageResponse<LeaveApplicationView> list(UUID vacancyApplicationId, Pageable pageable) {
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
         WorkerSummary worker = resolveWorkerOrNull(summary.workerId());
         Page<LeaveApplication> page = leaveApplications.findByVacancyApplicationId(vacancyApplicationId, pageable);
         Set<UUID> deciderIds = page.getContent().stream().map(LeaveApplication::getDecidedByAdminId)
@@ -216,7 +216,7 @@ public class LeaveApplicationService implements LeaveLookup {
      * applies identically to an explicit and a silent approval.
      */
     private void applyElIfEligible(LeaveApplication application) {
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
         if (summary.vacancyType() != VacancyType.SALARY) {
             return; // DAILY/HOURLY/PIECE_RATE vacancies have no EL concept at all - per the governing spec
         }
@@ -230,14 +230,14 @@ public class LeaveApplicationService implements LeaveLookup {
     }
 
     private LeaveApplicationView toView(LeaveApplication application) {
-        VacancyApplicationSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
+        VacancyAssignmentSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
         WorkerSummary worker = resolveWorkerOrNull(summary.workerId());
         Map<UUID, String> adminNames = application.getDecidedByAdminId() == null
                 ? Map.of() : adminActorLookup.findNames(Set.of(application.getDecidedByAdminId()));
         return toView(application, summary, worker, adminNames);
     }
 
-    private static LeaveApplicationView toView(LeaveApplication application, VacancyApplicationSummary summary,
+    private static LeaveApplicationView toView(LeaveApplication application, VacancyAssignmentSummary summary,
                                                WorkerSummary worker, Map<UUID, String> adminNames) {
         ActorRef decidedBy = application.getDecidedByAdminId() == null ? null
                 : ActorRefs.fromAdminId(application.getDecidedByAdminId(), adminNames);

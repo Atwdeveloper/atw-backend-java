@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceReportRowRes
 import in.anytimework.atwbackend.attendance.api.admin.dto.BulkRecordManualAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.ManualAttendanceResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.RecordManualAttendanceRequest;
+import in.anytimework.atwbackend.attendance.api.admin.dto.RecordUnitsCompletedRequest;
 import in.anytimework.atwbackend.attendance.application.AttendanceReportService;
 import in.anytimework.atwbackend.attendance.application.AttendanceSearchCriteria;
 import in.anytimework.atwbackend.attendance.application.ManualAttendanceService;
@@ -131,6 +132,37 @@ public class AdminAttendanceApprovalController {
     public ApiResponse<ManualAttendanceResponse> approveAttendance(@PathVariable UUID attendanceId,
             @RequestBody ApproveAttendanceRequest request) {
         var view = manualAttendanceService.approveAttendance(attendanceId, currentAdmin.id().orElse(null), request.editedCheckOutAt());
+        return ApiResponse.ok(ManualAttendanceResponse.from(view));
+    }
+
+    @Operation(summary = "Record a PIECE_RATE day's completed-units count", description = """
+            **Permission:** `attendance.manual_entry`.
+
+            For a PIECE_RATE assignment's PRESENT day. Needs approval by a DIFFERENT admin UNLESS no other \
+            admin holding `attendance.approve` exists, in which case it is immediately self-approved by the \
+            recorder - the identical maker-checker rule the day's own manual entry already follows, applied \
+            to this SEPARATE units-approval track. Rejected (422) for a non-PIECE_RATE assignment or a \
+            non-PRESENT day.""")
+    @Parameter(name = "attendanceId", description = "Attendance row id.")
+    @PostMapping("/{attendanceId}/units")
+    @PreAuthorize("@authz.has('attendance.manual_entry')")
+    public ApiResponse<ManualAttendanceResponse> recordUnitsCompleted(@PathVariable UUID attendanceId,
+            @Valid @RequestBody RecordUnitsCompletedRequest request) {
+        var view = manualAttendanceService.recordUnitsCompleted(attendanceId, request.unitsCompleted(), currentAdmin.id().orElse(null));
+        return ApiResponse.ok(ManualAttendanceResponse.from(view));
+    }
+
+    @Operation(summary = "Approve a pending units-completed figure", description = """
+            **Permission:** `attendance.approve`.
+
+            Rejected (422) if the row's units are not currently `PENDING_APPROVAL` (including an already \
+            `SELF_APPROVED` figure - it needs no second approval at all), or if the approving admin is the \
+            SAME admin who recorded the units.""")
+    @Parameter(name = "attendanceId", description = "Attendance row id.")
+    @PostMapping("/{attendanceId}/units/approve")
+    @PreAuthorize("@authz.has('attendance.approve')")
+    public ApiResponse<ManualAttendanceResponse> approveUnits(@PathVariable UUID attendanceId) {
+        var view = manualAttendanceService.approveUnits(attendanceId, currentAdmin.id().orElse(null));
         return ApiResponse.ok(ManualAttendanceResponse.from(view));
     }
 

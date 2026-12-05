@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -37,6 +38,10 @@ public record AttendanceView(
         Integer overtimeMinutes,
         ApprovalStatus approvalStatus,
         ApprovalReason approvalReason,
-        boolean bulkEntry
+        boolean bulkEntry,
+        /** PIECE_RATE-only: null until recorded - see {@code Attendance#recordUnitsCompleted}'s own Javadoc. */
+        BigDecimal unitsCompleted,
+        /** {@link #unitsCompleted}'s own SEPARATE approval track - null until a units figure is first recorded. */
+        ApprovalStatus unitsApprovalStatus
 ) {
 }

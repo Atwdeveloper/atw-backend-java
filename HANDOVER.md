@@ -531,10 +531,14 @@ quirk, unrelated to the app or to how Azure's build pipeline will behave.
   (`ClockConfig`), independent of the container host's or JVM's default timezone — no `TZ` env var is
   needed for "today" to resolve correctly against Indian statutory dates.
 - See **FRONTEND_HANDOVER.md** for the complete API reference (every endpoint, every error code) and
-  **postman/** for eight ready-to-import Postman collections, split by module (Auth & Account, RBAC &
-  Staff, Masterdata, Health, Worker, Worker-KYC, Worker-FaceAuth, and Company) rather than bundled
-  into one file — both are kept current as the API evolves. The Company collection
-  (`ATW-Company.postman_collection.json`) is new this same round, alongside GST verification. The
-  frontend dev has already integrated against Auth & Account and RBAC & Staff; keep the pre-rename
-  `staff.*`/`roles.*` permission codes in mind as a real, not just theoretical, compatibility concern
-  if either of those is ever touched again.
+  **postman/** for ready-to-import Postman collections, split by module (Auth & Account, RBAC &
+  Staff, Masterdata, Health, Worker, Worker-KYC, Worker-FaceAuth, Company, Vacancy, Attendance, and
+  Payroll) rather than bundled into one file — both are kept current as the API evolves. The Company
+  collection (`ATW-Company.postman_collection.json`) is new alongside GST verification; the Vacancy
+  collection (`ATW-Vacancy.postman_collection.json`) is also already in `postman/`; the Attendance
+  (`ATW-Attendance.postman_collection.json`) and Payroll (`ATW-Payroll.postman_collection.json`)
+  collections are new this round, with full endpoint detail in `docs/vacancy-api.md`,
+  `docs/attendance-api.md`, and `docs/payroll-api.md` respectively. The frontend dev has already
+  integrated against Auth & Account and RBAC & Staff; keep the pre-rename `staff.*`/`roles.*`
+  permission codes in mind as a real, not just theoretical, compatibility concern if either of those
+  is ever touched again.

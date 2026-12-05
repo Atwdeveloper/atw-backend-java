@@ -7,6 +7,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -34,11 +35,16 @@ public record AttendanceReportRowResponse(
         @Schema(nullable = true) Integer overtimeMinutes,
         ApprovalStatus approvalStatus,
         @Schema(nullable = true) ApprovalReason approvalReason,
-        boolean bulkEntry
+        boolean bulkEntry,
+        @Schema(nullable = true, description = "PIECE_RATE-only: the recorded completed-units count for this day. Null until recorded.")
+        BigDecimal unitsCompleted,
+        @Schema(nullable = true, description = "unitsCompleted's own separate approval track. Null until a units figure is first recorded.")
+        ApprovalStatus unitsApprovalStatus
 ) {
     public static AttendanceReportRowResponse from(AttendanceView view) {
         return new AttendanceReportRowResponse(view.id(), view.vacancyApplicationId(), view.workerId(), view.workerCode(),
                 view.workerName(), view.attendanceDate(), view.status(), view.entryMethod(), view.checkInAt(), view.checkOutAt(),
-                view.checkOutPrefilled(), view.overtimeMinutes(), view.approvalStatus(), view.approvalReason(), view.bulkEntry());
+                view.checkOutPrefilled(), view.overtimeMinutes(), view.approvalStatus(), view.approvalReason(), view.bulkEntry(),
+                view.unitsCompleted(), view.unitsApprovalStatus());
     }
 }

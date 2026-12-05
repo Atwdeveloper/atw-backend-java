@@ -8,6 +8,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -34,10 +35,10 @@ import java.util.UUID;
  * {@code false}, never an explicit {@code NULL}).</p>
  *
  * <p>{@code vacancyApplicationId} is a plain UUID into the {@code vacancy} module's own
- * {@code vacancy_application} table - never a JPA relationship, resolved via
- * {@code vacancy.application.lookup.VacancyScheduleLookup} (the online-punch engine's own shift/trial/
- * week-off needs) or {@code vacancy.application.lookup.VacancyApplicationLookupService} (the manual-entry/
- * leave/report side's needs) - this codebase's standing cross-module-reference convention.</p>
+ * {@code vacancy_application} table - never a JPA relationship, resolved via {@code
+ * vacancy.application.lookup.VacancyAssignmentLookupService} (the one consolidated lookup covering both
+ * the online-punch engine's own shift/trial/week-off needs and the manual-entry/leave/report side's needs)
+ * - this codebase's standing cross-module-reference convention.</p>
  */
 @Getter
 @Entity
@@ -128,6 +129,30 @@ public class Attendance extends BaseEntity {
     /** True for a MANUAL row created via the bulk-mark-several-workers action - see this class's own Javadoc. */
     @Column(name = "is_bulk_entry", nullable = false)
     private boolean bulkEntry;
+
+    /** PIECE_RATE-only: the admin-recorded completed-units count for this day - see {@link #recordUnitsCompleted}'s own Javadoc. Null until recorded. */
+    @Column(name = "units_completed", precision = 10, scale = 2)
+    private BigDecimal unitsCompleted;
+
+    @Column(name = "units_recorded_by_admin_id")
+    private UUID unitsRecordedByAdminId;
+
+    /**
+     * {@link #unitsCompleted}'s OWN, SEPARATE maker-checker track - deliberately NOT the same column pair
+     * {@link #approvalStatus}/{@link #approvalReason} use for this row's day-level approval (late-arrival/
+     * forgotten-checkout/overtime/manual-entry): a single {@code approval_reason} column can only hold one
+     * value, so the units figure needs its own independent lane that can be pending while the day-level
+     * approval is already resolved, or vice versa.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "units_approval_status", length = 20)
+    private ApprovalStatus unitsApprovalStatus;
+
+    @Column(name = "units_approved_by_admin_id")
+    private UUID unitsApprovedByAdminId;
+
+    @Column(name = "units_approved_at")
+    private Instant unitsApprovedAt;
 
     protected Attendance() {
         // required by JPA
@@ -325,5 +350,35 @@ public class Attendance extends BaseEntity {
      */
     public void editCheckOutAt(Instant newCheckOutAt) {
         this.checkOutAt = newCheckOutAt;
+    }
+
+    /**
+     * Records (or corrects) a PIECE_RATE day's completed-units count - always routes {@link #unitsApprovalStatus}
+     * to {@link ApprovalStatus#PENDING_APPROVAL} first; the service calls {@link #markUnitsSelfApproved}
+     * immediately afterward if no other eligible approver exists, the identical maker-checker pattern
+     * {@link #markSelfApproved} already follows for the day itself. Overwrites any previous figure for this
+     * same day unconditionally (a correction, same "dumb setter, service owns the external rule" convention
+     * as every other mutator here) - clears any prior approval decision back to pending.
+     */
+    public void recordUnitsCompleted(BigDecimal unitsCompleted, UUID recordedByAdminId) {
+        this.unitsCompleted = unitsCompleted;
+        this.unitsRecordedByAdminId = recordedByAdminId;
+        this.unitsApprovalStatus = ApprovalStatus.PENDING_APPROVAL;
+        this.unitsApprovedByAdminId = null;
+        this.unitsApprovedAt = null;
+    }
+
+    /** Units counterpart of {@link #markSelfApproved} - see that method's own Javadoc. */
+    public void markUnitsSelfApproved(UUID recordedByAdminId, Instant approvedAt) {
+        this.unitsApprovalStatus = ApprovalStatus.SELF_APPROVED;
+        this.unitsApprovedByAdminId = recordedByAdminId;
+        this.unitsApprovedAt = approvedAt;
+    }
+
+    /** Units counterpart of {@link #approve} - see that method's own Javadoc. */
+    public void approveUnits(UUID approvedByAdminId, Instant approvedAt) {
+        this.unitsApprovalStatus = ApprovalStatus.APPROVED;
+        this.unitsApprovedByAdminId = approvedByAdminId;
+        this.unitsApprovedAt = approvedAt;
     }
 }

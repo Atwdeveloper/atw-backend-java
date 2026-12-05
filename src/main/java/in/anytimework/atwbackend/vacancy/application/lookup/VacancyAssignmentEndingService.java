@@ -8,7 +8,7 @@ import java.util.UUID;
  * The attendance module's cross-module entry point for ending a worker's currently-active assignment for
  * a SYSTEM/attendance-driven reason ({@link AssignmentEndedReason#AUTO_EXIT_ABSENCE}/
  * {@link AssignmentEndedReason#DAY1_NO_SHOW}) - the narrow write-side counterpart to
- * {@link VacancyScheduleLookup}'s reads. Mirrors {@code VacancyApplicationService#removeWorker}'s
+ * {@link VacancyAssignmentLookupService}'s reads. Mirrors {@code VacancyApplicationService#removeWorker}'s
  * company-initiated removal path (same pessimistic vacancy-row lock, same {@code headcountFilled}
  * decrement, same {@code autoRefillEnabled} "just decrement, never search for a replacement" scope), but
  * is a genuinely different, narrower operation: no {@code removalReason}/{@code exitRating}/
@@ -17,7 +17,7 @@ import java.util.UUID;
  *
  * <p>Implemented as a new, separate class in this package rather than added to
  * {@code VacancyApplicationService} directly, for the same concurrent-edit-avoidance reason
- * {@code VacancyAttendanceAssignmentRepository}'s own Javadoc documents.</p>
+ * {@code VacancyApplicationRepository}'s own Javadoc documents.</p>
  */
 public interface VacancyAssignmentEndingService {
 

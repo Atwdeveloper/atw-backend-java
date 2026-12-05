@@ -16,8 +16,15 @@ import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
+import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
@@ -32,6 +39,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -43,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,12 +67,15 @@ class VacancyServiceTest {
 
     private final VacancyRepository vacancies = mock(VacancyRepository.class);
     private final VacancyStatusHistoryRepository statusHistory = mock(VacancyStatusHistoryRepository.class);
+    private final VacancyApplicationRepository applications = mock(VacancyApplicationRepository.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final DesignationLookupService designationLookup = mock(DesignationLookupService.class);
     private final MinimumWageRateLookupService minimumWageRateLookup = mock(MinimumWageRateLookupService.class);
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
     private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
+    private final VacancyAssignmentEndingService assignmentEndingService = mock(VacancyAssignmentEndingService.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
@@ -74,8 +86,9 @@ class VacancyServiceTest {
     private final UUID skillCategoryId = UUID.randomUUID();
 
     private VacancyService service() {
-        return new VacancyService(vacancies, statusHistory, companyLookup, designationLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, currentAdmin, clock);
+        return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
+                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, assignmentLookup,
+                assignmentEndingService, currentAdmin, clock);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -296,6 +309,16 @@ class VacancyServiceTest {
                 b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
+    private UpdateVacancyCommand withTrialPeriodHours(Vacancy v, Integer trialPeriodHours) {
+        UpdateVacancyCommand b = updateCommandFrom(v);
+        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
+                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
+                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
+                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.trialPeriodDays(), trialPeriodHours, b.trialPeriodPaid(), b.autoRefillEnabled(),
+                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+    }
+
     private UpdateVacancyCommand withMinimumRating(Vacancy v, BigDecimal minimumRating) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
@@ -332,6 +355,15 @@ class VacancyServiceTest {
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
                 List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
                 false, null, null, false, true, null, null);
+    }
+
+    /** Like {@link #createCommand()} but with a caller-chosen {@code vacancyType}/{@code trialPeriodDays}/{@code trialPeriodHours} - needed for {@code validateTrialPeriodCaps} tests. */
+    private CreateVacancyCommand createCommand(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours) {
+        return new CreateVacancyCommand(companyId, companyAddressId, designationId, vacancyType,
+                5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
+                LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
+                List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
+                false, trialPeriodDays, trialPeriodHours, false, true, null, null);
     }
 
     // ---- create(): cross-module validation ---------------------------------------------------------
@@ -402,6 +434,77 @@ class VacancyServiceTest {
         assertThat(view.headcountFilled()).isZero();
         assertThat(view.autoRefillEnabled()).isTrue();
         verify(statusHistory).save(any());
+    }
+
+    // ---- create(): trial-period length caps (TRIAL_MAX_DAYS_SALARY / TRIAL_MAX_HOURS_OTHER) ----------
+
+    @Test
+    void create_salaryVacancy_trialPeriodDaysExceedsCap_throwsBusinessRuleException() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+
+        assertThatThrownBy(() -> service().create(createCommand(VacancyType.SALARY, 3, null)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodDays");
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void create_salaryVacancy_trialPeriodDaysAtCap_succeeds() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, 2, null)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void create_nonSalaryVacancy_trialPeriodHoursExceedsCap_throwsBusinessRuleException() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatThrownBy(() -> service().create(createCommand(VacancyType.DAILY, null, 5)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodHours");
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void create_nonSalaryVacancy_trialPeriodHoursAtCap_succeeds() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.DAILY, null, 4)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void create_salaryVacancy_trialPeriodHoursIsIgnoredByTheCapCheck_sinceSalaryUsesTrialPeriodDaysInstead() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        stubNamesHappyPath();
+        // No TRIAL_MAX_HOURS_OTHER stub at all - if the check wrongly validated hours for SALARY too,
+        // the unstubbed lookup would return null and this would NPE instead of succeeding.
+
+        assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, null, 999)))
+                .doesNotThrowAnyException();
     }
 
     // ---- update(): Tier 1 - locks the instant status first becomes PUBLISHED ------------------------
@@ -631,6 +734,34 @@ class VacancyServiceTest {
                 .hasMessageContaining("trialPeriodDays");
     }
 
+    // ---- update(): trial-period length caps enforced even while TIER2 is still unlocked (closes the
+    // gap a publish()-only check would leave open - see VacancyService.validateTrialPeriodCaps's Javadoc) -
+
+    @Test
+    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_pastTheCap_isRejected() {
+        Vacancy vacancy = draftVacancy(); // DAILY, trialPeriodHours = null, firstApplicantAt stays null
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 5)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("trialPeriodHours");
+    }
+
+    @Test
+    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_atCap_succeeds() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+
+        assertThatCode(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 4)))
+                .doesNotThrowAnyException();
+        assertThat(vacancy.getTrialPeriodHours()).isEqualTo(4);
+    }
+
     @Test
     void update_tier2Field_minimumRating_publishedButNoApplicantYet_isStillFreelyEditable() {
         Vacancy vacancy = draftVacancy(); // minimumRating = null, firstApplicantAt stays null
@@ -784,6 +915,202 @@ class VacancyServiceTest {
         assertThatCode(() -> service().update(UUID.randomUUID(), withEndDate(vacancy, extended)))
                 .doesNotThrowAnyException();
         assertThat(vacancy.getEndDate()).isEqualTo(extended);
+    }
+
+    // ---- update(): end-date extension overlap check (governing spec Sec 6.5 - "a worker whose extended
+    // days overlap another booking keeps his old end date; his slot refills after it") -------------------
+
+    private VacancyApplication activeApplicationOn(UUID vacancyId, UUID workerId) {
+        return new VacancyApplication(vacancyId, workerId, UUID.randomUUID(), clock.instant());
+    }
+
+    /** The overlap check compares against {@code vacancy.getId()} (set by JPA on a real loaded row) - a freshly-constructed test fixture never has one, so every overlap test must stamp it to match the id {@code service().update(...)} is called with. */
+    private void stubVacancyId(Vacancy vacancy, UUID vacancyId) {
+        ReflectionTestUtils.setField(vacancy, "id", vacancyId);
+    }
+
+    private VacancyAssignmentSummary otherActiveAssignment(UUID otherVacancyId, UUID workerId, LocalDate otherStart, LocalDate otherEnd) {
+        return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
+                otherStart.atStartOfDay(clock.getZone()).toInstant(), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                Set.of(), new BigDecimal("600.00"), null, null, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
+                false, true, otherEnd, null, null);
+    }
+
+    @Test
+    void update_endDateExtension_noActiveWorkers_doesNotCallEndAssignment() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of());
+
+        service().update(UUID.randomUUID(), withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithNoOtherAssignment_isNotEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of());
+
+        service().update(vacancyId, withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithNonOverlappingOtherAssignment_isNotEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate(); // 2026-12-31
+        LocalDate extended = originalEnd.plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // The other booking ends well BEFORE the extended window even starts (originalEnd + 1) - no overlap.
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, workerId, originalEnd.minusDays(30), originalEnd.minusDays(5))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_activeWorkerWithOverlappingOtherAssignment_endsThatWorkersAssignment() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate(); // 2026-12-31
+        LocalDate extended = originalEnd.plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // The other booking starts (originalEnd + 3) - squarely inside the extended window (originalEnd+1 .. extended).
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService).endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+    }
+
+    @Test
+    void update_endDateExtension_otherAssignmentOnTheSameVacancy_isIgnored_neverSelfConflicts() {
+        // VacancyAssignmentSummary.vacancyId() equal to the vacancy being updated must never count as an
+        // "other booking" - that would spuriously end every active worker on every extension.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        // Same vacancyId as the one being extended - must be ignored, even though its dates would otherwise overlap.
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(vacancyId, workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_inactiveOtherAssignment_isIgnored() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        VacancyAssignmentSummary inactiveOverlapping = new VacancyAssignmentSummary(otherApplicationId, otherVacancyId,
+                workerId, UUID.randomUUID(), false /* NOT active */, originalEnd.plusDays(3).atStartOfDay(clock.getZone()).toInstant(),
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"), null, null,
+                false, null, null, null, PayoutFrequency.WEEKLY, null, null, false, true, originalEnd.plusDays(20), null, null);
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId, inactiveOverlapping));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_multipleActiveWorkers_onlyTheConflictingOneIsEnded() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        LocalDate extended = originalEnd.plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID conflictingWorkerId = UUID.randomUUID();
+        UUID cleanWorkerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, conflictingWorkerId), activeApplicationOn(vacancyId, cleanWorkerId)));
+        when(assignmentLookup.applicationIdsForWorker(conflictingWorkerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.applicationIdsForWorker(cleanWorkerId)).thenReturn(List.of());
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(otherVacancyId, conflictingWorkerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, times(1)).endAssignment(any(), any(), any());
+        verify(assignmentEndingService).endAssignment(vacancyId, conflictingWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+        verify(assignmentEndingService, never()).endAssignment(vacancyId, cleanWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+    }
+
+    @Test
+    void update_endDate_noOpResubmit_neverChecksForExtensionConflicts() {
+        // Resubmitting the SAME endDate is not an extension at all - the overlap check must not even query.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), updateCommandFrom(vacancy));
+
+        verify(applications, never()).findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), any());
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
     }
 
     @Test

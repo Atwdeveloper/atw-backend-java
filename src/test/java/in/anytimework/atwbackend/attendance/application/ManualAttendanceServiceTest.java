@@ -6,13 +6,14 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustment;
 import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustmentRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationLookupService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyApplicationSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -29,6 +31,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,7 +50,7 @@ class ManualAttendanceServiceTest {
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final AttendanceAdjustmentRepository adjustments = mock(AttendanceAdjustmentRepository.class);
-    private final VacancyApplicationLookupService vacancyApplicationLookup = mock(VacancyApplicationLookupService.class);
+    private final VacancyAssignmentLookupService vacancyApplicationLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
@@ -71,14 +74,22 @@ class ManualAttendanceServiceTest {
 
     // ---- fixtures ---------------------------------------------------------------------------------
 
-    private VacancyApplicationSummary dayShiftSummary() {
-        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, VacancyType.DAILY,
-                LocalTime.of(9, 0), LocalTime.of(18, 0), true);
+    private VacancyAssignmentSummary dayShiftSummary() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
     }
 
-    private VacancyApplicationSummary nightShiftSummary() {
-        return new VacancyApplicationSummary(vacancyApplicationId, vacancyId, workerId, companyId, VacancyType.DAILY,
-                LocalTime.of(22, 0), LocalTime.of(6, 0), true);
+    private VacancyAssignmentSummary nightShiftSummary() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                VacancyType.DAILY, LocalTime.of(22, 0), LocalTime.of(6, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
+    }
+
+    private VacancyAssignmentSummary pieceRateShiftSummary() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
+                VacancyType.PIECE_RATE, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
+                false, null, null, null, null, null, null, false, false, null, null, null);
     }
 
     private void stubCommonLookups() {
@@ -178,8 +189,9 @@ class ManualAttendanceServiceTest {
         stubCommonLookups();
         UUID goodId = UUID.randomUUID();
         UUID badId = UUID.randomUUID();
-        when(vacancyApplicationLookup.get(goodId)).thenReturn(new VacancyApplicationSummary(goodId, vacancyId, workerId, companyId,
-                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), true));
+        when(vacancyApplicationLookup.get(goodId)).thenReturn(new VacancyAssignmentSummary(goodId, vacancyId, workerId, companyId,
+                true, Instant.EPOCH, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
+                null, null, false, null, null, null, null, null, null, false, false, null, null, null));
         when(vacancyApplicationLookup.get(badId)).thenThrow(new ResourceNotFoundException("Vacancy application not found"));
         when(attendances.findByVacancyApplicationIdAndAttendanceDateForUpdate(any(), any())).thenReturn(Optional.empty());
         when(adminActorLookup.existsOtherAdminWithPermission(any(), any())).thenReturn(false);
@@ -343,6 +355,138 @@ class ManualAttendanceServiceTest {
         assertThat(result.row().approvalStatus()).isEqualTo(ApprovalStatus.APPROVED);
         assertThat(result.approvedBy()).isNotNull();
         verify(adjustments, never()).save(any());
+    }
+
+    // =================================================================================================
+    // recordUnitsCompleted
+    // =================================================================================================
+
+    @Test
+    void recordUnitsCompleted_nullUnits_throwsValidationException() {
+        assertThatThrownBy(() -> service().recordUnitsCompleted(UUID.randomUUID(), null, recordedByAdminId))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("unitsCompleted");
+    }
+
+    @Test
+    void recordUnitsCompleted_negativeUnits_throwsValidationException() {
+        assertThatThrownBy(() -> service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("-1"), recordedByAdminId))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("unitsCompleted");
+    }
+
+    @Test
+    void recordUnitsCompleted_attendanceNotFound_throwsResourceNotFoundException() {
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("5"), recordedByAdminId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void recordUnitsCompleted_nonPresentDay_throwsBusinessRuleException() {
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), AttendanceStatus.ABSENT_UNEXCUSED);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+
+        assertThatThrownBy(() -> service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("5"), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("PRESENT day");
+    }
+
+    @Test
+    void recordUnitsCompleted_nonPieceRateAssignment_throwsBusinessRuleException() {
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(dayShiftSummary()); // DAILY, not PIECE_RATE.
+
+        assertThatThrownBy(() -> service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("5"), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("PIECE_RATE");
+    }
+
+    @Test
+    void recordUnitsCompleted_noOtherEligibleApprover_selfApproves() {
+        stubCommonLookups();
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(pieceRateShiftSummary());
+        when(adminActorLookup.existsOtherAdminWithPermission(recordedByAdminId, "attendance.approve")).thenReturn(false);
+
+        AttendanceDetailView result = service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("12"), recordedByAdminId);
+
+        assertThat(result.row().unitsCompleted()).isEqualByComparingTo("12");
+        assertThat(result.row().unitsApprovalStatus()).isEqualTo(ApprovalStatus.SELF_APPROVED);
+    }
+
+    @Test
+    void recordUnitsCompleted_otherEligibleApproverExists_pendingApproval() {
+        stubCommonLookups();
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(pieceRateShiftSummary());
+        when(adminActorLookup.existsOtherAdminWithPermission(recordedByAdminId, "attendance.approve")).thenReturn(true);
+
+        AttendanceDetailView result = service().recordUnitsCompleted(UUID.randomUUID(), new BigDecimal("12"), recordedByAdminId);
+
+        assertThat(result.row().unitsApprovalStatus()).isEqualTo(ApprovalStatus.PENDING_APPROVAL);
+    }
+
+    // =================================================================================================
+    // approveUnits
+    // =================================================================================================
+
+    @Test
+    void approveUnits_whenSelfApproved_throwsBusinessRuleException() {
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        attendance.recordUnitsCompleted(new BigDecimal("12"), recordedByAdminId);
+        attendance.markUnitsSelfApproved(recordedByAdminId, clock.instant());
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+
+        assertThatThrownBy(() -> service().approveUnits(UUID.randomUUID(), approvingAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("self-approved");
+    }
+
+    @Test
+    void approveUnits_whenNotPending_throwsBusinessRuleException() {
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        // unitsApprovalStatus stays null - never recorded at all, so definitely not PENDING_APPROVAL.
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+
+        assertThatThrownBy(() -> service().approveUnits(UUID.randomUUID(), approvingAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("not pending");
+    }
+
+    @Test
+    void approveUnits_whenSameAdminAsRecorder_throwsBusinessRuleException() {
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        attendance.recordUnitsCompleted(new BigDecimal("12"), recordedByAdminId);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+
+        assertThatThrownBy(() -> service().approveUnits(UUID.randomUUID(), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("different admin");
+    }
+
+    @Test
+    void approveUnits_happyPath_approves() {
+        stubCommonLookups();
+        Attendance attendance = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), Instant.parse("2026-11-30T09:00:00Z"),
+                Instant.parse("2026-11-30T18:00:00Z"), recordedByAdminId, false);
+        attendance.recordUnitsCompleted(new BigDecimal("12"), recordedByAdminId);
+        when(attendances.findByIdForUpdate(any())).thenReturn(Optional.of(attendance));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(pieceRateShiftSummary());
+
+        AttendanceDetailView result = service().approveUnits(UUID.randomUUID(), approvingAdminId);
+
+        assertThat(result.row().unitsApprovalStatus()).isEqualTo(ApprovalStatus.APPROVED);
     }
 
     // ---- fixtures -----------------------------------------------------------------------------------
