@@ -6,13 +6,13 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.UUID;
 
-/** aadhaarNumber/panNumber are masked (e.g. "********9012") unless the caller holds kyc.view_sensitive. */
+/** aadhaarNumber/panNumber are masked (e.g. "********9012") unless the caller holds workers.kyc.view_sensitive. */
 public record KycProfileDto(
         @Schema(description = "The worker this KYC profile belongs to.", example = "3fa85f64-5717-4562-b3fc-2c963f66afa6")
         UUID workerId,
 
         @Schema(description = "Aadhaar number, masked to the last 4 characters (e.g. \"********2346\") unless the "
-                + "caller holds kyc.view_sensitive. Null if none has been recorded yet.",
+                + "caller holds workers.kyc.view_sensitive. Null if none has been recorded yet.",
                 example = "********2346", nullable = true)
         String aadhaarNumber,
 

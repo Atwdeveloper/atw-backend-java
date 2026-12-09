@@ -18,8 +18,8 @@ import java.util.UUID;
 
 /**
  * Bank/payout details for a staff member; the account number is encrypted at rest.
- * {@code admin_staff.view} (checked at the controller) only ever sees a masked account number from here;
- * the full decrypted value is returned only to a caller who also holds
+ * {@code admin_staff.view} (checked at the controller) only ever sees every field masked from here;
+ * the full decrypted values are returned only to a caller who also holds
  * {@code admin_staff.view_bank_details}.
  */
 @Service
@@ -68,8 +68,14 @@ public class AdminStaffBankDetailService {
 
     private AdminUserBankDetailResponse toResponseDto(AdminUserBankDetail detail) {
         boolean unmasked = permissionChecker.has("admin_staff.view_bank_details");
-        String accountNumber = unmasked ? detail.getAccountNumber() : PiiMasking.maskTail(detail.getAccountNumber());
-        return new AdminUserBankDetailResponse(detail.getAccountHolderName(), detail.getBankName(),
-                accountNumber, detail.getIfscCode());
+        if (unmasked) {
+            return new AdminUserBankDetailResponse(detail.getAccountHolderName(), detail.getBankName(),
+                    detail.getAccountNumber(), detail.getIfscCode());
+        }
+        return new AdminUserBankDetailResponse(
+                PiiMasking.maskTail(detail.getAccountHolderName()),
+                PiiMasking.maskTail(detail.getBankName()),
+                PiiMasking.maskTail(detail.getAccountNumber()),
+                PiiMasking.maskMiddle(detail.getIfscCode(), 2, 2));
     }
 }

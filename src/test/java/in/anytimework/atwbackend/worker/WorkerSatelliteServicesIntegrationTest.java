@@ -144,12 +144,13 @@ class WorkerSatelliteServicesIntegrationTest {
     void bankDetail_update_thenGet_roundTrips() {
         UUID workerId = createWorker();
         WorkerBankDetailResponse updated = bankDetailService.update(workerId,
-                new UpdateWorkerBankDetailRequest("Ramesh Kumar", "SBI", "31234567890", "SBIN0001234"));
+                new UpdateWorkerBankDetailRequest("Ramesh Kumar", "State Bank of India", "31234567890", "SBIN0001234"));
 
-        // Without workers.view_bank_details (no authenticated caller in this test), the account number must be masked.
-        assertThat(updated.accountNumber()).isNotEqualTo("31234567890");
-        assertThat(updated.accountNumber()).endsWith("7890");
-        assertThat(updated.bankName()).isEqualTo("SBI");
+        // Without workers.view_bank_details (no authenticated caller in this test), every field is masked.
+        assertThat(updated.accountNumber()).isNotEqualTo("31234567890").endsWith("7890");
+        assertThat(updated.accountHolderName()).isNotEqualTo("Ramesh Kumar").endsWith("umar");
+        assertThat(updated.bankName()).isNotEqualTo("State Bank of India").endsWith("ndia");
+        assertThat(updated.ifscCode()).isNotEqualTo("SBIN0001234").startsWith("SB").endsWith("34");
     }
 
     @Test
@@ -269,7 +270,7 @@ class WorkerSatelliteServicesIntegrationTest {
         statutoryDetailService.updateUan(workerId, uan);
         WorkerStatutoryDetailResponse withEsic = statutoryDetailService.updateEsic(workerId, esic);
 
-        // Without kyc.view_sensitive (no authenticated caller in this test), both numbers are masked.
+        // Without workers.kyc.view_sensitive (no authenticated caller in this test), both numbers are masked.
         assertThat(withEsic.uanNumber()).endsWith("9012").isNotEqualTo(uan);
         assertThat(withEsic.esicNumber()).endsWith("3456").isNotEqualTo(esic);
     }

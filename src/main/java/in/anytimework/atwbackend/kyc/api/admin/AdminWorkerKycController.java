@@ -50,14 +50,14 @@ public class AdminWorkerKycController {
     }
 
     @GetMapping("/workers/{workerId}/kyc")
-    @PreAuthorize("@authz.has('kyc.view')")
+    @PreAuthorize("@authz.has('workers.kyc.view')")
     @Operation(summary = "Get a worker's KYC profile",
             description = "Never 404s, even for an unknown workerId - a worker with no KYC profile row yet "
                     + "returns a NOT_STARTED placeholder (overallStatus: \"NOT_STARTED\", both numbers null, "
                     + "verifiedAt/verificationRef both null). This is a deliberate \"always 200\" design so a "
                     + "worker-detail screen never needs special-case error handling just to render its KYC tab. "
                     + "aadhaarNumber/panNumber are masked to the last 4 characters unless the caller also holds "
-                    + "kyc.view_sensitive, in which case they come back unmasked.")
+                    + "workers.kyc.view_sensitive, in which case they come back unmasked.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
                     description = "KYC profile (or a NOT_STARTED placeholder if none exists yet for this worker).",
@@ -117,7 +117,7 @@ public class AdminWorkerKycController {
     }
 
     @PutMapping("/workers/{workerId}/kyc/aadhaar")
-    @PreAuthorize("@authz.has('kyc.submit')")
+    @PreAuthorize("@authz.has('workers.kyc.submit')")
     @Operation(summary = "Manually submit a worker's Aadhaar number",
             description = "Manual, unverified fallback for a worker who didn't go through (or whose) Aadhaar "
                     + "e-KYC didn't succeed - see the Admin - Worker Intake (Aadhaar e-KYC) tag for the live "
@@ -174,7 +174,7 @@ public class AdminWorkerKycController {
     }
 
     @PutMapping("/workers/{workerId}/kyc/pan")
-    @PreAuthorize("@authz.has('kyc.submit')")
+    @PreAuthorize("@authz.has('workers.kyc.submit')")
     @Operation(summary = "Manually submit a worker's PAN",
             description = "Same manual, unverified-fallback shape as Submit Aadhaar, for PAN. As of 2026-11-13, "
                     + "panNumber must match 5 letters, 4 digits, 1 letter (e.g. ABCPE1234F) - this format check is "

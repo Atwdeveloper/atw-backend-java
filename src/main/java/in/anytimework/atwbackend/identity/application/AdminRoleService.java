@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.identity.application;
 import in.anytimework.atwbackend.identity.api.role.dto.CreateAdminRoleRequest;
 import in.anytimework.atwbackend.identity.api.role.dto.AdminRoleResponse;
 import in.anytimework.atwbackend.identity.api.role.dto.UpdateAdminRoleRequest;
+import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.identity.domain.AdminPermission;
 import in.anytimework.atwbackend.identity.domain.AdminPermissionRepository;
@@ -47,15 +48,18 @@ public class AdminRoleService {
     private final AdminAuditService audit;
     private final CurrentAdmin currentAdmin;
     private final PermissionEscalationGuard escalationGuard;
+    private final RefreshTokenService refreshTokenService;
 
     public AdminRoleService(AdminRoleRepository roles, AdminPermissionRepository permissions, AdminUserRepository adminUsers,
-                       AdminAuditService audit, CurrentAdmin currentAdmin, PermissionEscalationGuard escalationGuard) {
+                       AdminAuditService audit, CurrentAdmin currentAdmin, PermissionEscalationGuard escalationGuard,
+                       RefreshTokenService refreshTokenService) {
         this.roles = roles;
         this.permissions = permissions;
         this.adminUsers = adminUsers;
         this.audit = audit;
         this.currentAdmin = currentAdmin;
         this.escalationGuard = escalationGuard;
+        this.refreshTokenService = refreshTokenService;
     }
 
     /**
@@ -116,11 +120,25 @@ public class AdminRoleService {
         if (roles.existsByNameAndIdNot(request.name(), id)) {
             throw new ConflictException("A role named '" + request.name() + "' already exists.");
         }
+        Set<String> oldCodes = codesOf(role.getPermissions());
         Set<AdminPermission> resolved = resolvePermissions(request.permissionCodes());
         escalationGuard.requireWithinOwnPermissions(codesOf(resolved));
+        boolean permissionsChanged = !codesOf(resolved).equals(oldCodes);
         role.rename(request.name(), request.description());
         role.replacePermissions(resolved);
         role = roles.save(role);
+        if (permissionsChanged) {
+            // A role's permissions taking effect only "eventually" (riding out a holder's up-to-15-minute
+            // access token) is a real security gap for a permission REMOVAL - same reasoning as
+            // AdminStaffService.update()'s per-admin bump+revoke on a role REASSIGNMENT, extended here to
+            // "the role itself now grants something different", which can affect many admins at once.
+            List<AdminUser> holders = adminUsers.findAllByRolesId(role.getId());
+            if (!holders.isEmpty()) {
+                holders.forEach(AdminUser::bumpSecurityVersion);
+                adminUsers.saveAll(holders);
+                refreshTokenService.revokeAllForAdmins(holders.stream().map(AdminUser::getId).toList());
+            }
+        }
         audit.record(currentAdmin.id().orElse(null), "ADMIN_ROLE_UPDATED", role.getId().toString(), ip, userAgent);
         return toDto(role);
     }

@@ -762,17 +762,17 @@ public class AdminStaffController {
         return ApiResponse.ok(kycService.update(id, request, HttpRequests.clientIp(http), HttpRequests.userAgent(http)));
     }
 
-    /** admin_staff.view alone returns a masked account number; admin_staff.view_bank_details sees it unmasked. */
+    /** admin_staff.view alone returns every field masked; admin_staff.view_bank_details sees all of them unmasked. */
     @GetMapping("/{id}/bank-detail")
     @PreAuthorize("@authz.has('admin_staff.view')")
     @Operation(summary = "Get a staff member's bank/payout details",
             description = "Returns `{accountHolderName, bankName, accountNumber, ifscCode}` - all "
                     + "`null` until set (no 404 if never saved). `accountNumber` is encrypted at rest (same "
-                    + "mechanism as KYC).\n\n**Masking:** `accountNumber` follows the exact same masking rule as "
-                    + "KYC above, gated by `admin_staff.view_bank_details` instead of `admin_staff.view_kyc` (same "
+                    + "mechanism as KYC).\n\n**Masking:** every field is masked unless the caller also holds "
+                    + "`admin_staff.view_bank_details` instead of `admin_staff.view_kyc` (same "
                     + "two seed roles hold it by default, but they are two independent permission codes - holding "
-                    + "one does not imply the other). `accountHolderName`, `bankName`, `ifscCode` are "
-                    + "**never masked** - only the account number is treated as sensitive here.")
+                    + "one does not imply the other). `accountHolderName`/`bankName` keep their last 4 characters "
+                    + "(same rule as `accountNumber`); `ifscCode` keeps its first 2 and last 2 characters.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Masked (caller holds only `admin_staff.view`).",
                     content = @Content(mediaType = "application/json", examples = {
@@ -780,10 +780,10 @@ public class AdminStaffController {
                                     {
                                       "success": true,
                                       "data": {
-                                        "accountHolderName": "Staff Holder",
-                                        "bankName": "Test Bank",
+                                        "accountHolderName": "********lder",
+                                        "bankName": "*****Bank",
                                         "accountNumber": "********2333",
-                                        "ifscCode": "TEST0001234"
+                                        "ifscCode": "TE*******34"
                                       },
                                       "error": null
                                     }"""),
