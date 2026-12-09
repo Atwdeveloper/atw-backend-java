@@ -20,10 +20,10 @@ import java.util.UUID;
 
 /**
  * A worker's bank/payout details; the account number is encrypted at rest. {@code workers.view}
- * (checked at the controller) only ever sees a masked account number from here; the full decrypted
- * value is returned only to a caller who also holds {@code workers.view_bank_details} - a dedicated
- * unmask permission, independent of {@code kyc.view_sensitive} (which unmasks Aadhaar/PAN/UAN/ESIC
- * instead). Bank account numbers and government identity numbers are different risk categories -
+ * (checked at the controller) only ever sees every field masked from here; the full decrypted values
+ * are returned only to a caller who also holds {@code workers.view_bank_details} - a dedicated unmask
+ * permission, independent of {@code workers.kyc.view_sensitive} (which unmasks Aadhaar/PAN/UAN/ESIC
+ * instead). Bank account details and government identity numbers are different risk categories -
  * financial/payout fraud vs. identity-document exposure - so granting one no longer silently grants
  * the other. Mirrors how {@code admin_staff.view_bank_details}/{@code admin_staff.view_kyc} already
  * split the same two concerns for the identity module's own staff records.
@@ -127,8 +127,15 @@ public class WorkerBankDetailService {
 
     private WorkerBankDetailResponse toDto(WorkerBankDetail detail) {
         boolean unmasked = permissionChecker.has("workers.view_bank_details");
-        String accountNumber = unmasked ? detail.getAccountNumber() : PiiMasking.maskTail(detail.getAccountNumber());
-        return new WorkerBankDetailResponse(detail.getAccountHolderName(), detail.getBankName(), accountNumber,
-                detail.getIfscCode(), detail.isVerified(), detail.getVerifiedAt());
+        if (unmasked) {
+            return new WorkerBankDetailResponse(detail.getAccountHolderName(), detail.getBankName(),
+                    detail.getAccountNumber(), detail.getIfscCode(), detail.isVerified(), detail.getVerifiedAt());
+        }
+        return new WorkerBankDetailResponse(
+                PiiMasking.maskTail(detail.getAccountHolderName()),
+                PiiMasking.maskTail(detail.getBankName()),
+                PiiMasking.maskTail(detail.getAccountNumber()),
+                PiiMasking.maskMiddle(detail.getIfscCode(), 2, 2),
+                detail.isVerified(), detail.getVerifiedAt());
     }
 }

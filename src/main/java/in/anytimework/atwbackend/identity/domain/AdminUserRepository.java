@@ -41,6 +41,9 @@ public interface AdminUserRepository extends JpaRepository<AdminUser, UUID>, Jpa
     /** How many admins currently hold this role — used to block deleting a role still in use. */
     long countByRolesId(UUID roleId);
 
+    /** Every admin currently holding this role - used to force a re-login for all of them when the role's permission set changes. */
+    List<AdminUser> findAllByRolesId(UUID roleId);
+
     /** Distinct role ids assigned to at least one admin - backs the staff filter-options endpoint. */
     @Query("select distinct r.id from AdminUser a join a.roles r")
     List<UUID> findDistinctAssignedRoleIds();

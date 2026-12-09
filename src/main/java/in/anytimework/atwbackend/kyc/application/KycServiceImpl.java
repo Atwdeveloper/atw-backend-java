@@ -145,7 +145,7 @@ class KycServiceImpl implements KycService {
     }
 
     private KycProfileDto toDto(WorkerKycProfile profile) {
-        boolean unmasked = permissionChecker.has("kyc.view_sensitive");
+        boolean unmasked = permissionChecker.has("workers.kyc.view_sensitive");
         return new KycProfileDto(
                 profile.getWorkerId(),
                 mask(profile.getAadhaarNumber(), unmasked),

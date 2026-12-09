@@ -5,7 +5,7 @@ package in.anytimework.atwbackend.worker.application.lookup;
  * report (governing spec Sec 9.4, which needs the real numbers in its structured output) and by its
  * anomaly detector (which only cares whether each is present at all). Returned as the real values, not
  * masked: unlike the worker module's own HTTP response ({@code WorkerStatutoryDetailResponse}, masked
- * unless the caller holds {@code kyc.view_sensitive}), this is a server-side cross-module read for an
+ * unless the caller holds {@code workers.kyc.view_sensitive}), this is a server-side cross-module read for an
  * equally admin-only, equally-permissioned consumer ({@code payroll.view_reports}/anomaly detection) -
  * masking is this module's own API-boundary concern, not a lookup-boundary one (same reasoning
  * {@code WorkerSummary}/{@code CompanySummary} already apply to their own plain fields).

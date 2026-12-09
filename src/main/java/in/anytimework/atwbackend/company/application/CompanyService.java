@@ -63,7 +63,7 @@ import java.util.stream.Collectors;
  * ({@code company.view/create/edit/delete/manage_status/view_sensitive/export}) is enforced at the
  * controller (part 2 of this module), exactly matching how {@code WorkerService}/{@code AdminStaffService}
  * leave {@code @PreAuthorize} entirely to their own controllers - except {@code company.view_sensitive},
- * which (like {@code kyc.view_sensitive}) this service checks itself via {@link PermissionChecker} to
+ * which (like {@code workers.kyc.view_sensitive}) this service checks itself via {@link PermissionChecker} to
  * decide whether to mask GST/PAN in its response, mirroring {@code KycServiceImpl.toDto}'s exact
  * precedent.
  *

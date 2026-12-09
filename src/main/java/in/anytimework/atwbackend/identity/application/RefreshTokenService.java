@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -94,6 +95,15 @@ public class RefreshTokenService {
     @Transactional
     public void revokeAllForAdmin(UUID adminUserId) {
         repository.revokeAllActiveForAdmin(adminUserId, clock.instant());
+    }
+
+    /** Batched variant of {@link #revokeAllForAdmin} - used when a role's permission set changes and every holder must re-authenticate. */
+    @Transactional
+    public void revokeAllForAdmins(Collection<UUID> adminUserIds) {
+        if (adminUserIds.isEmpty()) {
+            return;
+        }
+        repository.revokeAllActiveForAdmins(adminUserIds, clock.instant());
     }
 
     private IssuedRefresh issue(UUID adminUserId, UUID familyId, String ipAddress, String userAgent) {

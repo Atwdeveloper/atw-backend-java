@@ -21,7 +21,7 @@ import java.util.UUID;
  * never hard-validated or verified either, only soft-flagged a missing one for an "incomplete
  * profile" admin filter).
  *
- * <p>Both numbers are masked/unmasked the same way as Aadhaar/PAN ({@code kyc.view_sensitive}) - same
+ * <p>Both numbers are masked/unmasked the same way as Aadhaar/PAN ({@code workers.kyc.view_sensitive}) - same
  * risk category, government-issued identifiers - but this sub-resource is accessed/edited through
  * plain {@code workers.view}/{@code workers.edit} like {@link WorkerBankDetail}, not a dedicated
  * permission module of its own (unlike {@code kyc}/{@code faceauth}, which earned separate permission

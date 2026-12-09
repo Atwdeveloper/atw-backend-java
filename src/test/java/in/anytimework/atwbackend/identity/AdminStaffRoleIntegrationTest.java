@@ -251,6 +251,40 @@ class AdminStaffRoleIntegrationTest {
     }
 
     @Test
+    void updateRole_changingItsPermissions_revokesSessionsOfEveryAdminHoldingIt() {
+        AdminRoleResponse role = createRoleAsSuperAdmin("Revocable Role " + unique(), null, List.of("workers.view"));
+        AdminStaffResponse staff = createStaffAsSuperAdmin("Role Edit Target", List.of(role.id()));
+        String inviteToken = extractToken(emailSender.last().htmlBody());
+        authService.acceptInvite(inviteToken, "BrandNew@12345", "127.0.0.1", "JUnit");
+        AuthTokens tokens = loginFully(staff);
+        int securityVersionBefore = adminUsers.findById(staff.id()).orElseThrow().getSecurityVersion();
+
+        UUID setupActor = createSuperAdminActor();
+        actingAs(setupActor, () -> roleService.update(role.id(),
+                new UpdateAdminRoleRequest(role.name(), role.description(), List.of("workers.edit")), "127.0.0.1", "JUnit"));
+
+        assertThat(adminUsers.findById(staff.id()).orElseThrow().getSecurityVersion()).isGreaterThan(securityVersionBefore);
+        assertThatThrownBy(() -> authService.refresh(tokens.refreshToken(), "127.0.0.1", "JUnit"))
+                .isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test
+    void updateRole_withoutActuallyChangingPermissions_doesNotRevokeSessions() {
+        AdminRoleResponse role = createRoleAsSuperAdmin("Stable Role " + unique(), null, List.of("workers.view"));
+        AdminStaffResponse staff = createStaffAsSuperAdmin("Role Rename Target", List.of(role.id()));
+        String inviteToken = extractToken(emailSender.last().htmlBody());
+        authService.acceptInvite(inviteToken, "BrandNew@12345", "127.0.0.1", "JUnit");
+        AuthTokens tokens = loginFully(staff);
+
+        UUID setupActor = createSuperAdminActor();
+        actingAs(setupActor, () -> roleService.update(role.id(),
+                new UpdateAdminRoleRequest("Renamed " + role.name(), "new description", List.of("workers.view")),
+                "127.0.0.1", "JUnit"));
+
+        assertThatCode(() -> authService.refresh(tokens.refreshToken(), "127.0.0.1", "JUnit")).doesNotThrowAnyException();
+    }
+
+    @Test
     void deleteRole_thatIsAssignedToStaff_isRejected() {
         AdminRoleResponse role = roleService.create(new CreateAdminRoleRequest("Assigned Role " + unique(), null, List.of()),
                 "127.0.0.1", "JUnit");
@@ -463,7 +497,7 @@ class AdminStaffRoleIntegrationTest {
     }
 
     @Test
-    void staffBankDetail_accountNumberIsEncryptedAndMaskedWithoutViewBankDetailsPermission() {
+    void staffBankDetail_everyFieldIsMaskedWithoutViewBankDetailsPermission_andFullyVisibleWithIt() {
         AdminStaffResponse target = createStaffAsSuperAdmin("Bank Target", List.of());
         UUID setupActor = createSuperAdminActor();
         actingAs(setupActor, () -> staffBankDetailService.update(target.id(),
@@ -475,13 +509,22 @@ class AdminStaffRoleIntegrationTest {
         assertThat(rawStored).isNotEqualTo("000111222333").doesNotContain("000111222333");
 
         AdminRoleResponse viewOnly = createRoleAsSuperAdmin("View Only Bank " + unique(), null, List.of("admin_staff.view"));
+        AdminRoleResponse viewBankDetails = createRoleAsSuperAdmin("View Bank Details " + unique(), null,
+                List.of("admin_staff.view", "admin_staff.view_bank_details"));
         AdminStaffResponse viewOnlyActor = createStaffAsSuperAdmin("View Only Bank Actor", List.of(viewOnly.id()));
+        AdminStaffResponse viewBankDetailsActor = createStaffAsSuperAdmin("View Bank Details Actor", List.of(viewBankDetails.id()));
 
         AdminUserBankDetailResponse masked = actingAs(viewOnlyActor.id(), () -> staffBankDetailService.get(target.id()));
         assertThat(masked.accountNumber()).isNotEqualTo("000111222333").endsWith("2333");
-        // Non-sensitive fields are never masked.
-        assertThat(masked.bankName()).isEqualTo("Test Bank");
-        assertThat(masked.ifscCode()).isEqualTo("TEST0001234");
+        assertThat(masked.accountHolderName()).isEqualTo("*********lder");
+        assertThat(masked.bankName()).isEqualTo("*****Bank");
+        assertThat(masked.ifscCode()).isEqualTo("TE*******34");
+
+        AdminUserBankDetailResponse unmasked = actingAs(viewBankDetailsActor.id(), () -> staffBankDetailService.get(target.id()));
+        assertThat(unmasked.accountNumber()).isEqualTo("000111222333");
+        assertThat(unmasked.accountHolderName()).isEqualTo("Target Holder");
+        assertThat(unmasked.bankName()).isEqualTo("Test Bank");
+        assertThat(unmasked.ifscCode()).isEqualTo("TEST0001234");
     }
 
     @Test

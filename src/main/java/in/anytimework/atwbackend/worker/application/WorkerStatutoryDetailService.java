@@ -18,7 +18,7 @@ import java.util.UUID;
  * A worker's statutory identity numbers (UAN, ESIC). Masking/permission shape mirrors
  * {@code WorkerBankDetailService}: {@code workers.view}/{@code workers.edit} (checked at the
  * controller) gate this sub-resource; the unmasked value is returned only to a caller who also holds
- * {@code kyc.view_sensitive} - reused from the kyc module rather than minted fresh, since UAN/ESIC
+ * {@code workers.kyc.view_sensitive} - reused from the kyc module's sensitivity gate rather than minted fresh, since UAN/ESIC
  * are the same risk category as Aadhaar/PAN (government identity numbers), unlike a bank account
  * number (see {@code workers.view_bank_details}).
  */
@@ -80,7 +80,7 @@ public class WorkerStatutoryDetailService {
     }
 
     private WorkerStatutoryDetailResponse toDto(WorkerStatutoryDetail detail) {
-        boolean unmasked = permissionChecker.has("kyc.view_sensitive");
+        boolean unmasked = permissionChecker.has("workers.kyc.view_sensitive");
         String uan = unmasked ? detail.getUanNumber() : PiiMasking.maskTail(detail.getUanNumber());
         String esic = unmasked ? detail.getEsicNumber() : PiiMasking.maskTail(detail.getEsicNumber());
         return new WorkerStatutoryDetailResponse(uan, esic);

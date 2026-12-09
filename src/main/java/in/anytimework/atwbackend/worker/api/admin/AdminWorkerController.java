@@ -82,7 +82,7 @@ import java.util.UUID;
 @Tag(name = "Admin - Workers", description = "Worker CRUD, designation/skill assignment, status "
         + "lifecycle, bulk status/delete, Excel export, and the address/bank-detail/notes sub-resources. "
         + "Every endpoint requires the matching workers.* permission (holder noted per endpoint); "
-        + "bank-detail reads are additionally masked unless the caller also holds kyc.view_sensitive. "
+        + "bank-detail reads are additionally masked unless the caller also holds workers.kyc.view_sensitive. "
         + "Worker KYC itself (Aadhaar/PAN submission, document review) and face-biometric enrollment "
         + "live under their own controllers in the kyc/faceauth modules - this controller only ever "
         + "reads their already-computed, read-only summaries (kycStatus, faceEnrollment).")
@@ -393,10 +393,10 @@ public class AdminWorkerController {
             {
               "success": true,
               "data": {
-                "accountHolderName": "Ramesh Kumar Sharma",
-                "bankName": "State Bank of India",
+                "accountHolderName": "***************arma",
+                "bankName": "***************ndia",
                 "accountNumber": "**********5678",
-                "ifscCode": "SBIN0001234",
+                "ifscCode": "SB*******34",
                 "verified": false,
                 "verifiedAt": null
               },
@@ -1090,10 +1090,12 @@ public class AdminWorkerController {
     @Operation(summary = "Get a worker's bank detail", description = """
             **Permission:** `workers.view`.
 
-            `accountNumber` is **masked** (e.g. `**********5678`) unless the caller also holds \
-            `workers.view_bank_details` - a dedicated unmask permission, independent of the kyc \
-            module's `kyc.view_sensitive` (which only covers Aadhaar/PAN/UAN/ESIC). When no bank detail \
-            has been saved yet, every field comes back null/false - not a 404.""")
+            Every field (`accountHolderName`, `bankName`, `accountNumber`, `ifscCode`) is **masked** \
+            unless the caller also holds `workers.view_bank_details` - a dedicated unmask permission, \
+            independent of the kyc module's `workers.kyc.view_sensitive` (which only covers \
+            Aadhaar/PAN/UAN/ESIC). `accountHolderName`/`bankName` keep their last 4 characters; \
+            `ifscCode` keeps its first 2 and last 2 characters. When no bank detail has been saved yet, \
+            every field comes back null/false - not a 404.""")
     @Parameter(name = "id", description = "Worker id.", example = "c7a1e4d2-9b3f-4a6e-8c5d-1f2a3b4c5d6e")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "The bank detail (masked unless workers.view_bank_details).",
             content = @Content(schema = @Schema(implementation = WorkerBankDetailResponse.class),
@@ -1110,9 +1112,10 @@ public class AdminWorkerController {
             **Permission:** `workers.edit`.
 
             Full replace of the bank detail row - every field is optional, captured progressively. \
-            `accountNumber` is stored encrypted at rest and is masked back on every read (including this \
-            call's own response) unless the caller holds `workers.view_bank_details`. Saving new details \
-            always clears any prior verification - re-run verify after any edit.""")
+            `accountNumber` is stored encrypted at rest; it and every other field (`accountHolderName`, \
+            `bankName`, `ifscCode`) come back masked on every read (including this call's own response) \
+            unless the caller holds `workers.view_bank_details`. Saving new details always clears any \
+            prior verification - re-run verify after any edit.""")
     @Parameter(name = "id", description = "Worker id.", example = "c7a1e4d2-9b3f-4a6e-8c5d-1f2a3b4c5d6e")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Updated bank detail (masked unless workers.view_bank_details).",
             content = @Content(schema = @Schema(implementation = WorkerBankDetailResponse.class),
@@ -1174,11 +1177,11 @@ public class AdminWorkerController {
             **Permission:** `workers.view`.
 
             UAN (EPFO) and ESIC number - both masked (e.g. `********2346`) unless the caller also \
-            holds `kyc.view_sensitive` (the same sensitivity gate as the kyc module's Aadhaar/PAN - \
+            holds `workers.kyc.view_sensitive` (the same sensitivity gate as the kyc module's Aadhaar/PAN - \
             these are the same risk category). When neither has been saved yet, both fields come back \
             null - not a 404.""")
     @Parameter(name = "id", description = "Worker id.", example = "c7a1e4d2-9b3f-4a6e-8c5d-1f2a3b4c5d6e")
-    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "The statutory detail (masked unless kyc.view_sensitive).",
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "The statutory detail (masked unless workers.kyc.view_sensitive).",
             content = @Content(schema = @Schema(implementation = WorkerStatutoryDetailResponse.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Unknown worker id.",
             content = @Content(examples = @ExampleObject(value = EX_ERROR_NOT_FOUND)))
