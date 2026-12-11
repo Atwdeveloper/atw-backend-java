@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.identity.application;
 
-import in.anytimework.atwbackend.identity.api.staff.dto.AdminUserBankDetailDto;
+import in.anytimework.atwbackend.identity.api.staff.dto.AdminUserBankDetailResponse;
 import in.anytimework.atwbackend.identity.api.staff.dto.UpdateBankDetailRequest;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserBankDetail;
@@ -18,8 +18,8 @@ import java.util.UUID;
 
 /**
  * Bank/payout details for a staff member; the account number is encrypted at rest.
- * {@code admin_staff.view} (checked at the controller) only ever sees a masked account number from here;
- * the full decrypted value is returned only to a caller who also holds
+ * {@code admin_staff.view} (checked at the controller) only ever sees every field masked from here;
+ * the full decrypted values are returned only to a caller who also holds
  * {@code admin_staff.view_bank_details}.
  */
 @Service
@@ -42,22 +42,21 @@ public class AdminStaffBankDetailService {
     }
 
     @Transactional(readOnly = true)
-    public AdminUserBankDetailDto get(UUID staffId) {
+    public AdminUserBankDetailResponse get(UUID staffId) {
         requireStaffExists(staffId);
         return bankDetails.findByAdminUserId(staffId).map(this::toResponseDto)
-                .orElse(new AdminUserBankDetailDto(null, null, null, null, null));
+                .orElse(new AdminUserBankDetailResponse(null, null, null, null));
     }
 
     @Transactional
-    public AdminUserBankDetailDto update(UUID staffId, UpdateBankDetailRequest request, String ip, String userAgent) {
+    public AdminUserBankDetailResponse update(UUID staffId, UpdateBankDetailRequest request, String ip, String userAgent) {
         AdminUser admin = requireStaffExists(staffId);
         if (admin.isSuperAdmin()) {
             throw new BusinessRuleException("Super-admin accounts cannot be modified through this endpoint.");
         }
         AdminUserBankDetail detail = bankDetails.findByAdminUserId(staffId)
                 .orElseGet(() -> new AdminUserBankDetail(staffId));
-        detail.update(request.accountHolderName(), request.bankName(), request.accountNumber(),
-                request.ifscCode(), request.branchName());
+        detail.update(request.accountHolderName(), request.bankName(), request.accountNumber(), request.ifscCode());
         detail = bankDetails.save(detail);
         audit.record(currentAdmin.id().orElse(null), "ADMIN_STAFF_BANK_DETAIL_UPDATED", staffId.toString(), ip, userAgent);
         return toResponseDto(detail);
@@ -67,10 +66,16 @@ public class AdminStaffBankDetailService {
         return adminUsers.findById(staffId).orElseThrow(() -> new ResourceNotFoundException("Staff member not found"));
     }
 
-    private AdminUserBankDetailDto toResponseDto(AdminUserBankDetail detail) {
+    private AdminUserBankDetailResponse toResponseDto(AdminUserBankDetail detail) {
         boolean unmasked = permissionChecker.has("admin_staff.view_bank_details");
-        String accountNumber = unmasked ? detail.getAccountNumber() : PiiMasking.maskTail(detail.getAccountNumber());
-        return new AdminUserBankDetailDto(detail.getAccountHolderName(), detail.getBankName(),
-                accountNumber, detail.getIfscCode(), detail.getBranchName());
+        if (unmasked) {
+            return new AdminUserBankDetailResponse(detail.getAccountHolderName(), detail.getBankName(),
+                    detail.getAccountNumber(), detail.getIfscCode());
+        }
+        return new AdminUserBankDetailResponse(
+                PiiMasking.maskTail(detail.getAccountHolderName()),
+                PiiMasking.maskTail(detail.getBankName()),
+                PiiMasking.maskTail(detail.getAccountNumber()),
+                PiiMasking.maskMiddle(detail.getIfscCode(), 2, 2));
     }
 }

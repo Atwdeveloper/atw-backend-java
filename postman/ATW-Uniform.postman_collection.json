@@ -1,0 +1,995 @@
+{
+  "info": {
+    "name": "ATW Backend — Uniform",
+    "description": "# ATW Backend — Uniform\n\nAdmin-facing worker uniform/dress-order module: the dress-type + priced catalog masters, the admin-adjustable program settings (days worked for the first free uniform, free units per calendar year), a worker's free-uniform eligibility/progress, and the full order lifecycle (`ORDERED -> APPROVED -> DISPATCHED -> RECEIVED`, or `CANCELLED`).\n\n**Admin-proxied only this phase** - there is no worker-facing login/app anywhere in this backend yet. Every endpoint below is called by an ATW admin acting *on a worker's behalf* (placing the order, recording that the worker confirmed receipt). Every endpoint - read or write - requires `Authorization: Bearer {{accessToken}}` **and** its own specific permission; there is no endpoint here usable by a bare authenticated caller.\n\n> ## Two things to know before you build against this\n>\n> 1. **The free yearly quota does NOT require the days-worked unlock to have happened first.** `GET .../eligibility` returns both `firstFreeUnlocked` (days-worked threshold crossed or not) and `freeUnitsRemainingThisYear` (the yearly quota) as two INDEPENDENT numbers. A worker who has worked 0 days can still have free units consumed by **Place Order** - the backend does not block that. Don't build a frontend guard that hides \"Place Order\" until `firstFreeUnlocked` is true; the backend won't reject it, so the UI would be lying about a restriction that isn't real. Flag to the ATW admin team if this isn't the intended product behavior - it's a confirmed, deliberate-for-now implementation detail, not settled UX.\n> 2. **There is no payment/wallet-status field anywhere in this API.** A paid order's wallet-debit/refund bookkeeping (`PENDING_WALLET_DEBIT` / `REFUND_PENDING` / `REFUNDED`) happens in an internal, not-yet-exposed table - there is no real Wallet module in this codebase yet. `UniformOrderResponse.totalAmount` tells you *how much* a paid order costs, but nothing in this API currently tells you whether that amount has actually been debited from the worker's wallet. Do not build a \"payment status\" badge from this API today - there is nothing to read it from.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`. `traceId` echoes the `X-Correlation-Id` request header when present.\n\n**Shared conventions across every request in this collection:**\n- `{id}` in every path below is a UUID; an unknown one always comes back `404 RESOURCE_NOT_FOUND`.\n- Money fields (`price`, `totalAmount`, `unitPriceSnapshot`, `lineTotal`) are `NUMERIC(10,2)` - render exactly as returned, never re-round or re-derive client-side.\n- Every `*_at` timestamp is ISO-8601 UTC (`Instant`), e.g. `2026-06-20T10:00:00Z` - convert to the viewer's local time in the UI; do not assume IST just because the backend's business-day calculations use it internally (see Get Worker Eligibility's own notes on IST year boundaries).\n- Dress types and catalog items are a tiny admin-curated reference list - don't paginate them away in a picker; `size=100` on the List endpoints is enough to fetch \"all of them\" in one call for typical data volumes.\n- The three catalog/order masterdata folders below (**Dress Types**, **Catalog Items**, **Settings**) are **not pre-seeded empty** - migration `V59` seeds 3 dress types (Shirt, Trousers, Cap) and migration `V60` seeds both setting types (7 days, 2 units/year) automatically. The example responses below reflect those exact seeded rows.\n\n## Running this collection\n\nSelect the **ATW Backend - Local** environment first.\n\n1. Run **Login** / **Verify OTP** from **ATW-Auth-Account.postman_collection.json** to populate `{{accessToken}}` - every request below requires it, plus its own `uniform_*` permission (or Super-Admin, for Settings create/status).\n2. From **ATW-Worker.postman_collection.json**: have an existing `{{workerId}}` whose status is `ACTIVE` - **Place Order** rejects a non-`ACTIVE` worker outright. A brand-new worker with zero attendance history works fine for everything in this collection except seeing `firstFreeUnlocked: true` on **Get Worker Eligibility** (that needs real attendance days behind the scenes, via the Vacancy/Attendance modules - not required just to exercise this collection).\n3. **Dress Types -> Create Dress Type** and **Catalog Items -> Create Catalog Item** populate `{{dressTypeId}}` / `{{uniformItemId}}` - or skip straight to **Orders** and reuse one of the 3 seeded dress types / seed your own catalog item against one of them first, since a fresh install has dress types but no priced catalog items yet.\n4. **Orders -> Place Order** populates `{{uniformOrderId}}` - every other request in the **Orders** folder depends on it.\n5. Run **Orders** in the order they're listed (**Eligibility -> Place Order -> List -> Get -> Approve -> Dispatch -> Mark Received -> Cancel**) to see the full lifecycle; **Cancel Order**'s own description explains why running it last (against an already-`RECEIVED` order) deliberately demonstrates the guard-rejection, not the success path.\n\n## Error codes that can appear on (almost) any endpoint\n\nThese are produced centrally - by `GlobalExceptionHandler`, by Spring Security's entry point/access-denied handler, or by security filters that run before a controller is even reached - so they are **not** re-documented on every individual request below; only an endpoint's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` request-body field failed Bean Validation (`fieldErrors[]` present), or a service-level input check failed (no `fieldErrors`). |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON, or a path segment isn't a valid enum literal. |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version has moved on since it was issued (password changed, account disabled) - discard tokens and log in again. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific permission the endpoint requires (or, for Settings create/status, not a Super-Admin). |\n| `RESOURCE_NOT_FOUND` | 404 | The id in the URL (or a referenced `dressTypeId`/`uniformItemId`/`workerId`) doesn't exist. |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically well-formed but violates a business rule (wrong order status for this transition, inactive worker, inactive catalog item, zero-length line list). |\n| `CONFLICT` | 409 | A uniqueness rule was violated (duplicate dress-type/catalog-item name, duplicate active setting version), or a catalog delete is blocked because it's still referenced. |\n| `INTERNAL_ERROR` | 500 | Unexpected failure, including the near-impossible \"no active setting configured\" case (both setting types are seeded by migration `V60` and have no delete endpoint, so this should never actually occur). Full detail is logged server-side against the same `traceId` returned to the client. |\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `uniform_catalog.*` / `uniform_order.*` / `uniform_setting.view` permissions this collection exercises. None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them); Settings create/status additionally require Super-Admin specifically, no permission grant can substitute.\n- **ATW-Worker.postman_collection.json** - `{{workerId}}` is created there; must be `ACTIVE` for Place Order to succeed.\n- `docs/uniform-module-guide.md` (in this repo) - a from-scratch narrative walkthrough of this module's database schema, business rules, and request flow, for engineers who need to understand *why* it behaves this way, not just its HTTP contract.\n",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Dress Types",
+      "description": "Admin-manageable classification catalog (Shirt, Trousers, Cap, ...) that every priced **Catalog Item** belongs to - `/api/v1/admin/uniform/dress-types`. Permission namespace `uniform_catalog.*`, shared with **Catalog Items** (the same admin staff manage both together). Migration `V59` seeds 3 rows (Shirt, Trousers, Cap) automatically - the example responses below reflect those.",
+      "item": [
+        {
+          "name": "List Dress Types",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types?statuses=ACTIVE&search=Shirt&sort=name,asc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types"],
+              "query": [
+                { "key": "statuses", "value": "ACTIVE" },
+                { "key": "search", "value": "Shirt" },
+                { "key": "sort", "value": "name,asc" }
+              ]
+            },
+            "description": "**Permission:** `uniform_catalog.view`.\n\nPaginated, multiselect-filterable (`statuses` - repeat the query param for more than one, e.g. `?statuses=ACTIVE&statuses=INACTIVE`), free-text-searchable (`search` matches `name`, case-insensitive substring). Allowed `sort` values: `name`, `status`, `createdAt`. Default sort is `name,asc`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types?statuses=ACTIVE&search=Shirt&sort=name,asc", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"11111111-1111-4111-8111-111111111111\",\n        \"name\": \"Shirt\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Dress Type",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.view`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown dress type id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"11111111-1111-4111-8111-111111111111\",\n    \"name\": \"Shirt\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown dress type id",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/00000000-0000-4000-8000-000000000000", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "00000000-0000-4000-8000-000000000000"] } },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Dress type not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f60718\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Create Dress Type",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types"]
+            },
+            "description": "**Permission:** `uniform_catalog.create`.\n\n`name` must be globally unique across dress types (not just per some parent - there is no parent here).\n\nThis request's Tests script saves the new id to `{{dressTypeId}}` - **Catalog Items -> Create Catalog Item** needs it.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `name` blank or over 100 chars | `VALIDATION_ERROR` | 400 |\n| `name` already exists | `CONFLICT` | 409 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rain Coat\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('dressTypeId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Rain Coat\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"11111111-aaaa-4111-8111-aaaaaaaaaaaa\",\n    \"name\": \"Rain Coat\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "409 - Name already exists",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Shirt\"\n}" } },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"A dress type named 'Shirt' already exists.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f60719\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Rename Dress Type",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.edit`.\n\nRenames only - there is no other editable field. `name` must stay unique (checked against every OTHER dress type, so submitting the same current name back is always a no-op success, never a false conflict).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown dress type id | `RESOURCE_NOT_FOUND` | 404 |\n| `name` blank or over 100 chars | `VALIDATION_ERROR` | 400 |\n| `name` already used by a DIFFERENT dress type | `CONFLICT` | 409 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rain Coat (Monsoon)\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Rain Coat (Monsoon)\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"11111111-aaaa-4111-8111-aaaaaaaaaaaa\",\n    \"name\": \"Rain Coat (Monsoon)\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Set Dress Type Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}", "status"]
+            },
+            "description": "**Permission:** `uniform_catalog.toggle_status`.\n\nSetting `INACTIVE` hides this dress type (and transitively its catalog items from being newly ordered) without deleting it - existing orders referencing it are unaffected. `status` is `ACTIVE` or `INACTIVE`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown dress type id | `RESOURCE_NOT_FOUND` | 404 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}/status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}", "status"] }, "body": { "mode": "raw", "raw": "{\n  \"status\": \"INACTIVE\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"11111111-aaaa-4111-8111-aaaaaaaaaaaa\",\n    \"name\": \"Rain Coat (Monsoon)\",\n    \"status\": \"INACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Bulk Set Dress Type Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/bulk-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "bulk-status"]
+            },
+            "description": "**Permission:** `uniform_catalog.toggle_status`.\n\nPartial success is normal, not an error - each id in `ids` is processed independently; check `data.failures` for any id that was skipped and why (currently the only failure reason is an unknown id).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\"{{dressTypeId}}\"],\n  \"status\": \"ACTIVE\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - Partial success",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/bulk-status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "bulk-status"] }, "body": { "mode": "raw", "raw": "{\n  \"ids\": [\"{{dressTypeId}}\", \"00000000-0000-4000-8000-000000000000\"],\n  \"status\": \"ACTIVE\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": [\n      {\n        \"id\": \"00000000-0000-4000-8000-000000000000\",\n        \"reason\": \"Not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete Dress Type",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.delete`.\n\nA real, hard delete. Rejected with 409 if any catalog item still references this dress type (`uniform_item.dress_type_id REFERENCES dress_type(id) ON DELETE RESTRICT`) - deactivate it instead, or delete its catalog items first.\n\nPlaced last in this folder on purpose - it consumes `{{dressTypeId}}`. Re-run **Create Dress Type** first if you need that variable again afterward, or use one of the 3 seeded dress types (Shirt/Trousers/Cap) to exercise the 409 case below (they're already referenced by nothing yet on a fresh install, so even those would actually succeed - create a catalog item against one first via **Catalog Items -> Create Catalog Item** to see the 409).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown dress type id | `RESOURCE_NOT_FOUND` | 404 |\n| Still referenced by one or more catalog items | `CONFLICT` | 409 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/{{dressTypeId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "{{dressTypeId}}"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": null,\n  \"error\": null\n}"
+            },
+            {
+              "name": "409 - Still referenced by catalog items",
+              "originalRequest": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/11111111-1111-4111-8111-111111111111", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "11111111-1111-4111-8111-111111111111"] } },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"Cannot delete this dress type because it still has catalog items. Deactivate it instead.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071a\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Bulk Delete Dress Types",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/bulk-delete",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "dress-types", "bulk-delete"]
+            },
+            "description": "**Permission:** `uniform_catalog.delete`.\n\nPartial success is normal; check `data.failures` for any id that was skipped (unknown id, or still referenced by catalog items) and why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\"00000000-0000-4000-8000-000000000000\"]\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - Partial success",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/dress-types/bulk-delete", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "dress-types", "bulk-delete"] }, "body": { "mode": "raw", "raw": "{\n  \"ids\": [\"00000000-0000-4000-8000-000000000000\"]\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 0,\n    \"failures\": [\n      {\n        \"id\": \"00000000-0000-4000-8000-000000000000\",\n        \"reason\": \"Not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Catalog Items",
+      "description": "The ATW-admin-priced master price list (never a company-facing override) - `/api/v1/admin/uniform/items`. Each item belongs to a **Dress Type**. Permission namespace `uniform_catalog.*`, shared with **Dress Types**. A catalog item's `name`/price are SNAPSHOTTED onto any order line that references it at order time - editing or deactivating an item here never changes a past order.",
+      "item": [
+        {
+          "name": "List Catalog Items",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items?dressTypeIds={{dressTypeId}}&statuses=ACTIVE&search=Shirt&sort=name,asc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items"],
+              "query": [
+                { "key": "dressTypeIds", "value": "{{dressTypeId}}" },
+                { "key": "statuses", "value": "ACTIVE" },
+                { "key": "search", "value": "Shirt" },
+                { "key": "sort", "value": "name,asc" }
+              ]
+            },
+            "description": "**Permission:** `uniform_catalog.view`.\n\nPaginated, multiselect-filterable (`dressTypeIds`, `statuses` - repeat the query param for more than one value), free-text-searchable (`search` matches `name`). Allowed `sort` values: `name`, `price`, `status`, `createdAt`. Default sort is `name,asc`. `dressTypeName` is batch-resolved for the whole page (one extra query), so there's no separate lightweight summary shape.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items?statuses=ACTIVE&sort=name,asc", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"22222222-2222-4222-8222-222222222221\",\n        \"name\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n        \"dressTypeName\": \"Shirt\",\n        \"price\": 300.00,\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Catalog Item",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.view`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown catalog item id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n    \"name\": \"Half-Sleeve Shirt – Blue\",\n    \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n    \"dressTypeName\": \"Shirt\",\n    \"price\": 300.00,\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Create Catalog Item",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items"]
+            },
+            "description": "**Permission:** `uniform_catalog.create`.\n\n`name` must be unique WITHIN its `dressTypeId` (not globally) - two different dress types may each have an item literally named \"Standard\". `price` is the ATW-admin-set price - there is no company-facing override anywhere.\n\nUses the seeded `11111111-1111-4111-8111-111111111111` (Shirt) dress type id directly below so this request works standalone on a fresh install; swap in `{{dressTypeId}}` to use one you created yourself in the **Dress Types** folder.\n\nThis request's Tests script saves the new id to `{{uniformItemId}}` - **Orders -> Place Order** needs it.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `name` blank/too long, `dressTypeId` missing, or `price` not a positive number with at most 2 decimal places | `VALIDATION_ERROR` | 400 |\n| Unknown `dressTypeId` | `RESOURCE_NOT_FOUND` | 404 |\n| `name` already exists under this `dressTypeId` | `CONFLICT` | 409 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Half-Sleeve Shirt – Blue\",\n  \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n  \"price\": 300.00\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('uniformItemId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Half-Sleeve Shirt – Blue\",\n  \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n  \"price\": 300.00\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n    \"name\": \"Half-Sleeve Shirt – Blue\",\n    \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n    \"dressTypeName\": \"Shirt\",\n    \"price\": 300.00,\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "409 - Name already exists under this dress type",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Half-Sleeve Shirt – Blue\",\n  \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n  \"price\": 320.00\n}" } },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"A catalog item named 'Half-Sleeve Shirt – Blue' already exists under this dress type.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071b\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Update Catalog Item",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.edit`.\n\nFull replace of `name`/`dressTypeId`/`price` - never affects any order already placed, since name/price are snapshotted per order line at order time.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown catalog item id | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `dressTypeId` | `RESOURCE_NOT_FOUND` | 404 |\n| `name` already used by ANOTHER item under the same `dressTypeId` | `CONFLICT` | 409 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Half-Sleeve Shirt – Sky Blue\",\n  \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n  \"price\": 320.00\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"] }, "body": { "mode": "raw", "raw": "{\n  \"name\": \"Half-Sleeve Shirt – Sky Blue\",\n  \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n  \"price\": 320.00\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n    \"name\": \"Half-Sleeve Shirt – Sky Blue\",\n    \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n    \"dressTypeName\": \"Shirt\",\n    \"price\": 320.00,\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Set Catalog Item Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}", "status"]
+            },
+            "description": "**Permission:** `uniform_catalog.toggle_status`.\n\nAn `INACTIVE` item cannot be newly ordered (**Place Order** rejects it), but existing orders referencing it are completely unaffected.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown catalog item id | `RESOURCE_NOT_FOUND` | 404 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}/status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}", "status"] }, "body": { "mode": "raw", "raw": "{\n  \"status\": \"INACTIVE\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n    \"name\": \"Half-Sleeve Shirt – Sky Blue\",\n    \"dressTypeId\": \"11111111-1111-4111-8111-111111111111\",\n    \"dressTypeName\": \"Shirt\",\n    \"price\": 320.00,\n    \"status\": \"INACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Bulk Set Catalog Item Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/bulk-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "bulk-status"]
+            },
+            "description": "**Permission:** `uniform_catalog.toggle_status`.\n\nPartial success is normal; check `data.failures` for any id that was skipped and why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\"{{uniformItemId}}\"],\n  \"status\": \"ACTIVE\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - Partial success",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/bulk-status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "bulk-status"] }, "body": { "mode": "raw", "raw": "{\n  \"ids\": [\"{{uniformItemId}}\", \"00000000-0000-4000-8000-000000000000\"],\n  \"status\": \"ACTIVE\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": [\n      {\n        \"id\": \"00000000-0000-4000-8000-000000000000\",\n        \"reason\": \"Not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete Catalog Item",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"]
+            },
+            "description": "**Permission:** `uniform_catalog.delete`.\n\nA real, hard delete. Rejected with 409 if any order still references this catalog item (`uniform_order_item.uniform_item_id REFERENCES uniform_item(id) ON DELETE RESTRICT`) - deactivate it instead.\n\nPlaced last in this folder on purpose - it consumes `{{uniformItemId}}`. Re-run **Create Catalog Item** first if you need that variable again for the **Orders** folder.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown catalog item id | `RESOURCE_NOT_FOUND` | 404 |\n| Still referenced by one or more orders | `CONFLICT` | 409 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/{{uniformItemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "{{uniformItemId}}"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": null,\n  \"error\": null\n}"
+            },
+            {
+              "name": "409 - Still referenced by an order",
+              "originalRequest": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/22222222-2222-4222-8222-222222222221", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "22222222-2222-4222-8222-222222222221"] } },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"Cannot delete this catalog item because it is referenced by existing orders. Deactivate it instead.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071c\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Bulk Delete Catalog Items",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/items/bulk-delete",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "items", "bulk-delete"]
+            },
+            "description": "**Permission:** `uniform_catalog.delete`.\n\nPartial success is normal; check `data.failures` for any id that was skipped (unknown id, or still referenced by an order) and why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty | `VALIDATION_ERROR` | 400 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\"00000000-0000-4000-8000-000000000000\"]\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - Partial success",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/items/bulk-delete", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "items", "bulk-delete"] }, "body": { "mode": "raw", "raw": "{\n  \"ids\": [\"00000000-0000-4000-8000-000000000000\"]\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 0,\n    \"failures\": [\n      {\n        \"id\": \"00000000-0000-4000-8000-000000000000\",\n        \"reason\": \"Not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "description": "Admin-adjustable uniform-program thresholds - how many days worked unlock the first free uniform, and how many free units a worker gets per calendar year - `/api/v1/admin/uniform/settings`. Versioned by `effectiveFrom` date, append-only (no update/delete of an existing row's value - a correction is always a new version). Migration `V60` seeds both types (`MIN_DAYS_WORKED_FOR_FIRST_FREE`=7, `FREE_UNITS_PER_YEAR`=2, both effective `2026-01-01`) automatically.\n\n**Read endpoints** (`List`, `Current`, `Get`) need `uniform_setting.view`. **Write endpoints** (`Create`, `Set Status`) are **Super-Admin only** - no amount of `uniform_setting.*` permission grants them, since these change the free-uniform cost/eligibility rule for every worker platform-wide, not just one row.",
+      "item": [
+        {
+          "name": "List Settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/settings?settingTypes=FREE_UNITS_PER_YEAR&statuses=ACTIVE&sort=effectiveFrom,desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "settings"],
+              "query": [
+                { "key": "settingTypes", "value": "FREE_UNITS_PER_YEAR" },
+                { "key": "statuses", "value": "ACTIVE" },
+                { "key": "sort", "value": "effectiveFrom,desc" }
+              ]
+            },
+            "description": "**Permission:** `uniform_setting.view`.\n\nEvery version of every setting type, not just the currently-effective one - use **Get Current Settings** for the \"one row per type\" view. Multiselect-filterable (`settingTypes`, `statuses`). Allowed `sort` values: `settingType`, `effectiveFrom`, `settingValue`, `status`, `createdAt`. Default sort is `effectiveFrom,desc`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings?settingTypes=FREE_UNITS_PER_YEAR", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"33333333-3333-4333-8333-333333333332\",\n        \"settingType\": \"FREE_UNITS_PER_YEAR\",\n        \"settingValue\": 2,\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Current Settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/current?asOf=2026-06-15",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "settings", "current"],
+              "query": [
+                { "key": "asOf", "value": "2026-06-15" }
+              ]
+            },
+            "description": "**Permission:** `uniform_setting.view`.\n\nExactly ONE row per `settingType` - whichever version is currently in force as of `asOf` (defaults to today if omitted). A type with no `ACTIVE` row in force as of `asOf` simply does not appear in the array (should never happen in practice - both types are seeded by `V60`). This is the endpoint a settings-admin screen should call to show \"what's in force right now\"."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/current", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings", "current"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"33333333-3333-4333-8333-333333333331\",\n      \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n      \"settingValue\": 7,\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\"\n    },\n    {\n      \"id\": \"33333333-3333-4333-8333-333333333332\",\n      \"settingType\": \"FREE_UNITS_PER_YEAR\",\n      \"settingValue\": 2,\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\"\n    }\n  ],\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Setting By Id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/{{uniformSettingId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "settings", "{{uniformSettingId}}"]
+            },
+            "description": "**Permission:** `uniform_setting.view`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown setting id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/33333333-3333-4333-8333-333333333332", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings", "33333333-3333-4333-8333-333333333332"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"33333333-3333-4333-8333-333333333332\",\n    \"settingType\": \"FREE_UNITS_PER_YEAR\",\n    \"settingValue\": 2,\n    \"effectiveFrom\": \"2026-01-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Create Setting Version (Super-Admin only)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/settings",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "settings"]
+            },
+            "description": "**Permission: Super-Admin only** - holding `uniform_setting.view` is NOT enough.\n\nAlways creates a new, independent, immutable version - never edits an existing row. Business rule: an `ACTIVE` setting for this exact (`settingType`, `effectiveFrom`) combination must not already exist. This example introduces a future-dated change (10 days instead of 7, starting 2027-01-01) while leaving the current 7-day rule (effective 2026-01-01) untouched and still ACTIVE until that date arrives.\n\nThis request's Tests script saves the new id to `{{uniformSettingId}}`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `settingValue` not a positive integer, or `effectiveFrom`/`settingType` missing | `VALIDATION_ERROR` | 400 |\n| Caller is not a Super-Admin | `ACCESS_DENIED` | 403 |\n| An ACTIVE row for this exact (`settingType`, `effectiveFrom`) already exists | `CONFLICT` | 409 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n  \"settingValue\": 10,\n  \"effectiveFrom\": \"2027-01-01\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('uniformSettingId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings"] }, "body": { "mode": "raw", "raw": "{\n  \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n  \"settingValue\": 10,\n  \"effectiveFrom\": \"2027-01-01\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"33333333-aaaa-4333-8333-aaaaaaaaaaaa\",\n    \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n    \"settingValue\": 10,\n    \"effectiveFrom\": \"2027-01-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "403 - Not a Super-Admin",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings"] }, "body": { "mode": "raw", "raw": "{\n  \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n  \"settingValue\": 10,\n  \"effectiveFrom\": \"2027-01-01\"\n}" } },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"ACCESS_DENIED\",\n    \"message\": \"Access is denied\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071d\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Set Setting Status (Super-Admin only)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/{{uniformSettingId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "settings", "{{uniformSettingId}}", "status"]
+            },
+            "description": "**Permission: Super-Admin only** - holding `uniform_setting.view` is NOT enough.\n\nThe only way to retract a wrongly-entered setting version (there is no delete and no value-edit). Setting a version back to `INACTIVE` means it's skipped by `currentSettingValue` lookups even if its `effectiveFrom` date has arrived.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown setting id | `RESOURCE_NOT_FOUND` | 404 |\n| Caller is not a Super-Admin | `ACCESS_DENIED` | 403 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/settings/{{uniformSettingId}}/status", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "settings", "{{uniformSettingId}}", "status"] }, "body": { "mode": "raw", "raw": "{\n  \"status\": \"INACTIVE\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"33333333-aaaa-4333-8333-aaaaaaaaaaaa\",\n    \"settingType\": \"MIN_DAYS_WORKED_FOR_FIRST_FREE\",\n    \"settingValue\": 10,\n    \"effectiveFrom\": \"2027-01-01\",\n    \"status\": \"INACTIVE\"\n  },\n  \"error\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Orders",
+      "description": "A worker's free-uniform eligibility/progress, order placement (with automatic free/paid quota splitting), and the full order lifecycle - `/api/v1/admin/uniform/workers/{workerId}/...` and `/api/v1/admin/uniform/orders/...`. Admin-proxied this phase: the admin places the order and later records the worker's confirmation of receipt - there is no worker-facing endpoint anywhere in this backend yet.\n\n**Lifecycle:** `ORDERED -> APPROVED -> DISPATCHED -> RECEIVED`, or `ORDERED/APPROVED -> CANCELLED`. Every order, free or paid, must go through an explicit Approve step - there is no auto-approval shortcut. Cancel is never legal once `DISPATCHED` or `RECEIVED`.",
+      "item": [
+        {
+          "name": "Get Worker Eligibility",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/eligibility",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "eligibility"]
+            },
+            "description": "**Permission:** `uniform_order.view`.\n\nThe worker's free-uniform \"progress tracker\": `daysWorked` (distinct calendar days marked `PRESENT`, across EVERY vacancy assignment this worker has ever held, lifetime - not reset per assignment), `daysRequiredForFirstFree` (today's `MIN_DAYS_WORKED_FOR_FIRST_FREE` setting), `firstFreeUnlocked`/`firstEligibleAt` (whether/when `daysWorked` crossed that threshold - set once, permanently, never re-evaluated afterward), and `freeUnitsPerYear`/`freeUnitsUsedThisYear`/`freeUnitsRemainingThisYear` (this calendar year's quota, computed using **IST** year boundaries, not UTC).\n\n**Important:** `firstFreeUnlocked` and the free-units numbers are INDEPENDENT - see this collection's top-level description. A worker can have `freeUnitsRemainingThisYear > 0` even while `firstFreeUnlocked: false`.\n\nThis is a GET with a deliberate small side effect: calling it is what actually detects and persists a just-crossed days-worked threshold (there's no worker app to notice it another way yet) - calling it twice in a row is safe/idempotent.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown `workerId` | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK (not yet unlocked, full free quota remaining)",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/eligibility", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "eligibility"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"daysWorked\": 2,\n    \"daysRequiredForFirstFree\": 7,\n    \"firstFreeUnlocked\": false,\n    \"firstEligibleAt\": null,\n    \"freeUnitsPerYear\": 2,\n    \"freeUnitsUsedThisYear\": 0,\n    \"freeUnitsRemainingThisYear\": 2\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "200 - OK (unlocked, quota already partly used)",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/eligibility", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "eligibility"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"daysWorked\": 10,\n    \"daysRequiredForFirstFree\": 7,\n    \"firstFreeUnlocked\": true,\n    \"firstEligibleAt\": \"2026-06-15T09:12:00Z\",\n    \"freeUnitsPerYear\": 2,\n    \"freeUnitsUsedThisYear\": 2,\n    \"freeUnitsRemainingThisYear\": 0\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Place Order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "orders"]
+            },
+            "description": "**Permission:** `uniform_order.place`.\n\nEach line is priced from the CURRENT catalog and, up to the worker's remaining free-unit quota this calendar year, marked free - a single requested line may be SPLIT into a free portion and a paid portion (two separate line items come back in the response) if it only partially fits the remaining quota. `name`/`price` are snapshotted onto each resulting line at this moment - a later catalog rename/reprice never changes this order. If the resulting order has any paid portion, an internal wallet-debit stub is created for the total paid amount (not visible via any endpoint yet - see this collection's top-level notes).\n\n**Worked example below:** worker has 2 free units remaining; the request asks for 5 units of a ₹300.00 item -> 2 come back free, 3 come back paid (₹900.00 total).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `lines` empty | `VALIDATION_ERROR` | 400/422 |\n| A line's `quantity` is missing, zero, or negative | `VALIDATION_ERROR` | 400/422 |\n| Unknown `workerId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `uniformItemId` on any line | `RESOURCE_NOT_FOUND` | 404 |\n| Worker is not `ACTIVE` | `BUSINESS_RULE_VIOLATION` | 422 |\n| A line's `uniformItemId` is currently `INACTIVE` | `BUSINESS_RULE_VIOLATION` | 422 |\n\nThis request's Tests script saves the new id to `{{uniformOrderId}}` - every other request below depends on it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"uniformItemId\": \"{{uniformItemId}}\",\n      \"size\": \"L\",\n      \"quantity\": 5\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('uniformOrderId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created (split across free + paid)",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/orders", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "orders"] }, "body": { "mode": "raw", "raw": "{\n  \"lines\": [\n    {\n      \"uniformItemId\": \"{{uniformItemId}}\",\n      \"size\": \"L\",\n      \"quantity\": 5\n    }\n  ]\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"ORDERED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-20T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": null,\n    \"approvedAt\": null,\n    \"dispatchedByAdminId\": null,\n    \"dispatchedAt\": null,\n    \"receivedRecordedByAdminId\": null,\n    \"receivedAt\": null,\n    \"cancelledByAdminId\": null,\n    \"cancelledAt\": null,\n    \"cancellationReason\": null,\n    \"items\": [\n      {\n        \"id\": \"55555555-aaaa-4555-8555-aaaaaaaaaaaa\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-bbbb-4555-8555-bbbbbbbbbbbb\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Worker is not ACTIVE",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/workers/{{workerId}}/orders", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "workers", "{{workerId}}", "orders"] }, "body": { "mode": "raw", "raw": "{\n  \"lines\": [\n    {\n      \"uniformItemId\": \"{{uniformItemId}}\",\n      \"size\": \"L\",\n      \"quantity\": 1\n    }\n  ]\n}" } },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Cannot place a uniform order for a worker who is not ACTIVE.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071e\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List Orders",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders?workerId={{workerId}}&statuses=ORDERED&sort=orderedAt,desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders"],
+              "query": [
+                { "key": "workerId", "value": "{{workerId}}" },
+                { "key": "statuses", "value": "ORDERED" },
+                { "key": "sort", "value": "orderedAt,desc" }
+              ]
+            },
+            "description": "**Permission:** `uniform_order.view`.\n\nAcross all workers unless `workerId` is given - this is the admin approval queue. `statuses` is multiselect (repeat the query param for more than one value). Allowed `sort` values: `orderedAt`, `status`, `totalAmount`, `createdAt`. Default sort is `orderedAt,desc`. Returns the lighter summary shape (no line items/history - use **Get Order** for those); `itemCount` is the sum of every line's `quantity` on that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders?statuses=ORDERED&sort=orderedAt,desc", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n        \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n        \"workerCode\": \"W-000123\",\n        \"workerFullName\": \"Suresh Kumar\",\n        \"status\": \"ORDERED\",\n        \"totalAmount\": 900.00,\n        \"itemCount\": 5,\n        \"orderedAt\": \"2026-06-20T10:00:00Z\",\n        \"approvedAt\": null,\n        \"dispatchedAt\": null,\n        \"receivedAt\": null,\n        \"cancelledAt\": null\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}"]
+            },
+            "description": "**Permission:** `uniform_order.view`.\n\nSame shape **Place Order**'s response returns, but fetched on demand - includes full line items and the complete status history (newest first), unlike **List Orders**.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown order id | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"ORDERED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-20T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": null,\n    \"approvedAt\": null,\n    \"dispatchedByAdminId\": null,\n    \"dispatchedAt\": null,\n    \"receivedRecordedByAdminId\": null,\n    \"receivedAt\": null,\n    \"cancelledByAdminId\": null,\n    \"cancelledAt\": null,\n    \"cancellationReason\": null,\n    \"items\": [\n      {\n        \"id\": \"55555555-aaaa-4555-8555-aaaaaaaaaaaa\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-bbbb-4555-8555-bbbbbbbbbbbb\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Approve Order",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/approve",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "approve"]
+            },
+            "description": "**Permission:** `uniform_order.approve`.\n\nOnly legal from `ORDERED`. ATW admin/admin staff only - required for every order, free or paid; there is no auto-approval shortcut. Bodiless.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown order id | `RESOURCE_NOT_FOUND` | 404 |\n| Order is not currently `ORDERED` | `BUSINESS_RULE_VIOLATION` | 422 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/approve", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "approve"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"APPROVED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-20T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedAt\": \"2026-06-20T11:00:00Z\",\n    \"dispatchedByAdminId\": null,\n    \"dispatchedAt\": null,\n    \"receivedRecordedByAdminId\": null,\n    \"receivedAt\": null,\n    \"cancelledByAdminId\": null,\n    \"cancelledAt\": null,\n    \"cancellationReason\": null,\n    \"items\": [\n      {\n        \"id\": \"55555555-aaaa-4555-8555-aaaaaaaaaaaa\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-bbbb-4555-8555-bbbbbbbbbbbb\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": \"ORDERED\",\n        \"toStatus\": \"APPROVED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T11:00:00Z\"\n      },\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Order is not ORDERED",
+              "originalRequest": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/approve", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "approve"] } },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Only an ORDERED uniform order can be approved; this order is APPROVED.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f6071f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Dispatch Order",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/dispatch",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "dispatch"]
+            },
+            "description": "**Permission:** `uniform_order.dispatch`.\n\nOnly legal from `APPROVED`. Bodiless.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown order id | `RESOURCE_NOT_FOUND` | 404 |\n| Order is not currently `APPROVED` | `BUSINESS_RULE_VIOLATION` | 422 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/dispatch", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "dispatch"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"DISPATCHED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-20T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedAt\": \"2026-06-20T11:00:00Z\",\n    \"dispatchedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"dispatchedAt\": \"2026-06-21T09:00:00Z\",\n    \"receivedRecordedByAdminId\": null,\n    \"receivedAt\": null,\n    \"cancelledByAdminId\": null,\n    \"cancelledAt\": null,\n    \"cancellationReason\": null,\n    \"items\": [\n      {\n        \"id\": \"55555555-aaaa-4555-8555-aaaaaaaaaaaa\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-bbbb-4555-8555-bbbbbbbbbbbb\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": \"APPROVED\",\n        \"toStatus\": \"DISPATCHED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-21T09:00:00Z\"\n      },\n      {\n        \"fromStatus\": \"ORDERED\",\n        \"toStatus\": \"APPROVED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T11:00:00Z\"\n      },\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mark Received",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/mark-received",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "mark-received"]
+            },
+            "description": "**Permission:** `uniform_order.mark_received`.\n\nOnly legal from `DISPATCHED`. This is the admin RECORDING the worker's own confirmation of receipt - never automatic delivery tracking (there is no courier/logistics integration). `RECEIVED` is terminal - nothing can happen to this order afterward, including Cancel. Bodiless.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown order id | `RESOURCE_NOT_FOUND` | 404 |\n| Order is not currently `DISPATCHED` | `BUSINESS_RULE_VIOLATION` | 422 |"
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/mark-received", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "mark-received"] } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-aaaa-4444-8444-aaaaaaaaaaaa\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"RECEIVED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-20T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedAt\": \"2026-06-20T11:00:00Z\",\n    \"dispatchedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"dispatchedAt\": \"2026-06-21T09:00:00Z\",\n    \"receivedRecordedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"receivedAt\": \"2026-06-25T15:00:00Z\",\n    \"cancelledByAdminId\": null,\n    \"cancelledAt\": null,\n    \"cancellationReason\": null,\n    \"items\": [\n      {\n        \"id\": \"55555555-aaaa-4555-8555-aaaaaaaaaaaa\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-bbbb-4555-8555-bbbbbbbbbbbb\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": \"DISPATCHED\",\n        \"toStatus\": \"RECEIVED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-25T15:00:00Z\"\n      },\n      {\n        \"fromStatus\": \"APPROVED\",\n        \"toStatus\": \"DISPATCHED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-21T09:00:00Z\"\n      },\n      {\n        \"fromStatus\": \"ORDERED\",\n        \"toStatus\": \"APPROVED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T11:00:00Z\"\n      },\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-20T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cancel Order",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/cancel",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "cancel"]
+            },
+            "description": "**Permission:** `uniform_order.cancel`.\n\nOnly legal from `ORDERED` or `APPROVED` - never after `DISPATCHED`. For a paid order, the internal wallet-stub transaction moves from `PENDING_WALLET_DEBIT` to `REFUND_PENDING` (not directly to `REFUNDED` - no real wallet exists yet to actually move the money back). For a free order, cancelling needs no refund bookkeeping at all - its free units simply stop being counted, automatically returning the quota.\n\n**By default in this collection's run order, `{{uniformOrderId}}` is already `RECEIVED` by the time you reach this request** (Approve -> Dispatch -> Mark Received ran before it), so running it as-is demonstrates the 422 guard shown below, not the success path. To see the success response, re-run **Place Order** to get a fresh order still in `ORDERED` (don't run Approve/Dispatch/Mark Received on it), then run this request against that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown order id | `RESOURCE_NOT_FOUND` | 404 |\n| `reason` blank or over 500 chars | `VALIDATION_ERROR` | 400 |\n| Order is not currently `ORDERED` or `APPROVED` | `BUSINESS_RULE_VIOLATION` | 422 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Worker requested a different size.\"\n}"
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK (against a fresh ORDERED order)",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/cancel", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "cancel"] }, "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Worker requested a different size.\"\n}" } },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"44444444-bbbb-4444-8444-bbbbbbbbbbbb\",\n    \"workerId\": \"77777777-7777-4777-8777-777777777777\",\n    \"workerCode\": \"W-000123\",\n    \"workerFullName\": \"Suresh Kumar\",\n    \"status\": \"CANCELLED\",\n    \"totalAmount\": 900.00,\n    \"orderedAt\": \"2026-06-22T10:00:00Z\",\n    \"placedByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"approvedByAdminId\": null,\n    \"approvedAt\": null,\n    \"dispatchedByAdminId\": null,\n    \"dispatchedAt\": null,\n    \"receivedRecordedByAdminId\": null,\n    \"receivedAt\": null,\n    \"cancelledByAdminId\": \"66666666-6666-4666-8666-666666666666\",\n    \"cancelledAt\": \"2026-06-22T11:00:00Z\",\n    \"cancellationReason\": \"Worker requested a different size.\",\n    \"items\": [\n      {\n        \"id\": \"55555555-cccc-4555-8555-cccccccccccc\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 2,\n        \"free\": true,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 0.00\n      },\n      {\n        \"id\": \"55555555-dddd-4555-8555-dddddddddddd\",\n        \"uniformItemId\": \"22222222-aaaa-4222-8222-aaaaaaaaaaaa\",\n        \"itemNameSnapshot\": \"Half-Sleeve Shirt – Blue\",\n        \"dressTypeNameSnapshot\": \"Shirt\",\n        \"size\": \"L\",\n        \"quantity\": 3,\n        \"free\": false,\n        \"unitPriceSnapshot\": 300.00,\n        \"lineTotal\": 900.00\n      }\n    ],\n    \"statusHistory\": [\n      {\n        \"fromStatus\": \"ORDERED\",\n        \"toStatus\": \"CANCELLED\",\n        \"reason\": \"Worker requested a different size.\",\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-22T11:00:00Z\"\n      },\n      {\n        \"fromStatus\": null,\n        \"toStatus\": \"ORDERED\",\n        \"reason\": null,\n        \"changedByAdminEmail\": \"admin@anytimework.in\",\n        \"changedAt\": \"2026-06-22T10:00:00Z\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Order already RECEIVED (default collection run order)",
+              "originalRequest": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": { "raw": "{{baseUrl}}/api/v1/admin/uniform/orders/{{uniformOrderId}}/cancel", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "uniform", "orders", "{{uniformOrderId}}", "cancel"] }, "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Worker requested a different size.\"\n}" } },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Only an ORDERED or APPROVED uniform order can be cancelled; this order is RECEIVED.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-09T10:00:00Z\",\n    \"traceId\": \"a1b2c3d4e5f60720\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

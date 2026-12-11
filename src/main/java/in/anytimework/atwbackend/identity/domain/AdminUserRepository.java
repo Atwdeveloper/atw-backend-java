@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.identity.domain;
 
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -10,7 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface AdminUserRepository extends JpaRepository<AdminUser, UUID> {
+public interface AdminUserRepository extends JpaRepository<AdminUser, UUID>, JpaSpecificationExecutor<AdminUser> {
 
     Optional<AdminUser> findByUsernameIgnoreCaseOrEmailIgnoreCase(String username, String email);
 
@@ -39,6 +40,26 @@ public interface AdminUserRepository extends JpaRepository<AdminUser, UUID> {
 
     /** How many admins currently hold this role — used to block deleting a role still in use. */
     long countByRolesId(UUID roleId);
+
+    /** Every admin currently holding this role - used to force a re-login for all of them when the role's permission set changes. */
+    List<AdminUser> findAllByRolesId(UUID roleId);
+
+    /** Distinct role ids assigned to at least one admin - backs the staff filter-options endpoint. */
+    @Query("select distinct r.id from AdminUser a join a.roles r")
+    List<UUID> findDistinctAssignedRoleIds();
+
+    /**
+     * True if some OTHER admin (not {@code excludingAdminId}) is a super-admin - a super-admin implicitly
+     * holds every permission (see {@code shared.security.PermissionChecker#has}), so counts as an eligible
+     * approver for any permission code. Backs {@code AdminActorLookupService#existsOtherAdminWithPermission}
+     * together with {@link #existsOtherAdminWithPermission}.
+     */
+    boolean existsByIdNotAndSuperAdminTrue(UUID excludingAdminId);
+
+    /** True if some OTHER admin (not {@code excludingAdminId}) directly holds {@code permissionCode} via any assigned role - same join shape as {@link #findPermissionCodes}, just existence-checked for one code instead of listing every code for one admin. */
+    @Query("select count(distinct a) > 0 from AdminUser a join a.roles r join r.permissions p "
+            + "where a.id <> :excludingAdminId and p.code = :permissionCode")
+    boolean existsOtherAdminWithPermission(@Param("excludingAdminId") UUID excludingAdminId, @Param("permissionCode") String permissionCode);
 
     interface SecurityProjection {
         int getSecurityVersion();
