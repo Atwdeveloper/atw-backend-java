@@ -7,6 +7,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Dev-only one-off data seeder: populates Vacancy/Attendance/Payroll (plus every prerequisite -
@@ -25,6 +26,13 @@ import org.springframework.stereotype.Component;
  * the first thing phase 2 creates), rather than trying to be clever about partial re-seeding. To get a
  * completely fresh dataset, wipe/recreate the local database and let Flyway re-migrate from scratch
  * before running with {@code seed} again.</p>
+ *
+ * <p>{@code @Transactional} on {@link #run} wraps every phase in one transaction, so a failure partway
+ * through (a masterdata conflict, a constraint violation, anything) rolls back everything this attempt
+ * wrote, rather than leaving a half-seeded database that then blocks the next attempt at a different
+ * point than the last one - confirmed necessary in practice: a devseed admin row created early on
+ * survived a later-phase failure and collided with itself on the very next retry, before this was
+ * added.</p>
  *
  * <p><strong>Why the call order below is NOT simply "vacancies, then attendance, then payroll" (the 5
  * phases' own names).</strong> Two real, pre-existing gaps in {@code PayrollCreditSweepService.runSweep}
@@ -81,6 +89,7 @@ public class DevDataSeeder implements ApplicationRunner {
     }
 
     @Override
+    @Transactional
     public void run(ApplicationArguments args) {
         if (companies.count() > 0) {
             log.warn("[dev-seed] Skipping: {} company row(s) already exist. This seeder refuses to run "
