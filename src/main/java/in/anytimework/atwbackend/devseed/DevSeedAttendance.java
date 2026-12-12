@@ -63,20 +63,30 @@ public class DevSeedAttendance {
         this.workerElBalanceService = workerElBalanceService;
     }
 
-    public void seed(SeedContext ctx) {
+    public void seedMostAttendance(SeedContext ctx) {
         seedSecurityGuardAttendance(ctx);
         seedHousekeepingAttendance(ctx);
         seedMasonAttendance(ctx);
         seedSiteSupervisorAttendance(ctx);
-        seedMachineOperatorAttendance(ctx);
+        seedMachineOperatorBOnly(ctx);
+        // machine_operator_a (Ajay) is deliberately NOT seeded here - see seedMachineOperatorAFirstDay/
+        // seedMachineOperatorARemainder's own Javadoc on why his history must be interleaved with sweeps.
         // warehouse_packer: deliberately zero rows - see DevSeedVacancies for the day-1-no-show story.
         seedLoaderAttendance(ctx);
 
-        int derived = attendanceService.closeOutMissedDays();
-        log.info("[dev-seed] closeOutMissedDays derived {} rows (absences, including any auto-exit/day-1-no-show)", derived);
-
         seedElBalances(ctx);
         seedLeaveApplications(ctx);
+    }
+
+    /**
+     * Separated from {@link #seedMostAttendance} so the orchestrator can run it strictly AFTER a payroll
+     * sweep has credited {@code loader_a}'s 6 present days while still active - this derives his
+     * AUTO_EXIT_ABSENCE ending (and {@code warehouse_packer}'s DAY1_NO_SHOW), and an ended assignment's
+     * unswept backlog can never be recovered afterward (see {@code DevDataSeeder}'s class Javadoc).
+     */
+    public void closeOutMissedDays() {
+        int derived = attendanceService.closeOutMissedDays();
+        log.info("[dev-seed] closeOutMissedDays derived {} rows (absences, including any auto-exit/day-1-no-show)", derived);
     }
 
     // --- Security Guard (night shift, 22:00-06:00+1) ------------------------------------------------
@@ -169,17 +179,39 @@ public class DevSeedAttendance {
 
     // --- Machine Operator (SALARY, unpaid 2-day trial) ------------------------------------------------
 
-    private void seedMachineOperatorAttendance(SeedContext ctx) {
-        UUID a = ctx.assignments.get("machine_operator_a");
-        for (LocalDate date : workingDays(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 12, 10))) {
-            recordAndApproveDay(ctx, a, date, atIst(date, 9, 1), atIst(date, 18, 1));
-        }
-
-        // Worker B: exactly ONE day on record, nowhere near the 2-day trial threshold, then removed
-        // (see DevSeedVacancies) - the sweep will forfeit this single HELD trial credit.
+    /**
+     * Worker B only: exactly ONE day on record, nowhere near the 2-day trial threshold, then removed (see
+     * {@code DevSeedVacancies.endMachineOperatorBTrialFail}) - a sweep while still active creates this as
+     * a single HELD trial credit, which a direct {@code forfeitHeldCredits} call then resolves (see
+     * {@code DevDataSeeder}'s class Javadoc for why {@code runSweep()} itself can never reach it again
+     * once the assignment has ended).
+     */
+    private void seedMachineOperatorBOnly(SeedContext ctx) {
         UUID b = ctx.assignments.get("machine_operator_b");
         LocalDate onlyDay = LocalDate.of(2026, 11, 20);
         recordAndApproveDay(ctx, b, onlyDay, atIst(onlyDay, 9, 0), atIst(onlyDay, 18, 0));
+    }
+
+    /**
+     * Worker A (Ajay), day one ONLY - deliberately kept to a single PRESENT day so a sweep run against it
+     * lands strictly below the 2-day trial threshold and creates a genuine HELD credit (see
+     * {@code AttendanceService.isTrialPassed}'s "strictly greater than the threshold" rule: one shift's
+     * worth of worked time can never exceed a two-shift threshold). See
+     * {@link #seedMachineOperatorARemainder} for the rest of his history, and {@code DevDataSeeder}'s
+     * class Javadoc for why the two halves must be seeded on either side of a sweep.
+     */
+    public void seedMachineOperatorAFirstDay(SeedContext ctx) {
+        UUID a = ctx.assignments.get("machine_operator_a");
+        LocalDate day1 = LocalDate.of(2026, 11, 16);
+        recordAndApproveDay(ctx, a, day1, atIst(day1, 9, 1), atIst(day1, 18, 1));
+    }
+
+    /** The rest of Ajay's history, seeded only after a sweep has already captured his day-1 HELD credit. */
+    public void seedMachineOperatorARemainder(SeedContext ctx) {
+        UUID a = ctx.assignments.get("machine_operator_a");
+        for (LocalDate date : workingDays(LocalDate.of(2026, 11, 17), LocalDate.of(2026, 12, 10))) {
+            recordAndApproveDay(ctx, a, date, atIst(date, 9, 1), atIst(date, 18, 1));
+        }
     }
 
     // --- Loader (DAILY, 3-consecutive-absence auto-exit vs. a healthy contrast worker) -----------------

@@ -3,9 +3,9 @@ package in.anytimework.atwbackend.devseed;
 import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.payroll.application.CreateDeductionCommand;
 import in.anytimework.atwbackend.payroll.application.DeductionService;
-import in.anytimework.atwbackend.payroll.application.DeductionView;
 import in.anytimework.atwbackend.payroll.application.PayrollAnomalyService;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.domain.DeductionType;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Dev-seed phase 5, final: company deductions (created BEFORE the sweep so they are actually applied
- * at ingestion, not retroactively), the one and only payroll sweep, two companies' month-close history,
- * and resolving exactly one auto-raised anomaly (leaving the rest open as a live worklist).
+ * Dev-seed phase 5: company deductions (created BEFORE any sweep so they are actually applied at
+ * ingestion, not retroactively), the payroll sweep (called multiple times by {@code DevDataSeeder},
+ * interleaved with specific attendance/ending steps - see that class's own Javadoc for exactly why),
+ * two companies' month-close history, and resolving exactly one auto-raised anomaly (leaving the rest
+ * open as a live worklist).
  *
  * <p>Two anomaly types are deliberately NOT forced: OVERTIME credits don't exist in this seed at all
  * (see {@link DevSeedAttendance}'s own Javadoc), and NEGATIVE_NET is fundamentally hard to trigger
@@ -39,35 +41,23 @@ public class DevSeedPayroll {
 
     private final DeductionService deductionService;
     private final PayrollCreditSweepService sweepService;
+    private final PayrollCreditIngestionService ingestionService;
     private final PayrollMonthCloseService monthCloseService;
     private final PayrollAnomalyService anomalyService;
     private final PayrollAnomalyRepository anomalyRepository;
 
     public DevSeedPayroll(DeductionService deductionService, PayrollCreditSweepService sweepService,
-                          PayrollMonthCloseService monthCloseService, PayrollAnomalyService anomalyService,
-                          PayrollAnomalyRepository anomalyRepository) {
+                          PayrollCreditIngestionService ingestionService, PayrollMonthCloseService monthCloseService,
+                          PayrollAnomalyService anomalyService, PayrollAnomalyRepository anomalyRepository) {
         this.deductionService = deductionService;
         this.sweepService = sweepService;
+        this.ingestionService = ingestionService;
         this.monthCloseService = monthCloseService;
         this.anomalyService = anomalyService;
         this.anomalyRepository = anomalyRepository;
     }
 
-    public void seed(SeedContext ctx) {
-        seedDeductions(ctx);
-
-        int credited = sweepService.runSweep();
-        log.info("[dev-seed] First payroll sweep ingested {} credits", credited);
-        // Idempotent safety net - a day the first pass left unsettled for any transient reason gets a
-        // second chance; already-ingested days are a no-op the second time (unique per assignment+date+type).
-        int creditedAgain = sweepService.runSweep();
-        log.info("[dev-seed] Second payroll sweep pass ingested {} additional credits", creditedAgain);
-
-        seedMonthClose(ctx);
-        resolveOneAnomaly(ctx);
-    }
-
-    private void seedDeductions(SeedContext ctx) {
+    public void seedDeductions(SeedContext ctx) {
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("blueoak"), ctx.workers.get("housekeeping_a"),
                 ctx.assignments.get("housekeeping_a"), DeductionType.ACCOMMODATION, new BigDecimal("30.00"),
                 true, ctx.superAdminId, "Staff accommodation facility"));
@@ -93,7 +83,39 @@ public class DevSeedPayroll {
                 false, ctx.superAdminId, "Uniform replacement cost"));
     }
 
-    private void seedMonthClose(SeedContext ctx) {
+    /**
+     * One sweep pass, called multiple times by {@code DevDataSeeder} at specific points in the lifecycle
+     * timeline rather than once/twice at the very end - see that class's own Javadoc for why ending an
+     * assignment (removal, auto-exit, day-1-no-show) before its backlog is ever swept would otherwise
+     * lose that backlog's credits permanently ({@code PayrollCreditSweepService.runSweep} only ever visits
+     * still-ACTIVE assignments).
+     */
+    public void sweep() {
+        int credited = sweepService.runSweep();
+        log.info("[dev-seed] Payroll sweep pass ingested {} credits", credited);
+    }
+
+    /**
+     * Directly forfeits machine_operator_b's (Sanjay's) single HELD trial credit, bypassing
+     * {@code runSweep()} entirely. This is the one place this seeder calls a business method the real
+     * sweep orchestrator cannot itself reach after the fact: {@code runSweep()}'s outer loop only visits
+     * {@code findActiveAssignmentIds()}, which already excludes Sanjay's assignment the instant
+     * {@code removeWorker} ends it - so once he's removed, no further {@code runSweep()} call will ever
+     * invoke {@code sweepAssignment} for him again, and the forfeit branch inside it (gated on
+     * {@code !assignment.active()}) is consequently unreachable through the normal entry point outside of
+     * a genuine race (a concurrent removal landing between the active-id fetch and that one id's
+     * processing). {@link PayrollCreditIngestionService#forfeitHeldCredits} itself is real, already-correct,
+     * idempotent business logic - calling it directly here invokes exactly what {@code sweepAssignment}
+     * would have done had it been reachable, it does not invent any new rule. This is a genuine,
+     * pre-existing gap in the production sweep (not a seed-data artifact) worth the developer's attention
+     * separately from this seeding task - see the completion report for details.
+     */
+    public void forfeitMachineOperatorBTrial(SeedContext ctx) {
+        ingestionService.forfeitHeldCredits(ctx.assignments.get("machine_operator_b"));
+        log.info("[dev-seed] Directly forfeited machine_operator_b's HELD trial credit (runSweep can no longer reach it - see Javadoc)");
+    }
+
+    public void seedMonthClose(SeedContext ctx) {
         closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 9));
         closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 10));
         closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 11));
@@ -108,7 +130,7 @@ public class DevSeedPayroll {
     }
 
     /** Resolves exactly one auto-raised anomaly so the UI shows both a resolved example and a non-empty open worklist. */
-    private void resolveOneAnomaly(SeedContext ctx) {
+    public void resolveOneAnomaly(SeedContext ctx) {
         List<PayrollAnomaly> anomalies = anomalyRepository.findAll();
         if (!anomalies.isEmpty()) {
             PayrollAnomaly first = anomalies.get(0);
