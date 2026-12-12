@@ -186,6 +186,79 @@ class PayrollCreditSweepServiceTest {
         verify(payrollCreditIngestion, never()).forfeitHeldCredits(any());
     }
 
+    // =================================================================================================
+    // Week-off days must not stall the walk - a day in weekOffDays() with no attendance fact at all is a
+    // genuine, expected day off (settled, no credit due), not "not final yet". Regression coverage for a
+    // bug where the walk treated every week-off day's absent fact as unsettled and broke there permanently
+    // - every subsequent sweep call retried from that exact same date and could never advance past it.
+    // =================================================================================================
+
+    /** DAILY, no trial, Sunday off, started Monday 2026-11-23 - a full 9-day span including one Sunday. */
+    private VacancyAssignmentSummary dailyAssignmentSundayOff() {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true,
+                Instant.parse("2026-11-23T00:00:00Z"), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                Set.of(java.time.DayOfWeek.SUNDAY), new BigDecimal("800.00"), null, null, false, null, null, null, null,
+                null, null, false, true, null, null, null);
+    }
+
+    private Attendance approvedDay(LocalDate date) {
+        Attendance attendance = new Attendance(vacancyApplicationId, date,
+                date.atTime(9, 0).atZone(ZoneOffset.UTC).toInstant(), date.atTime(17, 0).atZone(ZoneOffset.UTC).toInstant(),
+                UUID.randomUUID(), false);
+        attendance.approve(UUID.randomUUID(), Instant.parse("2026-12-02T06:00:00Z"));
+        return attendance;
+    }
+
+    @Test
+    void runSweep_weekOffDayWithNoFact_doesNotStall_walksPastItToLaterDays() {
+        Clock laterClock = Clock.fixed(Instant.parse("2026-12-02T06:00:00Z"), ZoneOffset.UTC); // today=Dec2, boundary=Dec1
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        PayrollCreditSweepService sweepService = new PayrollCreditSweepService(attendances, attendanceService,
+                assignmentLookup, payrollCreditIngestion, laterClock, transactionManager);
+
+        when(assignmentLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(assignmentLookup.get(vacancyApplicationId)).thenReturn(dailyAssignmentSundayOff());
+        stubNoCreditsYet();
+        // Mon 11-23 .. Sat 11-28, then Sun 11-29 deliberately has NO fact (the genuine day off), then
+        // Mon 11-30 .. Tue 12-01 - 8 PRESENT facts either side of the one missing week-off date.
+        List<LocalDate> workingDays = List.of(
+                LocalDate.of(2026, 11, 23), LocalDate.of(2026, 11, 24), LocalDate.of(2026, 11, 25),
+                LocalDate.of(2026, 11, 26), LocalDate.of(2026, 11, 27), LocalDate.of(2026, 11, 28),
+                LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 1));
+        List<Attendance> facts = workingDays.stream().map(this::approvedDay).toList();
+        when(attendances.findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                List.of(vacancyApplicationId), LocalDate.of(2026, 11, 23), LocalDate.of(2026, 12, 1)))
+                .thenReturn(facts);
+
+        int processed = sweepService.runSweep();
+
+        assertThat(processed).isEqualTo(8); // every PRESENT day credited, including both sides of the week off.
+        verify(payrollCreditIngestion, times(8)).ingestWorkingDay(any());
+    }
+
+    @Test
+    void runSweep_weekOffDayWithNoFact_missingNonWeekOffDayStillStalls() {
+        Clock laterClock = Clock.fixed(Instant.parse("2026-12-02T06:00:00Z"), ZoneOffset.UTC);
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        PayrollCreditSweepService sweepService = new PayrollCreditSweepService(attendances, attendanceService,
+                assignmentLookup, payrollCreditIngestion, laterClock, transactionManager);
+
+        when(assignmentLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(assignmentLookup.get(vacancyApplicationId)).thenReturn(dailyAssignmentSundayOff());
+        stubNoCreditsYet();
+        // Only Mon 11-23 recorded; Tue 11-24 (an ordinary working day, NOT a week off) has no fact at all -
+        // the walk must still stop there, unchanged from its existing missing-day behavior.
+        List<Attendance> facts = List.of(approvedDay(LocalDate.of(2026, 11, 23)));
+        when(attendances.findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                List.of(vacancyApplicationId), LocalDate.of(2026, 11, 23), LocalDate.of(2026, 12, 1)))
+                .thenReturn(facts);
+
+        int processed = sweepService.runSweep();
+
+        assertThat(processed).isEqualTo(1);
+        verify(payrollCreditIngestion, times(1)).ingestWorkingDay(any());
+    }
+
     @Test
     void runSweep_noTrialConfigured_neverCallsIsTrialPassed_norReleaseOrForfeit() {
         when(assignmentLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));

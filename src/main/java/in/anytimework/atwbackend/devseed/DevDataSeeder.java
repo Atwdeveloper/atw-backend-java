@@ -25,6 +25,36 @@ import org.springframework.stereotype.Component;
  * the first thing phase 2 creates), rather than trying to be clever about partial re-seeding. To get a
  * completely fresh dataset, wipe/recreate the local database and let Flyway re-migrate from scratch
  * before running with {@code seed} again.</p>
+ *
+ * <p><strong>Why the call order below is NOT simply "vacancies, then attendance, then payroll" (the 5
+ * phases' own names).</strong> Two real, pre-existing gaps in {@code PayrollCreditSweepService.runSweep}
+ * force every worker whose assignment ENDS (company-caused removal, trial-fail removal, system-driven
+ * auto-exit/day-1-no-show) to have a sweep run against their backlog WHILE STILL ACTIVE, with the ending
+ * itself deferred until afterward:</p>
+ * <ol>
+ *   <li>{@code runSweep()}'s outer loop only visits {@code VacancyAssignmentLookupService.findActiveAssignmentIds()}
+ *   - the instant an assignment ends, {@code sweepAssignment} stops being called for it AT ALL, forever.
+ *   Any days worked but never yet swept at that point are never credited - not skipped, not caught up
+ *   later, simply lost. Ending an assignment before its first sweep (the naive "seed everything, then
+ *   sweep once at the end" order this class used at first) would silently zero out every ended worker's
+ *   entire backlog.</li>
+ *   <li>The same filter means the in-method {@code forfeitHeldCredits} branch (gated on
+ *   {@code !assignment.active()}) is itself unreachable through {@code runSweep()} once an assignment has
+ *   actually ended, outside of a genuine concurrent-removal race. {@link DevSeedPayroll#forfeitMachineOperatorBTrial}
+ *   calls the same real, already-correct {@link in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService#forfeitHeldCredits}
+ *   method directly instead, as a narrow, deliberate workaround.</li>
+ * </ol>
+ * <p>Both are genuine production bugs (a worker legitimately let go before their next sweep run would
+ * lose unpaid wages; an unpaid-trial failure can never resolve its HELD credit to FORFEITED through
+ * normal operation) worth the developer's separate attention - flagged in the completion report, not
+ * silently special-cased away. A trial's HELD -&gt; RELEASED transition has a similar timing constraint:
+ * {@code isTrialPassed} is evaluated once per {@code sweepAssignment} call, so machine_operator_a's first
+ * day must be swept in isolation (while still below the 2-day threshold) before the rest of his history
+ * is seeded and swept again, or no HELD state would ever be observable at all. This also means
+ * {@code closeOutMissedDays()} MUST run only after machine_operator_a's full history is seeded, never in
+ * between his two halves or before either - {@code closeOutMissedDaysForAssignment} treats any
+ * still-active assignment with zero (or a trailing gap of) attendance rows as a missed-day/day-1-no-show
+ * candidate exactly like {@code warehouse_packer}'s genuine one, which would wrongly auto-end him mid-seed.</p>
  */
 @Component
 @Profile("seed")
@@ -63,9 +93,30 @@ public class DevDataSeeder implements ApplicationRunner {
         SeedContext ctx = new SeedContext();
         referenceData.seed(ctx);
         companiesAndWorkers.seed(ctx);
-        vacancies.seed(ctx);
-        attendance.seed(ctx);
-        payroll.seed(ctx);
+        vacancies.seedVacanciesAndAssignments(ctx);
+        payroll.seedDeductions(ctx);
+
+        attendance.seedMostAttendance(ctx);
+        payroll.sweep(); // pass 1: credits everyone's backlog while still ACTIVE, incl. security_guard_c,
+                          // loader_a, and machine_operator_b's single day (created HELD, trial not yet passed)
+
+        vacancies.endSecurityGuardCRemoval(ctx);      // Vijay's 61 days already credited - safe to remove+refill now
+        vacancies.endMachineOperatorBTrialFail(ctx);  // Sanjay's 1 HELD credit already exists - safe to remove now
+        payroll.forfeitMachineOperatorBTrial(ctx);    // runSweep() can never reach Sanjay again post-removal - see class Javadoc
+
+        attendance.seedMachineOperatorAFirstDay(ctx);
+        payroll.sweep(); // pass 2: Ajay's single day, still below the 2-day trial threshold -> HELD
+
+        attendance.seedMachineOperatorARemainder(ctx);
+        payroll.sweep(); // pass 3: trial now passed -> releases Ajay's HELD day, credits the rest as OPEN
+
+        // Only now does Ajay have a complete, gap-free history (Nov16-Dec10) - calling this any earlier
+        // would have misread his not-yet-seeded days as a real gap and derived a spurious DAY1_NO_SHOW/
+        // AUTO_EXIT_ABSENCE for him, exactly like warehouse_packer's genuine one (see class Javadoc).
+        attendance.closeOutMissedDays(); // derives loader_a's auto-exit + warehouse_packer's day-1-no-show
+
+        payroll.seedMonthClose(ctx);
+        payroll.resolveOneAnomaly(ctx);
         log.info("[dev-seed] Done. {} companies, {} workers, {} vacancies, {} assignments seeded.",
                 ctx.companies.size(), ctx.workers.size(), ctx.vacancies.size(), ctx.assignments.size());
     }

@@ -49,9 +49,15 @@ import java.util.stream.Collectors;
  * <p>Walks forward day-by-day from the day after the assignment's latest recorded payroll credit (or its
  * own start date, if none yet) through yesterday (today may still be ongoing) or the vacancy's own end
  * date, whichever is earlier - mirrors {@link AttendanceService#closeOutMissedDays}'s identical resume-
- * from-the-gap walk. STOPS (never advances past, so the next run retries from the same point) the moment
- * it meets a day with no attendance fact recorded at all, a fact still {@link ApprovalStatus#PENDING_APPROVAL},
- * or a {@code PRESENT} day whose check-out time is not yet known - all three mean "not final yet". An
+ * from-the-gap walk. A day in {@code assignment.weekOffDays()} with no attendance fact at all is a
+ * genuine, expected day off (mirrors {@code AttendanceService#closeOutMissedDaysForAssignment}'s identical
+ * week-off skip) - settled, no credit due, the walk advances straight past it without stopping; a fact
+ * recorded on a week-off day (the worker actually worked it) falls through to the normal checks below
+ * instead, and is classified {@code CreditType.WEEK_OFF_WORK} by {@code PayrollCreditService} itself from
+ * the same {@code weekOffDays} field. For every OTHER day, the walk STOPS (never advances past, so the
+ * next run retries from the same point) the moment it meets a day with no attendance fact recorded at
+ * all, a fact still {@link ApprovalStatus#PENDING_APPROVAL}, or a {@code PRESENT} day whose check-out time
+ * is not yet known - all three mean "not final yet". An
  * {@code ABSENT_EXCUSED}/{@code ABSENT_UNEXCUSED} day earns nothing (never calls the payroll engine at
  * all) but IS a settled, terminal fact, so the walk advances past it. {@code ON_LEAVE_PAID} needs no
  * check-out at all (see {@link PayrollIngestionRequest#onLeavePaid}'s own Javadoc).</p>
@@ -159,6 +165,15 @@ public class PayrollCreditSweepService {
         LocalDate cursor = resumeFrom;
         while (!cursor.isAfter(boundary)) {
             Attendance fact = factsByDate.get(cursor);
+            if (fact == null && assignment.weekOffDays().contains(cursor.getDayOfWeek())) {
+                // A genuine scheduled day off: no attendance row is ever expected here (mirrors
+                // AttendanceService#closeOutMissedDaysForAssignment's identical week-off skip) - settled,
+                // terminal, no credit due, advance past it. A fact DOES exist here if the worker actually
+                // worked their nominal day off - that falls through to the normal checks below, and
+                // PayrollCreditService itself classifies it as CreditType.WEEK_OFF_WORK from weekOffDays().
+                cursor = cursor.plusDays(1);
+                continue;
+            }
             if (fact == null || fact.getApprovalStatus() == ApprovalStatus.PENDING_APPROVAL) {
                 break; // not recorded yet / not final yet - retry this same day on the next sweep run.
             }

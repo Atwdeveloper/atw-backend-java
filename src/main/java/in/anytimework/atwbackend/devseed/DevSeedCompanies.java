@@ -9,6 +9,9 @@ import in.anytimework.atwbackend.company.application.CompanyView;
 import in.anytimework.atwbackend.company.application.CreateCompanyCommand;
 import in.anytimework.atwbackend.company.domain.CompanyAddressType;
 import in.anytimework.atwbackend.company.domain.CompanyStatus;
+import in.anytimework.atwbackend.kyc.application.WorkerIntakeService;
+import in.anytimework.atwbackend.kyc.application.dto.AadhaarOtpChallengeDto;
+import in.anytimework.atwbackend.kyc.application.dto.AadhaarVerificationResultDto;
 import in.anytimework.atwbackend.worker.api.admin.dto.CreateWorkerRequest;
 import in.anytimework.atwbackend.worker.api.admin.dto.WorkerResponse;
 import in.anytimework.atwbackend.worker.application.WorkerService;
@@ -25,11 +28,18 @@ import java.util.UUID;
 /**
  * Dev-seed phase 2: 4 tenant companies (one address each, all in the same seeded state/city for
  * simplicity) and 14 workers, covering every scenario the later vacancy/attendance/payroll phases need.
- * Workers are plain manual-entry ({@code aadhaarVerificationId = null}) - the full Aadhaar e-KYC stub
- * returns identical canned details for every call (same name/DOB every time, by design - see
- * {@code StubAadhaarKycAdapter}'s own Javadoc), which would make every "verified" worker look identical;
- * manual entry lets every worker have a distinct, realistic name instead. kycStatus therefore stays
- * NOT_STARTED for all of them - a perfectly realistic state for a freshly onboarded workforce.
+ *
+ * <p><strong>Every worker is created via a real Aadhaar e-KYC verification</strong> (a distinct dummy
+ * Aadhaar number + client IP per worker, fixed dev OTP "123456"), not the plain manual-entry
+ * constructor. This is required, not cosmetic: {@code VacancyApplicationService.directAssign} refuses
+ * any worker whose status isn't ACTIVE, and the ONLY path to ACTIVE is completing KYC (confirmed
+ * directly in {@code WorkerService.applyStatusChange}'s own guard - ACTIVE is unreachable via any admin
+ * status-update endpoint). {@code StubAadhaarKycAdapter} returns identical canned name/DOB/address for
+ * every call, but that canned payload never reaches the worker's own profile fields - {@code
+ * WorkerService.create} builds the {@code Worker} entity from this class's OWN distinct
+ * firstName/lastName/etc. request fields regardless of {@code aadhaarVerificationId}; the canned details
+ * are consumed only internally, to produce a genuine KYC-VERIFIED record. See {@link #createWorker} for
+ * why {@code activateAfterKycVerified} is also called explicitly rather than left to the event listener.
  */
 @Component
 public class DevSeedCompanies {
@@ -38,12 +48,15 @@ public class DevSeedCompanies {
 
     private final CompanyService companyService;
     private final WorkerService workerService;
+    private final WorkerIntakeService workerIntakeService;
     private final AttendanceSettingRepository attendanceSettings;
+    private int aadhaarSeq = 0;
 
     public DevSeedCompanies(CompanyService companyService, WorkerService workerService,
-                            AttendanceSettingRepository attendanceSettings) {
+                            WorkerIntakeService workerIntakeService, AttendanceSettingRepository attendanceSettings) {
         this.companyService = companyService;
         this.workerService = workerService;
+        this.workerIntakeService = workerIntakeService;
         this.attendanceSettings = attendanceSettings;
     }
 
@@ -125,13 +138,35 @@ public class DevSeedCompanies {
                 LocalDate.of(1992, 7, 16), "9820000014", "vikram.rathi@example.com", "loader");
     }
 
+    /**
+     * {@code activateAfterKycVerified} is called explicitly, synchronously, right here - deliberately
+     * not left to {@code WorkerKycEventListener} alone. That listener is an
+     * {@code @ApplicationModuleListener} (runs asynchronously after the publishing transaction commits,
+     * by its own Javadoc's explicit description), so relying on it alone would race the very next
+     * seeding phase's {@code directAssign} calls with no ordering guarantee. Calling the same real,
+     * idempotent service method directly here removes that race while still going through sanctioned
+     * business logic, not a raw status write.
+     */
     private void createWorker(SeedContext ctx, String key, String firstName, String middleName, String lastName,
                               String fatherName, Gender gender, LocalDate dob, String mobile, String email,
                               String designationKey) {
         UUID designationId = ctx.designations.get(designationKey);
+        UUID aadhaarVerificationId = verifyDummyAadhaar();
         CreateWorkerRequest request = new CreateWorkerRequest(firstName, middleName, lastName, fatherName, gender,
-                dob, mobile, email, null, null, Set.of(designationId), designationId, Set.of());
+                dob, mobile, email, null, null, Set.of(designationId), designationId, Set.of(), aadhaarVerificationId);
         WorkerResponse response = workerService.create(request);
+        workerService.activateAfterKycVerified(response.id());
         ctx.workers.put(key, response.id());
+    }
+
+    /** A distinct dummy Aadhaar number + client IP per call - see {@code WorkerIntakeService.sendAadhaarOtp}'s
+     * own per-number AND per-IP rate limits, which a shared IP across 14 calls would otherwise trip. */
+    private UUID verifyDummyAadhaar() {
+        aadhaarSeq++;
+        String dummyAadhaarNumber = String.format("999900%06d", aadhaarSeq);
+        String clientIp = "10.0.0." + aadhaarSeq;
+        AadhaarOtpChallengeDto challenge = workerIntakeService.sendAadhaarOtp(dummyAadhaarNumber, true, clientIp);
+        AadhaarVerificationResultDto result = workerIntakeService.verifyAadhaarOtp(challenge.verificationId(), "123456");
+        return result.verificationId();
     }
 }

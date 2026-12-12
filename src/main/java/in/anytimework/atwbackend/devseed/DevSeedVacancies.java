@@ -27,7 +27,11 @@ import java.util.UUID;
 
 /**
  * Dev-seed phase 3: 8 vacancies (all 4 {@link VacancyType} values, DRAFT and PUBLISHED, two different
- * assignment-ending edge cases) and every worker's assignment.
+ * assignment-ending edge cases) and every worker's assignment. Split into {@link #seedVacanciesAndAssignments}
+ * (create everything, end nothing) plus two separate ending methods the orchestrator calls only once a
+ * payroll sweep has run against each still-active assignment first - see those methods' own Javadoc, and
+ * {@code DevDataSeeder}'s class Javadoc, for why ending an assignment before it is ever swept would
+ * silently lose its entire unswept backlog.
  *
  * <p><strong>Why some assignments are NOT created via the real {@code VacancyApplicationService.directAssign}.</strong>
  * That method always stamps "now" (its own injected {@code Clock}, with no caller-supplied override - see
@@ -62,7 +66,18 @@ public class DevSeedVacancies {
         this.refillSignalService = refillSignalService;
     }
 
-    public void seed(SeedContext ctx) {
+    /**
+     * Creates every vacancy and direct-assigns every worker - deliberately WITHOUT ending any of them
+     * yet. {@code security_guard_c}'s company-caused removal and {@code machine_operator_b}'s trial-fail
+     * removal are now separate methods ({@link #endSecurityGuardCRemoval}/
+     * {@link #endMachineOperatorBTrialFail}) the orchestrator calls only AFTER a payroll sweep has run
+     * while both are still active - seePayrollCreditSweepService's own Javadoc: {@code runSweep()}'s outer
+     * loop only ever visits {@code findActiveAssignmentIds()}, so an assignment ended before its backlog
+     * is ever swept loses that backlog's credits permanently (see {@code DevDataSeeder}'s own Javadoc for
+     * the full explanation - this is a real, pre-existing gap in the production sweep, not specific to
+     * seed data).
+     */
+    public void seedVacanciesAndAssignments(SeedContext ctx) {
         seedSecurityGuardVacancy(ctx);
         seedHousekeepingVacancy(ctx);
         seedMasonVacancy(ctx);
@@ -72,6 +87,27 @@ public class DevSeedVacancies {
         seedWarehousePackerVacancy(ctx);
         seedLoaderVacancy(ctx);
         log.info("[dev-seed] {} vacancies and {} assignments ready", ctx.vacancies.size(), ctx.assignments.size());
+    }
+
+    /**
+     * Vijay's 61-day backlog must already be swept (still ACTIVE) before this runs - see
+     * {@link #seedVacanciesAndAssignments}. Also fills the slot this removal just freed with a brand-new
+     * hire via the real {@code directAssign} (genuinely joining today, zero attendance yet) - deferred to
+     * here from {@link #seedSecurityGuardVacancy} since the slot is not open until this removal runs.
+     */
+    public void endSecurityGuardCRemoval(SeedContext ctx) {
+        UUID vacancyId = ctx.assignmentVacancy.get("security_guard_c");
+        vacancyApplicationService.removeWorker(vacancyId, ctx.workers.get("security_guard_c"), null, null, true, ctx.superAdminId);
+
+        var freshAssignment = vacancyApplicationService.directAssign(vacancyId, ctx.workers.get("security_guard_d"), ctx.superAdminId);
+        ctx.assignments.put("security_guard_d", freshAssignment.id());
+        ctx.assignmentVacancy.put("security_guard_d", vacancyId);
+    }
+
+    /** Sanjay's single HELD day must already exist (created by a sweep while still ACTIVE) before this runs. */
+    public void endMachineOperatorBTrialFail(SeedContext ctx) {
+        vacancyApplicationService.removeWorker(ctx.assignmentVacancy.get("machine_operator_b"), ctx.workers.get("machine_operator_b"),
+                WorkerRemovalReason.PERFORMANCE, 2, false, ctx.superAdminId);
     }
 
     // --- V1: BlueOak Security Guard - night shift, DAILY, removal + refill story -----------------
@@ -94,15 +130,9 @@ public class DevSeedVacancies {
         assign(ctx, "security_guard_a", vacancyId, directAssignBackdated(vacancyId, ctx.workers.get("security_guard_a"), ctx.superAdminId, oct1));
         assign(ctx, "security_guard_b", vacancyId, directAssignBackdated(vacancyId, ctx.workers.get("security_guard_b"), ctx.superAdminId, oct15));
         assign(ctx, "security_guard_c", vacancyId, directAssignBackdated(vacancyId, ctx.workers.get("security_guard_c"), ctx.superAdminId, oct1));
-
-        // Worker C worked the full backdated history (seeded in DevSeedAttendance) and is then removed
-        // TODAY, company-caused (no rating/reason required) - "this site's night shift was suspended".
-        vacancyApplicationService.removeWorker(vacancyId, ctx.workers.get("security_guard_c"), null, null, true, ctx.superAdminId);
-
-        // Freed slot filled by a brand-new hire via the REAL directAssign - genuinely joining today, zero attendance yet.
-        var freshAssignment = vacancyApplicationService.directAssign(vacancyId, ctx.workers.get("security_guard_d"), ctx.superAdminId);
-        ctx.assignments.put("security_guard_d", freshAssignment.id());
-        ctx.assignmentVacancy.put("security_guard_d", vacancyId);
+        // Worker C works the full backdated history (seeded in DevSeedAttendance) then is removed TODAY,
+        // company-caused - see endSecurityGuardCRemoval, called later once the sweep has credited it (that
+        // same method also fills the freed slot with a brand-new hire, since the slot isn't open until then).
     }
 
     // --- V2: BlueOak Housekeeping - HOURLY, 1 month history ----------------------------------------
@@ -181,11 +211,9 @@ public class DevSeedVacancies {
         Instant nov20 = atIst(LocalDate.of(2026, 11, 20));
         assign(ctx, "machine_operator_a", vacancyId, directAssignBackdated(vacancyId, ctx.workers.get("machine_operator_a"), ctx.superAdminId, nov16));
         assign(ctx, "machine_operator_b", vacancyId, directAssignBackdated(vacancyId, ctx.workers.get("machine_operator_b"), ctx.superAdminId, nov20));
-
         // Worker B attends one day only (seeded in DevSeedAttendance), nowhere near the 2-day trial
-        // threshold, then is removed today - its 1 HELD trial credit will be forfeited by the next sweep.
-        vacancyApplicationService.removeWorker(vacancyId, ctx.workers.get("machine_operator_b"),
-                WorkerRemovalReason.PERFORMANCE, 2, false, ctx.superAdminId);
+        // threshold, then is removed - see endMachineOperatorBTrialFail, called once its single HELD
+        // credit has been created by a sweep while still active (see that method's own Javadoc).
     }
 
     // --- V6: Metro Logistics Delivery Helper - stays DRAFT, never published, no workers --------------
@@ -231,7 +259,7 @@ public class DevSeedVacancies {
     private void seedLoaderVacancy(SeedContext ctx) {
         CreateVacancyCommand command = new CreateVacancyCommand(
                 ctx.companies.get("metro"), ctx.companyAddresses.get("metro"), ctx.designations.get("loader"),
-                VacancyType.DAILY, 2, new BigDecimal("700.00"),
+                VacancyType.DAILY, 2, new BigDecimal("750.00"),
                 LocalDate.of(2026, 11, 23), LocalDate.of(2027, 5, 22),
                 LocalTime.of(8, 0), LocalTime.of(17, 0),
                 30, true, false,
