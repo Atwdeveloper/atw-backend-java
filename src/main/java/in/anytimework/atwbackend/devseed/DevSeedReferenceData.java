@@ -117,10 +117,14 @@ public class DevSeedReferenceData {
      * correct and collision-free either way, since AdminBootstrapRunner's own guard is simply
      * "do nothing if admin_user already has any row".
      *
-     * <p>A SECOND super-admin is then always created on top (never reused/skipped) - see
-     * {@link SeedContext#secondAdminId}'s own Javadoc for why: {@code ManualAttendanceService}/
-     * {@code recordUnitsCompleted} self-approve immediately whenever no OTHER eligible admin exists, so a
-     * single-admin database could never show a genuine, still-pending approval in the UI at all.</p>
+     * <p>A SECOND admin is then resolved the same reuse-if-present way (by username or email) - see
+     * {@link SeedContext#secondAdminId}'s own Javadoc for why it must exist at all:
+     * {@code ManualAttendanceService}/{@code recordUnitsCompleted} self-approve immediately whenever no
+     * OTHER eligible admin exists, so a single-admin database could never show a genuine, still-pending
+     * approval in the UI at all. Reusing rather than blindly re-creating matters here for the same
+     * reason as the rest of this class: a prior seed attempt that got partway before failing can leave
+     * this row already committed (now additionally guarded against by {@link DevDataSeeder#run}'s own
+     * transaction boundary, but kept here too in case this method is ever reached outside that).</p>
      */
     private void resolveSuperAdmin(SeedContext ctx) {
         Optional<AdminUser> existing = adminUsers.findAll().stream().filter(AdminUser::isSuperAdmin).findFirst();
@@ -135,11 +139,18 @@ public class DevSeedReferenceData {
             log.info("[dev-seed] No existing admin found - created a fallback super-admin ({})", fallback.getEmail());
         }
 
-        AdminUser second = new AdminUser("devseed.approver", "devseed.approver@anytimework.in",
-                passwordEncoder.encode("ChangeMe@12345"), "Dev Seed Approver Admin", null, true, true);
-        second = adminUsers.save(second);
-        ctx.secondAdminId = second.getId();
-        log.info("[dev-seed] Created second admin '{}' so attendance/units approval has a genuinely distinct approver", second.getEmail());
+        Optional<AdminUser> existingSecond = adminUsers.findByUsernameIgnoreCaseOrEmailIgnoreCase(
+                "devseed.approver", "devseed.approver@anytimework.in");
+        if (existingSecond.isPresent()) {
+            ctx.secondAdminId = existingSecond.get().getId();
+            log.info("[dev-seed] Reusing existing second admin {}", existingSecond.get().getEmail());
+        } else {
+            AdminUser second = new AdminUser("devseed.approver", "devseed.approver@anytimework.in",
+                    passwordEncoder.encode("ChangeMe@12345"), "Dev Seed Approver Admin", null, true, true);
+            second = adminUsers.save(second);
+            ctx.secondAdminId = second.getId();
+            log.info("[dev-seed] Created second admin '{}' so attendance/units approval has a genuinely distinct approver", second.getEmail());
+        }
     }
 
     /** Anchors every seeded company/address to one real state+city so only one minimum-wage-rate set is needed. */
