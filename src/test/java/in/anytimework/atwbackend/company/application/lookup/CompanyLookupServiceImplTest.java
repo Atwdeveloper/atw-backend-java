@@ -7,7 +7,10 @@ import in.anytimework.atwbackend.company.domain.CompanyAddressType;
 import in.anytimework.atwbackend.company.domain.CompanyRepository;
 import in.anytimework.atwbackend.company.domain.CompanyStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -112,6 +115,33 @@ class CompanyLookupServiceImplTest {
         when(companyAddresses.findById(addressId)).thenReturn(Optional.empty());
 
         Optional<UUID> result = service.addressStateIdIfBelongsToCompany(UUID.randomUUID(), addressId);
+
+        assertThat(result).isEmpty();
+    }
+
+    // ---- getExisting ----
+
+    @Test
+    void getExisting_omitsAnyIdThatDoesNotResolve_insteadOfThrowing() {
+        UUID foundId = UUID.randomUUID();
+        UUID missingId = UUID.randomUUID();
+        Company company = new Company("CMP0000001", "Acme", UUID.randomUUID(), null, null, null, null);
+        ReflectionTestUtils.setField(company, "id", foundId);
+        when(companies.findAllById(List.of(foundId, missingId))).thenReturn(List.of(company));
+
+        Map<UUID, CompanySummary> result = service.getExisting(List.of(foundId, missingId));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(foundId).name()).isEqualTo("Acme");
+        assertThat(result).doesNotContainKey(missingId);
+    }
+
+    @Test
+    void getExisting_returnsEmptyMap_whenNoneExist() {
+        UUID id = UUID.randomUUID();
+        when(companies.findAllById(List.of(id))).thenReturn(List.of());
+
+        Map<UUID, CompanySummary> result = service.getExisting(List.of(id));
 
         assertThat(result).isEmpty();
     }

@@ -8,8 +8,11 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true)
@@ -27,6 +30,12 @@ class CompanyLookupServiceImpl implements CompanyLookupService {
     public CompanySummary get(UUID id) {
         return companies.findById(id).map(CompanyLookupServiceImpl::toSummary)
                 .orElseThrow(() -> new ResourceNotFoundException("Company not found"));
+    }
+
+    @Override
+    public Map<UUID, CompanySummary> getExisting(Collection<UUID> ids) {
+        return companies.findAllById(ids).stream()
+                .collect(Collectors.toMap(Company::getId, CompanyLookupServiceImpl::toSummary));
     }
 
     @Override

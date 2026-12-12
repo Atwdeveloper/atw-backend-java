@@ -19,7 +19,10 @@ import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLoo
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -65,11 +68,13 @@ public class AttendanceService {
     private final LeaveLookup leaveLookup;
     private final PayrollRateLookupService payrollRateLookup;
     private final Clock clock;
+    private final TransactionTemplate requiresNewTransaction;
 
     public AttendanceService(AttendanceRepository attendances, VacancyAssignmentLookupService scheduleLookup,
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
-                             PayrollRateLookupService payrollRateLookup, Clock clock) {
+                             PayrollRateLookupService payrollRateLookup, Clock clock,
+                             PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.scheduleLookup = scheduleLookup;
         this.assignmentEnding = assignmentEnding;
@@ -78,6 +83,8 @@ public class AttendanceService {
         this.leaveLookup = leaveLookup;
         this.payrollRateLookup = payrollRateLookup;
         this.clock = clock;
+        this.requiresNewTransaction = new TransactionTemplate(transactionManager);
+        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Transactional(readOnly = true)
@@ -197,22 +204,32 @@ public class AttendanceService {
      * (no existing scheduling infrastructure confirmed in this codebase; an infra decision left for
      * explicit approval rather than silently added).
      *
-     * <p>Each assignment is processed in its own attempt, independently of the others (one bad/unexpected
-     * state on one assignment never aborts the whole run) - mirrors {@code PayrollSettingService.bulkUpdateStatus}'s
-     * identical per-item resilience.</p>
+     * <p>Each assignment is processed in its own {@code REQUIRES_NEW} transaction ({@link
+     * #requiresNewTransaction}), not inside one shared transaction spanning the whole loop - mirrors
+     * {@link PayrollCreditSweepService#runSweep}'s identical per-assignment isolation (this method
+     * predates that one; {@code runSweep}'s own Javadoc used to cite this method as its precedent, before
+     * this fix caught up to it). This method is deliberately NOT itself {@code @Transactional}: the active-id
+     * snapshot ({@link VacancyAssignmentLookupService#findActiveAssignmentIds}) and this per-id lookup
+     * ({@link VacancyAssignmentLookupService#get}, a separately-proxied {@code @Transactional(readOnly =
+     * true)} bean) are not transactionally consistent with each other - an assignment can legitimately end
+     * between the snapshot and this call reaching it. If that per-id lookup throws for a since-ended
+     * assignment, Spring marks the CURRENT physical transaction rollback-only the moment the exception
+     * crosses THAT bean's own proxy boundary, regardless of whether this loop goes on to catch it. One
+     * shared transaction across the whole loop would therefore silently discard every {@code
+     * SYSTEM_DERIVED} row created for every OTHER (perfectly valid) assignment earlier in the SAME run,
+     * surfacing only as an opaque {@code UnexpectedRollbackException} once the run finally tried to
+     * commit - not just skip the one stale assignment, as the catch below looks like it does.</p>
      *
      * @return how many new {@code SYSTEM_DERIVED} rows were created across every assignment processed
      */
-    @Transactional
     public int closeOutMissedDays() {
         int created = 0;
         for (UUID vacancyApplicationId : scheduleLookup.findActiveAssignmentIds()) {
             try {
-                created += closeOutMissedDaysForAssignment(vacancyApplicationId);
+                Integer processed = requiresNewTransaction.execute(status -> closeOutMissedDaysForAssignment(vacancyApplicationId));
+                created += processed != null ? processed : 0;
             } catch (ResourceNotFoundException e) {
-                // The active-id snapshot and this per-id lookup are not transactionally consistent with
-                // each other (same tolerant-of-a-stale-id reasoning as this codebase's other batch loops,
-                // e.g. PayrollSettingService.bulkUpdateStatus) - skip and continue with the rest.
+                // Tolerant of a stale id (see this method's own Javadoc) - skip and continue with the rest.
             }
         }
         return created;

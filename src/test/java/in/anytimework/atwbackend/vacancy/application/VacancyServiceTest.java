@@ -30,6 +30,11 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
@@ -49,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -171,8 +177,11 @@ class VacancyServiceTest {
     }
 
     private void stubNamesHappyPath() {
-        when(companyLookup.get(any())).thenReturn(new CompanySummary(companyId, "CMP0000001", "Acme Builders", UUID.randomUUID()));
-        when(designationLookup.get(any())).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
+        CompanySummary company = new CompanySummary(companyId, "CMP0000001", "Acme Builders", UUID.randomUUID());
+        DesignationSummary designation = new DesignationSummary(designationId, "Helper", skillCategoryId);
+        when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId, company));
+        when(designationLookup.get(any())).thenReturn(designation);
+        when(designationLookup.getExisting(any())).thenReturn(Map.of(designationId, designation));
     }
 
     private void stubPayrollRate(PayrollRateType type, String value) {
@@ -1650,5 +1659,57 @@ class VacancyServiceTest {
 
         assertThatThrownBy(() -> service().delete(UUID.randomUUID()))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // ---- list(): batch company/designation name resolution --------------------------------------------
+
+    private VacancySearchCriteria noFilters() {
+        return new VacancySearchCriteria(null, null, null, null, null);
+    }
+
+    private void stubVacancyPage(Vacancy vacancy) {
+        // Specifications.allOf(List.of()) returns null (no filters), so the first arg must be matched
+        // with nullable(), not any() - an untyped/typed any() alone does not match an actual null here.
+        Page<Vacancy> page = new PageImpl<>(List.of(vacancy), PageRequest.of(0, 20), 1);
+        when(vacancies.findAll(nullable(Specification.class), any(Pageable.class))).thenReturn(page);
+    }
+
+    @Test
+    void list_resolvesCompanyAndDesignationNames_happyPath() {
+        stubVacancyPage(draftVacancy());
+        stubNamesHappyPath();
+
+        var result = service().list(noFilters(), PageRequest.of(0, 20));
+
+        assertThat(result.content()).hasSize(1);
+        assertThat(result.content().get(0).companyName()).isEqualTo("Acme Builders");
+        assertThat(result.content().get(0).designationName()).isEqualTo("Helper");
+    }
+
+    @Test
+    void list_companyNoLongerResolvable_fallsBackToGenericLabel_doesNotFailThePage() {
+        // Reproduces a real crash: a company soft-deleted after a vacancy was created against it used to
+        // 500 the whole page with UnexpectedRollbackException, not just this one row - see
+        // VacancyService.resolveCompanyNames's Javadoc for the full mechanism.
+        stubVacancyPage(draftVacancy());
+        when(companyLookup.getExisting(any())).thenReturn(Map.of());
+        when(designationLookup.getExisting(any())).thenReturn(Map.of(designationId, new DesignationSummary(designationId, "Helper", skillCategoryId)));
+
+        var result = service().list(noFilters(), PageRequest.of(0, 20));
+
+        assertThat(result.content()).hasSize(1);
+        assertThat(result.content().get(0).companyName()).isEqualTo("Unknown company");
+    }
+
+    @Test
+    void list_designationNoLongerResolvable_fallsBackToGenericLabel_doesNotFailThePage() {
+        stubVacancyPage(draftVacancy());
+        when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId, new CompanySummary(companyId, "CMP0000001", "Acme Builders", UUID.randomUUID())));
+        when(designationLookup.getExisting(any())).thenReturn(Map.of());
+
+        var result = service().list(noFilters(), PageRequest.of(0, 20));
+
+        assertThat(result.content()).hasSize(1);
+        assertThat(result.content().get(0).designationName()).isEqualTo("Unknown designation");
     }
 }

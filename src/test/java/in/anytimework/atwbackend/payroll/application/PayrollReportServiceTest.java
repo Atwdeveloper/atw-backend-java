@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -135,7 +136,7 @@ class PayrollReportServiceTest {
         when(companyLookup.exists(companyId)).thenReturn(true);
         when(payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
                 .thenReturn(List.of(credit));
-        when(workerLookup.get(any())).thenReturn(new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE)));
 
         List<SalarySheetRowView> rows = service().salarySheet(companyId, yearMonth);
 
@@ -157,7 +158,7 @@ class PayrollReportServiceTest {
         when(companyLookup.exists(companyId)).thenReturn(true);
         when(payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
                 .thenReturn(List.of(credit));
-        when(workerLookup.get(any())).thenReturn(new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE)));
 
         List<EcrEsicRowView> rows = service().ecrEsicFile(companyId, yearMonth);
 
@@ -179,7 +180,7 @@ class PayrollReportServiceTest {
         when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
                 .thenReturn(List.of(credit));
         when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of());
-        when(companyLookup.get(companyId)).thenReturn(new CompanySummary(companyId, "C-001", "Test Company", null));
+        when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId, new CompanySummary(companyId, "C-001", "Test Company", null)));
 
         List<EarningCalendarRowView> rows = service().earningCalendar(workerId, yearMonth);
 

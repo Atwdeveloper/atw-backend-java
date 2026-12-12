@@ -65,7 +65,7 @@ class LeaveApplicationServiceTest {
     }
 
     private void stubCommonLookups() {
-        when(workerLookup.get(workerId)).thenReturn(new WorkerSummary(workerId, "WRK0000001", "Jane Worker", WorkerStatus.ACTIVE));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, new WorkerSummary(workerId, "WRK0000001", "Jane Worker", WorkerStatus.ACTIVE)));
         when(adminActorLookup.findNames(any())).thenReturn(Map.of());
         when(leaveApplications.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
