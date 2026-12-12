@@ -18,6 +18,9 @@ public interface DesignationRepository extends JpaRepository<Designation, UUID>,
 
     boolean existsByNameAndIdNot(String name, UUID id);
 
+    /** Used by {@code devseed.DevSeedReferenceData} to reuse an already-existing designation instead of colliding with it. */
+    Optional<Designation> findByName(String name);
+
     /** Used by the cross-module {@code DesignationLookupService} (dropdowns want every designation, unpaginated), not by the admin list endpoint. */
     List<Designation> findAllByOrderByName();
 

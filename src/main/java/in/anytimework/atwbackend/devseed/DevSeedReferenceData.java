@@ -17,6 +17,15 @@ import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.SkillService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.StateSummary;
+import in.anytimework.atwbackend.masterdata.domain.Designation;
+import in.anytimework.atwbackend.masterdata.domain.DesignationRepository;
+import in.anytimework.atwbackend.masterdata.domain.Industry;
+import in.anytimework.atwbackend.masterdata.domain.IndustryRepository;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
+import in.anytimework.atwbackend.masterdata.domain.SkillCategory;
+import in.anytimework.atwbackend.masterdata.domain.SkillCategoryRepository;
+import in.anytimework.atwbackend.masterdata.domain.SkillRepository;
+import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -35,6 +44,16 @@ import java.util.UUID;
  * inspection of every Flyway migration before writing this). Without at least one minimum_wage_rate
  * row, {@code VacancyService.publish} can never succeed for any vacancy at all, so this phase is a hard
  * prerequisite for every later one. Only active under the {@code seed} profile - see {@link DevDataSeeder}.
+ *
+ * <p><strong>Find-or-create, not blind create:</strong> a freshly-migrated local database starts with
+ * none of this reference data, but a long-lived shared environment (e.g. a Container Apps dev slot
+ * seeded onto a database other people already use) can easily already have some of it from ordinary
+ * admin use - a real {@code ConflictException} on "a skill category named 'Unskilled' already exists"
+ * is exactly how that first surfaced. Every method below looks up by the same natural key its own
+ * {@code *Service.create} enforces as unique before creating anything, and reuses the existing row's id
+ * when found - mirroring {@link #resolveSuperAdmin}'s existing reuse-if-present pattern. Minimum wage
+ * rates and skills are fire-and-forget (nothing in {@link SeedContext} keeps their ids), so those two
+ * just skip the create entirely when a matching row already exists.</p>
  */
 @Component
 public class DevSeedReferenceData {
@@ -42,23 +61,36 @@ public class DevSeedReferenceData {
     private static final Logger log = LoggerFactory.getLogger(DevSeedReferenceData.class);
 
     private final IndustryService industryService;
+    private final IndustryRepository industryRepository;
     private final SkillCategoryService skillCategoryService;
+    private final SkillCategoryRepository skillCategoryRepository;
     private final SkillService skillService;
+    private final SkillRepository skillRepository;
     private final DesignationService designationService;
+    private final DesignationRepository designationRepository;
     private final MinimumWageRateService minimumWageRateService;
+    private final MinimumWageRateRepository minimumWageRateRepository;
     private final GeographyLookupService geographyLookup;
     private final AdminUserRepository adminUsers;
     private final PasswordEncoder passwordEncoder;
 
-    public DevSeedReferenceData(IndustryService industryService, SkillCategoryService skillCategoryService,
-                                SkillService skillService, DesignationService designationService,
-                                MinimumWageRateService minimumWageRateService, GeographyLookupService geographyLookup,
+    public DevSeedReferenceData(IndustryService industryService, IndustryRepository industryRepository,
+                                SkillCategoryService skillCategoryService, SkillCategoryRepository skillCategoryRepository,
+                                SkillService skillService, SkillRepository skillRepository,
+                                DesignationService designationService, DesignationRepository designationRepository,
+                                MinimumWageRateService minimumWageRateService, MinimumWageRateRepository minimumWageRateRepository,
+                                GeographyLookupService geographyLookup,
                                 AdminUserRepository adminUsers, PasswordEncoder passwordEncoder) {
         this.industryService = industryService;
+        this.industryRepository = industryRepository;
         this.skillCategoryService = skillCategoryService;
+        this.skillCategoryRepository = skillCategoryRepository;
         this.skillService = skillService;
+        this.skillRepository = skillRepository;
         this.designationService = designationService;
+        this.designationRepository = designationRepository;
         this.minimumWageRateService = minimumWageRateService;
+        this.minimumWageRateRepository = minimumWageRateRepository;
         this.geographyLookup = geographyLookup;
         this.adminUsers = adminUsers;
         this.passwordEncoder = passwordEncoder;
@@ -122,26 +154,32 @@ public class DevSeedReferenceData {
     }
 
     private void seedIndustries(SeedContext ctx) {
-        ctx.industries.put("facility", create(industryService, "Facility Management & Security"));
-        ctx.industries.put("construction", create(industryService, "Construction & Infrastructure"));
-        ctx.industries.put("manufacturing", create(industryService, "Manufacturing"));
-        ctx.industries.put("logistics", create(industryService, "Logistics & Warehousing"));
+        ctx.industries.put("facility", findOrCreateIndustry("Facility Management & Security"));
+        ctx.industries.put("construction", findOrCreateIndustry("Construction & Infrastructure"));
+        ctx.industries.put("manufacturing", findOrCreateIndustry("Manufacturing"));
+        ctx.industries.put("logistics", findOrCreateIndustry("Logistics & Warehousing"));
     }
 
-    private UUID create(IndustryService service, String name) {
-        IndustryResponse response = service.create(new CreateIndustryRequest(name));
-        return response.id();
+    private UUID findOrCreateIndustry(String name) {
+        return industryRepository.findByName(name).map(Industry::getId)
+                .orElseGet(() -> {
+                    IndustryResponse response = industryService.create(new CreateIndustryRequest(name));
+                    return response.id();
+                });
     }
 
     private void seedSkillCategories(SeedContext ctx) {
-        ctx.skillCategories.put("unskilled", createSkillCategory("Unskilled"));
-        ctx.skillCategories.put("semiskilled", createSkillCategory("Semi-Skilled"));
-        ctx.skillCategories.put("skilled", createSkillCategory("Skilled"));
+        ctx.skillCategories.put("unskilled", findOrCreateSkillCategory("Unskilled"));
+        ctx.skillCategories.put("semiskilled", findOrCreateSkillCategory("Semi-Skilled"));
+        ctx.skillCategories.put("skilled", findOrCreateSkillCategory("Skilled"));
     }
 
-    private UUID createSkillCategory(String name) {
-        SkillCategoryResponse response = skillCategoryService.create(new CreateSkillCategoryRequest(name));
-        return response.id();
+    private UUID findOrCreateSkillCategory(String name) {
+        return skillCategoryRepository.findByName(name).map(SkillCategory::getId)
+                .orElseGet(() -> {
+                    SkillCategoryResponse response = skillCategoryService.create(new CreateSkillCategoryRequest(name));
+                    return response.id();
+                });
     }
 
     private void seedDesignations(SeedContext ctx) {
@@ -156,6 +194,10 @@ public class DevSeedReferenceData {
     }
 
     private UUID createDesignation(SeedContext ctx, String name, String industryKey, String skillCategoryKey) {
+        Optional<Designation> existing = designationRepository.findByName(name);
+        if (existing.isPresent()) {
+            return existing.get().getId();
+        }
         UUID industryId = ctx.industries.get(industryKey);
         DesignationResponse response = designationService.create(new CreateDesignationRequest(
                 name, Set.of(industryId), industryId, ctx.skillCategories.get(skillCategoryKey)));
@@ -164,11 +206,18 @@ public class DevSeedReferenceData {
 
     /** A couple of illustrative skills - optional, just so the Skills screen is not empty in the UI. */
     private void seedSkills(SeedContext ctx) {
-        skillService.create(new CreateSkillRequest("CCTV Monitoring", ctx.designations.get("security_guard")));
-        skillService.create(new CreateSkillRequest("Access Control", ctx.designations.get("security_guard")));
-        skillService.create(new CreateSkillRequest("Brick Laying", ctx.designations.get("mason_labourer")));
-        skillService.create(new CreateSkillRequest("Plastering", ctx.designations.get("mason_labourer")));
-        skillService.create(new CreateSkillRequest("CNC Operation", ctx.designations.get("machine_operator")));
+        createSkillIfAbsent("CCTV Monitoring", ctx.designations.get("security_guard"));
+        createSkillIfAbsent("Access Control", ctx.designations.get("security_guard"));
+        createSkillIfAbsent("Brick Laying", ctx.designations.get("mason_labourer"));
+        createSkillIfAbsent("Plastering", ctx.designations.get("mason_labourer"));
+        createSkillIfAbsent("CNC Operation", ctx.designations.get("machine_operator"));
+    }
+
+    private void createSkillIfAbsent(String name, UUID designationId) {
+        if (skillRepository.existsByDesignationIdAndName(designationId, name)) {
+            return;
+        }
+        skillService.create(new CreateSkillRequest(name, designationId));
     }
 
     /**
@@ -178,11 +227,16 @@ public class DevSeedReferenceData {
      */
     private void seedMinimumWageRates(SeedContext ctx) {
         LocalDate effectiveFrom = LocalDate.of(2026, 1, 1);
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(
-                ctx.stateId, ctx.skillCategories.get("unskilled"), new BigDecimal("650.00"), effectiveFrom));
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(
-                ctx.stateId, ctx.skillCategories.get("semiskilled"), new BigDecimal("720.00"), effectiveFrom));
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(
-                ctx.stateId, ctx.skillCategories.get("skilled"), new BigDecimal("900.00"), effectiveFrom));
+        createMinimumWageRateIfAbsent(ctx.stateId, ctx.skillCategories.get("unskilled"), new BigDecimal("650.00"), effectiveFrom);
+        createMinimumWageRateIfAbsent(ctx.stateId, ctx.skillCategories.get("semiskilled"), new BigDecimal("720.00"), effectiveFrom);
+        createMinimumWageRateIfAbsent(ctx.stateId, ctx.skillCategories.get("skilled"), new BigDecimal("900.00"), effectiveFrom);
+    }
+
+    private void createMinimumWageRateIfAbsent(UUID stateId, UUID skillCategoryId, BigDecimal minDailyRate, LocalDate effectiveFrom) {
+        if (minimumWageRateRepository.existsByStateIdAndSkillCategoryIdAndEffectiveFromAndStatus(
+                stateId, skillCategoryId, effectiveFrom, ActiveStatus.ACTIVE)) {
+            return;
+        }
+        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, minDailyRate, effectiveFrom));
     }
 }
