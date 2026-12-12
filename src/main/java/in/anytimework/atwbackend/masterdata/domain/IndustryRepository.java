@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface IndustryRepository extends JpaRepository<Industry, UUID>, JpaSpecificationExecutor<Industry> {
@@ -12,6 +13,9 @@ public interface IndustryRepository extends JpaRepository<Industry, UUID>, JpaSp
     boolean existsByName(String name);
 
     boolean existsByNameAndIdNot(String name, UUID id);
+
+    /** Used by {@code devseed.DevSeedReferenceData} to reuse an already-existing industry instead of colliding with it. */
+    Optional<Industry> findByName(String name);
 
     /** Used by the cross-module {@code IndustryLookupService} (dropdowns want every industry, unpaginated), not by the admin list endpoint. */
     List<Industry> findAllByOrderByName();
