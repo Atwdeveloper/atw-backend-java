@@ -7,7 +7,6 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Dev-only one-off data seeder: populates Vacancy/Attendance/Payroll (plus every prerequisite -
@@ -27,12 +26,24 @@ import org.springframework.transaction.annotation.Transactional;
  * completely fresh dataset, wipe/recreate the local database and let Flyway re-migrate from scratch
  * before running with {@code seed} again.</p>
  *
- * <p>{@code @Transactional} on {@link #run} wraps every phase in one transaction, so a failure partway
- * through (a masterdata conflict, a constraint violation, anything) rolls back everything this attempt
- * wrote, rather than leaving a half-seeded database that then blocks the next attempt at a different
- * point than the last one - confirmed necessary in practice: a devseed admin row created early on
- * survived a later-phase failure and collided with itself on the very next retry, before this was
- * added.</p>
+ * <p><strong>Deliberately NOT {@code @Transactional}.</strong> It's tempting to wrap {@link #run} in one
+ * transaction so a failure partway through rolls back everything this attempt wrote, instead of leaving
+ * a half-seeded database that then blocks the next attempt at a different point than the last one - this
+ * was tried, after a devseed admin row created early on survived a later-phase failure and collided with
+ * itself on the very next retry. It made things worse: {@code PayrollCreditSweepService.runSweep()}
+ * deliberately runs each assignment's crediting in its own {@code REQUIRES_NEW} transaction (so one
+ * assignment's failure can't roll back another's credit in the same pass) - correct, desirable behavior
+ * in production, where the sweep always runs decoupled from whatever request last wrote attendance.
+ * {@code REQUIRES_NEW} suspends the ambient transaction and opens a genuinely separate one, which under
+ * Postgres MVCC cannot see anything the suspended transaction hasn't committed yet. With {@code run()}
+ * itself transactional, every assignment this same seed run had just "created" was invisible to its own
+ * {@code payroll.sweep()} calls below - every lookup threw {@code ResourceNotFoundException}, silently
+ * caught by {@code runSweep()}'s skip-and-continue loop, so every pass "succeeded" having ingested zero
+ * credits. Retry-safety instead comes from two narrower things that don't fight {@code REQUIRES_NEW}: the
+ * count-guard above (which refuses outright, loudly, rather than attempting a part-redo, if a company
+ * phase or later has already run) and reuse-if-present lookups in {@link DevSeedReferenceData} for the
+ * specific rows (reference data, the two admins) a failed attempt can otherwise leave behind before the
+ * count-guard would ever trip.</p>
  *
  * <p><strong>Why the call order below is NOT simply "vacancies, then attendance, then payroll" (the 5
  * phases' own names).</strong> Two real, pre-existing gaps in {@code PayrollCreditSweepService.runSweep}
@@ -89,7 +100,6 @@ public class DevDataSeeder implements ApplicationRunner {
     }
 
     @Override
-    @Transactional
     public void run(ApplicationArguments args) {
         if (companies.count() > 0) {
             log.warn("[dev-seed] Skipping: {} company row(s) already exist. This seeder refuses to run "

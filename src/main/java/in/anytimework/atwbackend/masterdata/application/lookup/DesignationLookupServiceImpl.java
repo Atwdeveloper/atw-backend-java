@@ -6,8 +6,11 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true)
@@ -28,6 +31,12 @@ class DesignationLookupServiceImpl implements DesignationLookupService {
     public DesignationSummary get(UUID id) {
         return designations.findById(id).map(DesignationLookupServiceImpl::toSummary)
                 .orElseThrow(() -> new ResourceNotFoundException("Designation not found"));
+    }
+
+    @Override
+    public Map<UUID, DesignationSummary> getExisting(Collection<UUID> ids) {
+        return designations.findAllById(ids).stream()
+                .collect(Collectors.toMap(Designation::getId, DesignationLookupServiceImpl::toSummary));
     }
 
     @Override

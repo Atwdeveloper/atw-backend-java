@@ -24,7 +24,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -234,21 +233,21 @@ public class VacancyApplicationService {
     }
 
     /**
-     * Batch-resolves one worker lookup per DISTINCT worker id actually present (never once per row) -
-     * mirrors {@code VacancyService.resolveCompanyNames}/{@code resolveDesignationNames}'s identical
-     * tolerant-of-missing pattern: a worker later soft-deleted must never fail the whole page.
+     * Batch-resolves every distinct worker id actually present in one {@link WorkerLookupService#getAll}
+     * call, never one per row - deliberately NOT a loop calling {@link WorkerLookupService#get} per id
+     * inside a try/catch: that was this method's shape until a worker soft-deleted after applying
+     * (reachable in practice, not just hypothetically) surfaced that {@code get}'s
+     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
+     * {@code @Transactional} boundary, marks THIS method's ambient read transaction rollback-only the
+     * instant it propagates out of that bean - even though the exception looked fully handled here, the
+     * shared transaction was already poisoned and the whole page failed with
+     * {@code UnexpectedRollbackException} at commit (same failure {@code VacancyService.resolveCompanyNames}
+     * hit from the identical pattern, fixed alongside this). {@code getAll} simply omits an id that
+     * doesn't resolve, so a worker later soft-deleted still can't fail the whole page, without ever
+     * throwing in the first place.
      */
     private Map<UUID, WorkerSummary> resolveWorkers(List<UUID> workerIds) {
-        Map<UUID, WorkerSummary> result = new HashMap<>();
-        for (UUID workerId : workerIds.stream().distinct().toList()) {
-            try {
-                result.put(workerId, workerLookup.get(workerId));
-            } catch (ResourceNotFoundException e) {
-                // Left absent - toView falls back to a generic label, same tolerant contract as
-                // VacancyService.resolveCompanyNames/resolveDesignationNames.
-            }
-        }
-        return result;
+        return workerLookup.getAll(workerIds.stream().distinct().toList());
     }
 
     /** Batches every {@code assignedByAdminId}/{@code assignmentEndedByAdminId} across the given rows into one {@code AdminActorLookupService.findNames} call, never one per row - same page-level batching discipline as {@code VacancyService.listStatusHistory}. */

@@ -174,7 +174,7 @@ class VacancyApplicationServiceTest {
         stubVacancyForUpdate(vacancy);
         stubApplicationSaveEchoesArgument();
         when(workerLookup.isActive(workerId)).thenReturn(true);
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         VacancyApplicationView view = service().directAssign(vacancyId, workerId, adminActorId);
 
@@ -196,7 +196,7 @@ class VacancyApplicationServiceTest {
         stubVacancyForUpdate(vacancy);
         stubApplicationSaveEchoesArgument();
         when(workerLookup.isActive(workerId)).thenReturn(true);
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         service().directAssign(vacancyId, workerId, adminActorId);
 
@@ -211,7 +211,7 @@ class VacancyApplicationServiceTest {
         stubVacancyForUpdate(vacancy);
         stubApplicationSaveEchoesArgument();
         when(workerLookup.isActive(any())).thenReturn(true);
-        when(workerLookup.get(any())).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         service().directAssign(vacancyId, UUID.randomUUID(), adminActorId);
 
@@ -225,7 +225,7 @@ class VacancyApplicationServiceTest {
         stubVacancyForUpdate(vacancy);
         stubApplicationSaveEchoesArgument();
         when(workerLookup.isActive(workerId)).thenReturn(true);
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         service().directAssign(vacancyId, workerId, adminActorId);
 
@@ -236,7 +236,7 @@ class VacancyApplicationServiceTest {
     void directAssign_usesPessimisticLock_neverPlainFindById() {
         stubVacancyForUpdate(publishedVacancy(5));
         when(workerLookup.isActive(any())).thenReturn(true);
-        when(workerLookup.get(any())).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
         stubApplicationSaveEchoesArgument();
 
         service().directAssign(vacancyId, workerId, adminActorId);
@@ -260,7 +260,7 @@ class VacancyApplicationServiceTest {
         stubVacancyForUpdate(vacancy);
         stubApplicationSaveEchoesArgument();
         when(workerLookup.isActive(any())).thenReturn(true);
-        when(workerLookup.get(any())).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
         UUID worker1 = UUID.randomUUID();
         UUID worker2 = UUID.randomUUID();
 
@@ -340,7 +340,7 @@ class VacancyApplicationServiceTest {
         VacancyApplication application = new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant());
         when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         VacancyApplicationView view = service().removeWorker(vacancyId, workerId, WorkerRemovalReason.MISCONDUCT, 2, false, adminActorId);
 
@@ -364,7 +364,7 @@ class VacancyApplicationServiceTest {
         VacancyApplication application = new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant());
         when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         VacancyApplicationView view = service().removeWorker(vacancyId, workerId, null, null, true, adminActorId);
 
@@ -383,7 +383,7 @@ class VacancyApplicationServiceTest {
         VacancyApplication application = new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant());
         when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         service().removeWorker(vacancyId, workerId, WorkerRemovalReason.OTHER, 3, false, adminActorId);
 
@@ -399,7 +399,7 @@ class VacancyApplicationServiceTest {
         when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancyId, workerId, VacancyApplicationStatus.ACCEPTED))
                 .thenReturn(Optional.of(new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant())));
-        when(workerLookup.get(workerId)).thenReturn(activeWorker(workerId));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
 
         service().removeWorker(vacancyId, workerId, WorkerRemovalReason.ROLE_ENDED, 4, false, adminActorId);
 
@@ -429,8 +429,9 @@ class VacancyApplicationServiceTest {
         Page<VacancyApplication> page = new PageImpl<>(List.of(app1, app2), PageRequest.of(0, 20), 2);
         when(vacancies.existsById(vacancyId)).thenReturn(true);
         when(applications.findByVacancyId(eq(vacancyId), any())).thenReturn(page);
-        when(workerLookup.get(worker1)).thenReturn(activeWorker(worker1));
-        when(workerLookup.get(worker2)).thenReturn(new WorkerSummary(worker2, "WRK0000002", "Second Worker", WorkerStatus.ACTIVE));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(
+                worker1, activeWorker(worker1),
+                worker2, new WorkerSummary(worker2, "WRK0000002", "Second Worker", WorkerStatus.ACTIVE)));
         when(adminActorLookup.findNames(any())).thenReturn(Map.of(adminActorId, "Admin One"));
 
         var result = service().listApplications(vacancyId, PageRequest.of(0, 20));
@@ -450,7 +451,7 @@ class VacancyApplicationServiceTest {
         Page<VacancyApplication> page = new PageImpl<>(List.of(app), PageRequest.of(0, 20), 1);
         when(vacancies.existsById(vacancyId)).thenReturn(true);
         when(applications.findByVacancyId(eq(vacancyId), any())).thenReturn(page);
-        when(workerLookup.get(workerId)).thenThrow(new ResourceNotFoundException("Worker not found"));
+        when(workerLookup.getAll(any())).thenReturn(Map.of());
 
         var result = service().listApplications(vacancyId, PageRequest.of(0, 20));
 

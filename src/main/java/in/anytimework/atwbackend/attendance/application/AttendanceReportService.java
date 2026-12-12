@@ -18,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -154,16 +153,17 @@ public class AttendanceReportService {
                 attendance.getUnitsCompleted(), attendance.getUnitsApprovalStatus());
     }
 
-    /** Deduplicated, tolerant-of-missing worker resolution - same precedent as {@code vacancy.application.VacancyApplicationService#resolveWorkers} (no bulk method exists on {@code WorkerLookupService}; see that interface's own Javadoc on why not). */
+    /**
+     * One {@link WorkerLookupService#getAll} call, never one lookup per id - deliberately NOT a loop
+     * calling {@link WorkerLookupService#get} per id inside a try/catch: {@code get}'s
+     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
+     * {@code @Transactional} boundary, marks THIS method's ambient read transaction rollback-only the
+     * instant it propagates out of that bean, poisoning the whole report even though the exception
+     * looked fully handled here (same failure {@code VacancyApplicationService.resolveWorkers} hit from
+     * the identical pattern). {@code getAll} simply omits an id that doesn't resolve, so a worker later
+     * soft-deleted still can't fail the whole report, without ever throwing in the first place.
+     */
     private Map<UUID, WorkerSummary> resolveWorkers(List<UUID> workerIds) {
-        Map<UUID, WorkerSummary> result = new HashMap<>();
-        for (UUID workerId : workerIds) {
-            try {
-                result.put(workerId, workerLookup.get(workerId));
-            } catch (ResourceNotFoundException e) {
-                // Left absent - toView falls back to a generic label.
-            }
-        }
-        return result;
+        return workerLookup.getAll(workerIds.stream().distinct().toList());
     }
 }

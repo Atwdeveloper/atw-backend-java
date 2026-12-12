@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -247,11 +248,15 @@ public class LeaveApplicationService implements LeaveLookup {
                 application.getDecidedAt(), application.isElApplied());
     }
 
+    /**
+     * Deliberately NOT {@code workerLookup.get(workerId)} wrapped in try/catch: {@code get}'s
+     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
+     * {@code @Transactional} boundary, marks THIS method's ambient read transaction rollback-only the
+     * instant it propagates out of that bean, poisoning the caller even though the exception looked
+     * fully handled here. {@link WorkerLookupService#getAll} simply omits an id that doesn't resolve,
+     * never throwing in the first place.
+     */
     private WorkerSummary resolveWorkerOrNull(UUID workerId) {
-        try {
-            return workerLookup.get(workerId);
-        } catch (ResourceNotFoundException e) {
-            return null;
-        }
+        return workerLookup.getAll(List.of(workerId)).get(workerId);
     }
 }

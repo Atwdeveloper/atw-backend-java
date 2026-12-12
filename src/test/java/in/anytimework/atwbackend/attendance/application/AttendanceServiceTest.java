@@ -20,6 +20,8 @@ import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEnd
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -65,6 +67,7 @@ class AttendanceServiceTest {
     private final FaceAuthService faceAuthService = mock(FaceAuthService.class);
     private final LeaveLookup leaveLookup = mock(LeaveLookup.class);
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();
@@ -72,8 +75,11 @@ class AttendanceServiceTest {
     private final UUID companyId = UUID.randomUUID();
 
     private AttendanceService service(Clock clock) {
+        // Needed for closeOutMissedDays's REQUIRES_NEW per-assignment transaction (see its own Javadoc) -
+        // harmless for every other test here, which never reaches that code path.
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         return new AttendanceService(attendances, scheduleLookup, assignmentEnding, settingService, faceAuthService,
-                leaveLookup, payrollRateLookup, clock);
+                leaveLookup, payrollRateLookup, clock, transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -560,6 +566,40 @@ class AttendanceServiceTest {
         verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+    }
+
+    /**
+     * Regression test for a real bug: a stale assignment id (ended between the active-id snapshot and
+     * this per-id lookup, throwing {@code ResourceNotFoundException}) earlier in the same run used to be
+     * able to poison the run's one shared transaction and silently discard every OTHER assignment's
+     * already-created rows too - not just skip the stale one, despite this test only being able to observe
+     * the loop-continuation half of that fix (the per-assignment {@code REQUIRES_NEW} isolation itself
+     * needs a real transaction manager, not this pure-Mockito setup, to actually exercise - see
+     * {@link #closeOutMissedDays} own Javadoc for the full mechanism).
+     */
+    @Test
+    void closeOutMissedDays_oneAssignmentStale_stillProcessesTheOthersInTheSameRun() {
+        UUID staleAssignmentId = UUID.randomUUID();
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(staleAssignmentId, vacancyApplicationId));
+        when(scheduleLookup.get(staleAssignmentId)).thenThrow(new ResourceNotFoundException("Vacancy assignment not found"));
+
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
+        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(mock(Attendance.class)));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
     }
 
     @Test

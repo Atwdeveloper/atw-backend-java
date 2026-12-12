@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.company.application.lookup;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,6 +25,18 @@ import java.util.UUID;
 public interface CompanyLookupService {
 
     CompanySummary get(UUID id);
+
+    /**
+     * Batch lookup for whatever of {@code ids} currently exist (and are not soft-deleted, same as
+     * {@link #get}) - omits any id that doesn't resolve instead of throwing, so a caller resolving many
+     * ids at once (e.g. the vacancy module batch-naming a page of postings) can't have one soft-deleted
+     * or missing company poison a shared read transaction the way calling {@link #get} per-id in a loop
+     * would: {@code get}'s {@code ResourceNotFoundException}, thrown from this bean's own
+     * {@code @Transactional} boundary, marks the CALLER's ambient transaction rollback-only the instant
+     * it propagates out - even if the caller catches it and substitutes a fallback name, the shared
+     * transaction is already poisoned and fails with {@code UnexpectedRollbackException} at commit.
+     */
+    Map<UUID, CompanySummary> getExisting(Collection<UUID> ids);
 
     boolean exists(UUID id);
 

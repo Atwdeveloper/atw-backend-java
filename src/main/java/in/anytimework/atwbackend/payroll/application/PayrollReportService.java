@@ -162,27 +162,28 @@ public class PayrollReportService {
         }).sorted((a, b) -> a.workerCode().compareTo(b.workerCode())).toList();
     }
 
+    /**
+     * One {@link WorkerLookupService#getAll} call, never one lookup per id - deliberately NOT a loop
+     * calling {@link WorkerLookupService#get} per id inside a try/catch: {@code get}'s
+     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
+     * {@code @Transactional} boundary, marks THIS method's ambient read transaction rollback-only the
+     * instant it propagates out of that bean, poisoning the whole report even though the exception
+     * looked fully handled here (same failure {@code VacancyApplicationService.resolveWorkers} hit from
+     * the identical pattern). {@code getAll} simply omits an id that doesn't resolve, so a worker later
+     * soft-deleted still can't fail the whole report, without ever throwing in the first place.
+     */
     private Map<UUID, WorkerSummary> resolveWorkers(java.util.Collection<UUID> workerIds) {
-        Map<UUID, WorkerSummary> result = new HashMap<>();
-        for (UUID workerId : workerIds) {
-            try {
-                result.put(workerId, workerLookup.get(workerId));
-            } catch (ResourceNotFoundException e) {
-                // left absent - callers fall back to a generic label.
-            }
-        }
-        return result;
+        return workerLookup.getAll(workerIds);
     }
 
+    /** Same batch, non-throwing approach as {@link #resolveWorkers} and for the identical reason, via {@link CompanyLookupService#getExisting}. */
     private Map<UUID, String> resolveCompanyNames(List<UUID> companyIds) {
+        List<UUID> distinctIds = companyIds.stream().distinct().toList();
+        Map<UUID, CompanySummary> existing = companyLookup.getExisting(distinctIds);
         Map<UUID, String> result = new HashMap<>();
-        for (UUID companyId : companyIds) {
-            try {
-                CompanySummary company = companyLookup.get(companyId);
-                result.put(companyId, company.name());
-            } catch (ResourceNotFoundException e) {
-                // left absent - callers fall back to a generic label.
-            }
+        for (UUID companyId : distinctIds) {
+            CompanySummary company = existing.get(companyId);
+            result.put(companyId, company != null ? company.name() : "Unknown company");
         }
         return result;
     }

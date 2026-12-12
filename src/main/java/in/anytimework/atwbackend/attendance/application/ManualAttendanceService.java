@@ -370,13 +370,18 @@ public class ManualAttendanceService {
         return new AttendanceDetailView(row, recordedBy, approvedBy, adjustmentViews);
     }
 
+    /**
+     * Deliberately NOT {@code workerLookup.get(workerId)} wrapped in try/catch: {@code get}'s
+     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
+     * {@code @Transactional} boundary, marks THIS method's ambient transaction rollback-only the instant
+     * it propagates out of that bean, poisoning the caller even though the exception looked fully
+     * handled here - the exact class of bug this class's own {@link #recordManualAttendanceBulk}
+     * Javadoc already describes for a different call ({@code vacancyApplicationLookup.get}), just not
+     * yet applied here. {@link WorkerLookupService#getAll} simply omits an id that doesn't resolve,
+     * never throwing in the first place - same tolerant contract as
+     * {@code VacancyApplicationService.resolveWorkers}.
+     */
     private WorkerSummary resolveWorkerOrNull(UUID workerId) {
-        try {
-            return workerLookup.get(workerId);
-        } catch (ResourceNotFoundException e) {
-            // Tolerant of a later-unresolvable worker - same fallback-to-generic-label contract as
-            // VacancyApplicationService.resolveWorkers.
-            return null;
-        }
+        return workerLookup.getAll(List.of(workerId)).get(workerId);
     }
 }

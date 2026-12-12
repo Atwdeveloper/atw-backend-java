@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.vacancy.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
+import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
@@ -661,34 +662,37 @@ public class VacancyService {
     }
 
     /**
-     * Batch-resolves company names for a page of vacancies, one lookup per DISTINCT company id actually
-     * present (never once per row) - mirrors {@code CompanyService.toExcel}'s identical industry-name
-     * resolution precedent. Falls back to a generic label for an id that can no longer be resolved (e.g.
-     * a company soft-deleted after a vacancy was created against it - {@link CompanyLookupService} has no
-     * {@code list()} to batch this the way {@code DesignationLookupService} allows below, so a single
-     * unresolvable id must never fail the whole page) - same tolerant-of-missing contract as
-     * {@code AdminActorLookupService.findNames}.
+     * Batch-resolves company names for a page of vacancies in a single query regardless of how many
+     * distinct companies are present (never once per row, never once per id either) - mirrors
+     * {@code CompanyService.toExcel}'s identical industry-name resolution precedent. Falls back to a
+     * generic label for an id that can no longer be resolved (e.g. a company soft-deleted after a
+     * vacancy was created against it) via {@link CompanyLookupService#getExisting}, which simply omits
+     * an unresolvable id rather than throwing - deliberately NOT a per-id {@code get()} + catch loop:
+     * {@code get()}'s {@code ResourceNotFoundException} is thrown from a DIFFERENT bean's own
+     * {@code @Transactional} boundary, so catching it here still leaves this method's ambient read
+     * transaction marked rollback-only, failing the whole page with {@code UnexpectedRollbackException}
+     * at commit even though the exception looked fully handled - same tolerant-of-missing contract as
+     * {@code AdminActorLookupService.findNames}, achieved without that trap.
      */
     private Map<UUID, String> resolveCompanyNames(List<UUID> companyIds) {
+        List<UUID> distinctIds = companyIds.stream().distinct().toList();
+        Map<UUID, CompanySummary> existing = companyLookup.getExisting(distinctIds);
         Map<UUID, String> names = new HashMap<>();
-        for (UUID companyId : companyIds.stream().distinct().toList()) {
-            try {
-                names.put(companyId, companyLookup.get(companyId).name());
-            } catch (ResourceNotFoundException e) {
-                names.put(companyId, "Unknown company");
-            }
+        for (UUID companyId : distinctIds) {
+            CompanySummary company = existing.get(companyId);
+            names.put(companyId, company != null ? company.name() : "Unknown company");
         }
         return names;
     }
 
+    /** Same batch, non-throwing approach as {@link #resolveCompanyNames} and for the identical reason. */
     private Map<UUID, String> resolveDesignationNames(List<UUID> designationIds) {
+        List<UUID> distinctIds = designationIds.stream().distinct().toList();
+        Map<UUID, DesignationSummary> existing = designationLookup.getExisting(distinctIds);
         Map<UUID, String> names = new HashMap<>();
-        for (UUID designationId : designationIds.stream().distinct().toList()) {
-            try {
-                names.put(designationId, designationLookup.get(designationId).name());
-            } catch (ResourceNotFoundException e) {
-                names.put(designationId, "Unknown designation");
-            }
+        for (UUID designationId : distinctIds) {
+            DesignationSummary designation = existing.get(designationId);
+            names.put(designationId, designation != null ? designation.name() : "Unknown designation");
         }
         return names;
     }

@@ -3,8 +3,10 @@ package in.anytimework.atwbackend.masterdata.application.lookup;
 import in.anytimework.atwbackend.masterdata.domain.Designation;
 import in.anytimework.atwbackend.masterdata.domain.DesignationRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -60,5 +62,32 @@ class DesignationLookupServiceImplTest {
 
         assertThat(result).extracting(DesignationSummary::skillCategoryId)
                 .containsExactly(skillCategoryId, null);
+    }
+
+    // ---- getExisting ----
+
+    @Test
+    void getExisting_omitsAnyIdThatDoesNotResolve_insteadOfThrowing() {
+        UUID foundId = UUID.randomUUID();
+        UUID missingId = UUID.randomUUID();
+        Designation designation = new Designation("Helper");
+        ReflectionTestUtils.setField(designation, "id", foundId);
+        when(designations.findAllById(List.of(foundId, missingId))).thenReturn(List.of(designation));
+
+        Map<UUID, DesignationSummary> result = service.getExisting(List.of(foundId, missingId));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(foundId).name()).isEqualTo("Helper");
+        assertThat(result).doesNotContainKey(missingId);
+    }
+
+    @Test
+    void getExisting_returnsEmptyMap_whenNoneExist() {
+        UUID id = UUID.randomUUID();
+        when(designations.findAllById(List.of(id))).thenReturn(List.of());
+
+        Map<UUID, DesignationSummary> result = service.getExisting(List.of(id));
+
+        assertThat(result).isEmpty();
     }
 }
