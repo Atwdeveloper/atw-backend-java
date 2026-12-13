@@ -3,7 +3,6 @@ package in.anytimework.atwbackend.payroll.application;
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
 import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
-import in.anytimework.atwbackend.payroll.application.lookup.DeductionLookupService;
 import in.anytimework.atwbackend.payroll.domain.CreditType;
 import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
@@ -37,14 +36,14 @@ public class PayrollReportService {
     private final PayrollCreditRepository payrollCredits;
     private final WorkerLookupService workerLookup;
     private final CompanyLookupService companyLookup;
-    private final DeductionLookupService deductionLookup;
+    private final DeductionBreakdownResolver deductionBreakdown;
 
     public PayrollReportService(PayrollCreditRepository payrollCredits, WorkerLookupService workerLookup,
-                                CompanyLookupService companyLookup, DeductionLookupService deductionLookup) {
+                                CompanyLookupService companyLookup, DeductionBreakdownResolver deductionBreakdown) {
         this.payrollCredits = payrollCredits;
         this.workerLookup = workerLookup;
         this.companyLookup = companyLookup;
-        this.deductionLookup = deductionLookup;
+        this.deductionBreakdown = deductionBreakdown;
     }
 
     /** Sec 9.4 pay slip - see {@link PayslipView}'s own Javadoc for why this is per WORKER, never per company. */
@@ -82,15 +81,24 @@ public class PayrollReportService {
                 roundUpAtMonthEnd(totalNet), credits.stream().map(PayrollReportService::toCreditView).toList());
     }
 
-    /** Sec 9.4 earning calendar - see {@link EarningCalendarRowView}'s own Javadoc for the deliberate in/out omission. */
+    /**
+     * Sec 9.4 earning calendar - see {@link EarningCalendarRowView}'s own Javadoc for the deliberate in/out
+     * omission. {@code deductions} is read from each credit's own stored {@link
+     * in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction} breakdown (one batch query for the
+     * whole month, via {@link DeductionBreakdownResolver}) - NEVER re-derived as "what's currently active"
+     * for that date, which would silently go empty for a day that consumed a ONE_TIME deduction (see that
+     * entity's own Javadoc).
+     */
     public List<EarningCalendarRowView> earningCalendar(UUID workerId, YearMonth yearMonth) {
         List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
                 workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
         Map<UUID, String> companyNames = resolveCompanyNames(credits.stream().map(PayrollCredit::getCompanyId).distinct().toList());
+        Map<UUID, List<DeductionAmount>> deductionsByCredit = deductionBreakdown.resolveForCredits(
+                credits.stream().map(PayrollCredit::getId).toList());
         return credits.stream().map(c -> new EarningCalendarRowView(c.getCreditDate(), c.getCompanyId(),
                 companyNames.getOrDefault(c.getCompanyId(), "Unknown company"), c.getCreditType(), c.getGrossEarning(),
                 c.getEmployeePf(), c.getEmployeeEsic(),
-                deductionLookup.activeDeductionsFor(workerId, c.getCompanyId(), c.getCreditDate()),
+                deductionsByCredit.getOrDefault(c.getId(), List.of()),
                 c.getTotalDeductionsApplied(), c.getNetAmount())).toList();
     }
 

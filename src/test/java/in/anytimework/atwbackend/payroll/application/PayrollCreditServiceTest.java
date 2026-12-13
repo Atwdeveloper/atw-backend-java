@@ -16,6 +16,8 @@ import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
 import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
+import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
@@ -68,6 +70,8 @@ class PayrollCreditServiceTest {
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
     private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
+    private final PayrollCreditDeductionRepository creditDeductions = mock(PayrollCreditDeductionRepository.class);
+    private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
@@ -80,7 +84,7 @@ class PayrollCreditServiceTest {
 
     private PayrollCreditService service() {
         return new PayrollCreditService(payrollCredits, anomalies, deductionLookup, designationLookup, companyLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, workerLookup, clock);
+                minimumWageRateLookup, payrollRateLookup, payComponentLookup, workerLookup, clock, creditDeductions, deductionBreakdown);
     }
 
     // =================================================================================================
@@ -478,6 +482,69 @@ class PayrollCreditServiceTest {
 
         verify(deductionLookup, times(1)).markApplied(oneTimeId);
         verify(deductionLookup, never()).markApplied(recurringId);
+    }
+
+    // =================================================================================================
+    // Per-credit deduction breakdown (PayrollCreditDeduction) - the itemized "which deduction, how much,
+    // why" record this phase adds alongside the credit's own aggregate totalDeductionsApplied.
+    // =================================================================================================
+
+    @Test
+    void ingestWorkingDay_savesNoBreakdownLines_whenNothingWasDeducted() {
+        stubHappyPathDefaults(BigDecimal.ZERO); // stubNoDeductions() inside stubHappyPathDefaults - empty list.
+        Req req = new Req();
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        verify(creditDeductions, never()).save(any());
+    }
+
+    @Test
+    void ingestWorkingDay_savesOneBreakdownLinePerDeduction_atItsFullAmount_whenNothingIsCapped() {
+        stubHappyPathDefaults(BigDecimal.ZERO);
+        UUID foodId = UUID.randomUUID();
+        UUID travelId = UUID.randomUUID();
+        when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of(
+                new DeductionAmount(foodId, DeductionType.FOOD, new BigDecimal("10"), true, "food"),
+                new DeductionAmount(travelId, DeductionType.TRAVEL, new BigDecimal("15"), false, "travel")));
+        Req req = new Req();
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        org.mockito.ArgumentCaptor<PayrollCreditDeduction> captor = org.mockito.ArgumentCaptor.forClass(PayrollCreditDeduction.class);
+        verify(creditDeductions, times(2)).save(captor.capture());
+        assertThat(captor.getAllValues().get(0).getWorkerDeductionId()).isEqualTo(foodId);
+        assertThat(captor.getAllValues().get(0).getAmount()).isEqualByComparingTo("10");
+        assertThat(captor.getAllValues().get(1).getWorkerDeductionId()).isEqualTo(travelId);
+        assertThat(captor.getAllValues().get(1).getAmount()).isEqualByComparingTo("15");
+    }
+
+    @Test
+    void ingestWorkingDay_proportionallyAllocatesBreakdownLines_whenTheAggregateIsCapped() {
+        stubHappyPathDefaults(BigDecimal.ZERO); // floor=0 -> the binding wall is 50%-of-gross: 50% of 100 = 50.
+        UUID foodId = UUID.randomUUID();
+        UUID customId = UUID.randomUUID();
+        when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of(
+                new DeductionAmount(foodId, DeductionType.FOOD, new BigDecimal("30"), true, "food"),
+                new DeductionAmount(customId, DeductionType.CUSTOM, new BigDecimal("50"), true, "loan recovery")));
+        Req req = new Req();
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        org.mockito.ArgumentCaptor<PayrollCreditDeduction> captor = org.mockito.ArgumentCaptor.forClass(PayrollCreditDeduction.class);
+        verify(creditDeductions, times(2)).save(captor.capture());
+        // requested 80 (30+50) capped to 50 -> food's proportional share = 30 * 50/80 = 18.75; custom (the
+        // LAST line) absorbs the remainder, so the two lines still sum to exactly 50 - the credit's own applied total.
+        BigDecimal foodLine = captor.getAllValues().get(0).getAmount();
+        BigDecimal customLine = captor.getAllValues().get(1).getAmount();
+        assertThat(captor.getAllValues().get(0).getWorkerDeductionId()).isEqualTo(foodId);
+        assertThat(foodLine).isEqualByComparingTo("18.75");
+        assertThat(captor.getAllValues().get(1).getWorkerDeductionId()).isEqualTo(customId);
+        assertThat(customLine).isEqualByComparingTo("31.25");
+        assertThat(foodLine.add(customLine)).isEqualByComparingTo("50");
     }
 
     // =================================================================================================
