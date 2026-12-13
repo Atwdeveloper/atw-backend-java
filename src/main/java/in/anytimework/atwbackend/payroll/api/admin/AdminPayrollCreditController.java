@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.api.admin;
 
+import in.anytimework.atwbackend.payroll.api.admin.dto.PayrollCreditDetailResponse;
 import in.anytimework.atwbackend.payroll.api.admin.dto.PayrollCreditResponse;
 import in.anytimework.atwbackend.payroll.application.PayrollCreditSearchCriteria;
 import in.anytimework.atwbackend.payroll.application.PayrollCreditService;
@@ -75,11 +76,15 @@ public class AdminPayrollCreditController {
                 page.page(), page.size(), page.totalElements(), page.totalPages(), page.first(), page.last()));
     }
 
-    @Operation(summary = "Get a payroll credit by id", description = "**Permission:** `payroll.view_credits`.")
+    @Operation(summary = "Get a payroll credit by id", description = """
+            **Permission:** `payroll.view_credits`.
+
+            Includes the itemized `deductions` breakdown - which worker deduction(s) actually contributed to \
+            this credit's own `totalDeductionsApplied`, how much each one contributed, and why (`reason`).""")
     @Parameter(name = "id", description = "Payroll credit id.")
     @GetMapping("/{id}")
     @PreAuthorize("@authz.has('payroll.view_credits')")
-    public ApiResponse<PayrollCreditResponse> get(@PathVariable UUID id) {
-        return ApiResponse.ok(PayrollCreditResponse.from(payrollCreditService.get(id)));
+    public ApiResponse<PayrollCreditDetailResponse> get(@PathVariable UUID id) {
+        return ApiResponse.ok(PayrollCreditDetailResponse.from(payrollCreditService.get(id)));
     }
 }

@@ -17,6 +17,8 @@ import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
 import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
+import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
@@ -131,6 +133,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
 
     private final PayrollCreditRepository payrollCredits;
     private final PayrollAnomalyRepository anomalies;
+    private final PayrollCreditDeductionRepository creditDeductions;
+    private final DeductionBreakdownResolver deductionBreakdown;
     private final DeductionLookupService deductionLookup;
     private final DesignationLookupService designationLookup;
     private final CompanyLookupService companyLookup;
@@ -144,7 +148,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                                 DeductionLookupService deductionLookup, DesignationLookupService designationLookup,
                                 CompanyLookupService companyLookup, MinimumWageRateLookupService minimumWageRateLookup,
                                 PayrollRateLookupService payrollRateLookup, PayComponentLookupService payComponentLookup,
-                                WorkerLookupService workerLookup, Clock clock) {
+                                WorkerLookupService workerLookup, Clock clock, PayrollCreditDeductionRepository creditDeductions,
+                                DeductionBreakdownResolver deductionBreakdown) {
         this.payrollCredits = payrollCredits;
         this.anomalies = anomalies;
         this.deductionLookup = deductionLookup;
@@ -155,6 +160,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.payComponentLookup = payComponentLookup;
         this.workerLookup = workerLookup;
         this.clock = clock;
+        this.creditDeductions = creditDeductions;
+        this.deductionBreakdown = deductionBreakdown;
     }
 
     @Override
@@ -179,10 +186,16 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         payrollCredits.saveAll(held);
     }
 
-    /** Admin read of one credit - {@code payroll.view_credits}, gated at the controller. */
+    /** Admin read of one credit, plus its itemized deduction breakdown - {@code payroll.view_credits}, gated at the controller. */
     @Transactional(readOnly = true)
-    public PayrollCreditView get(UUID id) {
-        return toView(payrollCredits.findById(id).orElseThrow(() -> new ResourceNotFoundException("Payroll credit not found")));
+    public PayrollCreditDetailView get(UUID id) {
+        PayrollCredit credit = payrollCredits.findById(id).orElseThrow(() -> new ResourceNotFoundException("Payroll credit not found"));
+        PayrollCreditView view = toView(credit);
+        return new PayrollCreditDetailView(view.id(), view.vacancyApplicationId(), view.workerId(), view.companyId(),
+                view.attendanceId(), view.creditDate(), view.creditType(), view.grossEarning(), view.basic(), view.hra(),
+                view.conveyance(), view.bonus(), view.el(), view.employeePf(), view.employeeEsic(), view.employerPfTotal(),
+                view.employerEsic(), view.gratuity(), view.totalDeductionsApplied(), view.netAmount(), view.overtimeMinutes(),
+                view.status(), view.payrollMonthCloseId(), view.createdAt(), deductionBreakdown.resolveForCredit(id));
     }
 
     /** The admin listing - paginated, filterable; this table grows without bound over time (one row per worked day per assignment). */
@@ -318,6 +331,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             credit.hold();
         }
         credit = payrollCredits.save(credit);
+        saveDeductionBreakdown(credit.getId(), deductions, requestedDeductions, appliedDeduction);
 
         for (DeductionAmount deduction : deductions) {
             if (!deduction.recurring()) {
@@ -340,6 +354,43 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         checkMissingStatutoryNumbers(request.workerId(), request.companyId());
 
         return new Computed(split, grossEarning);
+    }
+
+    /**
+     * Persists the itemized {@link PayrollCreditDeduction} breakdown behind this credit's own {@code
+     * appliedDeduction} total - the authoritative, point-in-time record of exactly which deduction(s)
+     * contributed how much, read back later by {@link DeductionBreakdownResolver} (the single-credit admin
+     * detail view, the earning calendar) instead of ever re-deriving "what's currently active" for a past
+     * date (see {@code PayrollCreditDeduction}'s own Javadoc on why that re-derivation is unsafe).
+     *
+     * <p>When nothing was capped, each line is simply that deduction's own requested amount. When the
+     * minimum-wage/50%-of-wages wall capped the aggregate, every line is scaled down proportionally to its
+     * own share of {@code requested}, except the LAST line, which absorbs whatever rounding remainder is
+     * left - the same "spread the remainder onto the last item" technique {@link
+     * PayrollSplitCalculator#perDayShare} already uses - so the lines always sum to EXACTLY {@code applied},
+     * never a paisa more or less, regardless of HALF_UP rounding on the others.</p>
+     */
+    private void saveDeductionBreakdown(UUID creditId, List<DeductionAmount> deductions, BigDecimal requested, BigDecimal applied) {
+        if (deductions.isEmpty() || applied.signum() == 0) {
+            return;
+        }
+        boolean capped = requested.compareTo(applied) > 0;
+        BigDecimal remaining = applied;
+        for (int i = 0; i < deductions.size(); i++) {
+            DeductionAmount deduction = deductions.get(i);
+            BigDecimal lineAmount;
+            if (!capped) {
+                lineAmount = deduction.amount();
+            } else if (i == deductions.size() - 1) {
+                lineAmount = remaining;
+            } else {
+                lineAmount = deduction.amount().multiply(applied).divide(requested, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
+                remaining = remaining.subtract(lineAmount);
+            }
+            if (lineAmount.signum() > 0) {
+                creditDeductions.save(new PayrollCreditDeduction(creditId, deduction.deductionId(), lineAmount));
+            }
+        }
     }
 
     /** Re-derives JUST the component split (no save, no side effects) for a day whose credit already exists from an earlier call but whose OVERTIME sibling does not yet. Pure re-computation is safe/cheap: every input is either a rate effective AS OF {@code creditDate} or this same immutable request, so it reproduces the exact same split deterministically. */

@@ -2,7 +2,6 @@ package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
 import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
-import in.anytimework.atwbackend.payroll.application.lookup.DeductionLookupService;
 import in.anytimework.atwbackend.payroll.domain.CreditType;
 import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
@@ -10,6 +9,7 @@ import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -39,14 +39,14 @@ class PayrollReportServiceTest {
     private final PayrollCreditRepository payrollCredits = mock(PayrollCreditRepository.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
-    private final DeductionLookupService deductionLookup = mock(DeductionLookupService.class);
+    private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
 
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
     private final YearMonth yearMonth = YearMonth.of(2026, 1);
 
     private PayrollReportService service() {
-        return new PayrollReportService(payrollCredits, workerLookup, companyLookup, deductionLookup);
+        return new PayrollReportService(payrollCredits, workerLookup, companyLookup, deductionBreakdown);
     }
 
     /**
@@ -56,12 +56,16 @@ class PayrollReportServiceTest {
      * {@code CEILING} value would NOT also pass under the old/wrong rounding mode by coincidence.
      */
     private PayrollCredit oneCreditWithTinyRemainderEverywhere() {
-        return new PayrollCredit(UUID.randomUUID(), workerId, companyId, null, LocalDate.of(2026, 1, 10), CreditType.DAY,
+        PayrollCredit credit = new PayrollCredit(UUID.randomUUID(), workerId, companyId, null, LocalDate.of(2026, 1, 10), CreditType.DAY,
                 new BigDecimal("100.000001"), new BigDecimal("50.000001"), new BigDecimal("25.000001"),
                 new BigDecimal("18.335001"), new BigDecimal("4.165001"), new BigDecimal("2.500001"),
                 new BigDecimal("6.000001"), new BigDecimal("0.375001"), new BigDecimal("6.500001"),
                 new BigDecimal("1.625001"), new BigDecimal("2.405001"), BigDecimal.ZERO,
                 new BigDecimal("93.625001"), null);
+        // Every real PayrollCredit read back from the repository already has an id (Hibernate assigns one on
+        // insert) - earningCalendar's own deduction-breakdown lookup keys off it, so this fixture needs one too.
+        ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
+        return credit;
     }
 
     private void stubWorker() {
@@ -179,7 +183,7 @@ class PayrollReportServiceTest {
         PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
         when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
                 .thenReturn(List.of(credit));
-        when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of());
+        when(deductionBreakdown.resolveForCredits(any())).thenReturn(Map.of());
         when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId, new CompanySummary(companyId, "C-001", "Test Company", null)));
 
         List<EarningCalendarRowView> rows = service().earningCalendar(workerId, yearMonth);
