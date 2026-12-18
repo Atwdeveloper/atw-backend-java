@@ -404,11 +404,28 @@ to change its state → append one status-history row → return the updated det
 | GET | `/workers/{workerId}/eligibility` | `uniform_order.view` | days worked, unlock status, free quota used/remaining |
 | POST | `/workers/{workerId}/orders` | `uniform_order.place` | place a new order |
 | GET | `/orders` | `uniform_order.view` | list/search orders (filter by worker, status) |
-| GET | `/orders/{id}` | `uniform_order.view` | full detail incl. line items + history |
+| GET | `/orders/{id}` | `uniform_order.view` | full detail incl. line items, history + worker contact details |
 | POST | `/orders/{id}/approve` | `uniform_order.approve` | ORDERED → APPROVED |
 | POST | `/orders/{id}/dispatch` | `uniform_order.dispatch` | APPROVED → DISPATCHED |
 | POST | `/orders/{id}/mark-received` | `uniform_order.mark_received` | DISPATCHED → RECEIVED |
 | POST | `/orders/{id}/cancel` | `uniform_order.cancel` | ORDERED/APPROVED → CANCELLED |
+
+**Worker contact details on a single order.** Every endpoint that returns one order (`GET /orders/{id}`,
+place, approve, dispatch, mark-received, cancel) also carries `workerMobileNumber`, `workerEmail`,
+`workerCurrentAddress` and `workerPermanentAddress` (each address: `line1`, `line2`, `city`, `state`,
+`pincode` - city/state as names). They come from the worker module's public lookup
+(`WorkerLookupService#contactDetail`), never from the worker module's tables directly, and are read
+**live** from the worker's profile on every call - not snapshotted at order time - so editing a worker's
+address changes what all of their orders show. An address is `null` when none of that type is on file;
+all four fields are `null` if the worker has since been deleted. The list endpoint (`GET /orders`) does
+not include them.
+
+```json
+"workerMobileNumber": "9876543210",
+"workerEmail": "suresh@example.com",
+"workerCurrentAddress": { "line1": "Worker Hostel", "line2": "Sector 18", "city": "Gurugram", "state": "Haryana", "pincode": "122001" },
+"workerPermanentAddress": null,
+```
 
 Plus standard masterdata CRUD controllers for `dress_type` and `uniform_item` (list/get/create/update/
 toggle-status/delete/bulk-delete), and a settings controller for viewing/editing the two `uniform_setting`

@@ -1,20 +1,29 @@
 package in.anytimework.atwbackend.worker.application.lookup;
 
+import in.anytimework.atwbackend.masterdata.application.lookup.CitySummary;
+import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.application.lookup.StateSummary;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.worker.domain.AddressType;
 import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.Worker;
+import in.anytimework.atwbackend.worker.domain.WorkerAddress;
+import in.anytimework.atwbackend.worker.domain.WorkerAddressRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetail;
 import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -33,7 +42,9 @@ class WorkerLookupServiceImplTest {
 
     private final WorkerRepository workers = mock(WorkerRepository.class);
     private final WorkerStatutoryDetailRepository statutoryDetails = mock(WorkerStatutoryDetailRepository.class);
-    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers, statutoryDetails);
+    private final WorkerAddressRepository addresses = mock(WorkerAddressRepository.class);
+    private final GeographyLookupService geography = mock(GeographyLookupService.class);
+    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers, statutoryDetails, addresses, geography);
 
     // ---- get ----
 
@@ -168,6 +179,81 @@ class WorkerLookupServiceImplTest {
         when(statutoryDetails.findByWorkerId(workerId)).thenReturn(Optional.empty());
 
         assertThat(service.statutoryDetail(workerId)).isEmpty();
+    }
+
+    // ---- contactDetail ----
+
+    @Test
+    void contactDetail_returnsMobileEmailAndBothAddressesWithCityStateNamesResolved() {
+        UUID workerId = UUID.randomUUID();
+        UUID haryanaId = UUID.randomUUID();
+        UUID gurugramId = UUID.randomUUID();
+        UUID upId = UUID.randomUUID();
+        UUID lucknowId = UUID.randomUUID();
+        Worker worker = new Worker("WRK0000001", "Asha", null, "Verma", null, Gender.FEMALE,
+                null, "9876543210", "asha@example.com", null, null);
+        when(workers.findById(workerId)).thenReturn(Optional.of(worker));
+        when(addresses.findByWorkerIdIn(List.of(workerId))).thenReturn(List.of(
+                address(workerId, AddressType.CURRENT, "Worker Hostel", "Sector 18", haryanaId, gurugramId, "122001"),
+                address(workerId, AddressType.PERMANENT, "12 Home Street", null, upId, lucknowId, "226001")));
+        when(geography.listCitiesByIds(Set.of(gurugramId, lucknowId)))
+                .thenReturn(List.of(new CitySummary(gurugramId, "Gurugram"), new CitySummary(lucknowId, "Lucknow")));
+        when(geography.listStates()).thenReturn(List.of(new StateSummary(haryanaId, "Haryana", "HR"),
+                new StateSummary(upId, "Uttar Pradesh", "UP"), new StateSummary(UUID.randomUUID(), "Unrelated", "XX")));
+
+        WorkerContactSummary result = service.contactDetail(workerId).orElseThrow();
+
+        assertThat(result.mobileNumber()).isEqualTo("9876543210");
+        assertThat(result.email()).isEqualTo("asha@example.com");
+        assertThat(result.currentAddress())
+                .isEqualTo(new WorkerAddressSummary("Worker Hostel", "Sector 18", "Gurugram", "Haryana", "122001"));
+        assertThat(result.permanentAddress())
+                .isEqualTo(new WorkerAddressSummary("12 Home Street", null, "Lucknow", "Uttar Pradesh", "226001"));
+    }
+
+    @Test
+    void contactDetail_nullAddressesAndNoGeographyCalls_whenNoAddressOnFile() {
+        UUID workerId = UUID.randomUUID();
+        when(workers.findById(workerId)).thenReturn(Optional.of(newWorker("Asha", null, "Verma")));
+        when(addresses.findByWorkerIdIn(List.of(workerId))).thenReturn(List.of());
+
+        WorkerContactSummary result = service.contactDetail(workerId).orElseThrow();
+
+        assertThat(result.mobileNumber()).isEqualTo("9876543210");
+        assertThat(result.email()).isNull();
+        assertThat(result.currentAddress()).isNull();
+        assertThat(result.permanentAddress()).isNull();
+        verifyNoInteractions(geography);
+    }
+
+    @Test
+    void contactDetail_partiallyFilledAddress_withoutCityOrState_keepsOtherFieldsAndLeavesNamesNull() {
+        UUID workerId = UUID.randomUUID();
+        when(workers.findById(workerId)).thenReturn(Optional.of(newWorker("Asha", null, "Verma")));
+        when(addresses.findByWorkerIdIn(List.of(workerId))).thenReturn(List.of(
+                address(workerId, AddressType.CURRENT, "Worker Hostel", null, null, null, "122001")));
+
+        WorkerContactSummary result = service.contactDetail(workerId).orElseThrow();
+
+        assertThat(result.currentAddress()).isEqualTo(new WorkerAddressSummary("Worker Hostel", null, null, null, "122001"));
+        assertThat(result.permanentAddress()).isNull();
+        verifyNoInteractions(geography);
+    }
+
+    @Test
+    void contactDetail_empty_whenWorkerDoesNotExistOrIsSoftDeleted() {
+        UUID workerId = UUID.randomUUID();
+        when(workers.findById(workerId)).thenReturn(Optional.empty());
+
+        assertThat(service.contactDetail(workerId)).isEmpty();
+        verifyNoInteractions(addresses, geography);
+    }
+
+    private static WorkerAddress address(UUID workerId, AddressType type, String line1, String line2,
+                                         UUID stateId, UUID cityId, String pincode) {
+        WorkerAddress address = new WorkerAddress(workerId, type);
+        address.update(line1, line2, stateId, cityId, pincode);
+        return address;
     }
 
     private boolean isActiveFor(WorkerStatus status) {

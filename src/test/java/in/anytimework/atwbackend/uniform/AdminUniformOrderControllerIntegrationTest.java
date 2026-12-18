@@ -2,6 +2,9 @@ package in.anytimework.atwbackend.uniform;
 
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
+import in.anytimework.atwbackend.masterdata.application.lookup.CitySummary;
+import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.application.lookup.StateSummary;
 import in.anytimework.atwbackend.uniform.api.admin.AdminDressTypeController;
 import in.anytimework.atwbackend.uniform.api.admin.AdminUniformItemController;
 import in.anytimework.atwbackend.uniform.api.admin.AdminUniformOrderController;
@@ -12,9 +15,13 @@ import in.anytimework.atwbackend.uniform.api.admin.dto.PlaceUniformOrderRequest;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformEligibilityResponse;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderLineRequest;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderResponse;
+import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderWorkerAddressResponse;
 import in.anytimework.atwbackend.uniform.domain.UniformOrderPaymentRepository;
 import in.anytimework.atwbackend.uniform.domain.UniformOrderPaymentStatus;
 import in.anytimework.atwbackend.uniform.domain.UniformOrderStatus;
+import in.anytimework.atwbackend.worker.api.admin.dto.UpdateWorkerAddressRequest;
+import in.anytimework.atwbackend.worker.application.WorkerAddressService;
+import in.anytimework.atwbackend.worker.domain.AddressType;
 import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.Worker;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
@@ -71,6 +78,10 @@ class AdminUniformOrderControllerIntegrationTest {
     private UniformOrderPaymentRepository payments;
     @Autowired
     private WorkerRepository workers;
+    @Autowired
+    private WorkerAddressService workerAddressService;
+    @Autowired
+    private GeographyLookupService geography;
     @Autowired
     private AdminUserRepository adminUsers;
     @Autowired
@@ -172,5 +183,36 @@ class AdminUniformOrderControllerIntegrationTest {
 
         UniformEligibilityResponse eligibilityAfterCancel = orderController.eligibility(workerId).data();
         assertThat(eligibilityAfterCancel.freeUnitsRemainingThisYear()).isEqualTo(2);
+    }
+
+    @Test
+    void getOrder_includesWorkerMobileEmailAndAddresses_readLiveFromWorkerProfile() {
+        String mobile = uniqueMobile();
+        Worker worker = new Worker("UT-" + unique(), "Contact", null, "Worker", null,
+                Gender.FEMALE, null, mobile, "contact-" + unique() + "@example.com", null, null);
+        worker.changeStatus(WorkerStatus.ACTIVE, "uniform module integration test fixture");
+        UUID workerId = workers.save(worker).getId();
+
+        StateSummary state = geography.listStates().stream()
+                .filter(s -> !geography.listCities(s.id()).isEmpty()).findFirst().orElseThrow();
+        CitySummary city = geography.listCities(state.id()).getFirst();
+        workerAddressService.update(workerId, AddressType.CURRENT,
+                new UpdateWorkerAddressRequest("Worker Hostel", "Sector 18", state.id(), city.id(), "122001"));
+
+        UUID itemId = createUniformItem(createDressType(), new BigDecimal("300.00"));
+        UUID orderId = orderController.placeOrder(workerId,
+                new PlaceUniformOrderRequest(List.of(new UniformOrderLineRequest(itemId, "L", 1)))).data().id();
+
+        UniformOrderResponse fetched = orderController.get(orderId).data();
+        assertThat(fetched.workerMobileNumber()).isEqualTo(mobile);
+        assertThat(fetched.workerEmail()).isEqualTo(worker.getPersonalEmail());
+        assertThat(fetched.workerCurrentAddress()).isEqualTo(
+                new UniformOrderWorkerAddressResponse("Worker Hostel", "Sector 18", city.name(), state.name(), "122001"));
+        assertThat(fetched.workerPermanentAddress()).isNull();
+
+        // Live, not snapshotted: a later profile edit shows up on the existing order.
+        workerAddressService.update(workerId, AddressType.CURRENT,
+                new UpdateWorkerAddressRequest("New Hostel", null, state.id(), city.id(), "122002"));
+        assertThat(orderController.get(orderId).data().workerCurrentAddress().line1()).isEqualTo("New Hostel");
     }
 }
