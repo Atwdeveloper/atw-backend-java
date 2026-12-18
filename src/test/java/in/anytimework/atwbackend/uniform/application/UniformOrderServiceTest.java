@@ -24,6 +24,8 @@ import in.anytimework.atwbackend.uniform.domain.UniformSettingType;
 import in.anytimework.atwbackend.uniform.domain.WorkerUniformEntitlement;
 import in.anytimework.atwbackend.uniform.domain.WorkerUniformEntitlementRepository;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerAddressSummary;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerContactSummary;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
@@ -372,6 +374,55 @@ class UniformOrderServiceTest {
         UniformEligibilityView view = service().eligibility(workerId);
 
         assertThat(view.firstEligibleAt()).isEqualTo(earlier);
+    }
+
+    // ---------------------------------------------------------------- get: worker contact details
+
+    @Test
+    void get_includesWorkerMobileEmailAndBothAddresses() {
+        UUID orderId = UUID.randomUUID();
+        orderStore.put(orderId, orderInStatus(UniformOrderStatus.ORDERED, orderId));
+        when(workerLookup.contactDetail(workerId)).thenReturn(Optional.of(new WorkerContactSummary("9876543210", "worker@example.com",
+                new WorkerAddressSummary("Worker Hostel", "Sector 18", "Gurugram", "Haryana", "122001"),
+                new WorkerAddressSummary("12 Home Street", null, "Lucknow", "Uttar Pradesh", "226001"))));
+
+        UniformOrderDetailView result = service().get(orderId);
+
+        assertThat(result.workerMobileNumber()).isEqualTo("9876543210");
+        assertThat(result.workerEmail()).isEqualTo("worker@example.com");
+        assertThat(result.workerCurrentAddress())
+                .isEqualTo(new UniformOrderWorkerAddressView("Worker Hostel", "Sector 18", "Gurugram", "Haryana", "122001"));
+        assertThat(result.workerPermanentAddress())
+                .isEqualTo(new UniformOrderWorkerAddressView("12 Home Street", null, "Lucknow", "Uttar Pradesh", "226001"));
+    }
+
+    @Test
+    void get_addressNull_whenWorkerHasNoAddressOfThatType() {
+        UUID orderId = UUID.randomUUID();
+        orderStore.put(orderId, orderInStatus(UniformOrderStatus.ORDERED, orderId));
+        when(workerLookup.contactDetail(workerId)).thenReturn(Optional.of(new WorkerContactSummary("9876543210", null,
+                new WorkerAddressSummary("Worker Hostel", null, "Gurugram", "Haryana", "122001"), null)));
+
+        UniformOrderDetailView result = service().get(orderId);
+
+        assertThat(result.workerEmail()).isNull();
+        assertThat(result.workerCurrentAddress()).isNotNull();
+        assertThat(result.workerPermanentAddress()).isNull();
+    }
+
+    @Test
+    void get_allContactFieldsNull_whenWorkerNoLongerFound_orderStillReturned() {
+        UUID orderId = UUID.randomUUID();
+        orderStore.put(orderId, orderInStatus(UniformOrderStatus.ORDERED, orderId));
+        when(workerLookup.contactDetail(workerId)).thenReturn(Optional.empty());
+
+        UniformOrderDetailView result = service().get(orderId);
+
+        assertThat(result.id()).isEqualTo(orderId);
+        assertThat(result.workerMobileNumber()).isNull();
+        assertThat(result.workerEmail()).isNull();
+        assertThat(result.workerCurrentAddress()).isNull();
+        assertThat(result.workerPermanentAddress()).isNull();
     }
 
     // ---------------------------------------------------------------- status transitions
