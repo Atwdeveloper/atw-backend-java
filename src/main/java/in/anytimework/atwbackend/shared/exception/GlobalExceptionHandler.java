@@ -42,10 +42,10 @@ public class GlobalExceptionHandler {
         this.clock = clock;
     }
 
-    /** Any of our own business exceptions -> their declared status + code. */
+    /** Any of our own business exceptions -> their declared status + code (+ field problems, when it carries any). */
     @ExceptionHandler(ApplicationException.class)
     public ResponseEntity<ApiResponse<Void>> handleApplication(ApplicationException ex) {
-        return build(ex.getStatus(), ex.getCode(), ex.getMessage(), null);
+        return build(ex.getStatus(), ex.getCode(), ex.getMessage(), ex.getFieldErrors());
     }
 
     /** Bean Validation failures on {@code @Valid @RequestBody} arguments -> 400 with field detail. */

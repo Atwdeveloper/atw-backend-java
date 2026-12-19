@@ -1,6 +1,6 @@
 # Payroll Redesign: Plan
 
-> **Status:** PLAN ONLY. Nothing is built yet. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
+> **Status:** Phase 1 in progress. **Step 1a (statutory) is built and tested (19 Dec)**; steps 1b to 1f are not started. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
 > **Date:** 19 Dec 2026 (first written 17 Dec 2026) · **Branch:** `feature-rahul` (this file is not committed yet)
 > **Clickable mockup:** [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html), v3.2. Open it in any browser. Add `?selftest` to the address to run its 105 built-in checks.
 > **Rule source:** *ATW Master Development Specification v2.0* ("the spec"). Section numbers like **§2.1** point to it.
@@ -1293,7 +1293,7 @@ Tests are reported as passed only after they have actually run.
 
 | Step | What | Done when |
 |---|---|---|
-| 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests |
+| 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests. **Done 19 Dec:** V68, `payroll/statutory/`, 82 tests; API in `docs/payroll-api.md` §6.9. Nothing reads the new tables until 1c |
 | 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results; the old pay-components API is deleted |
 | 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids; `payroll_rate`, the old rates and settings APIs, the deduction enum, the designation booleans and the hardcoded night window are deleted |
 | 1d | Engine + golden spec tests | Every §6 example passes |
