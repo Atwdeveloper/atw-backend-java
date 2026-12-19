@@ -1,0 +1,1447 @@
+# Payroll Redesign: Plan
+
+> **Status:** PLAN ONLY. Nothing is built yet. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer.
+> **Date:** 19 Dec 2026 (first written 17 Dec 2026) · **Branch:** `feature-rahul` (this file is not committed yet)
+> **Clickable mockup:** [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html), v3.2. Open it in any browser. Add `?selftest` to the address to run its 105 built-in checks.
+> **Rule source:** *ATW Master Development Specification v2.0* ("the spec"). Section numbers like **§2.1** point to it.
+
+> **Changes after review round 5 (19 Dec 2026), all decided by you**
+>
+> 1. **Overtime has one base** (§18 AB). It is a plain tick list, like every other base: the admin ticks the Breakup rows the hourly rate is worked out on (seed: Basic Pay only). There are no named options, no Default and no Add / Remove, and the company does not pick a base in the vacancy. Nothing ticked is refused at Save and at Activate, because overtime would pay ₹0. *This differs from spec §2.5, where the company picks from an admin-managed list. Several options can be added later if they are ever needed.* See §4.1 and §4.5.
+> 2. **Cancellation: only the first removed day is charged** (§18 AC). The hours left before that day's shift start pick the window. The later removed days are free, because the workers have time to find other work. Workers are still paid **only after the company pays** (spec §6.6; you confirmed this in round 5). See §4.7.
+> 3. **Scale work waits** (§18 AA, "not now, think later"). No monthly partitions, no lean rows, no background jobs, no timers, no connection budget, no outbox clean-up, no cache and no load test for now. §8.3 keeps the numbers and lists when to look again. The protections against paying twice stay, because they are about correctness, not scale.
+> 4. **§18 A to R approved.**
+
+> **Changes after review round 4 (19 Dec 2026)** *(items 1, 3 and 5 were changed in round 5, see above)*
+>
+> 1. ~~Overtime base options are tick boxes now. Each option is a name, a tick box for every Breakup row and a Default choice; the company picks one per vacancy.~~ *Replaced in round 5: Overtime has one base.*
+> 2. **New-allowance warning (§18 Z, decided).** If an allowance is missing from a base that holds the balance, a warning shows on its row, after Save and at Activate. It never blocks.
+> 3. **Cancellation (§18 Y, decided by you).**
+>    - The one-day wage is what that worker earns for one day of this vacancy. One day = one attendance (check-in to check-out, or as the company approves), dated by its check-in date.
+>    - ~~Shortening is charged exactly like cancelling, day by day.~~ *Changed in round 5: shortening is charged like cancelling, but only the first removed day counts.*
+> 4. **§18 S to X approved.**
+> 5. **Scale: 1,000 workers now, 50,000 within 6 months.** §8.3 holds the numbers. ~~The scale design in §18 AA~~ *waits (round 5).* There is also a new CA/lawyer question on how long payroll records must be kept (§17 item 27).
+
+> **Changes after review rounds 2 and 3 (19 Dec 2026), all approved by you**
+>
+> 1. **Balance of Pay Rate is a built-in** (no longer a method). It is created in every Pay Structure, starts with the name "Conveyance Allowance", has **no method and no value**, and is always last and always active. You can rename it and tick it. There are now **9 built-ins** (8 for Piece Rate, which has no Overtime).
+> 2. **Inside the pay rate, only %.** Pay Rate Breakup rows use % only. An **Included** benefit uses % only. Flat Amount and Days of Pay are allowed only where the money is on top. So the whole inside can be checked before any money is paid.
+> 3. **The 100% check.** Everything inside the rate must fit in 100%. A live bar shows "Used X% · balance gets Y%". Each Included benefit counts at its **upper limit** (the most a company could pick). Over 100% blocks Save and Activate. See §4.1.
+> 4. **Method lists are fixed per component** (table in §4.1). Statutory Bonus has a **"Apply the government ceiling" tick** instead of a separate method.
+> 5. **"Paid when" is a fixed list of events the system detects**, and each event brings its unit: every worked shift (₹ per shift), night shift (₹ per night shift), week-off worked (₹ per week-off day), festival worked (₹ per festival day). Built-ins use the same events and can't change theirs. A Flat Amount benefit that is Not included uses the pay rate's own unit (Salary month, Daily day, Hourly hour, Piece Rate piece). The old "Per day/hour/month" box is gone.
+> 6. **Which components a benefit may use:** an Included benefit may use every Breakup row **except the balance**; a Not-included benefit may use the balance too.
+> 7. **Statutory: Paid by, name and report field are saved per version.** You change them in "Change from a date…", with a warning when Paid by changes. The old "locked after first use" rule is gone.
+> 8. **Cancellation Compensation follows spec §6.6.** Its notice windows and the Piece Rate one-day wage are dated settings in **Payroll Settings → Cancellation**. New §4.7 explains the whole flow.
+> 9. **System design and scalability** are written down in §8.2 and §8.3.
+>
+> *(Round 5: §18 A–R are approved now, and AA–AC are decided.)* §18 **S–Z** were decided in round 4. Three new worked examples are in §6 (Examples 12–14), plus the cancellation examples in §4.7. §17 still waits for the CA.
+
+> **Changes after review round 1 (19 Dec 2026)**
+>
+> 1. **No "Type" dropdown.** Every Pay Structure gets **built-in** components: Basic Pay, Statutory Bonus, Earned Leave, Overtime Pay, Night Allowance, Week-off Work Pay, Festival Pay and Cancellation Compensation (round 2 added Balance of Pay Rate). You can rename them and change their numbers, but you can't add them twice. **+ Add** in any section makes a **plain** component: an Allowance, an Other Benefit or an **Other Extra Pay**. Extra Pay now has + Add too.
+> 2. ~~"Balance of Pay Rate" is a method.~~ *Replaced in round 2: it is a built-in now.*
+> 3. **"Of which components?" lists only valid choices**, meaning components that are worked out before. Every value box shows its unit, and allowances can be reordered with ↑ ↓.
+> 4. **Basic Pay and the balance can't be made inactive.**
+> 5. **Names are saved per version.** Components are linked by id, so a rename never breaks a base, a lock or a report. A different component can't reuse an old name.
+> 6. **Statutory rows.** Inside "Change from a date…" you can switch a row off (or back on) and add a row, with safety checks. A new category can have several rows.
+> 7. **Month days is one setting** (Calendar, or Fixed N days). The salary minimum-wage check days moved to Legal limits with a clearer name.
+
+---
+
+## How to read this document
+
+| Part | For whom | What it covers |
+|---|---|---|
+| **A. What and how** | You, the PO, the CA | The idea, the four screens, how money is worked out, worked examples |
+| **B. How we build it** | Developers | Code folders, tables, APIs, migrations, tests, phases |
+| **C. Open points** | You, the PO, the CA | What the CA or lawyer must confirm, my assumptions, risks |
+
+**Contents**
+
+- Part A: [1. The idea in one page](#1-the-idea-in-one-page) · [2. Decisions already agreed](#2-decisions-already-agreed) · [3. Words used](#3-words-used-in-this-plan) · [4. The screens](#4-the-screens) · [5. How one credit is worked out](#5-how-one-credit-is-worked-out-the-engine) · [6. Worked examples](#6-worked-examples) · [7. Locked or follows the date](#7-locked-or-follows-the-date)
+- Part B: [8. Code folders and system design](#8-code-folders-and-system-design) · [9. Database](#9-database) · [10. APIs](#10-apis) · [11. Validation rules](#11-validation-rules) · [12. Changes in vacancy and attendance](#12-changes-in-vacancy-and-attendance) · [13. Remove, replace, keep](#13-what-gets-removed-replaced-or-kept) · [14. Migration plan](#14-migration-plan) · [15. Testing plan](#15-testing-plan) · [16. Phases](#16-phases)
+- Part C: [17. CA and lawyer must confirm](#17-ca-and-lawyer-must-confirm) · [18. Decisions I made while writing](#18-decisions-i-made-while-writing-please-confirm) · [19. Risks](#19-risks) · [20. Frontend impact](#20-frontend-impact)
+
+---
+
+# Part A: What and how
+
+## 1. The idea in one page
+
+**The problem today.** Many payroll rules are written inside the Java code:
+
+- HRA is always 50% of Basic. Conveyance is always "the rest".
+- PF, ESIC and Gratuity are always worked out on Basic only.
+- Bonus %, EL, overtime and night allowance are fixed columns on the vacancy.
+- Adding a new pay component, or changing which components count for PF, needs a developer.
+
+**The new idea (like Zoho Payroll).** The admin sets up payroll on screens. The engine only follows what the screens say. No statutory or business number lives in code (spec §0.2).
+
+There is a new admin menu, **Payroll Setup**, with four screens:
+
+| Screen | What it holds | Who can change it |
+|---|---|---|
+| **Pay Structures** | How each vacancy type's pay rate is split, and what is added on top | Super Admin |
+| **Statutory Components** | One global copy of the law: EPF, ESIC, Gratuity | Super Admin |
+| **Deduction Types** | Food, Accommodation, Travel, Custom… a list you can grow | Admin with permission |
+| **Payroll Settings** | Month days, working hours, legal limits, deduction walls… | Super Admin *(my suggestion, see §18)* |
+
+**Two simple rules decide which version of a rule is used:**
+
+1. **Pay design is locked per vacancy.** When a vacancy is published, it is locked to the Pay Structure version in force that day. It is also locked to the values the company chose: bonus %, EL days, overtime terms and night allowance. Later edits to the Pay Structure do not change running vacancies. Only Super Admin can move a vacancy to a newer version.
+2. **Law and settings follow the date.** Statutory rates, minimum wage and Payroll Settings come from the version in force **on the date of work**. A law change from 1 April applies to everyone from 1 April.
+
+**Every payroll credit saves which versions it used.** That means any amount can be explained later.
+
+**This redesign also fixes these problems:**
+
+- **Salary week-off bug.** A ₹20,000 salary pays only ₹17,419.35 in a 31-day month with 4 week-offs, because week-off days get no credit. After the fix it pays ₹20,000.
+- **Piece-rate top-up.** Piece rate is always topped up to minimum wage today, but the spec says no top-up (§8). It becomes a switch, default **Off**.
+- **Cost preview.** The vacancy cost preview and payroll use two different calculations, so they can disagree. Both will use one engine.
+- **Night window.** The night-shift window (22:00–06:00) is hardcoded. It becomes a setting.
+
+**Why this design is safe:**
+
+- **One engine.** Try it, the vacancy cost preview and real payroll all run the same calculation code, so a preview always equals real payroll.
+- **No edits after use.** Nothing is edited after it has been used. Changes are new versions from a date.
+- **No recomputing.** A saved credit is never recomputed. A fix is a new "correction" credit (§3.3, §9.5).
+
+---
+
+## 2. Decisions already agreed
+
+These are the decisions we agreed in our discussion. They are listed so you can check that nothing was lost.
+
+| # | Decision |
+|---|---|
+| D1 | Pay Structures are **per vacancy type**: Salary, Daily, Hourly, Piece Rate. Later we can add one per company or per vacancy. The engine looks for vacancy → company → vacancy type, so a later scope only adds rows. |
+| D2 | Admin menu **Payroll Setup** with 4 screens. Only Super Admin can change Pay Structures and Statutory Components. |
+| D3 | **One Pay Structure page** has 3 sections on the same page, with no tabs inside tabs. It also has: tick columns (EPF / ESIC / Gratuity / Counts as wages), Try it, a version bar, "Copy from another vacancy type", a statutory switch row, and every formula shown in words. |
+| D4 | *(updated in rounds 1 and 2)* Each section has a **"+ Add"** button, and it always makes that section's **plain** component: Allowance (Pay Rate Breakup), Other Benefit (Benefits) or Other Extra Pay (Extra Pay). There is **no Type dropdown**. The system creates the **9 built-in** components once in every Pay Structure (8 for Piece Rate, which has no Overtime): Basic Pay, **Balance of Pay Rate**, Statutory Bonus, Earned Leave, Overtime Pay, Night Allowance, Week-off Work Pay, Festival Pay and Cancellation Compensation. You can rename and edit them, but never add them twice. A component's section and kind never change. To retire a component, make it **Inactive**. Basic Pay and Balance of Pay Rate are the exceptions: they are always active. |
+| D5 | *(updated in round 2)* **Pay Rate Breakup.** The built-in Basic Pay, any number of plain Allowances, and the built-in **Balance of Pay Rate**. Always inside the pay rate, and only the admin can change it. **% only**: Basic uses % of Pay Rate; an Allowance uses % of Pay Rate or % of Other Components. Balance of Pay Rate has no method and no value: it takes whatever is left, so the parts always add up to the rate. It is always last and always active (seed name "Conveyance Allowance"). Everything inside the rate must pass the **100% check** (D23). |
+| D6 | *(updated in round 2)* **Benefits.** The built-in Statutory Bonus and Earned Leave, plus any number of plain Other Benefits. **Included** (inside the pay rate) or **Not included** (on top) is the admin's choice per vacancy type. A new benefit starts as Not included. Seeds: Daily/Hourly/Piece inside, Salary on top. The company changes **only the amount**, inside the admin's lower–upper limit. Lower = upper means the value is fixed. **An Included benefit uses % only.** Methods per component are in §4.1: Statutory Bonus = % of Other Components (plus an **"Apply the government ceiling" tick**); Earned Leave = % of Other Components or Days of Pay; Other Benefit = %, Days of Pay or Flat Amount. **"Of which components?"**: an Included benefit may use every Breakup row except the balance, plus Extra Pay; a Not-included benefit may also use the balance. |
+| D7 | *(updated in round 2)* **Extra Pay.** The built-in Overtime Pay (not for Piece Rate), Night Allowance, Week-off Work Pay, Festival Pay and Cancellation Compensation, plus any number of plain **Other Extra Pay** items. Always on top. The company sets values inside the limits. Every Extra Pay item is paid **when an event happens**. A plain item picks its event under **"Paid when"** from a fixed list, and the unit comes with the event: every worked shift (₹ per shift), night shift (₹ per night shift), week-off worked (₹ per week-off day), festival worked (₹ per festival day). A built-in's event is fixed: Overtime = approved overtime hours, Night Allowance = night shift, Week-off Work Pay = week-off worked, Festival Pay = festival worked, Cancellation Compensation = a late cancel. Methods are in §4.1. Cancellation Compensation has no method or value: its numbers live in Payroll Settings (D24). |
+| D8 | *(updated 19 Dec)* The **section** decides where the money sits and who can change it. A **built-in** brings its legal rule, shown as a "Built-in" badge and a one-line note. A plain component has no special rule. Ticks work the same on every row. One `pay_component` table holds each component's identity: section, kind and the built-in flag. |
+| D9 | **Statutory has one global copy** (confirmed by the PO). Rows are flat and grouped by category. Each category has **one base**: the ticked components plus the 50% add-back. Each row is **Paid by** Worker or Company. There is no "included" toggle on statutory. Rules are split into category rules and row rules. EPS-at-58 is a row rule. "Change from a date" creates a new version of the whole category. *(Updated 19 Dec)* Inside it you can also **switch a row off or back on** and **add a row**. *(Round 2)* A row's **name, Paid by and report field are saved per version** too, so they can change from a date; a change of Paid by shows a warning and its effect in the impact preview. Category on/off per vacancy type lives in the Pay Structure version. A new category starts **OFF** everywhere and can be created with several rows. |
+| D10 | **Money flow.** The company pays ATW the full amount, including the worker's own PF/ESIC, because that sits inside the worker's gross. ATW deducts the worker's share from the payout and deposits both shares. |
+| D11 | **Locked at publish** (spec §6.4): the Pay Structure version and the company's values. Pay rate: increase only after the first applicant, and workers are notified. Only Super Admin can break a lock: the reason is mandatory, the change is audited, and workers are notified. The **move tool** moves one vacancy, or all running vacancies of a type, to a newer version from a chosen future date, after an impact preview. |
+| D12 | **Follow the date** (spec §0.2) for statutory rows and rates, minimum wage and Payroll Settings. Guard rails: future dates only (the Month days setting changes only from the 1st), an impact preview, a notice to companies, a late government notice becomes an arrears credit in the current month, and closed months are never recomputed. Business ranges live in the Pay Structure (locked). The legal limits behind them are dated settings. |
+| D13 | *(updated 19 Dec)* Names are unique, ignoring capital letters and extra spaces. Pay Structure component names are **saved per version**: a rename shows from the new version, and old payslips keep the old name. A different component of the same structure can never reuse a name. Nothing in payroll setup is deleted, only made Inactive. |
+| D14 | *(updated 19 Dec)* **Month days** is **one setting**: Calendar (28–31) or Fixed N days. N is 20 to 31 and is used only when Fixed is picked. It is one choice for the whole system, and it changes only from the 1st of a month. The salary formula includes the week-off fix. Fixed adds a month-end adjustment line. The separate "salary minimum-wage check: days" (26) is a legal limit, used only at publish. |
+| D15 | A salary **EL leave day** is paid from the EL fund and is not billed as salary again. |
+| D16 | If the **minimum wage rises above a running vacancy's rate**, the system tops the worker up automatically, bills the company and sends an alert. Piece Rate is the exception: the switch exists but is Off by default (spec §8). |
+| D17 | Statutory version 1 covers EPF, ESIC and Gratuity. PT/LWF come later and will need a "calculation method" field (slabs). |
+| D18 | **Deduction types** become a list in the database, so adding one needs no code change. |
+| D19 | A clean start for old payroll **test** data is approved in principle. Nothing is deleted without your OK at that moment. |
+| D20 | One payroll module with **feature folders**. |
+| D21 | No fixed launch date. We build in phases. |
+| D22 | Zoho's pro-rata and taxable flags come later. |
+| D23 | *(round 2)* **The 100% check.** For every Breakup row except the balance: its % × (1 + the % of the Included benefits worked out on it). The total must be **100% or less**; the balance gets the rest. Each Included benefit counts at its **upper limit**, so no company choice can ever overflow the rate. A live bar shows "Used X% · balance gets Y%". Over 100% blocks Save and Activate. Payroll itself uses the company's real value. |
+| D24 | *(round 3)* **Cancellation Compensation** (spec §6.6): % of each booked worker's one-day wage, by the hours left before that day's shift. *(Round 5: only the first removed day is charged, §18 AC.)* The windows (0% / 25% / 50% / 100%) and the Piece Rate one-day wage are **dated settings in Payroll Settings → Cancellation**, not values inside a Pay Structure. It is compensation, not wages, and reaches workers only after the company pays. Full flow in §4.7. |
+| D25 | *(round 2)* **One rule checker.** The same rules run on every Save, Copy, Activate and in Try it, on the server. The screens get the rules from a "form rules" API (§10), so the browser and the server can never disagree. |
+| D26 | *(round 3)* **Built for scale.** Immutable versions are cached, the calculator is a pure function, credits are idempotent, running totals are locked rows, and the app stays stateless for Azure Container Apps. Details in §8.3. *(Round 5: the version cache waits with the other scale work, §18 AA. Until then a credit reads its version with one query by id.)* |
+
+---
+
+## 3. Words used in this plan
+
+| Word | Meaning |
+|---|---|
+| **Pay rate** | What the company quotes: per hour, per day, per piece, or per month (salary). |
+| **Pay Structure** | The admin's recipe for one vacancy type. It says how the pay rate is split and what is added on top. |
+| **Version** | A saved copy of a Pay Structure or a statutory category. It is never edited after it is activated. |
+| **Draft** | The one version you are still editing. It does nothing until you **Activate** it from a date. |
+| **Component** | One line in a Pay Structure, e.g. Basic Pay, HRA, Bonus. |
+| **Section** | Where a component sits: Pay Rate Breakup, Benefits or Extra Pay. |
+| **Built-in component** | One of the 9 components the system creates once in every Pay Structure: Basic Pay, Balance of Pay Rate, Statutory Bonus, Earned Leave, Overtime Pay, Night Allowance, Week-off Work Pay, Festival Pay and Cancellation Compensation (Piece Rate has no Overtime, so 8). Each one brings a rule. You can rename it and change its numbers, but you can't add a second one. |
+| **Plain component** | A component you add with **+ Add**: an Allowance, an Other Benefit or an Other Extra Pay. It has no special legal rules. |
+| **Balance of Pay Rate** | The built-in last row of the Pay Rate Breakup. It takes whatever is left of the pay rate, so the parts always add up to the rate. No method, no value; always last and active. It starts with the name "Conveyance Allowance". |
+| **Method** | How the amount is worked out, e.g. "% of Pay Rate". |
+| **Upper limit** | The highest value a company may pick for a benefit or extra pay. The 100% check counts Included benefits at their upper limit. |
+| **Event / Paid when** | Something the system detects that triggers an Extra Pay item: a worked shift, a night shift, a week-off worked, a festival worked, approved overtime hours, or a late cancel. Each event has its unit (₹ per shift, ₹ per week-off day, …). |
+| **Inside / On top** | Inside means the amount is carved out of the pay rate. On top means it is added over the pay rate. |
+| **Statutory category** | A group of legal contributions: EPF, ESIC, Gratuity. |
+| **Statutory row** | One contribution inside a category, e.g. Employee PF 12%. |
+| **Base** | The amount a statutory percentage is applied to: the ticked components, plus the add-back. |
+| **Counts as wages** | A tick that says a component is "wages" for the 50% rule. |
+| **50% rule / add-back** | If the non-wage parts are more than half of the total pay, the extra is added back to the statutory base (§2.4). |
+| **Credit** | One payroll entry: a day, an overtime, a festival, a trial day or a correction. |
+| **Running total** | What a worker has already contributed this month, across all companies. Used for caps. |
+| **Effective date** | The date a new version starts. |
+| **Lock** | A vacancy keeps its pay design even when the Pay Structure changes. |
+| **Impact preview** | Before a change: "this many vacancies, workers and companies are affected, and money changes by this much". |
+| **Arrears / correction** | A new credit that fixes a past difference. Old credits are never changed. |
+
+---
+
+## 4. The screens
+
+### 4.1 Pay Structures
+
+**Layout** (see the mockup for the clickable version):
+
+```
+Payroll Setup › Pay Structures                                         (only Super Admin can change)
+[ Salary ] [ Daily ] [ Hourly ] [ Piece Rate ]
+
+Version:  v2 · DRAFT   |   v1 · ACTIVE since 01-Jan-2026      [History] [Copy from another type] [Activate…]
+
+Statutory that applies to Daily workers:   [✓] EPF   [✓] ESIC   [✓] Gratuity
+
+[Built-in] = created by the system once in every Pay Structure (9 of them), with a rule. "+ Add" makes a plain component.
+
+1) PAY RATE BREAKUP: splits the pay rate. Always inside, % only. Only admin can change.    [+ Add allowance]
+   ███████████████████████████░░░░░░  Used 81.665% · balance gets 18.335% (Conveyance Allowance)
+   Component                                  How it is worked out                         EPF ESIC Grat Wages
+   Basic Pay [Built-in]                       50% of Pay Rate, never below minimum wage     ✓   ✓    ✓    ✓
+   House Rent Allowance                 ↑ ↓   50% of Basic Pay, limited to what is left
+   Conveyance Allowance [Built-in]            Whatever is left of the Pay Rate (always last)
+
+2) BENEFITS: inside the pay rate (% only) or on top. Company may change only the amount.   [+ Add benefit]
+   Bonus [Built-in]          8.33% of Basic (inside) + 8.33% of Week-off Work + Festival (on top)   Inside  8.33% (fixed)
+   Earned Leave [Built-in]   5% of Basic Pay                                                         Inside  5% (fixed)
+
+3) EXTRA PAY: paid when an event happens. Always on top. Company chooses inside the limits. [+ Add extra pay]
+   Overtime Pay [Built-in]        2 × hourly rate of Basic Pay, per overtime hour          1× – 3×
+   Night Allowance [Built-in]     ₹0 per night shift                                        ₹0 (fixed), per night shift
+   Week-off Work Pay [Built-in]   1 × day pay, per week-off day                             1× (fixed)
+   …
+
+Statutory in words:  Employee PF 12% (Worker) … all on: Basic Pay + Week-off Work Pay + Festival Pay (+ 50% add-back)
+
+[ Try it ]  Pay rate ₹ 1,000 per day … → every line, worker's net, company's cost, and "Paid per event"
+```
+
+#### The three sections
+
+| Section | Where the money sits | Can the company change it? | Built-in components | "+ Add" makes |
+|---|---|---|---|---|
+| **Pay Rate Breakup** | Always **inside** the pay rate. % only | No, admin only | Basic Pay, Balance of Pay Rate | Allowance |
+| **Benefits** | **Inside** (Included, % only) or **on top** (Not included); the admin chooses per type | Only the amount, inside the admin's limits | Statutory Bonus, Earned Leave | Other Benefit |
+| **Extra Pay** | Always **on top**, paid per event | Yes, inside the admin's limits | Overtime Pay (not for Piece Rate), Night Allowance, Week-off Work Pay, Festival Pay, Cancellation Compensation | Other Extra Pay |
+
+#### Methods per component *(round 2)*
+
+The rule behind this table: **inside the pay rate, only %**. Then the whole inside can be checked against 100% before any money is paid (see "The 100% check" below). Flat Amount and Days of Pay are allowed only where the money is on top.
+
+| Component | Section | Methods it may use |
+|---|---|---|
+| Basic Pay | Breakup | % of Pay Rate |
+| Allowance | Breakup | % of Pay Rate, % of Other Components |
+| Balance of Pay Rate | Breakup | None: it takes whatever is left |
+| Statutory Bonus | Benefits | % of Other Components, plus the **"Apply the government ceiling"** tick |
+| Earned Leave | Benefits | % of Other Components; Days of Pay only when Not included |
+| Other Benefit | Benefits | % of Other Components; Days of Pay and Flat Amount only when Not included |
+| Overtime Pay | Extra Pay | Multiple of Rate |
+| Night Allowance | Extra Pay | Flat Amount, Multiple of Rate |
+| Week-off Work Pay | Extra Pay | Multiple of Rate, Flat Amount |
+| Festival Pay | Extra Pay | Multiple of Rate |
+| Cancellation Compensation | Extra Pay | None here: its numbers live in Payroll Settings → Cancellation (§4.7) |
+| Other Extra Pay | Extra Pay | Flat Amount, % of Other Components |
+
+When you switch a benefit to **Included**, the method list shows only % of Other Components at once. The server refuses any other method there too.
+
+#### Calculation methods, in words
+
+| Method | Meaning | Example |
+|---|---|---|
+| % of Pay Rate | A percent of the rate | Basic Pay = 50% of Pay Rate |
+| % of Other Components | A percent of the components you tick | HRA = 50% of Basic Pay |
+| Flat Amount | Fixed rupees. The unit is **fixed by where the component sits**, never typed: Extra Pay → per its event (₹ per shift, per night shift, per week-off day, per festival day); a Not-included Other Benefit → the pay rate's own unit (Salary per month, Daily per day, Hourly per hour, Piece Rate per piece) | Night Allowance ₹100 per night shift; Tool Benefit ₹2 per hour |
+| Days of Pay | N days of pay per month | EL = 1.25 days × (salary ÷ days in month) |
+| Multiple of Rate | N × the hourly or daily rate of the components you choose | Overtime = 2 × hourly Basic; Week-off Work Pay = 1 × day pay |
+
+#### The 100% check *(round 2)*
+
+Everything inside the rate is a %, so the screen can check it before any money is paid:
+
+> **Used** = for each Breakup row except the balance: its % × (1 + the % of the Included benefits worked out on it).
+> The balance gets 100% − Used. **Used must be 100% or less.**
+
+- Each Included benefit counts at its **upper limit**, the most a company could pick, so no company choice can ever push the inside over the rate. Payroll itself uses the company's real value, and whatever that leaves goes to the balance.
+- A "% of Other Components" row counts as its share of the rate: HRA = 50% of Basic 50% = 25%.
+- **Example (the seeds):** Basic 50% × (1 + 8.33% + 5%) + HRA 25% = **81.665% used**, so the balance gets **18.335%**. On an Hourly ₹100 rate that is Conveyance ₹18.335, exactly spec §2.1.
+- A bar under the Pay Rate Breakup shows "**Used 81.665% · balance gets 18.335% (Conveyance Allowance)**", with each row's share. The edit dialog shows the same bar live as you type, for the version as it would be after Save.
+- Over 100%, the bar turns red, and Save, switching a row back on, and Activate are all blocked, with the reason. Example: a new 30% allowance on the seeds makes 111.665% and is refused; 15% fits (96.665%, balance 3.335%).
+- Raising Bonus's upper limit to 20% makes the check 87.5% (Basic 50% × 1.25 + HRA 25%), but a company still paying 8.33% leaves the balance at ₹18.335 on ₹100.
+
+#### Built-in components and their rules
+
+The system creates these once in every Pay Structure (Piece Rate has no Overtime Pay, spec §3.6). Each one brings a rule from the law or the spec. The rule is built into the engine because it is a rule, not a number. The numbers stay on screens.
+
+On the screen, each built-in shows a **Built-in** badge and its rule in one line. You can rename a built-in and change its numbers, but you can't add a second one or change what it is. Basic Pay and Balance of Pay Rate are always active. The others can be made inactive; for Bonus and EL, Activate warns you, because the law may still require them.
+
+| Built-in | Its rule |
+|---|---|
+| Basic Pay | Never below the minimum-wage floor (§2.1, §2.3). On a low-earning day it shrinks so that Basic + the Included benefits on it fit inside the earning (§2.2). % of Pay Rate only. **Always active.** |
+| Balance of Pay Rate | Takes whatever is left of the pay rate after Basic, the allowances and the Included benefits, so the parts always add up to the rate. No method, no value. **Always last, always active.** It starts with the name "Conveyance Allowance"; rename it if you like (for example "Special Allowance"). |
+| Statutory Bonus | The company value can never go below the legal minimum, a dated setting (§2.3 "red popup"). Tick **"Apply the government ceiling"** to cap its base at max(₹7,000, minimum wage × days in month) (§3.6). The ₹7,000 is the dated setting "Bonus base ceiling". |
+| Earned Leave | Can't go below the EL floor (a dated setting). A salary EL leave day is paid from the EL fund (§7.8). |
+| Overtime Pay | Paid per approved overtime hour. Approval is **Auto** by default (credited at check-out); the company may switch to **Manual** (credited when it approves). That setting already exists today. *(Round 5)* **You set the base** with tick boxes (seed: Basic Pay only), and it is used for every vacancy. The company picks only the multiplier and the "starts after" hours. Below the legal minimum multiplier the company sees a **warning** (§2.5). No statutory on overtime unless you tick it. |
+| Night Allowance | Paid per night shift: a shift that touches the night window, which is a setting (§6.3). |
+| Week-off Work Pay | Paid per week-off day worked, on top of that day's pay. Only when the vacancy has week-off days: Salary always; Daily, Hourly and Piece Rate only if the vacancy sets them (§6.4; the vacancy already stores its week-off days). Approval is Auto or Manual, like overtime (exists today). |
+| Festival Pay | Paid per festival day worked. The multiplier comes from the company's festival (§7.7) and must be inside your limits. A salary worker gets 2 days in total if they work, never 3. |
+| Cancellation Compensation | **Not wages**: no deductions and no statutory, and it is never part of a base (its ticks are locked off). Its windows and the Piece Rate one-day wage live in Payroll Settings → Cancellation and follow the date. It reaches workers only after the company pays (§6.6). Full flow in §4.7. |
+
+**Plain components** (made with **+ Add**) have no special legal rules:
+
+| Plain component | Section | Notes |
+|---|---|---|
+| Allowance | Pay Rate Breakup | % only. Limited to what is left, in display order (§2.1 "limited to what remains"). Reorder with ↑ ↓. |
+| Other Benefit | Benefits | Included (% only) or Not included (%, Days of Pay, or a Flat Amount in the pay rate's unit). |
+| Other Extra Pay | Extra Pay | Paid on an event picked under **"Paid when"** from a fixed list: every worked shift, night shift, week-off worked, festival worked. The unit comes with the event. A brand-new kind of event needs a small code change *(§18 Q, decided: keep the fixed list)*. If a built-in already pays on the same event, the dialog says so, for example: "Night Allowance already pays on night shift. Use this item only for a second, separate amount, for example a night meal of ₹30." |
+
+#### Tick columns
+
+- **EPF / ESIC / Gratuity tick:** this component is part of that category's **base**. There is one base per category, and every row in the category uses it.
+- **Counts as wages tick:** used by the 50% rule (§2.4).
+- A new statutory category appears as a new column, unticked on every row (§3.1).
+- If a category is switched off for this vacancy type, its column is greyed out.
+
+#### Adding or editing a component
+
+1. Click **+ Add allowance**, **+ Add benefit** or **+ Add extra pay** in a section. You never pick a type: the button makes that section's plain component. To change a built-in, click **Edit** on its row.
+2. **Method:** only the methods allowed for that component, and for where it sits, appear (table above). The list changes at once when you switch a benefit between Included and Not included.
+3. Only the fields that apply are shown. Every value and limit box shows its **unit**: %, ₹ per …, days a month, or ×.
+
+| Field | Shown when |
+|---|---|
+| Name, payslip name | Always. The name must be unique in this structure, and it can't be a name that another component had in any version |
+| Paid when | Other Extra Pay: a fixed list, each event with its unit, e.g. "Night shift (₹ per night shift)". Built-in Extra Pay: shown read-only ("fixed for this built-in") |
+| Inside / On top | Benefits only: "Included (inside the pay rate, % only)" or "Not included (on top)" |
+| Method, and Value (Breakup) or Default (Benefits, Extra Pay) | Always, except Balance of Pay Rate and Cancellation Compensation, which have neither |
+| "Apply the government ceiling" tick | Statutory Bonus only |
+| "Of which components?" (tick list) | % of Other Components, Multiple of Rate. *(Round 5)* This is also **Overtime's one base**: the hourly rate is worked out on the total of the ticked rows |
+| Company limits (lower, upper) | Benefits and Extra Pay, in the same unit as the default (not Cancellation Compensation) |
+| "Starts after" hours (lower, default, upper) | Overtime Pay only |
+| EPF / ESIC / Gratuity ticks, Counts as wages | Always. Locked off for Cancellation Compensation ("compensation is not wages", §6.6) |
+| Live 100% bar ("Inside the pay rate after this change") | Pay Rate Breakup and Benefits |
+| Read-only notice windows, with a link to Payroll Settings | Cancellation Compensation only |
+
+**"Of which components?" shows only valid choices.** A component may only use components that are worked out **before** it (§5), so the list offers only those:
+
+| Component | Offered in its list |
+|---|---|
+| Allowance | Basic Pay + the allowances above it. Never itself, and never the balance, because the balance is worked out last |
+| Included Benefit | Every Breakup row **except the balance** + Extra Pay items. The part on Extra Pay is paid **on top** (§18 F), and the screen says so. *Why not the balance:* an Included benefit sits inside the rate, so the balance waits for the benefit; if the benefit also waited for the balance, they would wait for each other forever |
+| Not-included Benefit | Every Breakup row (**the balance too**) + Extra Pay items |
+| Extra Pay | Every Breakup row (the balance too) |
+| Overtime base *(round 5: one list)* | Every Breakup row (the balance too) |
+
+Cancellation Compensation is never offered, because it is not wages. A saved base may hold something that is no longer allowed, for example after a reorder or a switch to Included. Then the form warns that saving will remove it, and Activate blocks until it is fixed.
+
+**An empty base is never saved** *(round 5)*. Save refuses a base with nothing ticked, and Activate checks it again (§11 rule 11). This matters most for Overtime: with no base, every overtime hour would pay ₹0 and nobody would notice. A ticked row that is later made inactive counts as ₹0, with a warning. Basic Pay can never be made inactive, so a base that holds Basic Pay never drops to ₹0.
+
+**New-allowance warning** *(round 4, §18 Z)*. A new allowance takes its % from the balance. So if a base list holds the balance but **not** the new allowance, that pay goes **down**. This can happen with the Week-off and Festival day pay, or with Overtime if you tick the balance into its base. Example: a 5% Shift Allowance on Daily ₹1,000 drops the week-off day pay from ₹933.35 to ₹883.35. The system warns in three places:
+
+- on the allowance's row: "⚠️ Not in the base of Week-off Work Pay, Festival Pay, so that pay goes down. Tick it there if it should count.";
+- in the message right after Save;
+- in the Activate checks.
+
+It is a **warning, never a block**, because leaving an allowance out of a base can be a deliberate choice. Bases that don't hold the balance (e.g. the seed Overtime base, Basic Pay only) are not affected, so they get no warning. The seeds have no warning.
+
+**Reorder.** Allowances have ↑ ↓ buttons. Basic Pay always stays first, and the balance always stays last. A move is refused if it would put an allowance above a component it uses.
+
+**Names are saved per version.** A rename is stored in the new version only. The screen, Try it and payslips for credits in that version show the new name. Older versions and their payslips keep the old one. Behind the scenes everything links by component id, never by name, so bases, company values, locks and reports never break.
+
+#### Version bar: Draft → Activate
+
+- You always edit a **Draft**. A structure has at most one Draft.
+- **Activate** asks for an effective date (today or later), then runs these checks:
+  - Basic Pay and Balance of Pay Rate are there and active, and the balance is last;
+  - each built-in appears once;
+  - every method is allowed where it sits (inside the rate: % only);
+  - every "Of which components?" list uses only components worked out before it;
+  - **the 100% check passes** (inside the rate ≤ 100%, Included benefits at their upper limit);
+  - no line goes below 0 at sample pay rates;
+  - company limits are inside the legal limits: a block for bonus or EL below the minimum, a warning for overtime below 2×, and a warning if Bonus or Earned Leave is inactive;
+  - *(round 4)* a **warning** for every allowance that is missing from a base holding the balance (the new-allowance warning above);
+  - names are unique.
+- After activation the version is **read-only forever**.
+- Vacancies published on or after the effective date get the new version. **Running vacancies keep their version** (D11). To move them, use the move tool (§4.5).
+- **History** lists every version: who activated it, when, from which date, and the note.
+
+#### Copy from another vacancy type
+
+This copies every component and its settings from another type's active version into this type's Draft, replacing the Draft. It is useful when Hourly should start the same as Daily.
+
+Components keep **this** type's identity: built-ins match by kind, and plain components match by name. That way company values and reports stay linked. Overtime Pay is never copied into Piece Rate (spec §3.6). If this type has a built-in that the source lacks, it is kept. *(§18 R)* After the copy the rule checker runs at once; if anything breaks a rule, the message says so and Activate lists it.
+
+#### Try it
+
+You type a sample, and the panel shows every line with its formula in words, the worker's net and the company's cost. The sample includes:
+- the pay rate, and hours, units or days in month;
+- a sample minimum wage;
+- the worker's age;
+- ESIC eligible yes/no;
+- "Employee PF already deducted this month";
+- night shift yes/no;
+- the company's choices.
+
+For Salary it also asks for the worked shifts in the month (default 26). That number is used only by Extra Pay paid per shift.
+
+The sample includes the Extra Pay paid on **every worked shift** or a **night shift**. Week-off work, festival work, overtime and cancellations are their own credits (§3.3), so a **"Paid per event"** table under the result shows what each Extra Pay item pays for one such event, with the same engine numbers. Example (Daily ₹1,000): Week-off Work Pay ₹933.35 per week-off day, Festival Pay ₹933.35 per festival day (on top of that day's pay), Overtime ₹125.00 per overtime hour. Try it runs the **real engine**, so what you see is what payroll will pay.
+
+#### Starting data (seeded from the spec, the CA must confirm the ticks)
+
+**Daily / Hourly / Piece Rate** (the same seeds; Piece Rate has no Overtime, spec §3.6):
+
+| Section | Component | Kind | How it is worked out | Inside / On top | Company limits | EPF | ESIC | Grat. | Wages |
+|---|---|---|---|---|---|:-:|:-:|:-:|:-:|
+| Breakup | Basic Pay | Built-in | 50% of Pay Rate, never below minimum wage for the hours | inside | admin only | ✓ | ✓ | ✓ | ✓ |
+| Breakup | House Rent Allowance | Allowance | 50% of Basic Pay, limited to what is left | inside | admin only | | | | |
+| Breakup | Conveyance Allowance | Built-in (Balance of Pay Rate) | Whatever is left of the Pay Rate (always last) | inside | admin only | | | | |
+| Benefits | Bonus | Built-in (Statutory Bonus) | 8.33% of Basic Pay (inside) + 8.33% of Week-off Work Pay + Festival Pay (on top, §18 F) | **Inside** | 8.33% fixed | | | | |
+| Benefits | Earned Leave | Built-in | 5% of Basic Pay | **Inside** | 5% fixed | | | | |
+| Extra | Overtime Pay | Built-in | 2 × hourly rate of **Basic Pay**, per overtime hour, starts after 1 hour. *(Round 5: one base, ticked by the admin, the same for every vacancy. The spec's "Basic only" choice is the seed; the admin may tick more rows, e.g. HRA and Conveyance for a "wages" base)* | on top | 1×–3× *(placeholder)* | | | | |
+| Extra | Night Allowance | Built-in | ₹0 per night shift | on top | ₹0 fixed (hidden, as today) | | | | |
+| Extra | Week-off Work Pay | Built-in | 1 × day pay, per week-off day *(placeholder)* | on top | 1× fixed | ✓ | ✓ | ✓ | ✓ |
+| Extra | Festival Pay | Built-in | (multiplier − 1) × day pay, per festival day | on top | 1×–3× *(placeholder)* | ✓ | ✓ | ✓ | ✓ |
+| Extra | Cancellation Compensation | Built-in | % of each booked worker's one-day wage, by notice window (Payroll Settings → Cancellation, §4.7) | on top | from Settings | | | | |
+
+The 100% check on these seeds: Basic 50% × (1 + 8.33% + 5%) + HRA 25% = 81.665%, so the balance gets 18.335%.
+
+**Salary** (bonus and EL on top, spec §2.3):
+
+| Section | Component | Kind | How it is worked out | Inside / On top | Company limits | EPF | ESIC | Grat. | Wages |
+|---|---|---|---|---|---|:-:|:-:|:-:|:-:|
+| Breakup | Basic Pay | Built-in | 50% of Pay Rate, never below daily minimum wage × days in month | inside | admin only | ✓ | ✓ | ✓ | ✓ |
+| Breakup | House Rent Allowance | Allowance | 50% of Basic Pay, limited to what is left | inside | admin only | | | | |
+| Breakup | Conveyance Allowance | Built-in (Balance of Pay Rate) | Whatever is left of the Pay Rate (always last) | inside | admin only | | | | |
+| Benefits | Bonus | Built-in (Statutory Bonus) | 8.33% of Basic Pay + Week-off Work Pay + Festival Pay (tick "Apply the government ceiling" to cap the base) | **On top** | 8.33–20% (20 = Bonus Act maximum, CA to confirm) | | | | |
+| Benefits | Earned Leave | Built-in | 1.25 days of pay a month (salary ÷ days in month) | **On top** | 1.25–3 days *(placeholder)* | | | | |
+| Extra | Overtime Pay | Built-in | 2 × hourly rate of the base, where hourly = (base for the month ÷ days in month) ÷ 8 (§2.5), per overtime hour. Seed base: Basic Pay only, as above | on top | 1×–3× *(placeholder)* | | | | |
+| Extra | Night Allowance | Built-in | ₹0 per night shift | on top | ₹0 fixed | | | | |
+| Extra | Week-off Work Pay | Built-in | 1 × day pay, per week-off day *(placeholder)* | on top | 1× fixed | ✓ | ✓ | ✓ | ✓ |
+| Extra | Festival Pay | Built-in | (multiplier − 1) × day pay, per festival day; the festival day itself is already in the salary | on top | 1×–3× *(placeholder)* | ✓ | ✓ | ✓ | ✓ |
+| Extra | Cancellation Compensation | Built-in | % of each booked worker's one-day wage (salary ÷ days in month), by notice window (§4.7) | on top | from Settings | | | | |
+
+Salary has no Included benefits, so its 100% check is Basic 50% + HRA 25% = 75%, and the balance gets 25%.
+
+The statutory switch row starts with EPF ✓, ESIC ✓ and Gratuity ✓ for all four types.
+
+> *Placeholder* means I picked a starting value so the screen works. The PO should set the real business limits, which takes a few clicks on the screen.
+
+---
+
+### 4.2 Statutory Components
+
+There is **one global copy of the law**, with one tab per category: **EPF · ESIC · Gratuity · + New category**.
+
+**Category rules vs row rules**
+
+| Category rules (one per category) | Row rules (one per row) |
+|---|---|
+| Who is eligible: everyone, or "wages up to a limit" | Rate % |
+| Eligibility period: month, or half-year (ESIC: Apr–Sep, Oct–Mar) | Wage ceiling (e.g. ₹15,000) |
+| Apply the 50% wage rule: yes / no | Age rule (e.g. EPS: from 58, stop and move the amount to Employer EPF) |
+| Caps apply per worker across all companies (§3) | Rounding at month end (default: up to the rupee, §9.1) |
+| The **base** = components ticked in this category's column (+ add-back) | **Paid by**: Worker (deducted) or Company (added to the bill) |
+| | Report field (where it goes in the ECR / ESIC file) |
+| | *(round 2)* The row's **name, Paid by and report field are saved per version**, like the rate |
+
+**Starting data** (effective 01-Jan-2026, the same values as today's seeds):
+
+| Category | Category rules | Row | Paid by | Rate | Wage ceiling | Age rule |
+|---|---|---|---|---|---|---|
+| **EPF** | Everyone gets PF (§3.2); monthly; 50% rule on | Employee PF | Worker | 12% | ₹15,000 (max ₹1,800/month) | — |
+| | | Employer EPF | Company | 3.67% | — | — |
+| | | Employer EPS | Company | 8.33% | — | From age 58 (from the 1st of the next month): stop, move the amount to Employer EPF |
+| | | EDLI | Company | 0.50% | — | — |
+| | | Admin Charges | Company | 0.50% | — | — |
+| **ESIC** | Eligible if wages ≤ ₹21,000 a month; decided per half-year, and contributions continue to the period end (§3.2); 50% rule on | Employee ESIC | Worker | 0.75% | — | — |
+| | | Employer ESIC | Company | 3.25% | — | — |
+| **Gratuity** | Everyone (payout eligibility is a fund rule, §11); 50% rule on | Gratuity | Company | 4.81% | — | — |
+
+**When does a category apply to a credit?** All four must be true:
+
+1. The category is active in the law on that date.
+2. It is switched on in the vacancy's Pay Structure version.
+3. It is switched on for the worker's designation on that date (today's designation PF/ESIC/Gratuity switches).
+4. The worker is eligible, e.g. inside the ESIC wage limit for that half-year.
+
+**Change from a date.** This creates a **new version of the whole category**. You get a copy of the current rules and rows, edit what changed, pick the date, write the reason, look at the **impact preview**, then save. Credits from that date use the new version. Credits store which version they used.
+
+- *(updated 19 Dec)* **Switch a row off, or back on, from a date.** Inside "Change from a date…", each row has an Active / Inactive choice. The row stops being charged from that date, and earlier credits keep it. For example, switching off Admin Charges saves the company ₹50 a month on a ₹10,000 base, and the impact preview says so.
+- *(updated 19 Dec)* **Add a row from a date.** Use "+ Add row" inside "Change from a date…". You give:
+  - the name and who pays it;
+  - the rate, and an optional wage ceiling;
+  - the rounding;
+  - the **report field**, which is required so the ECR / ESIC file stays right;
+  - an optional age rule, with the row its amount moves to.
+
+  The new row exists only from the new version.
+- *(round 2)* **Change a row's name, Paid by or report field from a date.** They are editable in "Change from a date…" and saved in the new version, so earlier credits, payslips and government files keep the old values. When **Paid by** changes, a warning explains what moves: from that date a Worker row is deducted from the worker's payout, and a Company row is added to the company bill. The impact preview shows the money moving between the two sides. Example: EDLI 0.5% switched from Company to Worker on a ₹10,000 base = worker deduction +₹50, company cost −₹50 a month. *(How the law treats a company paying a worker's share, or the reverse, is on the CA list, §17.)* A renamed row keeps its links: if EPS moves its amount to "Employer EPF" and that row is renamed, the link follows it.
+- **Safety checks when saving:**
+  - a row can't be switched off while another row moves its amount to it (Employer EPF, while EPS moves there at 58);
+  - a category keeps at least one active row (to stop the whole category, use the next point);
+  - row names are unique across all categories, and never empty;
+  - the report field can't be empty (write "Not in any file" if the row is in no government file);
+  - an age rule may move its amount only to a row paid by the same side.
+- **Make the whole category inactive from a date.** The button is now called "Make whole category inactive…". The new version says "category not active". This is a change in the law, so it affects everyone.
+- **New category:** created with **one or more rows** ("+ Add row"). It starts **OFF in every Pay Structure** and appears as a new unticked column.
+- A future change can be cancelled before its date. A change that is already in force can only be replaced by a newer one.
+
+**Money flow** (D10), example Daily ₹1,000:
+
+| | Worker | Company pays ATW | ATW deposits |
+|---|---|---|---|
+| Employee PF ₹60 | Deducted from the payout | Already inside the ₹1,000 wage | ₹60 |
+| Employer PF ₹65 | Not touched | Added on top of the wage | ₹65 |
+
+The worker's own share is **never** subtracted from the company bill.
+
+---
+
+### 4.3 Deduction Types
+
+This is a plain list that replaces today's fixed enum (FOOD, ACCOMMODATION, TRAVEL, CUSTOM).
+
+| Column | Meaning |
+|---|---|
+| Name | Unique, ignoring capital letters and extra spaces |
+| Payslip name | What the worker sees |
+| Needs approval | Yes = a **different** admin must approve (today's CUSTOM maker-checker rule) |
+| Status | Active / Inactive (never deleted) |
+
+Seeds: Food, Accommodation, Travel (no approval) and Custom (needs approval). How deductions are applied does not change: the per-occurrence amount, recurring or one-time, the minimum-wage wall, the 50% wall and the per-credit breakdown all stay as they are.
+
+---
+
+### 4.4 Payroll Settings
+
+All settings **follow the date**. A change is scheduled from a future date, with a reason and an impact preview.
+
+| Group | Setting | Starting value | Used for | Change rule |
+|---|---|---|---|---|
+| Month & time | **Month days** *(one setting, updated 19 Dec)* | Calendar (28–31) | One choice: **Calendar** (the real days in each month) or **Fixed N days**. N is 20 to 31, and its box works only when Fixed is picked. It changes only the salary cut for one unpaid absence (salary ÷ M) | Only from the 1st of a month |
+| | Normal working-day hours | 8 | Hourly minimum wage, salary hourly rate (§2.5, §3.6) | Future date |
+| | Night shift window | 22:00–06:00 | Night Allowance and the transport-safety check (§6.3) | Future date |
+| Legal limits | Bonus legal minimum | 8.33% | Blocks a company bonus below it | Future date |
+| | Bonus base ceiling | ₹7,000 | The "Apply the government ceiling" tick on Statutory Bonus: the base is capped at max(this, minimum wage × days in month) (§3.6) | Future date |
+| | Overtime legal minimum multiplier | 2× | Warning below it | Future date |
+| | EL floor (Salary) | 1.25 days a month *(CA)* | Blocks EL below it | Future date |
+| | **Salary minimum-wage check: days** *(moved and renamed, 19 Dec)* | 26 | Used only at publish: a monthly salary must be at least the daily minimum wage × this number (₹283 × 26 = ₹7,358 in the example). Payroll does not use it. This is today's `STANDARD_MONTH_DAYS` | Future date |
+| Deductions | Maximum total deductions | 50% of the credit's gross | Deduction wall (§9.1 step 3) | Future date |
+| | Minimum-wage wall | On | Deductions never take pay below minimum wage | Future date |
+| Piece rate | Minimum-wage top-up for Piece Rate | **Off** | Spec §8 | Future date |
+| **Cancellation** *(new, round 3)* | **Cancellation Compensation windows** | No applicant or more than 24 h: 0% · within 24 h: 25% · within 12 h: 50% · within 3 h: 100% (spec §6.6) | % of each booked worker's one-day wage, by the hours left before that day's shift start. A cancel uses the version in force when the company **confirms** it. Checks: hours go down from window to window, the % never goes down, each % is 0–100. "Within X h" means X hours or less | Future date |
+| | **Piece Rate one-day wage (for cancellation)** | ₹300 per worker per day *(placeholder, the PO sets it)* | Cancellation Compensation for Piece Rate. The other types need no setting: Daily = day rate, Hourly = rate × the shift's paid hours, Salary = salary ÷ days in month | Future date |
+| Funds | Bonus & EL payout, Daily / Hourly / Piece | With each credit ("advance bonus") | §9.1 step 5, §11 | Future date |
+| | Bonus & EL payout, Salary | Into the Bonus / EL fund | §2.3, §11 | Future date |
+| Alerts | Gross pay cap enforcement | Warn | Designation daily cap (exists today) | Future date |
+| Attendance & vacancy *(moved, not changed)* | Grace period default / min / max, auto-exit absence days, auto-refill minimum days, trial max days (Salary), trial max hours (others) | Today's values | Attendance and vacancy, as today | Future date |
+| Billing | GST | 18% | Cost preview, later invoices | Future date |
+
+**What the Month days setting changes.** Only one thing changes: the amount cut for one unpaid salary absence (salary ÷ M). M is the real days in the month with Calendar, or N with Fixed. Everything else uses the real days in the month. That covers the salary day credit, EL value, overtime hourly rate and Basic floor, exactly as the spec writes them (§2.3, §2.5). See Example 4. This setting has nothing to do with the "salary minimum-wage check: days" legal limit, which is used only at publish.
+
+---
+
+### 4.5 The company's vacancy form (pay part)
+
+- The form asks payroll for its **pay options**: every Benefit and Extra Pay component of that vacancy type, with its default, lower and upper limit.
+- **Lower ≠ upper:** the company sees the field and can change it.
+- **Lower = upper:** the field is hidden and the fixed value is used ("admin floor applies silently", §2.1).
+- *(round 5)* **Overtime base:** the company does **not** pick it. The form shows it as a read-only line, e.g. "Overtime base (set by admin): Basic Pay", and the cost box shows the hourly amount the worker will see. "Starts after" hours show only when their lower and upper limits differ. Example (Daily ₹1,000, 2×, base Basic Pay): 500 ÷ 8 × 2 = ₹125.00 an hour. *(Round 4 had a list to pick from; round 5 removed it, §18 AB.)*
+- Every ₹ field shows its **fixed unit**, which comes from the event or the pay rate, never from a typed box: "Night Allowance (₹0 – ₹100, per night shift)", "Site Allowance (₹0 – ₹100, per shift)". For Salary, the cost box asks for the expected worked shifts in a month; that number is used only by per-shift Extra Pay.
+- *(round 3)* **Week-off days.** The vacancy already stores its week-off days (`weekOffDays`), and attendance already uses them to spot week-off work. Spec §6.4: Salary always has the field; for Daily, Hourly and Piece Rate it is a switch in the vacancy form configuration. Week-off Work Pay is paid only when the vacancy has week-off days; otherwise the cost box marks it "not used: this vacancy has no week-off days".
+- A **live cost box** updates as the company types, e.g. "₹100 rate ≈ ₹140 total cost" (§2.1). It runs the real engine. Under it, **"Paid per event, on top"** shows what one week-off day or festival day worked adds, e.g. "Week-off Work Pay: ₹933.35 per week-off day".
+- **Checks at publish:**
+  - minimum-wage hard stop: the rate per payable hour, after removing bonus and EL, against minimum wage ÷ normal hours (§6.3; not for Piece Rate). Note: the spec's own example says a 4-hour ₹200 day gives ₹50/hour, which skips the "after removing bonus and EL" step. With that step it is ₹45.28/hour. It still passes (minimum ₹35.38/hour), but the golden test must expect ₹45.28;
+  - bonus below the legal minimum is a **red block** (§2.3);
+  - overtime below 2× is a **yellow warning** (§2.5);
+  - values outside the limits are blocked;
+  - a night shift needs transport safety confirmed (§6.3).
+- **At publish** payroll saves the lock: the version in force today, the company's values and a cost quote. The quote also records which law and settings versions it used.
+- After the first applicant the rate can only go up, and workers are notified (§6.4, unchanged).
+
+**Super Admin tools** (on the vacancy's "Pay terms" panel):
+
+- **Move to a newer version.** Moves one vacancy, or all running vacancies of a type, from a chosen future date, never back-dated. Shows the impact preview first. Each vacancy gets a new "period" from that date, and old periods stay as history.
+- **Break a lock.** Changes one locked value from a future date. The reason is mandatory, the change is audited, and all workers on the vacancy are notified (§6.4).
+
+---
+
+### 4.6 Payslip and invoice
+
+- **Payslip:** one ATW payslip per worker per month (§9.4). Lines use each component's **payslip name from the version the credits used**, because names are saved per version. Lines are grouped by component id, so a renamed component is still one line. If a month mixes two versions, the line shows the newer name. The lines are grouped by section:
+  - Pay Rate Breakup;
+  - Benefits ("advance bonus" where paid with each credit);
+  - Extra Pay;
+  - Deductions, each with its reason;
+  - Statutory (worker rows);
+  - Net;
+  - Funds: Bonus, EL and Gratuity accruing.
+- **Rounding** happens once at month end per worker, upward (§9.1). It shows as its own small line.
+- **Invoice (billing module, later):**
+  - vacancy-wise wages, with benefits inside the total (§10.1);
+  - a statutory block with Employer EPF (four rows), Employer ESIC and Gratuity;
+  - the service fee, then GST.
+- Every output (salary sheet, ECR, ESIC file, payslip, invoice) is built from the **same saved lines** (§9).
+
+---
+
+### 4.7 Cancellation Compensation *(new, round 3, spec §6.6)*
+
+**What it is.** When a company cancels or shortens booked days late, each worker booked for the **first removed day** gets compensation for that one day. It is **compensation, not wages**. The spec says "each **applicant's** one-day wage". You decided (round 4, §18 Y) that this means each specific worker booked for that day, and that worker's own one-day wage.
+
+**Only the first removed day counts** *(decided in round 5, §18 AC)*. A worker who hears late about a cancel is left without work for that day. For the later days there is time to find other work, so those days are free. Spec §6.6 counts the hours to each removed day's shift start. With the spec's windows (all 24 h or less) that gives exactly the same amounts, because the next day always starts 24 h later. The two readings differ only if an admin ever sets a window longer than 24 h: then the later days still stay free.
+
+**One day** = one attendance: check-in to check-out, or as the company approves. Its date is the **check-in date**, so a night shift from 22:00 on the 5th to 06:00 on the 6th is the 5th's day. This matches spec §7.8 ("A shift belongs to the date it starts") and §7.9 ("One day = one attendance"). For a cancelled day nobody checks in, so the hours are counted to that day's **planned shift start**.
+
+**How much.** The numbers live in **Payroll Settings → Cancellation** and follow the date. A cancel uses the version in force when the company **confirms** it.
+
+| Hours left before the first removed day's shift start | % of each booked worker's one-day wage |
+|---|--:|
+| No applicant yet, or more than 24 h | 0% |
+| Within 24 h | 25% |
+| Within 12 h | 50% |
+| Within 3 h | 100% |
+
+"Within X h" means X hours or less, so exactly 12 h left is 50%.
+
+| Vacancy type | One-day wage (what that worker earns for one day of this vacancy) |
+|---|---|
+| Daily | The day rate |
+| Hourly | Rate × the shift's paid hours (check-in to check-out of the planned shift, minus unpaid lunch) |
+| Salary | Salary ÷ days in that month |
+| Piece Rate | A flat ₹ per worker per day: the setting "Piece Rate one-day wage" (placeholder ₹300, the PO sets it). A cancelled day has no pieces to count, so it can't be the worker's real earning (your round-2 decision) |
+
+**The flow:**
+
+1. **Cancel and shorten are one code path.** Both remove days, and **only the first removed day is charged** *(round 5, §18 AC)*: the hours left before its shift start pick the window, and each worker booked for that day gets their share. Shortening is charged like cancelling, so it is not automatically free *(round 4, §18 Y)*. If the company shortens to today and tomorrow's shift starts within a window, tomorrow is charged. If the first removed day starts more than 24 h away, it is free. That is how the spec's "shortening to today carries no charge" is read.
+2. **The Cancel button shows the amount first**, e.g. "Cancelling now costs ₹2,500.00: 5 booked workers × 50% × ₹1,000".
+3. **The company confirms.** The system records who, when, the amount, the settings version used and each booked worker's share. The amount never changes after that.
+4. **Billing.** It is its own invoice line, **outside the service-fee base** (spec §1.2: "Cancellation charge: No, separate line"). GST on it is on the CA list (§17).
+5. **Paying workers.** A worker gets their share **only after the company pays that bill** *(spec §6.6; you confirmed it again in round 5, rather than ATW paying first)*, in proportion for a part payment, with a notice when it is credited. Workers are **never shown or promised it before**, so nobody is told about money that may not come.
+6. **If the company never pays,** workers get nothing. Admin sees a **pending list by company**.
+7. **No charge for workers who fail to show up.** It pays for the company's late cancel, not for absence.
+
+**Not wages** (spec §3.1 matrix: unticked everywhere): no deductions, no PF / ESIC / Gratuity, never part of any base, and it doesn't count for the 50% rule. On the Pay Structure screen its ticks are locked off, and it has no method or value there.
+
+**Examples** (default windows):
+
+| Situation | Amount |
+|---|--:|
+| Daily ₹1,000, cancelled 10 h before, 5 booked workers (50%). *(Round 5: the same if they were booked for 7 days, because only the first day counts)* | 5 × 50% × ₹1,000 = **₹2,500.00** |
+| Hourly ₹100, 8-hour shift, cancelled 2 h before, 1 worker (100%) | **₹800.00** |
+| Salary ₹30,000 in a 30-day month, exactly 12 h before, 2 workers (50%) | 2 × 50% × ₹1,000 = **₹1,000.00** |
+| Piece Rate, 3 h before, 4 workers (100% of ₹300) | **₹1,200.00** |
+| Cancelled 30 h before (0%), or nobody booked yet | **₹0** |
+| **Shortening:** Daily ₹1,000, shift starts at 09:00, 5 workers. At 14:00 on the 18th the company shortens the end date from the 25th to today. *(Round 5)* Only the first removed day counts: the 19th starts in 19 h (within 24 h: 25%). The 20th to the 25th are free | 5 × 25% × ₹1,000 = **₹1,250.00** |
+| *(round 5)* The same shortening, if an admin had added a window "within 48 h: 10%". The 20th (43 h away) is **still free**, because only the first removed day counts. *(Charging every removed day would have given ₹1,750.00.)* | **₹1,250.00** |
+
+**Who owns what.** The vacancy module owns the Cancel action and the booked-worker list. Payroll owns the windows, the one-day-wage rule, the quote, the confirmed record and the worker shares. Vacancy asks payroll for a quote through payroll's lookup interface, and confirms through it (§8.2). This is Phase 2 (§16).
+
+---
+
+## 5. How one credit is worked out (the engine)
+
+A **credit** is one payroll entry, for example one working day or one overtime approval. The engine follows the spec's order (§9.1).
+
+| Step | What happens | Spec |
+|---|---|---|
+| 1 | **Find the rules.** The vacancy's locked Pay Structure version and company values in force on the credit date, and the statutory versions, minimum wage and settings in force **on that date**. | §0.2, §6.4 |
+| 2 | **Earning for the credit:** the day rate, hours × rate, units × piece rate, the salary day share (salary ÷ days in month), overtime, week-off work, festival, trial or correction. | §9.1 step 1 |
+| 3 | **Basic Pay** = its % of the earning, never below the minimum-wage floor. | §2.1, §2.3 |
+| 4 | **Room for the Included benefits.** Each Breakup row "reserves" its amount × (1 + its *load*), where the load is the total % of the Included benefits worked out on it. If Basic × (1 + load) would be more than the earning, Basic shrinks to earning ÷ (1 + load), and the allowances then get 0. This is spec §2.2 (Basic = E ÷ (1 + bonus% + EL%)), written for any number of rows and benefits. | §2.2 |
+| 5 | **Allowances**, in display order. Each gets its %, limited to what is left after its own load. | §2.1 |
+| 6 | **Included benefits** on the real amounts (only their Breakup part; the ceiling tick caps the base). Then **Balance of Pay Rate** = earning − the other Breakup rows − the Included benefits (never below 0). It always comes last. | §2.1 |
+| 7 | **Extra Pay.** One rule for every item: **"when event X happens, pay every active Extra Pay item set to X"**. A day credit carries two events: the worked shift, and a night shift if it touches the night window. Week-off worked, festival worked, overtime hours and late cancels are their own credits. One event pays: Flat = the ₹ amount; Multiple of Rate = N × the day pay of the chosen components; % = that % of them. If an Included benefit's base includes Extra Pay, that part of the benefit is added **on top** here (§18 F). | §2.5, §6.3, §7.7 |
+| 8 | **Not-included benefits**, on their base: % (the ceiling tick caps the base); Days of Pay = N × earning ÷ days in month; Flat Amount × the pay rate's units (Salary: once a month; Daily: once a day; Hourly: × paid hours; Piece Rate: × pieces). | §2.3 |
+| 9 | **Minimum-wage top-up line**, if needed (not for Piece Rate while the switch is Off): floor × (1 + Basic's load) − earning, so Basic reaches the floor and its Included benefits still fit (exact formula: CA to confirm). | D16, §8 |
+| 10 | **Deductions** (food, accommodation…), limited by the minimum-wage wall and the 50% wall. | §9.1 step 3 |
+| 11 | **Statutory**, for each category that applies. The base is the ticked lines, plus the 50% add-back. Each row is rate × base, limited by its wage ceiling using the worker's **running monthly total across all companies**. Age rules (EPS at 58) and eligibility (ESIC half-year) apply here. | §3, §9.1 step 4 |
+| 12 | **Net** = gross − worker statutory − deductions. Benefits go to the wallet or to their fund, per the payout setting. | §9.1 step 5, §11 |
+| 13 | **Save** the credit, its lines and the versions it used. Numbers keep 6 decimals. Rounding happens once at month end per worker, upward. | §9.1 |
+
+Day credits run steps 3–6. Extra Pay credits (overtime, week-off work, festival) are never split, so they skip steps 3–6. An Other Extra Pay set to "week-off worked" or "festival worked" is an extra line on that credit. Cancellation Compensation is not a payroll credit of wages at all: it follows §4.7.
+
+**Why steps 3–6 are one simple pass.** Everything inside the rate is a %, and the 100% check (§4.1) has already proved that the parts fit. So on a normal day every row gets its full % and the balance gets the rest. Only on a low-earning day, when the minimum-wage floor lifts Basic, do the later rows shrink, in display order, and the balance may be 0. The engine never needs a second pass or a loop.
+
+**Important rules**
+
+- Each credit is worked out **on its own and never recomputed** (§3.3). A fix is a new correction credit.
+- Statutory runs only after the day's check-out completes or the item is approved (§3.3).
+- The running total for a worker-month is **locked** while a credit is being worked out, so two credits at the same moment can't break a cap.
+- Credits held for an unpaid trial don't count toward caps until they are released (same as today).
+
+**Salary month.** There is one credit for every employed calendar day: working days, week-offs and festival days, each worth salary ÷ days in month. An unpaid absence gets no credit. In Fixed mode a month-end adjustment line corrects the absence cut to salary ÷ N. The month total never goes below 0. This is the week-off fix.
+
+---
+
+## 6. Worked examples
+
+All numbers come from the spec or from the seeds above. Benefit splits like these are exactly what Try it shows.
+
+### Example 1: Hourly ₹100 (spec §2.1, numbers match the spec exactly)
+
+| Worker side | Per hour | | Company bill | Per hour |
+|---|--:|---|---|--:|
+| Basic Pay (50%) | 50.000 | | Pay rate | 100.000 |
+| HRA (50% of Basic) | 25.000 | | Employer EPF 3.67% | 1.835 |
+| Conveyance (the rest) | 18.335 | | Employer EPS 8.33% | 4.165 |
+| Bonus (8.33% of Basic, inside) | 4.165 | | EDLI 0.50% | 0.250 |
+| EL (5% of Basic, inside) | 2.500 | | Admin Charges 0.50% | 0.250 |
+| **Rate** | **100.000** | | Employer ESIC 3.25% | 1.625 |
+| − Employee PF 12% of Basic | −6.000 | | Gratuity 4.81% | 2.405 |
+| − Employee ESIC 0.75% of Basic | −0.375 | | Service fee 8% (billing) | 8.000 |
+| **Net to wallet** (bonus and EL paid with each credit) | **93.625** | | Before GST / GST 18% / **Total** | 118.530 / 21.335 / **139.865** |
+
+50% rule: the wage part is Basic 50 out of a total of 100, so the non-wage part is exactly 50% and there is **no add-back**.
+A **Daily ₹1,000** day is the same ×10: the worker gets **₹936.25**, and the company pays ₹1,105.30 + fee ₹80 + GST ₹213.35 = **₹1,398.65**.
+
+### Example 2: Salary ₹20,000, 30-day month, full month (spec §2.3)
+
+| Worker side | Month | | Company side | Month |
+|---|--:|---|---|--:|
+| Basic Pay (50%) | 10,000.00 | | Salary + Bonus + EL (billed inside the wage total) | 21,666.33 |
+| HRA (50% of Basic) | 5,000.00 | | Employer EPF 3.67% | 397.58 |
+| Conveyance (the rest) | 5,000.00 | | Employer EPS 8.33% | 902.40 |
+| **Salary** | **20,000.00** | | EDLI 0.50% | 54.17 |
+| Bonus 8.33% of Basic (on top) → Bonus fund | 833.00 | | Admin Charges 0.50% | 54.17 |
+| EL 1.25 days × ₹666.67 (on top) → EL fund | 833.33 | | Employer ESIC 3.25% | 352.08 |
+| − Employee PF 12% | −1,299.98 | | Gratuity 4.81% | 521.08 |
+| − Employee ESIC 0.75% | −81.25 | | **Before fee and GST** | **23,947.80** |
+| **Salary net to wallet** | **18,618.77** | | | |
+
+**The 50% rule at work** (§2.4, done automatically):
+
+- Total pay = 21,666.33. Wages (Basic) = 10,000. The non-wage part is 11,666.33, which is 53.8%.
+- The extra above half is 11,666.33 − 10,833.17 = **833.17**, and it is added back.
+- So the EPF / ESIC / Gratuity base = 10,833.17, not 10,000. Without the add-back, Employee PF would be ₹1,200.00; with it, ₹1,299.98.
+- **The CA must confirm this** (§17), because every salary vacancy with bonus and EL on top will trigger it.
+
+### Example 3: Piece rate, low-earning day ₹210 (spec §2.2)
+
+The minimum wage for the day is ₹283 (example), and Piece Rate gets no top-up.
+
+- Basic would be max(50% × 210, 283) = 283, but Basic + Bonus + EL must fit inside 210.
+- So Basic = 210 ÷ (1 + 0.0833 + 0.05) = **185.30**, Bonus **15.44**, EL **9.26**, HRA **0**, Conveyance **0**. This matches the spec.
+- Employee PF 22.24, Employee ESIC 1.39, so the **net is ₹186.37** (bonus and EL paid with the credit).
+- The day appears in the "below minimum wage" list for admin and the RM (§8).
+
+### Example 4: Salary month, Calendar vs Fixed (salary ₹20,000)
+
+| Situation | Calendar mode | Fixed mode (N = 26) |
+|---|--:|--:|
+| Full 31-day month with 4 week-offs | **20,000.00** (today's bug pays 17,419.35) | **20,000.00** |
+| 2 unpaid absences in a 31-day month | 20,000 − 2 × 20,000/31 = **18,709.68** | 20,000 − 2 × 20,000/26 = **18,461.54** |
+| How Fixed mode gets there | Daily credits give 18,709.68 | Daily credits 18,709.68 + month-end adjustment line **−248.14** |
+| Joins on the 15th of a 31-day month | 20,000 × 17/31 = **10,967.74** | **10,967.74** |
+
+Formula: **salary × employed days ÷ days in month − unpaid absences × salary ÷ M**, never below 0. M is the real days in the month (Calendar mode) or N (Fixed mode).
+
+### Example 5: PF cap across companies (spec §3.3)
+
+- The most Employee PF a worker can pay in a month is 12% × ₹15,000 = **₹1,800**.
+- ₹1,750 has already been deducted this month, at any company.
+- A new credit that would deduct ₹200 deducts **₹50**. Later credits this month deduct ₹0 until the 1st.
+
+### Example 6: EPS at 58
+
+- A worker turns 58 on 10 March. From **1 April**, Employer EPS 8.33% becomes ₹0 and Employer EPF 3.67% becomes 12%.
+- On a ₹10,000 base: before, EPF ₹367 + EPS ₹833; after, EPF ₹1,200 + EPS ₹0.
+- The company's cost does not change.
+
+### Example 7: ESIC half-year
+
+- Wages are ₹18,000 on 1 April, so the worker is eligible until **30 September**, even if wages go to ₹23,000 in July.
+- On 1 October they are checked again: not eligible, so there is no ESIC from October.
+
+### Example 8: Festival (spec §7.7)
+
+- **Salary** ₹31,000 in a 31-day month, so a day is worth ₹1,000, and the company's festival multiplier is 2.
+  - Absent on the festival: ₹1,000 (already in the salary).
+  - Works on the festival: ₹1,000 + Festival Pay ₹1,000 = **2 days in total, never 3**.
+- **Daily** ₹800 with multiplier 2: works = ₹800 + Festival Pay ₹800 = ₹1,600; absent = ₹0.
+- Festival Pay counts for PF / ESIC / Gratuity because it is ticked.
+
+### Example 9: Late government notice → arrears (imaginary numbers)
+
+- On 20 May the government says Employee ESIC goes from 0.75% to 1% **from 1 April**.
+- Super Admin enters the change with the date 1 April, a reason and the "late notice" option.
+- **Nothing already saved is recomputed.** April is closed, and the credits for 1–19 May stay as they are.
+- The system creates a **correction credit in May** for every affected worker. For example, an April ESIC base of ₹10,000 gives an extra 0.25% = ₹25 deducted. From 20 May, new credits use 1%.
+
+### Example 10: Minimum wage goes up (D16)
+
+- If a new minimum wage is more than a running vacancy's rate can cover, every credit from that date gets a **"Minimum-wage top-up"** line, so the worker still gets at least minimum wage.
+- The company is billed for it. Admin and the company get an alert so the rate can be raised.
+- Piece Rate gets no top-up while the switch is Off.
+- *The exact top-up formula (how Basic and Benefits are recalculated) is on the CA list.*
+
+### Example 11: Trial (unchanged)
+
+Credits earned in an **unpaid** trial are saved as HELD. If the worker passes they are released; if the worker fails they are forfeited (§5.5).
+
+### Example 12: An Included bonus on two rows *(round 2, point 6)*
+
+Hourly ₹100. The admin ticks Bonus 8.33% on **Basic + HRA** (Included). EL stays 5% of Basic. The balance is not offered in the Bonus list (§4.1).
+
+- The 100% check: Basic 50% × (1 + 8.33% + 5%) + HRA 25% × (1 + 8.33%) = 56.665% + 27.0825% = **83.7475% used**, so the balance gets 16.2525%.
+- Payroll: Basic **50**, HRA **25**, Bonus 8.33% × 75 = **6.2475**, EL **2.5**, Conveyance (the balance) **16.2525**. The parts add up to exactly ₹100.
+
+### Example 13: Week-off and festival work for Daily ₹1,000 *(round 3)*
+
+The vacancy has Sunday as a week-off day. Seeds: Week-off Work Pay 1 × day pay; Festival Pay (2 − 1) × day pay; the day pay is the Breakup rows Basic 500 + HRA 250 + Conveyance 183.35 = **₹933.35**.
+
+- Works on Sunday: that day's normal ₹1,000 credit, **plus** a Week-off Work Pay credit of **₹933.35**.
+- Works on a company festival: ₹1,000 + Festival Pay **₹933.35**.
+- One overtime hour (2 × hourly Basic, Basic ₹500 ÷ 8 h): **₹125.00**.
+- These are what Try it's "Paid per event" table and the vacancy form's cost box show.
+- If the vacancy has **no** week-off days, Week-off Work Pay is never paid, and the cost box says "not used".
+
+### Example 14: Cancellation Compensation *(round 3, spec §6.6)*
+
+Daily ₹1,000, 5 booked workers, the company cancels tomorrow's shift **10 hours** before it starts:
+
+- 10 h is within 12 h, so the window is **50%**.
+- Each worker's share: 50% × ₹1,000 = ₹500. Total on the company's invoice: **₹2,500.00** (its own line, outside the service fee).
+- Workers see nothing until the company pays that invoice. If the company pays half, each worker gets ₹250 and the rest stays on the pending list.
+- No PF / ESIC / Gratuity and no deductions on it, because it is not wages.
+
+More cases are in the table in §4.7.
+
+---
+
+## 7. Locked or follows the date
+
+| Thing | Rule | Stored in | How it changes |
+|---|---|---|---|
+| Pay Structure version | **Locked** at publish | `vacancy_pay_structure` | Super Admin move tool |
+| Company's values (bonus %, EL days, overtime terms, night allowance) | **Locked** at publish | `vacancy_pay_component_value` | Super Admin "break a lock" |
+| Pay rate | Increase only after the first applicant | `vacancy.pay_rate` (unchanged) | Company or admin increase |
+| Statutory rows: rate, ceiling, rounding, age rule, and *(round 2)* name, Paid by, report field | **Follow the date** | `statutory_category_version` + `statutory_component_rate` | "Change from a date" |
+| Cancellation windows and the Piece Rate one-day wage *(round 3)* | **Follow the date**; a confirmed cancel keeps the version it used | `payroll_setting` | "Schedule a change" |
+| Minimum wage | **Follow the date** | `minimum_wage_rate` (masterdata, unchanged) | A new rate from a date |
+| Payroll Settings | **Follow the date** | `payroll_setting` | "Schedule a change" |
+| Designation statutory switches | **Follow the date** | `designation_statutory_setting` | A change from a date |
+| Deduction types | A live list | `deduction_type` | Edit or make Inactive |
+
+**Guard rails for "follow the date":**
+
+- Future dates only, and the Month days setting changes only from the 1st.
+- An impact preview before saving.
+- A notice to affected companies before the date (the §12.7 pattern).
+- A late government notice with a past date creates arrears corrections in the current month.
+- Closed months are never recomputed.
+
+> **Suggestion for the PO:** the company terms should say that legal changes (statutory rates, minimum wage) apply from their official date.
+
+---
+
+# Part B: How we build it
+
+## 8. Code folders and system design
+
+### 8.1 Code folders
+
+One `payroll` module, split into feature folders (D20). Each folder has `api/` (controllers + DTOs), `application/` (services) and `domain/` (entities + repositories), and only adds a layer when it needs one.
+
+```
+payroll/
+├── lookup/          The ONLY package other modules may call (@NamedInterface("api"); today it is payroll/application/lookup)
+│                      VacancyPayTermsService     vacancy → payroll: pay options, cost preview, lock at publish
+│                      PayrollCreditIngestionService  attendance → payroll (exists)
+│                      PayrollSettingLookup       attendance/vacancy read settings (replaces PayrollRateLookupService)
+│                      CancellationCompensationService  vacancy → payroll: quote + confirm (Phase 2)
+├── paystructure/    Pay Structures, versions, components, Try it, copy, vacancy locks, move tool
+│                      PayStructureRules          plain Java, NO database: THE one rule checker (D25)
+├── statutory/       Categories, versions, rows, eligibility, designation switches
+├── deduction/       Deduction types + worker deductions (existing code moves here)
+├── setting/         Dated settings (incl. the Cancellation group) + impact preview
+├── engine/          Plain Java, NO database: one credit in → lines out (PayCalculator)
+├── credit/          Credits, lines, running totals
+├── cancellation/    Phase 2: confirmed cancels, worker shares, payout after the company pays
+├── monthclose/      Two-step month close (exists) + month-end rounding
+├── anomaly/         Anomaly worklist (exists)
+└── report/          Payslip, earning calendar, salary sheet, ECR/ESIC (exist, rebuilt on lines)
+```
+
+**Why the engine and the rule checker have no database.** They are plain Java, with no Spring and no repositories, so they are easy to test with simple unit tests. Every caller collects the inputs and calls the same code: Try it, the vacancy cost preview and real payroll call the same engine; Save, Copy, Activate and the "form rules" API call the same rule checker. That is how **"preview = payroll"** and **"the screen and the server never disagree"** are guaranteed.
+
+**Module dependencies stay one-way.** Vacancy and attendance call payroll. Payroll never calls vacancy or attendance. Payroll calls masterdata (minimum wage, designation) and worker (date of birth, UAN/ESIC numbers) through their public lookups. Later, billing will call payroll too (to read invoice lines and to report that a company paid a cancellation charge), never the other way round. The Spring Modulith verify test keeps checking this. *(Lesson from the KYC work: an event class owned by the other module also counts as a dependency, so a module loop can hide inside an event.)*
+
+### 8.2 How a request flows
+
+Controller → Service → Repository → PostgreSQL, for the four most important actions:
+
+**1. Admin saves a component in a Draft**
+
+1. `PayStructureController` receives the form. Bean Validation checks the simple things: required fields, numbers, lengths.
+2. `PayStructureService.saveComponent` runs in one transaction. It loads the Draft with its `version` number (optimistic locking).
+3. It builds "the Draft as it would be after this save" and gives it to `PayStructureRules`. That checks every rule, including the 100% check.
+4. If there are problems, nothing is saved. The API returns **422** with the list, and the dialog shows them.
+5. Otherwise the repositories save the rows. If another admin saved the same Draft a moment earlier, the `version` number no longer matches, and the second admin gets "someone else changed this Draft, please reload" instead of silently overwriting.
+
+**2. Admin activates a Draft**
+
+The same rule checker runs, then the legal-limit checks and a run of the engine at sample rates. The version becomes ACTIVE with its effective date, and the audit row records who, when and the note. A unique index stops two versions taking the same date.
+
+**3. A credit is made (a check-out, an approval)**
+
+1. Attendance calls `PayrollCreditIngestionService` (exists today).
+2. `CreditService` starts one transaction and checks the idempotency key (V58 unique index): a repeat request returns the saved credit instead of a second one.
+3. It loads the vacancy's locked terms for that date, and the statutory, minimum-wage and settings versions in force on that date. Each is one indexed query (a cache can come later, see 8.3).
+4. It locks the worker's running-total rows for the month (`SELECT … FOR UPDATE`).
+5. `PayCalculator` works out every line. This is pure Java: no database calls inside the calculation, so no N+1.
+6. It saves the credit, its earning, statutory and deduction lines, and the new running totals. Then it commits.
+
+**4. The vacancy form's cost preview and publish**
+
+Vacancy calls `VacancyPayTermsService.preview(...)`, which collects the inputs and calls the same `PayCalculator`, without saving. At publish, `lock(...)` saves the period, the company values and the quote in one transaction.
+
+**Cancellation (Phase 2)**
+
+1. Vacancy sends the removed days, each day's shift start and the booked workers to `CancellationCompensationService.quote(...)`, and shows the amount. Payroll picks the first removed day and charges only that day (§4.7). The rule stays in payroll, so a later change to it never touches the vacancy module.
+2. On confirm, payroll saves the record and each worker's share. The idempotency key is the vacancy plus the cancel request id.
+3. Billing puts the record on the invoice.
+4. When the company pays, billing tells payroll, and payroll credits each share once. The idempotency key is the payment id.
+5. The notice to the worker goes out through the existing event registry (below), so an email failure can never undo the money.
+
+### 8.3 System design and scale *(D26; numbers from round 4; round 5: the scale work waits)*
+
+**Expected size** *(your numbers: 1,000 workers now, 50,000 within 6 months)*. The per-worker figures are my assumptions: one credit per worker per working day, about 13 lines per credit.
+
+| | Now: 1,000 workers | In 6 months: 50,000 workers |
+|---|---|---|
+| Credits | about 30,000 a month | about **1.5 million a month** (about 50,000 a day) |
+| Credit line rows | about 400,000 a month | about **20 million a month**, about 240 million a year |
+| Busiest hour (guess: a fifth of a day's credits arrive in the hour after the main shift ends) | about 1,200 credits | about 10,000 credits, about 3 a second |
+| Space for the two line tables, indexes included (rough estimate, to measure) | under 0.1 GB a month | about **4–5 GB a month**, 50–60 GB a year |
+
+What this means: about 3 credits a second is easy for PostgreSQL. The hard parts come later, as the workers grow:
+
+- tables that grow by 20 million rows a month;
+- month close, and files for 50,000 workers;
+- timers with several app copies running;
+- database connections as copies are added.
+
+**Round 5 decision (§18 AA): not now, think later.** Phase 1 is built the simple way: normal tables with good indexes, month close and files as normal requests (as today), no new timers and no cache. At 1,000 workers that is fine. The table **"When to look again"** below the next one keeps the round-4 ideas and says when each one is needed.
+
+| Concern | How the design handles it |
+|---|---|
+| More users → more app instances | The app keeps **no state in memory between requests**. Everything is in PostgreSQL, so Azure Container Apps can add instances freely. |
+| Reading the rules on every credit | An **activated version never changes**. For now each credit reads the versions it needs with one indexed query by id, which is cheap at this size. "Which version is in force on this date" is also one indexed query. Because versions never change, a cache can be added later with no risk of stale data (see "When to look again"). |
+| Fast, safe calculation | The engine is a pure function: CPU only, no database calls, the same code everywhere. |
+| Retries and double clicks | Credits, confirmed cancels and compensation payouts each have an **idempotency key** with a unique index, so a retry can never pay twice. Every event listener is also **safe to run twice**: `republish-outstanding-events-on-restart=true` (already set) resends unfinished events after a restart. *(Round 5: this stays, because it is about correctness, not scale.)* |
+| Two credits for one worker at the same moment | **Locked running-total rows**, one per worker, month and capped item. Only that worker waits; other workers run in parallel. This replaces today's advisory lock + SUM query, whose cost grows with every credit in the month. |
+| Two admins editing one Draft | Optimistic locking (`version`): the second save gets a clear "reload" message. |
+| Law and setting changes | A change is **one new version row**. Old credits are never rewritten, so there are no huge UPDATEs and no recalculation storms. |
+| Reports | On-screen reports read one company-month or one worker-month at a time, and lists are paged. |
+| Slow or failing side work (email, notices, payouts) | Spring Modulith's event registry, already in the project (the JDBC "outbox"), runs it **after** the payroll transaction commits, and retries it. Payroll money is never rolled back because an email failed. |
+| Keeping records | How long payroll records must be kept is a legal question (§17 item 27). |
+| Audit and support | Every activation, law change, setting change, lock break and confirmed cancel records who, when and why. Every credit stores the versions it used, so any payslip can be explained years later. |
+| Money precision | `NUMERIC`, 6 decimals on lines, rounding once at month end (§9.1). |
+| Local vs Azure | Nothing new for Azure: Flyway runs the migrations, and settings live in the database, not in config files. The app stays one stateless container. |
+
+**When to look again** *(the round-4 scale ideas, waiting since round 5, §18 AA)*. Please review this list by **mid-March 2027** (about halfway to 50,000 workers), or sooner if a trigger below is hit. The triggers are a rough guide.
+
+| Idea | Look again when | What it is |
+|---|---|---|
+| Monthly partitions for the two line tables | Before they pass about 50 million rows (about 2–3 months at 50,000 workers), or when month-end queries slow down | One partition per month: small indexes, and old months can be archived without slow mass deletes. Done later, it is a one-time migration that copies the rows into a new table. It needs a quiet window, and it gets slower with every month we wait |
+| Lean line rows | Together with partitions | Insert-only line rows without update columns: about a fifth less space |
+| Batch inserts | When credits arrive in big bursts. It is only a few settings | `hibernate.jdbc.batch_size`, `order_inserts`, and the PostgreSQL driver's `reWriteBatchedInserts`. Our UUIDs are made in the app, so batching works |
+| Month close and big files as background jobs | When a month close or a file takes more than about a minute | The button returns at once with a job id, and the screen shows progress. Files go to Blob Storage with a download link. A `payroll_job` table stores the progress, so a stopped job continues from its last finished page and doubles nothing |
+| Timers safe with several app copies | When the first payroll timer is added (today an admin starts the sweep and month close) | Work lists use `SELECT … FOR UPDATE SKIP LOCKED`; once-a-period jobs first claim a unique (job, period) row. No new library |
+| Connection budget and PgBouncer | Before Azure may run more than one or two app copies | Each copy keeps a pool of connections (Spring's default is 10; none is set today). Copies × pool size must stay under the database limit. Our locks are transaction-scoped, so they work with PgBouncer |
+| Outbox clean-up | When the event table passes about a million rows | `spring.modulith.events.completion-mode` deletes or archives finished events |
+| Version cache | If measurements show that version lookups matter | Spring's simple cache (`spring.cache.type=simple`). Versions never change, so nothing goes stale |
+| Load test with 50,000 fake workers | Before companies with thousands of workers go live on the new engine | Measures the credit path, month close and files on the Azure database tier. Pool sizes and indexes are tuned from it |
+
+---
+
+## 9. Database
+
+All money is `NUMERIC`. Credit lines keep 6 decimals (`NUMERIC(14,6)`), as today (§9.1). Every table also has the usual `id`, `created_at`, `updated_at`, `created_by`, `updated_by` and `version` columns, the line tables included *(round 5: lean line rows wait, §18 AA)*. Tables use singular snake_case names (the project convention).
+
+### 9.1 Statutory (4 tables)
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `statutory_category` | A category: EPF, ESIC, Gratuity | `code` (stable, used by government files), `name`, `display_order`, `status` | Name unique (ignoring case and spaces) |
+| `statutory_category_version` | The category's rules **from a date** | `statutory_category_id`, `effective_from`, `category_active` (false = "inactive from this date"), `eligibility_rule` (EVERYONE / WAGE_LIMIT), `wage_limit`, `eligibility_period` (MONTH / HALF_YEAR), `apply_fifty_percent_rule`, `late_notice`, `reason` | Unique (category, effective_from). A version already in force is never edited; a future one can be cancelled |
+| `statutory_component` | The **identity** of one flat row, e.g. Employee PF (the same across versions) | `statutory_category_id`, `display_order` | *(round 2: name, Paid by and report field moved to the next table, because they are saved per version. 19 Dec: no `status` here either; a row is switched on or off per category version)* |
+| `statutory_component_rate` | A row's settings inside one category version | `statutory_category_version_id`, `statutory_component_id`, **`name`**, **`paid_by`** (WORKER / COMPANY), **`report_field`**, `active` (switches a row off or on from a date), `rate_percent`, `wage_ceiling`, `stop_at_age`, `move_to_component_id`, `rounding` (UP / NEAREST / NONE) | Unique (version, component). Name and report field not empty; the service keeps names unique across all categories in force on a date. `move_to` points at the component **identity**, so a rename never breaks it; it must be in the same category, paid by the same side, and active. Each version keeps at least one active row. A row added from a date has rate rows only from that version on. A credit stores the rate row it used, so its payslip and government file always show the name and Paid by of that date |
+
+### 9.2 Pay Structures (7 tables)
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `pay_structure` | One recipe. Version 1 has one per vacancy type | `vacancy_type`, `company_id` (null for now), `vacancy_id` (null for now), `name`, `status` | One per vacancy type while company and vacancy are null |
+| `pay_structure_version` | One version | `pay_structure_id`, `version_no`, `state` (DRAFT / ACTIVE), `effective_from`, `activated_at`, `activated_by`, `note` | At most one DRAFT per structure. Unique (structure, effective_from) for ACTIVE. ACTIVE is read-only |
+| `pay_component` | The identity of a component (the same across versions) | `pay_structure_id`, `section`, `component_kind` (BASIC_PAY, **BALANCE_OF_PAY_RATE**, ALLOWANCE, STATUTORY_BONUS, EARNED_LEAVE, OTHER_BENEFIT, OVERTIME_PAY, NIGHT_ALLOWANCE, WEEK_OFF_WORK_PAY, FESTIVAL_PAY, CANCELLATION_COMPENSATION, OTHER_EXTRA_PAY), `built_in` | A CHECK that the kind matches the section. One row per built-in kind per structure (a partial unique index), created by the system. Section and kind never change. *(19 Dec: name and status moved to the next table, because names are saved per version)* |
+| `pay_structure_component` | A component's settings inside one version | `pay_structure_version_id`, `pay_component_id`, **`name`**, **`payslip_name`**, **`active`**, `display_order`, `calculation_method` (PCT_OF_PAY_RATE / PCT_OF_COMPONENTS / FLAT_AMOUNT / DAYS_OF_PAY / MULTIPLE_OF_RATE; **null** for the balance and Cancellation Compensation), `value` (the default for Benefits / Extra Pay; null when there is no method), `inside_pay_rate`, `company_min`, `company_max`, `counts_as_wages`, **`apply_bonus_ceiling`** (Statutory Bonus only), `paid_when` (Other Extra Pay only: EVERY_SHIFT / NIGHT_SHIFT / WEEK_OFF_WORKED / FESTIVAL_WORKED; a built-in's event comes from its kind), `starts_after_hours_default/min/max` (Overtime only) | CHECKs by section: Breakup is always inside with no company limits; Extra Pay is always on top; Benefits must say inside or on top; **inside the rate the method must be a %**; min ≤ default ≤ max; method null only for the balance and cancellation. Name unique per version (ignoring case and spaces); the service also refuses a name that a **different** component had in any version of the structure. *(round 2: `flat_per` is gone, because the unit comes from the event or the pay rate.)* Checked by the rule checker at Save and Activate: the methods allowed per kind, Basic Pay and the balance active, the balance last, and the 100% check |
+| `pay_component_base_item` | One component inside a component's base (the "Of which components?" ticks) | `pay_structure_component_id`, `base_pay_component_id` | Unique (component, base component). No loops: a base may only use components worked out earlier. A component whose method needs a base (% of Other Components, Multiple of Rate) has at least one row, checked by the rule checker (§11 rule 11). *(Round 5: Overtime uses this same list, so the round-4 table for named options with a default is gone. If several options are ever needed, one table is added then, and today's ticks become its first option.)* |
+| `pay_structure_component_statutory` | One **tick** | `pay_structure_component_id`, `statutory_category_id` | A row means ticked |
+| `pay_structure_statutory_category` | "Statutory that applies to this type" | `pay_structure_version_id`, `statutory_category_id`, `enabled` | No row means off, so a new category starts off |
+
+> **Name clash:** a table called `pay_component` already exists (V49, old design, seed data only). Migration V68 first **renames** it to `legacy_pay_component`, along with its mapping table. Nothing is deleted. The legacy tables are dropped in the final clean-up, with your OK (§14).
+
+### 9.3 Vacancy locks (2 tables, owned by payroll, keyed by vacancy UUID)
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `vacancy_pay_structure` | A **period** of a vacancy's pay terms. The first row is created at publish; a move or a lock break adds a new row from a later date | `vacancy_id`, `pay_structure_version_id`, `effective_from`, `change_kind` (PUBLISH / MOVE / LOCK_BREAK), `reason`, `changed_by_admin_id`, `quote_snapshot` (JSON: cost per unit + the law and settings versions used) | Unique (vacancy, effective_from). Never edited |
+| `vacancy_pay_component_value` | The company's chosen value for that period | `vacancy_pay_structure_id`, `pay_component_id`, `value`, `starts_after_hours` *(round 5: no base choice; Overtime's base comes from the locked Pay Structure version)* | One row per Benefit / Extra Pay component, including fixed ones, so the terms are a complete snapshot |
+
+### 9.4 Settings, deduction types, designation switches
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `payroll_setting` *(reworked)* | One setting value from a date | `setting_key`, `value_number`, `value_text`, **`value_json`** (JSONB), `effective_from`, `status`, `reason` | Exactly one value column filled. The one exception is `MONTH_DAYS`: it stores the choice in `value_text` (CALENDAR / FIXED) and N in `value_number` (only for FIXED, 20–31). *(round 3)* `CANCEL_WINDOWS` stores its list in `value_json`, e.g. `[{"within":null,"pct":0},{"within":24,"pct":25},{"within":12,"pct":50},{"within":3,"pct":100}]`, checked in Java on save (hours go down, % never goes down, 0–100). Unique (key, effective_from) for ACTIVE. Allowed keys and values live in the Java enum (as today) |
+| `deduction_type` | A deduction type | `name`, `payslip_name`, `needs_approval`, `display_order`, `status` | Name unique. `worker_deduction.deduction_type` (text) becomes `deduction_type_id` (FK) |
+| `designation_statutory_setting` | A category on/off for a designation, from a date | `designation_id`, `statutory_category_id`, `enabled`, `effective_from` | Replaces `designation.pf_enabled / esic_enabled / gratuity_enabled`. Owned by payroll so that masterdata never depends on payroll (that would be a module loop) |
+
+### 9.5 Credits (reworked) and their lines
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `payroll_credit` *(reworked)* | One credit | Kept: ids, `credit_date`, `credit_type`, `status`, month-close link, `overtime_minutes`, `total_deductions_applied`, `net_amount`. **Added:** `vacancy_pay_structure_id`, `pay_structure_version_id`, `minimum_wage_rate_id`, `settings_snapshot` (JSON), `gross_amount`, `worker_statutory_total`, `company_statutory_total`, `corrects_credit_id` | The idempotency key stays the same. The old fixed columns (`basic`, `hra`, `conveyance`, `bonus`, `el`, `employee_pf`…) are dropped in the clean-up |
+| `payroll_credit_earning` | One earning line | `payroll_credit_id`, `pay_component_id` (null for system lines), `line_kind` (COMPONENT / MIN_WAGE_TOP_UP / MONTH_END_ADJUSTMENT / ARREARS), `section`, `inside_pay_rate`, `amount`, `goes_to` (WALLET / BONUS_FUND / EL_FUND) | Never edited after insert. Indexed by `payroll_credit_id` *(round 5: a normal table; monthly partitions wait, §9.7)* |
+| `payroll_credit_statutory` | One statutory row applied | `payroll_credit_id`, `statutory_component_id`, `statutory_component_rate_id` (this tells you the category version used), `paid_by`, `base_amount`, `amount`, `note` (e.g. "capped at ceiling", "moved to Employer EPF, age 58") | As above |
+| `payroll_credit_deduction` | One deduction applied *(exists, V66, unchanged)* | — | — |
+| `payroll_running_total` | A worker's running total for one month and one capped item | `worker_id`, `period_month`, `total_key` (statutory row id or BONUS_BASE), `base_used`, `amount_used` | Unique (worker, month, key). **Locked** with `SELECT … FOR UPDATE` while a credit is worked out. Replaces today's advisory lock + SUM query |
+| `statutory_eligibility` | An eligibility decision for one period (ESIC half-year) | `worker_id`, `statutory_category_id`, `period_start`, `period_end`, `eligible`, `decided_on`, `basis_amount` | Unique (worker, category, period_start) |
+
+**Phase 2 tables:**
+
+- `payroll_worker_month`: per worker per month totals and the rounding line.
+- `payroll_worker_month_statutory`: rounded amounts per row, for the ECR/ESIC files.
+
+Payslip, ECR and invoice then all read the **same** rounded numbers.
+
+*(Round 4 also planned a `payroll_job` table for background jobs. It waits with the other scale work, §8.3 "When to look again".)*
+
+**Phase 2 tables for Cancellation Compensation** *(round 3, §4.7)*:
+
+| Table | What one row is | Key columns | Rules |
+|---|---|---|---|
+| `cancellation_compensation` | One confirmed cancel or shorten | `vacancy_id`, `cancel_request_id`, `confirmed_by`, `confirmed_at`, `windows_setting_id` + `piece_day_setting_id` (the setting versions used), `vacancy_type`, `total_amount`, `paid_amount`, `status` (AWAITING_PAYMENT / PART_PAID / PAID) | Unique (vacancy, cancel_request_id), so a double click confirms once. Never edited after confirm, except `paid_amount` and `status` |
+| `cancellation_compensation_share` | One booked worker's share. *(Round 5: only for the first removed day, so one share per worker per cancel)* | `cancellation_compensation_id`, `worker_id`, `vacancy_application_id`, `work_date` (the first removed day), `hours_left`, `window_pct`, `one_day_wage`, `amount`, `paid_amount` | Unique (compensation, application). `amount` = `one_day_wage` × `window_pct` |
+| `cancellation_compensation_payout` | One payment passed on to one worker | `share_id`, `company_payment_id`, `amount`, `paid_at` | Unique (share, company_payment_id), so one company payment pays each share only once |
+
+These are **not** `payroll_credit` rows. Compensation is not wages, and keeping it in its own tables means it can never reach statutory, deductions, caps or the 50% rule by mistake. The payslip shows it as a separate "not wages" line.
+
+> **Locking, simply:** two credits for the same worker and month can arrive at the same moment, for example from two companies. The first one locks the running-total row. The second one waits until the first one finishes, then reads the updated total. So a cap can never be broken.
+
+### 9.6 How the tables connect
+
+```mermaid
+erDiagram
+    pay_structure ||--o{ pay_structure_version : "has versions"
+    pay_structure ||--o{ pay_component : "owns"
+    pay_structure_version ||--o{ pay_structure_component : "contains"
+    pay_component ||--o{ pay_structure_component : "settings per version"
+    pay_structure_component ||--o{ pay_component_base_item : "base ticks"
+    pay_structure_component ||--o{ pay_structure_component_statutory : "ticks"
+    pay_structure_version ||--o{ pay_structure_statutory_category : "category on or off"
+    statutory_category ||--o{ statutory_category_version : "has versions"
+    statutory_category ||--o{ statutory_component : "flat rows"
+    statutory_category_version ||--o{ statutory_component_rate : "row numbers"
+    statutory_component ||--o{ statutory_component_rate : "rates"
+    pay_structure_version ||--o{ vacancy_pay_structure : "used by"
+    vacancy_pay_structure ||--o{ vacancy_pay_component_value : "company values"
+    vacancy_pay_structure ||--o{ payroll_credit : "used by"
+    payroll_credit ||--o{ payroll_credit_earning : "earning lines"
+    payroll_credit ||--o{ payroll_credit_statutory : "statutory lines"
+    payroll_credit ||--o{ payroll_credit_deduction : "deduction lines"
+    statutory_component_rate ||--o{ payroll_credit_statutory : "rate used"
+```
+
+### 9.7 Size and speed *(numbers from round 4; round 5: partitions and lean rows wait)*
+
+- **Numbers** (§8.3): about 1.5 million credits and about 20 million line rows a month at 50,000 workers, about 240 million line rows a year.
+- **For now** *(round 5, §18 AA)*: every table is a normal table (no partitions), with the usual columns. `payroll_credit` (about 18 million rows a year at 50,000 workers), `payroll_credit_deduction` (V66) and attendance stay normal tables anyway.
+- **Indexes:** lines by `payroll_credit_id`; credits by `(worker_id, credit_date)`.
+- Reports read one company-month or one worker-month at a time, never the whole table.
+- **Partitioning later.** The two line tables can be split by month later. It is a one-time migration: a new partitioned table is created and the rows are copied in, with each line's month taken from its credit. It needs a quiet window, and it gets slower the more rows there are. §8.3 "When to look again" says when (review by mid-March 2027).
+
+---
+
+## 10. APIs
+
+The base path is `/api/v1/admin/payroll`. "SA" means **Super Admin only**, checked on the server. "View" means the new permission `payroll.setup_view`.
+
+**Pay Structures**
+
+| Method | Path | What it does | Who |
+|---|---|---|---|
+| GET | `/pay-structures` | The 4 structures, with active version and draft flag | View |
+| GET | `/pay-structures/form-rules?vacancyType=` | *(round 2, D25)* The rules the screen needs, straight from the server's rule checker: methods allowed per kind and per Included / Not included, the "Paid when" events with their units, which components each base list may offer, the legal limits in force, the field limits. The screen never hardcodes them | View |
+| GET | `/pay-structures/{id}/versions` | History | View |
+| GET | `/pay-structures/{id}/versions/{versionId}` | A full version: sections, components, ticks, switches, formulas in words | View |
+| POST | `/pay-structures/{id}/draft` | Start a draft (a copy of the latest active version) | SA |
+| POST | `/pay-structures/{id}/draft/copy-from/{sourceStructureId}` | Replace the draft with a copy of another type | SA |
+| POST | `/pay-structures/{id}/draft/components` | Add a plain component. The section decides its kind: Allowance, Other Benefit or Other Extra Pay. Built-ins can't be added | SA |
+| PUT | `/pay-structures/{id}/draft/components/{rowId}` | Edit a component in the draft. Refused with **422** and the problem list if any rule fails, the 100% check included. *(round 5)* For Overtime the body carries its base (the ticked components, like any other base) and the "starts after" hours. The response carries any **warnings** too (e.g. the new-allowance warning, §18 Z), without refusing | SA |
+| POST | `/pay-structures/{id}/draft/components/validate` | *(round 2)* A dry run of Save: returns the problems and the 100% numbers (used, balance gets, each row's share) for the form as typed, without saving. The live bar in the dialog uses it | SA |
+| DELETE | `/pay-structures/{id}/draft/components/{rowId}` | Remove it from the draft (only if never activated; otherwise make it Inactive) | SA |
+| PUT | `/pay-structures/{id}/draft/order` | Reorder allowances. Basic Pay stays first and the balance stays last; a move that breaks a base is refused | SA |
+| PUT | `/pay-structures/{id}/draft/statutory-categories` | The switch row | SA |
+| POST | `/pay-structures/{id}/draft/activation-check` | Run the checks, return blocks and warnings | SA |
+| POST | `/pay-structures/{id}/draft/activate` | Activate from a date | SA |
+| DELETE | `/pay-structures/{id}/draft` | Discard the draft | SA |
+| POST | `/pay-structures/versions/{versionId}/try` | Try it (works on drafts and active versions) | View |
+| PATCH | `/pay-structures/{id}/draft/components/{rowId}/status` | Active / Inactive **in the draft**, because status is saved per version. Refused for Basic Pay and Balance of Pay Rate. Switching a row back on must pass the 100% check | SA |
+
+**Statutory**
+
+| Method | Path | What it does | Who |
+|---|---|---|---|
+| GET | `/statutory-categories` | Categories with the version in force and any upcoming change | View |
+| GET | `/statutory-categories/{id}/versions` | History | View |
+| POST | `/statutory-categories` | A new category, with its first version and rows (OFF in every Pay Structure) | SA |
+| POST | `/statutory-categories/{id}/versions/preview` | Impact preview of a change | SA |
+| POST | `/statutory-categories/{id}/versions` | Change from a date (rules + rows, including each row's name, Paid by and report field; add rows; inactive; late notice) | SA |
+| DELETE | `/statutory-categories/{id}/versions/{versionId}` | Cancel a future change | SA |
+| GET / PUT | `/designations/{designationId}/statutory` | Designation switches, dated | View / SA |
+
+**Deduction types**: `GET /deduction-types`, `POST /deduction-types`, `PUT /deduction-types/{id}`, `PATCH /deduction-types/{id}/status`. Permission: `payroll.deduction_type_manage`.
+
+**Settings**
+
+| Method | Path | What it does | Who |
+|---|---|---|---|
+| GET | `/settings` | Every key: the value now, since when, the next change | View |
+| GET | `/settings/{key}/history` | History of one key | View |
+| POST | `/settings/preview` | Impact preview | SA |
+| POST | `/settings` | Schedule a change (key, value, from date, reason). `CANCEL_WINDOWS` takes its list of windows as JSON | SA |
+| DELETE | `/settings/{id}` | Cancel a future change | SA |
+
+**Cancellation Compensation** *(Phase 2, §4.7)*
+
+| Method | Path | What it does | Who |
+|---|---|---|---|
+| GET | `/cancellation-compensations?companyId=&status=` | The pending list by company, and the history | View |
+| GET | `/cancellation-compensations/{id}` | One confirmed cancel: who, when, the windows used, each worker's share and what has been paid | View |
+
+The quote and the confirm happen inside the vacancy module's own cancel / shorten endpoint, which calls payroll's lookup (`CancellationCompensationService.quote / confirm`), the same way publish saves the lock. So no new public URL is needed for them. Billing (later) reports a company payment the same way.
+
+**Vacancy pay terms**
+
+| Method | Path | What it does | Who |
+|---|---|---|---|
+| GET | `/pay-options?vacancyType=&companyId=` | The fields the company may set: name, default, lower, upper, unit, warnings. *(Round 5)* For Overtime also its base, as read-only text (e.g. "Basic Pay"), because the company can't change it | Vacancy permissions |
+| POST | `/cost-preview` | Live cost for draft values (runs the engine) | Vacancy permissions |
+| GET | `/vacancies/{vacancyId}/pay-terms` | Locked terms, periods and quote | Vacancy permissions |
+| POST | `/vacancies/pay-terms/move/preview` | Impact preview: one vacancy, or all running vacancies of a type | SA |
+| POST | `/vacancies/pay-terms/move` | Move to a newer version from a future date | SA |
+| POST | `/vacancies/{vacancyId}/pay-terms/break-lock` | Change a locked value from a future date (reason; workers notified) | SA |
+
+The vacancy module's own **publish** endpoint calls payroll inside the same transaction to save the lock. No new public URL is needed for that.
+
+- **Kept** (responses updated for dynamic lines): `/credits`, `/anomalies`, `/month-close`, `/reports`, and `/api/v1/admin/deductions` (the type becomes `deductionTypeId`).
+- *(round 5)* Month close and big exports **stay normal requests** for now (§18 AA). If they later become background jobs (§8.3 "When to look again"), starting one will return **202 Accepted** with a job id, and `GET …/jobs/{jobId}` will show progress and the result. The frontend docs get the new shapes then.
+- **Removed** (replaced by the above): `/api/v1/admin/pay-components`, `/api/v1/admin/payroll-rates`, `/api/v1/admin/payroll-settings`.
+
+New permissions are **not** given to any role automatically (the same as every other module). Super Admin covers everything until roles are assigned.
+
+---
+
+## 11. Validation rules
+
+**Pay Structure: activating a version**
+
+1. Basic Pay and Balance of Pay Rate are present and active. The balance is last in the Pay Rate Breakup and has no method and no value. Each built-in appears once: the system creates them, and a second copy can't be added.
+2. *(round 2)* Each component uses only the methods allowed for its kind and its place (the table in §4.1). **Inside the rate, only %**: Basic Pay, allowances and Included benefits. The "Apply the government ceiling" tick is only for Statutory Bonus. An Other Extra Pay's "Paid when" is one of the fixed events.
+3. *(round 2)* **The 100% check:** Σ over Breakup rows except the balance of row % × (1 + the % of the Included benefits worked out on it, each at its upper limit) ≤ 100%.
+4. A base can only use components worked out earlier (no loops). The screen offers only these, and Save and Activate check them again:
+   - an Allowance may use Basic Pay and the allowances above it, never the balance;
+   - an Included Benefit may use the Breakup rows except the balance, and Extra Pay (the Extra Pay part is paid on top, §18 F);
+   - a Not-included Benefit may use every Breakup row (the balance too) and Extra Pay;
+   - Extra Pay may use every Breakup row (the balance too);
+   - Cancellation Compensation is never part of a base.
+5. No line below 0 when the engine runs on sample rates (minimum wage, 1.5× and 3× minimum wage).
+6. Company limits: lower ≤ default ≤ upper. These are checked against the legal limits in force:
+   - bonus or EL below the minimum is a **block**;
+   - overtime below 2× is a **warning**;
+   - Bonus or Earned Leave being inactive is a **warning**.
+7. Effective date is today or later.
+8. Names are unique in the version (ignoring case and spaces). A name can't be one that a **different** component had in any version of the structure. A component's section and kind never change.
+9. Basic Pay and Balance of Pay Rate can't be made inactive. Other components can be made inactive in a draft; switching one back on must pass the 100% check. Older versions still show them as they were.
+10. Only active statutory categories can be switched on.
+11. *(round 5)* **No empty base:** every active component whose method needs a base (% of Other Components, Multiple of Rate, Overtime Pay included) has at least one ticked component; otherwise it would pay ₹0. Overtime's base may use every Breakup row, the balance too. "Starts after" hours: lower ≤ default ≤ upper. *(Round 4's named Overtime options and their default are gone, §18 AB.)*
+12. *(round 4, §18 Z)* **Warning, never a block:** an active allowance that is missing from a base list holding the balance (Week-off Work Pay, Festival Pay, Overtime Pay, or any other % / Multiple-of-Rate base). The warning names each base it is missing from.
+
+Rules 2–4, 8–9 and 11 also run on **every Save and Copy**, not only at Activate, through the same rule checker (D25). Rule 12's warning shows on the allowance's row, right after Save and in the Activate checks.
+
+**Statutory: change from a date**
+
+1. Future date, except a "late government notice" (Super Admin, reason mandatory), which creates arrears corrections.
+2. Rate between 0 and 100% (a new row: above 0); ceiling > 0; age rule > 0; `move_to` in the same category, paid by the same side, and active.
+3. A row can't be switched off while another active row moves its amount to it (e.g. Employer EPF, while EPS moves there at 58). Each category version keeps at least one active row.
+4. Every row, old or new, has a name that is unique across all categories, and a report field. Neither may be empty.
+5. *(round 2)* A row's name, Paid by and report field may change from a date. They are saved in the new version, and earlier credits keep the old values. A Paid by change shows a warning, and the impact preview shows the money moving between the worker and the company.
+6. One version per category per date. A version already in force is never edited or cancelled.
+
+**Settings**
+
+1. Value matches the key's type and limits (e.g. Month days: Calendar, or Fixed with N between 20 and 31; hours between 1 and 24).
+2. Future date; Month days changes only from the 1st of a month.
+3. Only future rows can be cancelled.
+4. *(round 3)* Cancellation windows: every window after the first has hours above 0, the hours go **down** from window to window (24 → 12 → 3), the % **never goes down** (0 → 25 → 50 → 100), and each % is between 0 and 100. The Piece Rate one-day wage is ₹0 or more.
+
+**Vacancy publish**
+
+1. Every company value is inside its limits, from the version in force today.
+2. Legal limits in force today: block or warn, as above.
+3. Minimum-wage hard stop (§6.3), run by the engine (not for Piece Rate).
+4. A night shift needs transport safety confirmed (window from settings).
+
+**Engine (runtime)**
+
+1. Statutory only after check-out completes or the item is approved.
+2. The deduction walls apply, and the lines always add up to the capped total (as today).
+3. Running totals are locked per worker-month.
+4. A saved credit is never recomputed; corrections are new credits.
+
+---
+
+## 12. Changes in vacancy and attendance
+
+**Vacancy module**
+
+- The create/update vacancy requests lose `bonusPercent`, `elAmount`, `overtimeRateMultiplier`, `overtimeBase`, `overtimeMinimumHours` and `nightAllowanceAmount`. They gain `payValues: [{componentId, value, startsAfterHours?}]`. *(Round 5: no base choice. Today's `overtimeBase` (BASIC / GROSS) has no replacement on the vacancy, because the Overtime base now comes from the Pay Structure, §18 AB. The backfill (V72) puts every existing vacancy on its type's base, and the check script lists the vacancies that had GROSS, so their overtime change can be seen. Today that is only dev/test data.)*
+- `overtimeAllowed` (yes/no) **stays** on the vacancy. It is an engagement term that attendance reads.
+- **Publish** calls `VacancyPayTermsService.lockAtPublish(...)`, which saves the period, the values and the quote. This replaces `VacancyCostCalculator` and the `cost_*` snapshot columns.
+- The cost preview endpoint delegates to payroll's engine.
+- The minimum-wage check uses the engine. The "salary minimum-wage check: days" (26) comes from settings as a legal limit, as today.
+- The night window comes from settings, not the hardcoded constant.
+- In `vacancy_type_field_config`, the rows for Bonus %, EL, overtime pay terms and Night allowance are no longer needed: the Pay Structure limits decide what the company sees (§4.5).
+- Rate increase-only after the first applicant is unchanged.
+- *(round 3)* `weekOffDays` stays where it is. The cost box reads it to show or hide Week-off Work Pay (§4.5).
+- *(round 3, Phase 2)* The cancel and shorten actions call payroll's `CancellationCompensationService` for the quote and the confirm (§4.7). Vacancy sends the facts: the removed days, each day's shift start and the booked workers.
+
+**Attendance module**
+
+- `PayrollCreditSweepService`: for **salary** assignments it creates a credit for every employed calendar day (week-offs and festivals included), which is the week-off fix. Other types are unchanged.
+- `PayrollIngestionRequest` gets **smaller**. It loses bonus, EL and overtime terms, because payroll now reads the vacancy's locked terms itself using the new `vacancyId` field. It keeps only facts: dates, check-in/out, overtime minutes, units, trial and leave facts.
+- Overtime "starts after" hours are read from payroll's vacancy terms, not from the vacancy.
+- Grace period and auto-exit settings are read through the new `PayrollSettingLookup`, with the same values as before.
+
+---
+
+## 13. What gets removed, replaced or kept
+
+| Today | After the redesign |
+|---|---|
+| `PayrollSplitCalculator` (fixed split in code) | **Replaced** by `engine/PayCalculator` |
+| `PayrollRateType` enum + `payroll_rate` table + `/admin/payroll-rates` | **Replaced** by statutory tables (rates) + new `payroll_setting` (everything else) |
+| Old `payroll_setting` shape + `/admin/payroll-settings` | **Reworked** into dated typed settings + new API |
+| `PayComponent`, `PayComponentStatutoryMapping`, `StatutoryHead` + `/admin/pay-components` | **Replaced** by Pay Structures |
+| `DeductionType` enum | **Replaced** by the `deduction_type` table |
+| `VacancyCostCalculator` + vacancy `cost_*` columns | **Replaced** by the engine quote saved at publish |
+| Vacancy pay columns (bonus %, EL, overtime multiplier, base, minimum hours, night allowance) | **Moved** to `vacancy_pay_component_value`. *(Round 5: except the overtime base, which is replaced by the Pay Structure's one Overtime base)* |
+| `designation.pf_enabled / esic_enabled / gratuity_enabled` | **Moved** to `designation_statutory_setting` |
+| Fixed component columns on `payroll_credit` | **Moved** to the line tables |
+| Hardcoded night window | **Moved** to settings |
+| Credit sweep, trial HELD/release/forfeit, piece-unit approval, deductions + walls + breakdown, anomalies, two-step month close, reports, minimum wage master | **Kept** and re-wired to the new engine and lines |
+
+---
+
+## 14. Migration plan
+
+Flyway runs numbered SQL files once, in order, in every environment. The next free number is **V67**. Applied migrations are never edited. We follow **expand → move data → contract**: add new things first, copy the data across, and remove the old things last, only with your OK.
+
+| # | Migration | What it does | Destructive? |
+|---|---|---|---|
+| V67 | `statutory_setup` | 4 statutory tables + seeds (EPF / ESIC / Gratuity), copied from today's active `payroll_rate` values (which match the spec) | No |
+| V68 | `pay_structure_setup` | **Renames** old `pay_component` / `pay_component_statutory_mapping` to `legacy_*`; creates the Pay Structure tables; seeds 4 structures (version 1, effective 01-Jan-2026) from §4.1 | No (rename only) |
+| V69 | `payroll_setting_rework` | Reshapes `payroll_setting` (typed values incl. `value_json` + reason); copies the non-statutory `payroll_rate` keys; adds the new keys from §4.4, including the Cancellation group | No (`payroll_rate` is kept until clean-up) |
+| V70 | `deduction_type` | New table + seeds; `worker_deduction.deduction_type_id` filled from the old text column | No |
+| V71 | `designation_statutory_setting` | New table, filled from the designation booleans | No |
+| V72 | `vacancy_pay_terms` | Lock tables; every already-published vacancy gets a period on version 1 of its type, with its current values | No |
+| V73 | `payroll_credit_lines` | New credit columns + line tables + running totals + eligibility. *(Round 5: normal tables; partitions wait, §9.7)* | No |
+| V7x | `cancellation_compensation` *(Phase 2)* | The 3 cancellation tables (§9.5) | No |
+| — | **Clean start** *(needs your OK at that moment)* | Delete old payroll **test** data: credits, their deduction lines, anomalies, month-close rows. Today's credits use the old fixed shape | **Yes, data** |
+| V7x | `payroll_cleanup` *(needs your OK)* | Drop `payroll_rate`, `legacy_*` tables, old vacancy pay and cost columns, designation booleans, old credit columns, `worker_deduction.deduction_type`, unused form-config rows | **Yes, schema** |
+
+Each migration ships **with** the code that uses it, in the same change, because Hibernate schema validation would otherwise fail.
+
+---
+
+## 15. Testing plan
+
+| Kind | What it proves |
+|---|---|
+| **Golden spec tests** (engine unit tests) | Every example in §6 gives exactly the spec's numbers: ₹100/hour, ₹1,000/day, ₹20,000 salary, ₹210 low day, the PF cap ₹1,750 → ₹50, EPS at 58, ESIC half-year, the 50% add-back, festival, arrears, the Included bonus on two rows (Example 12), week-off and festival per event (Example 13) |
+| Engine unit tests | Every method and built-in rule, Balance of Pay Rate (always last, takes the rest, never below 0), allowance order and "only components worked out before", the low-day squeeze with several Included benefits, the bonus government ceiling (Salary capMonth, daily per credit), "Paid when" events and their units, the order of steps, rounding, edge cases (0 pay, very high pay, missing minimum wage) |
+| **Rule checker unit tests** *(round 2)* | The 100% check (seeds 81.665%; 30% allowance refused, 15% fits; upper limit 20% → 87.5%), methods per kind and per Included / Not included, base lists (the balance never offered to an Included benefit), the balance always last and active, and the same results through Save, Copy, Activate and the form-rules API |
+| *(round 5)* Overtime base and the new-allowance warning | Overtime has one base: nothing ticked is refused at Save **and** at Activate (it would pay ₹0); every Breakup row is offered, the balance too; "starts after" lower ≤ default ≤ upper. Ticking Basic + HRA changes the hourly rate (Daily ₹1,000: 750 ÷ 8 × 2 = ₹187.50). The vacancy form shows the base read-only, with nothing to pick (Basic Pay: ₹125.00 an hour). The warning: the seeds have none; a 2% allowance missing from Week-off, Festival and an Overtime base that holds the balance is warned about, never blocked; a base without the balance (Bonus) is not named; ticking it in clears it |
+| Cancellation tests *(Phase 2)* | Every window edge ("within 12 h" includes exactly 12 h), no applicant = 0%, one-day wage per type, the setting version at confirm time, a double click confirms once, part payments split in proportion, never paid twice for one company payment, nothing shown to workers before payment. *(round 5)* **Only the first removed day is charged**: Daily ₹1,000, 5 workers, shortened at 14:00 to today, tomorrow starts in 19 h → ₹1,250.00; with an extra "within 48 h: 10%" window the second day is still free (₹1,250.00, not ₹1,750.00); the order of the removed days doesn't matter; a 7-day booking cancelled 10 h before costs one day; one share per worker. A night shift's day is its check-in date |
+| *(round 5)* Scale tests | They wait with the scale work (§8.3 "When to look again"). Phase 1 still tests that a repeated credit request, or an event handled twice, pays nothing extra, plus the concurrency test below, because those protect money, not speed |
+| Integration tests (Testcontainers, real PostgreSQL) | Migrations run on an empty database; seeds (9 built-ins per structure, 8 for Piece Rate, none twice); draft/activate rules; names saved per version (a rename keeps bases, company values, locks and payslips linked); statutory row on/off, add-row, and name / Paid by / report-field change from a date; vacancy lock at publish; move tool; follow-the-date (a mid-month change applies from its date, closed months are unchanged) |
+| **Concurrency test** | Two credits for the same worker and month at the same time never break the PF cap |
+| **Preview = payroll test** | Try it and the vacancy cost preview give exactly the same numbers as a real saved credit for the same inputs |
+| Salary month tests | Calendar vs Fixed, joining mid-month, absences, EL days, the week-off fix (₹20,000, not ₹17,419.35) |
+| Regression | Existing vacancy, attendance, deduction, month-close and report tests are updated and stay green |
+| Authorization tests | SA-only endpoints refuse normal admins; view permissions work |
+| Modulith verify | No module loops |
+
+Tests are reported as passed only after they have actually run.
+
+---
+
+## 16. Phases
+
+**Phase 1: Foundation (setup + engine + credits).** Each step is a small, complete, tested slice.
+
+| Step | What | Done when |
+|---|---|---|
+| 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests |
+| 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results |
+| 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids |
+| 1d | Engine + golden spec tests | Every §6 example passes |
+| 1e | Vacancy: pay options, cost preview, lock at publish, minimum-wage check via engine, backfill | Publishing locks terms; preview = engine |
+| 1f | Credits on the new engine: lines, running totals, salary month formula + week-off fix, versions saved | A full test-mode month runs end to end on dev; old payroll code is no longer called |
+
+**Phase 2: Month end and outputs**
+
+- Month-end rounding per worker; Fixed-mode adjustment line.
+- Payslip, earning calendar, salary sheet, ECR/ESIC file, invoice data, all from the lines.
+- Correction and arrears credits.
+- Move tool and break-lock.
+- Impact previews and notices to companies.
+- Minimum-wage top-up billing and alerts.
+- The company **festival calendar** (company-owned, §7.7) and Festival Pay.
+- **Cancellation Compensation** (§4.7): quote and confirm from the vacancy's cancel / shorten, its tables, the admin's pending list, and the payout after the company pays. The payout part needs the billing module.
+- Clean-up migrations (with your OK).
+- Update `docs/payroll-api.md`, `docs/vacancy-api.md` and Postman.
+
+**Phase 3: Later**
+
+- Per-company and per-vacancy Pay Structures.
+- PT/LWF, with a slab calculation method.
+- Government file templates (§15.8).
+- Zoho pro-rata and taxable flags.
+- Joining up with the funds payout module (§11).
+- Several Overtime base options for the company to pick, if they are ever needed (§18 AB).
+
+**When needed: scale work** *(round 5, §18 AA)*. Monthly partitions, lean rows, batch inserts, background jobs with the `payroll_job` table, timers safe with several app copies, a connection budget, outbox clean-up, a version cache, and a load test with 50,000 fake workers. §8.3 "When to look again" says when each is needed. Review the list by **mid-March 2027**.
+
+---
+
+# Part C: Open points
+
+## 17. CA and lawyer must confirm
+
+The engine will do what the screens say, so these answers change **data, not code**. Until the answers arrive, the spec's values are seeded and marked "CA to confirm".
+
+| # | Question | Who |
+|---|---|---|
+| 1 | The tick defaults (§3.1), especially HRA and Conveyance excluded from ESIC | CA |
+| 2 | ESIC worked out on Basic only (§2.1 note) | CA |
+| 3 | ESIC eligibility for daily and hourly workers: which wage figure decides it at the start of a half-year? | CA |
+| 4 | Wage ceilings for employer rows (EPS, EDLI, Admin Charges). The spec gives a ceiling only for Employee PF | CA |
+| 5 | The basis for EPF admin charges | CA |
+| 6 | EPS at 58: "from the 1st of the next month", with the whole share moving to EPF | CA |
+| 7 | Rounding per row (the spec says once at month end, upward) | CA |
+| 8 | The 50% rule: per credit (today) or per month? Which components count? Does it apply to Gratuity? Overtime credits skip it? It always triggers for salary with bonus and EL on top (Example 2) | CA |
+| 9 | Bonus: methods, legal min/max (8.33% / 20%), the government ceiling on its base (max of ₹7,000 or minimum wage × days in month), 30-day eligibility, earnings ceiling | CA |
+| 10 | Bonus on Extra Pay (e.g. on Festival Pay): added on top? | CA |
+| 11 | EL: the floor (1.25 days a month?), the value of an EL day in Fixed mode, conversion when leaving | CA |
+| 12 | Overtime below 2×: warn or block? The minimum threshold? | Lawyer (spec §18.1) |
+| 13 | Gratuity 4.81% on every invoice; eligibility period (fixed-term vs regular) | CA / Lawyer |
+| 14 | Piece rate without minimum-wage top-up | Lawyer (spec §18.1) |
+| 15 | The minimum-wage top-up formula (how Basic and Benefits are recalculated) | CA |
+| 16 | Arrears for late notices, as correction credits in the current month | CA |
+| 17 | Fixed-26 mode legality: a month with many absences can reach ₹0 even with some work | CA |
+| 18 | The day counts for minimum wage: 26 for the salary check at publish; "days in the month" for the salary Basic floor (§2.3) | CA |
+| 19 | Festival and national-holiday pay for daily / hourly / piece workers; night shifts for women | Lawyer (spec §18.1) |
+| 20 | Bonus and EL paid with daily credits ("advance bonus", EL encashment) | Lawyer (spec §18.1) |
+| 21 | Food and custom deductions without worker consent | Lawyer (spec §18.1) |
+| 22 | Unpaid trials | Lawyer (spec §18.1) |
+| 23 | Company terms: legal changes apply from their official date | Lawyer |
+| 24 | *(round 2)* A statutory row's **Paid by** changed from a date, e.g. the company paying a worker's share (or the reverse): is it allowed, and how must it be shown in the ECR / ESIC files? | CA |
+| 25 | *(round 3)* The bonus **government ceiling** for daily, hourly and piece credits: is a per-credit cap of max(₹7,000, minimum wage × days in month) ÷ days in month right? (Salary uses the monthly figure.) | CA |
+| 26 | *(round 3)* GST on cancellation charges (the spec's own CA list) | CA |
+| 27 | *(round 4)* How long must payroll records be kept, and in what form: credits and their lines, payslips, ECR / ESIC files, wage registers? This decides when old records may be archived or moved to cheaper storage | CA + lawyer |
+
+---
+
+## 18. Decisions made while writing (all decided in rounds 1–5)
+
+These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. Everything here is now decided.)*
+
+| # | My choice | Why |
+|---|---|---|
+| A | A new vacancy gets the Pay Structure version **in force on its publish day**. | One clear rule, the same as the lock moment (§6.4). |
+| B | The company's pay fields come from the Pay Structure limits: lower = upper means the field is **hidden** and the fixed value is used. This replaces the old form-config rows for Bonus %, EL, Overtime terms and Night allowance. | One place to manage, with no two switches that can disagree. It is the same as the spec's "admin floor applies silently" (§2.1). |
+| C | "Overtime allowed? yes/no" **stays on the vacancy**. Multiplier, base and "starts after" hours move into the Overtime component. | "Allowed" is an attendance rule; the rest is pay. |
+| D | The festival multiplier is set by the company **per festival** (§7.7), inside the Pay Structure limits. The festival calendar does not exist yet, so it goes in Phase 2. | Follows the spec. |
+| E | Festival Pay = **(multiplier − 1) × day pay**, so the day totals multiplier × day pay ("2 days, never 3"). | Matches §7.7 for salary, and works the same for daily. |
+| F | Benefits on Extra Pay (e.g. Bonus on Festival Pay) are **added on top** of it. | Extra Pay is never part of the rate. CA item 10. |
+| G | **One settings table** for everything dated (numbers and choices) replaces `payroll_rate` + the old `payroll_setting`. The attendance and vacancy keys move along unchanged. | One screen, one API, one lookup. |
+| H | *(updated 19 Dec)* "Salary minimum-wage check: days = 26" stays as its own setting, now under **Legal limits**, and is used only for the publish check (today's behaviour). The Month days setting only changes the absence cut. | Keeps today's legal comparison; follows the spec's formulas literally. CA item 18. |
+| I | Bonus & EL payout (with each credit, or into the fund) is a **dated setting**, not part of the Pay Structure. | It is on the lawyer's list. If the law forces a switch, it must apply to everyone from a date. |
+| J | Payroll Settings changes are **Super Admin only**, like Statutory. | They change money for everyone. |
+| K | Designation statutory switches move to payroll (one row per category, dated). | Masterdata can't depend on payroll (that would be a module loop). |
+| L | The old `pay_component` table is **renamed** to `legacy_pay_component`, not deleted, to free the name. | Nothing is lost; it is dropped later with your OK. |
+| M | A past date on a statutory change is allowed **only** as a "late government notice" (Super Admin + reason). It creates arrears; nothing saved is recomputed. | Matches D12 and §3.3 / §9.5. |
+| N | Unpaid-trial (HELD) credits don't count toward caps until released. Overtime credits skip the 50% add-back. | Both are today's behaviour. |
+| O | The company limits in the seeds (overtime 1×–3×, EL 1.25–3 days, salary bonus up to 20%, week-off 1×) are **placeholders** for the PO. | The spec doesn't give them. |
+| P | **Payslip rounding** (found while building the mockup). At month end each earnings line is rounded to the paisa, and any paisa left over goes to the Balance of Pay Rate line, so the lines always add up to the gross. Each statutory row is rounded by its own rule (default: up to the rupee). Then the net is rounded up to the rupee as its own line. | Without this, two half-paise can make the lines add up to ₹24,950.01 while the gross says ₹24,950.00. It only changes how the month is shown and stored; statutory is already worked out per credit. CA item 7. |
+| Q | *(decided in round 2: keep the fixed list)* **Other Extra Pay** ("+ Add extra pay") is paid on an event the system already detects, picked under **"Paid when"**: every worked shift, night shift, week-off worked, or festival worked. The unit comes with the event. Methods: Flat Amount (₹ per event) or % of Other Components (on the Breakup rows). Overtime hours and late cancels are not on the list, because their built-ins own them. Company limits work like the other Extra Pay. A brand-new kind of event needs a small code change. | You asked for "+ Add" in Extra Pay. Tying each item to an event the system already knows keeps the engine simple and testable, with no free-form formulas. |
+| R | *(new, 19 Dec)* **Copy from another type keeps this type's identities**: built-ins match by kind, plain components by name. Overtime is never copied into Piece Rate, and a built-in this type has but the source lacks is kept. | So company values, locks and reports stay linked after a copy. |
+| S | *(round 3; approved in round 4)* **"Within X h" means X hours or less.** Exactly 12 hours left is 50%, not 25%. | The safer reading for the worker, and one clear rule for tests. |
+| T | *(round 3; approved in round 4)* The windows' % **never goes down** from a longer notice to a shorter one; two windows may have the same %. | A shorter notice should never cost the company less. Equal values let the PO merge two windows without deleting one. |
+| U | *(round 3; approved in round 4)* The **Piece Rate one-day wage** for cancellation is a flat ₹ setting, with ₹300 as a **placeholder**. | The spec gives no piece figure, and a piece worker's day has no fixed size. The PO sets the real number. |
+| V | *(round 3; approved in round 4)* The bonus **government ceiling** on a daily, hourly or piece credit is the monthly cap ÷ days in month. Salary uses the monthly cap. | The spec gives only the monthly figure (§3.6). CA item 25. |
+| W | *(round 3; approved in round 4)* When the ceiling cuts an **Included** bonus, the rupees it no longer takes **go to the balance**. | The parts must still add up to the rate, and the balance is the one row made for "whatever is left". |
+| X | *(round 3; approved in round 4)* Cancellation Compensation is kept in **its own tables**, not as a `payroll_credit` (§9.5). The payslip shows it as a separate "not wages" line. | So it can never reach statutory, deductions, caps or the 50% rule by mistake. |
+| Y | *(round 3; **decided by you in round 4**)* Spec §6.6 wording. **"Each applicant's one-day wage"** = what that specific worker, booked for that day, earns for one day of this vacancy. One day = one attendance (check-in to check-out, or as the company approves), dated by its **check-in date** (spec §7.8, §7.9). **Shortening** is charged like cancelling, with the admin's windows *(round 5: only the first removed day counts, see AC)*. That is how "shortening to today carries no charge" is read. Example: shortened at 14:00 to today, tomorrow starts at 09:00 (19 h, within 24 h: 25%), Daily ₹1,000, 5 workers → ₹1,250.00 (§4.7). | Your round-4 answer: the one-day wage is what that specific worker earns in one day; a day is check-in to check-out (or as the company approves), dated by the check-in; and if the shift starts within the windows the admin sets (e.g. 24 hours), the charge applies. |
+| Z | *(round 3; **decided in round 4: warn**)* A **new allowance is not added automatically** to other components' base lists (for example the Week-off and Festival day pay, or Overtime if its base holds the balance). The admin ticks it where it should count. A new allowance takes its % from the balance, so if it is left out of a base list that holds the balance, that pay goes **down**. Example: a 5% Shift Allowance on Daily ₹1,000 drops the week-off day pay from ₹933.35 to ₹883.35. **The system warns** on the allowance's row, right after Save and at Activate (§4.1, §11 rule 12). It never blocks. | Automatic adding would silently change other components' money. Explicit ticks plus a clear warning keep every rupee visible. You agreed with the warning in round 4. |
+| AA | *(round 4; **round 5: not now, think later**)* **Scale design for 50,000 workers.** Round 4 proposed: monthly partitions for the two credit line tables, lean line rows, background jobs for month close and big files, timers safe with several app copies, a database connection budget, automatic outbox clean-up, a version cache and a load test with 50,000 fake workers. **None of it is built now.** Phase 1 uses normal tables and normal requests. §8.3 "When to look again" keeps each idea with its trigger, and the list is reviewed by **mid-March 2027**. *Kept, because it is correctness, not scale:* idempotency keys, and every event listener safe to run twice. | Your round-5 answer: "monthly partitions and all: not now think later". At 1,000 workers the simple way is fine. The risk is waiting too long: partitioning later is a one-time copy that grows by about 20 million rows a month at 50,000 workers. That is why the review date is set at the halfway point. |
+| AB | *(**decided by you in round 5**)* **Overtime has one base**: a plain tick list the admin sets (seed: Basic Pay only), used for every vacancy. No named options, no Default, no Add / Remove, and the company does not pick a base. Nothing ticked is refused at Save and at Activate, because overtime would pay ₹0. **This differs from spec §2.5** ("The company chooses the overtime base in the vacancy … Options list is admin-managed"). | Your round-5 answer: "make only single … if we need multiple then think later". One base is simpler for admins, companies and workers. Adding options later is a small change: one new table, and today's ticks become its first option. The PO should know the spec is not followed here for now. |
+| AC | *(**decided by you in round 5**)* **Cancelling or shortening charges only the first removed day.** The hours left before its shift start pick the window; each worker booked for that day gets their share; later removed days are free. Workers are still paid **only after the company pays** (spec §6.6; you confirmed this in round 5 rather than ATW paying first). | Your round-5 answer: a worker who hears late loses that one day, and for later days there is time to find other work. With the spec's windows (all 24 h or less) this gives the same amounts as checking every removed day; it only differs if an admin sets a window longer than 24 h. |
+
+---
+
+## 19. Risks
+
+| Risk | What we do about it |
+|---|---|
+| A big change across vacancy, attendance and payroll can break things | Small phases, golden spec tests first, old tests kept green until replaced |
+| CA answers may change seeds and ticks | They are data on screens, not code |
+| The frontend needs new screens | The mockup exists now. API docs are updated as each slice is built |
+| More rows (line tables) *(updated in round 5)* | At 50,000 workers, about 20 million line rows a month. For now: normal tables with indexes (§9.7). The scale ideas wait in §8.3 "When to look again", with a review by **mid-March 2027** |
+| *(round 5)* Partitioning later is a big copy | Every month of waiting adds rows to copy. The review date is set at the halfway point to 50,000 workers, so there is time to plan the copy in a quiet window |
+| *(round 5)* Month close or big files get too slow as workers grow | They stay normal requests for now. When one takes more than about a minute, they become background jobs (§8.3) |
+| *(round 5)* Too many database connections if Azure adds app copies | Set a pool size and a copy limit before allowing more than one or two copies (§8.3) |
+| *(round 5)* The numbers in §8.3 are estimates | The load test (waiting, §18 AA) measures the real ones before companies with thousands of workers go live |
+| *(round 5)* The Overtime base differs from spec §2.5 | Written down as your decision (§18 AB). Several options can be added later with a small change |
+| Lock waits on running totals | One row per worker per month, short transactions, so waits are rare and tiny |
+| "Follow the date" surprises companies | Impact preview, a notice before the date, a contract clause |
+| Moving existing vacancies to the new tables | A backfill migration plus a check script. Today it is only dev/test data |
+| Spec gaps (e.g. the 50% rule per credit or per month) | Listed for the CA (§17). The engine supports changing the rule by setting |
+| *(round 2)* The 100% check blocks an admin who wants a bigger allowance | The message says how much room is left. Lower another row, or the upper limit of an Included benefit |
+| *(round 3)* A new allowance left out of the overtime / week-off / festival bases lowers that pay | §18 Z, decided in round 4: a warning on the allowance's row, right after Save and at Activate. The admin ticks it in where it should count |
+
+---
+
+## 20. Frontend impact
+
+- **New screens:**
+  - Pay Structures, with the live 100% bar;
+  - Statutory Components;
+  - Deduction Types;
+  - Payroll Settings, including the Cancellation windows editor;
+  - the vacancy pay section (dynamic fields, live cost, "Paid per event", the week-off days option for non-Salary, *round 5:* the Overtime base shown read-only);
+  - *(round 5)* in the Pay Structure, Overtime uses the normal **"Of which components?" tick list** (no options, no Default), and rows show the new-allowance warning;
+  - vacancy pay terms (Super Admin);
+  - payslip and earning calendar with dynamic lines;
+  - Phase 2: the pending Cancellation Compensation list.
+- *(round 2, D25)* **Build the component dialog as one generic form** driven by the form-rules API: methods, events, units, base lists and limits all come from the server. A new rule then needs no frontend change, and the browser can never allow what the server refuses. The live bar calls the validate API (debounced while typing).
+- **Changed APIs:**
+  - vacancy create/update (`payValues` replaces the fixed pay fields);
+  - vacancy response (`payTerms`);
+  - credit detail (lines instead of fixed columns);
+  - deductions (`deductionTypeId`).
+- **Removed APIs:** old pay-components, payroll-rates and payroll-settings.
+- `docs/payroll-api.md` and `docs/vacancy-api.md` become **out of date** once Phase 1 starts. They will be rewritten as the slices land, and so will the Postman collections.
+
+---
+
+*End of plan. Mockup: [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html).*
