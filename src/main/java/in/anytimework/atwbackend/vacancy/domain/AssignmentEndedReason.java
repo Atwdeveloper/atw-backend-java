@@ -21,7 +21,7 @@ import org.springframework.modulith.NamedInterface;
  * is the single entry point both the attendance module AND {@code VacancyService} itself call through).
  * The remaining three are defined now, as the governing spec's own terminology for endings a LATER phase
  * will implement, so that later work needs no further schema change to adopt them - same "define the name
- * now, wire the caller later" precedent as {@link ApplicationSource}/{@link VacancyCancellationEventType}:
+ * now, wire the caller later" precedent as {@link ApplicationSource}:
  * <ul>
  *   <li>{@link #AUTO_EXIT_ABSENCE} - the attendance module's 3-consecutive-unannounced-absence rule
  *       ({@code PayrollRateType.AUTO_EXIT_ABSENCE_DAYS}).</li>
@@ -30,8 +30,8 @@ import org.springframework.modulith.NamedInterface;
  *   <li>{@link #VACANCY_ENDED} - the vacancy itself reached its {@code endDate} (still not wired this
  *       round either - a future scheduled sweep's job, not {@code VacancyService#update}'s: that method
  *       only ever EXTENDS {@code endDate}, it never reaches it).</li>
- *   <li>{@link #VACANCY_CANCELLED} - the vacancy itself was cancelled (this module's own not-yet-built
- *       Phase 2 cancellation flow - see {@code VacancyCancellation}).</li>
+ *   <li>{@link #VACANCY_CANCELLED} - the vacancy itself was cancelled (the not-yet-built cancel / shorten
+ *       flow - see {@code docs/payroll-redesign-plan.md} §4.7, Cancellation Compensation, Phase 2).</li>
  *   <li>{@link #EXTENSION_CONFLICT} - <strong>new this phase</strong>: a worker's vacancy was extended,
  *       but this SAME worker already has another currently-active assignment elsewhere whose own dates
  *       would overlap the newly-extended period - per the governing spec ("a worker whose extended days

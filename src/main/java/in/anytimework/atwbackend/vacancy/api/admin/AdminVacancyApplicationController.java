@@ -34,8 +34,8 @@ import java.util.function.Function;
  * {@link AdminVacancyController} (same package, same {@code /admin/vacancies} base path, distinct
  * {@code .../applications...} sub-paths - no routing conflict between the two), gated by the NEW
  * {@code vacancy_application.*} permission codes introduced by {@code V52__vacancy_application_assignment.sql}
- * (not the older, still-unwired {@code vacancy.assign_worker}/{@code vacancy.view_applicants} - see that
- * migration's own comment on the resulting overlap). This class performs no business logic beyond
+ * (the older, never-wired {@code vacancy.assign_worker}/{@code vacancy.view_applicants} codes they replaced
+ * were removed by {@code V67__cleanup_unused_placeholders.sql}). This class performs no business logic beyond
  * building/unwrapping {@code VacancyApplicationService}'s own Command/View types, same division of
  * responsibility as {@link AdminVacancyController}.
  *

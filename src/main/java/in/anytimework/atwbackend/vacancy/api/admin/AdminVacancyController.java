@@ -59,13 +59,15 @@ import java.util.function.Function;
  * {@code VacancyService}/{@code VacancyTypeFieldConfigService}'s own Command/View types.
  *
  * <p><strong>Deliberately NOT in this controller / this round</strong> (confirmed out of scope - see the
- * workflow brief this module was built from): direct-assign, applicant visibility, cancellation, and
- * lock-override actions (the {@code vacancy.cancel}/{@code vacancy.view_applicants}/
- * {@code vacancy.assign_worker} permission codes are seeded already - see {@code V47__vacancy_platform_rate_permissions.sql} -
- * but deliberately left unwired to any endpoint here, exactly as planned), leave requests,
- * notifications, and any worker-facing API. The {@code vacancy_application}/{@code vacancy_cancellation}/
- * {@code vacancy_cancellation_tier}/{@code vacancy_lock_override_log} tables and their bare entities
- * already exist (forward FK consistency only) but have no service/controller/business logic at all yet.</p>
+ * workflow brief this module was built from): cancellation and lock-override actions (the
+ * {@code vacancy.cancel} permission code is seeded already - see {@code V47__vacancy_platform_rate_permissions.sql} -
+ * but deliberately left unwired to any endpoint here; the cancel / shorten flow arrives with the payroll
+ * redesign's Cancellation Compensation, Phase 2), leave requests, notifications, and any worker-facing API.
+ * Direct-assign and applicant visibility live in {@link AdminVacancyApplicationController}. The
+ * {@code vacancy_lock_override_log} table and its bare entity already exist (forward FK consistency only)
+ * but have no service/controller/business logic at all yet. (The old {@code vacancy_cancellation}/
+ * {@code vacancy_cancellation_tier} placeholders and the unused {@code vacancy.view_applicants}/
+ * {@code vacancy.assign_worker} codes were removed by {@code V67__cleanup_unused_placeholders.sql}.)</p>
  *
  * <p><strong>Known, flagged limitation - {@link CompanyRef#companyCode()}:</strong> always {@code null}
  * on every response from this controller this phase. See {@link CompanyRef}'s own class Javadoc for the

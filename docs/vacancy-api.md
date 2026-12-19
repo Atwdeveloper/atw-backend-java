@@ -101,12 +101,11 @@ login/2FA/refresh flow) plus the one specific permission code listed below, enfo
 | `vacancy_application.remove` | Remove a worker from a vacancy (company/admin-initiated) | `POST /{vacancyId}/applications/remove` |
 | `vacancy_refill.view` | View vacancies currently flagged as needing a replacement worker (auto-refill signal) | `GET /refill-signals` |
 
-**Orphaned codes you may see in `GET /api/v1/admin/permissions` but which guard nothing in this
-document:** `vacancy.view_applicants` and `vacancy.assign_worker` (both seeded by `V47`). They predate
-`vacancy_application.view`/`vacancy_application.assign` above and are explicitly flagged, in
-`V52`'s own migration comment, as permanently superseded/orphaned — do not wire a role editor to them. By
-contrast, `vacancy.cancel` (also seeded by `V47`) is **not** orphaned — it is reserved for the vacancy
-cancellation flow, which has no endpoint anywhere in this codebase yet (see §3.1).
+**Removed codes:** `vacancy.view_applicants` and `vacancy.assign_worker` (seeded by `V47`, never wired
+to any endpoint, superseded by `vacancy_application.view`/`vacancy_application.assign` above) were
+deleted by `V67__cleanup_unused_placeholders.sql`, so `GET /api/v1/admin/permissions` no longer lists
+them. `vacancy.cancel` (also seeded by `V47`) stays — it is reserved for the vacancy cancellation flow,
+which has no endpoint anywhere in this codebase yet (see §3.1).
 
 ---
 
@@ -901,12 +900,11 @@ this module, endpoint by endpoint:
 7. **`AUTO_REFILL_MIN_DAYS_REMAINING` is seeded at 7 days** with the owning migration's own comment calling
    it "a PILOT DEFAULT only ... flagged here for explicit developer/business confirmation" — surfaced
    verbatim in §5.3 rather than presented as a settled business rule.
-8. **Two older permission codes are permanently orphaned** (`vacancy.view_applicants`,
-   `vacancy.assign_worker`, both from `V47`) — seeded but never wired to any endpoint, per `V52`'s own
-   migration comment, and superseded by `vacancy_application.view`/`vacancy_application.assign` (§2). A
-   frontend reading the live permission catalog (`GET /api/v1/admin/permissions`) will still see both
-   listed; do not wire a role editor to the old pair. By contrast `vacancy.cancel` is explicitly **not**
-   orphaned — reserved for the not-yet-built cancellation flow (§3.1).
+8. **Two older permission codes were removed** (`vacancy.view_applicants`, `vacancy.assign_worker`, both
+   from `V47`) by `V67__cleanup_unused_placeholders.sql`. They were never wired to any endpoint and were
+   superseded by `vacancy_application.view`/`vacancy_application.assign` (§2), so the live permission
+   catalog (`GET /api/v1/admin/permissions`) no longer lists them. `vacancy.cancel` stays — reserved for the
+   not-yet-built cancellation flow (§3.1).
 9. **Confirmed, deliberately deferred gap:** no scheduled sweep exists to auto-close a stale `OPEN` refill
    signal once a vacancy's `endDate` later drifts to within the minimum-days window without ever being
    refilled (§5.3) — documented directly in the owning migration's own column comment, not a silent

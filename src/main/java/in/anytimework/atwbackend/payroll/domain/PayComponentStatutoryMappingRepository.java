@@ -8,7 +8,6 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 public interface PayComponentStatutoryMappingRepository
@@ -17,14 +16,6 @@ public interface PayComponentStatutoryMappingRepository
     /** Matches the partial unique index (ACTIVE rows only) - see V49's migration comment. */
     boolean existsByPayComponentIdAndStatutoryHeadAndEffectiveFromAndStatus(
             UUID payComponentId, StatutoryHead statutoryHead, LocalDate effectiveFrom, ActiveStatus status);
-
-    /**
-     * The applicable version as of a date for one (component, head) pair. Mirrors
-     * {@code MinimumWageRateRepository}'s two-dimension resolution method exactly, keyed by
-     * ({@code payComponentId}, {@code statutoryHead}) instead of ({@code stateId}, {@code skillCategoryId}).
-     */
-    Optional<PayComponentStatutoryMapping> findFirstByPayComponentIdAndStatutoryHeadAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
-            UUID payComponentId, StatutoryHead statutoryHead, ActiveStatus status, LocalDate effectiveFrom);
 
     /**
      * The id of the single current row for EVERY (component, head) pair at once - backs both the admin

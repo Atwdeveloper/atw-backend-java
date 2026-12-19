@@ -1,6 +1,6 @@
 # Payroll Redesign: Plan
 
-> **Status:** PLAN ONLY. Nothing is built yet. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer.
+> **Status:** PLAN ONLY. Nothing is built yet. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
 > **Date:** 19 Dec 2026 (first written 17 Dec 2026) · **Branch:** `feature-rahul` (this file is not committed yet)
 > **Clickable mockup:** [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html), v3.2. Open it in any browser. Add `?selftest` to the address to run its 105 built-in checks.
 > **Rule source:** *ATW Master Development Specification v2.0* ("the spec"). Section numbers like **§2.1** point to it.
@@ -132,7 +132,7 @@ These are the decisions we agreed in our discussion. They are listed so you can 
 | D16 | If the **minimum wage rises above a running vacancy's rate**, the system tops the worker up automatically, bills the company and sends an alert. Piece Rate is the exception: the switch exists but is Off by default (spec §8). |
 | D17 | Statutory version 1 covers EPF, ESIC and Gratuity. PT/LWF come later and will need a "calculation method" field (slabs). |
 | D18 | **Deduction types** become a list in the database, so adding one needs no code change. |
-| D19 | A clean start for old payroll **test** data is approved in principle. Nothing is deleted without your OK at that moment. |
+| D19 | A clean start for old payroll **test** data is approved in principle. Nothing is deleted without your OK at that moment. *(19 Dec, §18 AD: old code and tables are deleted step by step; the clean start of old credit data comes with step 1f, and that step's report names it before the commit.)* |
 | D20 | One payroll module with **feature folders**. |
 | D21 | No fixed launch date. We build in phases. |
 | D22 | Zoho's pro-rata and taxable flags come later. |
@@ -977,7 +977,7 @@ All money is `NUMERIC`. Credit lines keep 6 decimals (`NUMERIC(14,6)`), as today
 | `pay_structure_component_statutory` | One **tick** | `pay_structure_component_id`, `statutory_category_id` | A row means ticked |
 | `pay_structure_statutory_category` | "Statutory that applies to this type" | `pay_structure_version_id`, `statutory_category_id`, `enabled` | No row means off, so a new category starts off |
 
-> **Name clash:** a table called `pay_component` already exists (V49, old design, seed data only). Migration V68 first **renames** it to `legacy_pay_component`, along with its mapping table. Nothing is deleted. The legacy tables are dropped in the final clean-up, with your OK (§14).
+> **Name clash:** a table called `pay_component` already exists (V49, old design, seed data only). Migration V69 first **renames** it to `legacy_pay_component`, along with its mapping table. Nothing is deleted then: the old engine still reads them until step 1f, which drops the legacy tables with the old engine (§14, §18 AD).
 
 ### 9.3 Vacancy locks (2 tables, owned by payroll, keyed by vacancy UUID)
 
@@ -1203,7 +1203,7 @@ Rules 2–4, 8–9 and 11 also run on **every Save and Copy**, not only at Activ
 
 **Vacancy module**
 
-- The create/update vacancy requests lose `bonusPercent`, `elAmount`, `overtimeRateMultiplier`, `overtimeBase`, `overtimeMinimumHours` and `nightAllowanceAmount`. They gain `payValues: [{componentId, value, startsAfterHours?}]`. *(Round 5: no base choice. Today's `overtimeBase` (BASIC / GROSS) has no replacement on the vacancy, because the Overtime base now comes from the Pay Structure, §18 AB. The backfill (V72) puts every existing vacancy on its type's base, and the check script lists the vacancies that had GROSS, so their overtime change can be seen. Today that is only dev/test data.)*
+- The create/update vacancy requests lose `bonusPercent`, `elAmount`, `overtimeRateMultiplier`, `overtimeBase`, `overtimeMinimumHours` and `nightAllowanceAmount`. They gain `payValues: [{componentId, value, startsAfterHours?}]`. *(Round 5: no base choice. Today's `overtimeBase` (BASIC / GROSS) has no replacement on the vacancy, because the Overtime base now comes from the Pay Structure, §18 AB. The backfill (V73) puts every existing vacancy on its type's base, and the check script lists the vacancies that had GROSS, so their overtime change can be seen. Today that is only dev/test data.)*
 - `overtimeAllowed` (yes/no) **stays** on the vacancy. It is an engagement term that attendance reads.
 - **Publish** calls `VacancyPayTermsService.lockAtPublish(...)`, which saves the period, the values and the quote. This replaces `VacancyCostCalculator` and the `cost_*` snapshot columns.
 - The cost preview endpoint delegates to payroll's engine.
@@ -1225,38 +1225,41 @@ Rules 2–4, 8–9 and 11 also run on **every Save and Copy**, not only at Activ
 
 ## 13. What gets removed, replaced or kept
 
-| Today | After the redesign |
-|---|---|
-| `PayrollSplitCalculator` (fixed split in code) | **Replaced** by `engine/PayCalculator` |
-| `PayrollRateType` enum + `payroll_rate` table + `/admin/payroll-rates` | **Replaced** by statutory tables (rates) + new `payroll_setting` (everything else) |
-| Old `payroll_setting` shape + `/admin/payroll-settings` | **Reworked** into dated typed settings + new API |
-| `PayComponent`, `PayComponentStatutoryMapping`, `StatutoryHead` + `/admin/pay-components` | **Replaced** by Pay Structures |
-| `DeductionType` enum | **Replaced** by the `deduction_type` table |
-| `VacancyCostCalculator` + vacancy `cost_*` columns | **Replaced** by the engine quote saved at publish |
-| Vacancy pay columns (bonus %, EL, overtime multiplier, base, minimum hours, night allowance) | **Moved** to `vacancy_pay_component_value`. *(Round 5: except the overtime base, which is replaced by the Pay Structure's one Overtime base)* |
-| `designation.pf_enabled / esic_enabled / gratuity_enabled` | **Moved** to `designation_statutory_setting` |
-| Fixed component columns on `payroll_credit` | **Moved** to the line tables |
-| Hardcoded night window | **Moved** to settings |
-| Credit sweep, trial HELD/release/forfeit, piece-unit approval, deductions + walls + breakdown, anomalies, two-step month close, reports, minimum wage master | **Kept** and re-wired to the new engine and lines |
+**Delete as we replace** *(your decision, 19 Dec, §18 AD)*. Each Phase 1 step deletes the old code, API and tables it replaces, in the same commit. Nothing is left for a separate clean-up at the end, and nothing breaks in between. All old payroll data is test data, so no long "keep the old table just in case" period is needed. Before each commit I list exactly what that step drops.
+
+*Already done before Phase 1 (V67):* the never-used `vacancy_cancellation` / `vacancy_cancellation_tier` placeholders and their 5 classes, the never-checked `vacancy.view_applicants` / `vacancy.assign_worker` permission codes, and 2 unused queries.
+
+| Today | After the redesign | Removed in |
+|---|---|---|
+| `PayrollSplitCalculator` (fixed split in code) | **Replaced** by `engine/PayCalculator` | 1f |
+| `PayrollRateType` enum + `payroll_rate` table + `/admin/payroll-rates` | **Replaced** by statutory tables (rates) + new `payroll_setting` (everything else) | 1c: the table, entity and API. The old rate lookup keeps its interface but reads the new tables (a thin adapter), so the old engine keeps working; 1f deletes the adapter with the old engine |
+| Old `payroll_setting` shape + `/admin/payroll-settings` | **Reworked** into dated typed settings + new API | 1c |
+| `PayComponent`, `PayComponentStatutoryMapping`, `StatutoryHead` + `/admin/pay-components` | **Replaced** by Pay Structures | 1b: the admin API (the old tables are renamed `legacy_*`). 1f: the entities, lookup and `legacy_*` tables |
+| `DeductionType` enum | **Replaced** by the `deduction_type` table | 1c, with the old `worker_deduction.deduction_type` text column once the ids are filled |
+| `VacancyCostCalculator` + vacancy `cost_*` columns | **Replaced** by the engine quote saved at publish | 1e |
+| Vacancy pay columns (bonus %, EL, overtime multiplier, base, minimum hours, night allowance) | **Moved** to `vacancy_pay_component_value`. *(Round 5: except the overtime base, which is replaced by the Pay Structure's one Overtime base)* | 1e, with the old request fields and the unused form-config rows |
+| `designation.pf_enabled / esic_enabled / gratuity_enabled` | **Moved** to `designation_statutory_setting` | 1c: the columns, masterdata's statutory-settings endpoint and DTO fields; payroll and vacancy read the new table |
+| Fixed component columns on `payroll_credit` | **Moved** to the line tables | 1f, with the clean start of old credit test data |
+| Hardcoded night window (in `VacancyService`) | **Moved** to settings | 1c |
+| Credit sweep, trial HELD/release/forfeit, piece-unit approval, deductions + walls + breakdown, anomalies, two-step month close, reports, minimum wage master | **Kept** and re-wired to the new engine and lines | — |
 
 ---
 
 ## 14. Migration plan
 
-Flyway runs numbered SQL files once, in order, in every environment. The next free number is **V67**. Applied migrations are never edited. We follow **expand → move data → contract**: add new things first, copy the data across, and remove the old things last, only with your OK.
+Flyway runs numbered SQL files once, in order, in every environment. The next free number is **V68** (V67 was the clean-up done before Phase 1). Applied migrations are never edited. We still follow **expand → move data → contract**, but **inside each step** *(your decision, §18 AD)*: the step's migration adds the new things, copies the data across, then drops the old things that step replaces. Every drop is copied first where there is anything to keep, and I list each one in the step's report before the commit.
 
-| # | Migration | What it does | Destructive? |
-|---|---|---|---|
-| V67 | `statutory_setup` | 4 statutory tables + seeds (EPF / ESIC / Gratuity), copied from today's active `payroll_rate` values (which match the spec) | No |
-| V68 | `pay_structure_setup` | **Renames** old `pay_component` / `pay_component_statutory_mapping` to `legacy_*`; creates the Pay Structure tables; seeds 4 structures (version 1, effective 01-Jan-2026) from §4.1 | No (rename only) |
-| V69 | `payroll_setting_rework` | Reshapes `payroll_setting` (typed values incl. `value_json` + reason); copies the non-statutory `payroll_rate` keys; adds the new keys from §4.4, including the Cancellation group | No (`payroll_rate` is kept until clean-up) |
-| V70 | `deduction_type` | New table + seeds; `worker_deduction.deduction_type_id` filled from the old text column | No |
-| V71 | `designation_statutory_setting` | New table, filled from the designation booleans | No |
-| V72 | `vacancy_pay_terms` | Lock tables; every already-published vacancy gets a period on version 1 of its type, with its current values | No |
-| V73 | `payroll_credit_lines` | New credit columns + line tables + running totals + eligibility. *(Round 5: normal tables; partitions wait, §9.7)* | No |
-| V7x | `cancellation_compensation` *(Phase 2)* | The 3 cancellation tables (§9.5) | No |
-| — | **Clean start** *(needs your OK at that moment)* | Delete old payroll **test** data: credits, their deduction lines, anomalies, month-close rows. Today's credits use the old fixed shape | **Yes, data** |
-| V7x | `payroll_cleanup` *(needs your OK)* | Drop `payroll_rate`, `legacy_*` tables, old vacancy pay and cost columns, designation booleans, old credit columns, `worker_deduction.deduction_type`, unused form-config rows | **Yes, schema** |
+| # | Step | Migration | What it does | Destructive? |
+|---|---|---|---|---|
+| V67 | Before Phase 1 | `cleanup_unused_placeholders` *(done)* | Drops the never-used `vacancy_cancellation` / `vacancy_cancellation_tier` placeholders (the Cancellation Compensation tables replace them) and the never-checked `vacancy.view_applicants` / `vacancy.assign_worker` permission codes. Stops with an error if either table holds a row | Yes (empty tables only) |
+| V68 | 1a | `statutory_setup` | 4 statutory tables + seeds (EPF / ESIC / Gratuity), with the values of today's active `payroll_rate` rows (which match the spec) | No |
+| V69 | 1b | `pay_structure_setup` | **Renames** old `pay_component` / `pay_component_statutory_mapping` to `legacy_*` (the old engine's entities point at the renamed tables until 1f); creates the Pay Structure tables; seeds 4 structures (version 1, effective 01-Jan-2026) from §4.1. Deletes the old `/admin/pay-components` API and its permission codes | Permission codes only |
+| V70 | 1c | `payroll_setting_rework` | Reshapes `payroll_setting` (typed values incl. `value_json` + reason); copies the non-statutory `payroll_rate` keys; adds the new keys from §4.4 (incl. the Cancellation group and the night window). Then **drops** `payroll_rate` and the old `payroll_rate.*` / `payroll_setting.*` permission codes | Yes: `payroll_rate` (values copied first) |
+| V71 | 1c | `deduction_type` | New table + seeds; `worker_deduction.deduction_type_id` filled from the old text column, then the text column is **dropped** | Yes: one column (copied first) |
+| V72 | 1c | `designation_statutory_setting` | New table, filled from the designation booleans, then the 3 boolean columns are **dropped** | Yes: 3 columns (copied first) |
+| V73 | 1e | `vacancy_pay_terms` | Lock tables; every already-published vacancy gets a period on version 1 of its type, with its current values. Then the old vacancy pay and `cost_*` columns and the unused form-config rows are **dropped** | Yes: columns (copied first) |
+| V74 | 1f | `payroll_credit_lines` | **Clean start:** deletes the old payroll **test** data (credits, their deduction lines, anomalies, month-close rows), because today's credits use the old fixed shape. Then the new credit columns + line tables + running totals + eligibility *(round 5: normal tables, §9.7)*. Then **drops** the old credit columns and the `legacy_*` tables | **Yes: data + schema** |
+| V7x | Phase 2 | `cancellation_compensation` | The 3 cancellation tables (§9.5) | No |
 
 Each migration ships **with** the code that uses it, in the same change, because Hibernate schema validation would otherwise fail.
 
@@ -1291,11 +1294,11 @@ Tests are reported as passed only after they have actually run.
 | Step | What | Done when |
 |---|---|---|
 | 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests |
-| 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results |
-| 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids |
+| 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results; the old pay-components API is deleted |
+| 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids; `payroll_rate`, the old rates and settings APIs, the deduction enum, the designation booleans and the hardcoded night window are deleted |
 | 1d | Engine + golden spec tests | Every §6 example passes |
-| 1e | Vacancy: pay options, cost preview, lock at publish, minimum-wage check via engine, backfill | Publishing locks terms; preview = engine |
-| 1f | Credits on the new engine: lines, running totals, salary month formula + week-off fix, versions saved | A full test-mode month runs end to end on dev; old payroll code is no longer called |
+| 1e | Vacancy: pay options, cost preview, lock at publish, minimum-wage check via engine, backfill | Publishing locks terms; preview = engine; the old cost calculator and vacancy pay columns are deleted |
+| 1f | Credits on the new engine: lines, running totals, salary month formula + week-off fix, versions saved | A full test-mode month runs end to end on dev; the old payroll code and tables are deleted |
 
 **Phase 2: Month end and outputs**
 
@@ -1307,7 +1310,7 @@ Tests are reported as passed only after they have actually run.
 - Minimum-wage top-up billing and alerts.
 - The company **festival calendar** (company-owned, §7.7) and Festival Pay.
 - **Cancellation Compensation** (§4.7): quote and confirm from the vacancy's cancel / shorten, its tables, the admin's pending list, and the payout after the company pays. The payout part needs the billing module.
-- Clean-up migrations (with your OK).
+- *(No separate clean-up any more: each Phase 1 step deletes what it replaces, §13 and §18 AD.)*
 - Update `docs/payroll-api.md`, `docs/vacancy-api.md` and Postman.
 
 **Phase 3: Later**
@@ -1363,7 +1366,7 @@ The engine will do what the screens say, so these answers change **data, not cod
 
 ## 18. Decisions made while writing (all decided in rounds 1–5)
 
-These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. Everything here is now decided.)*
+These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. Everything here is now decided.)*
 
 | # | My choice | Why |
 |---|---|---|
@@ -1378,7 +1381,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 | I | Bonus & EL payout (with each credit, or into the fund) is a **dated setting**, not part of the Pay Structure. | It is on the lawyer's list. If the law forces a switch, it must apply to everyone from a date. |
 | J | Payroll Settings changes are **Super Admin only**, like Statutory. | They change money for everyone. |
 | K | Designation statutory switches move to payroll (one row per category, dated). | Masterdata can't depend on payroll (that would be a module loop). |
-| L | The old `pay_component` table is **renamed** to `legacy_pay_component`, not deleted, to free the name. | Nothing is lost; it is dropped later with your OK. |
+| L | The old `pay_component` table is **renamed** to `legacy_pay_component`, not deleted, to free the name. | Nothing is lost; the old engine reads it until step 1f, which drops it (§18 AD). |
 | M | A past date on a statutory change is allowed **only** as a "late government notice" (Super Admin + reason). It creates arrears; nothing saved is recomputed. | Matches D12 and §3.3 / §9.5. |
 | N | Unpaid-trial (HELD) credits don't count toward caps until released. Overtime credits skip the 50% add-back. | Both are today's behaviour. |
 | O | The company limits in the seeds (overtime 1×–3×, EL 1.25–3 days, salary bonus up to 20%, week-off 1×) are **placeholders** for the PO. | The spec doesn't give them. |
@@ -1396,6 +1399,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 | AA | *(round 4; **round 5: not now, think later**)* **Scale design for 50,000 workers.** Round 4 proposed: monthly partitions for the two credit line tables, lean line rows, background jobs for month close and big files, timers safe with several app copies, a database connection budget, automatic outbox clean-up, a version cache and a load test with 50,000 fake workers. **None of it is built now.** Phase 1 uses normal tables and normal requests. §8.3 "When to look again" keeps each idea with its trigger, and the list is reviewed by **mid-March 2027**. *Kept, because it is correctness, not scale:* idempotency keys, and every event listener safe to run twice. | Your round-5 answer: "monthly partitions and all: not now think later". At 1,000 workers the simple way is fine. The risk is waiting too long: partitioning later is a one-time copy that grows by about 20 million rows a month at 50,000 workers. That is why the review date is set at the halfway point. |
 | AB | *(**decided by you in round 5**)* **Overtime has one base**: a plain tick list the admin sets (seed: Basic Pay only), used for every vacancy. No named options, no Default, no Add / Remove, and the company does not pick a base. Nothing ticked is refused at Save and at Activate, because overtime would pay ₹0. **This differs from spec §2.5** ("The company chooses the overtime base in the vacancy … Options list is admin-managed"). | Your round-5 answer: "make only single … if we need multiple then think later". One base is simpler for admins, companies and workers. Adding options later is a small change: one new table, and today's ticks become its first option. The PO should know the spec is not followed here for now. |
 | AC | *(**decided by you in round 5**)* **Cancelling or shortening charges only the first removed day.** The hours left before its shift start pick the window; each worker booked for that day gets their share; later removed days are free. Workers are still paid **only after the company pays** (spec §6.6; you confirmed this in round 5 rather than ATW paying first). | Your round-5 answer: a worker who hears late loses that one day, and for later days there is time to find other work. With the spec's windows (all 24 h or less) this gives the same amounts as checking every removed day; it only differs if an admin sets a window longer than 24 h. |
+| AD | *(**decided by you, 19 Dec, before Phase 1**)* **Delete as we replace.** Each Phase 1 step deletes the old code, API and tables it replaces, in the same commit (§13, §14), instead of keeping everything until one clean-up in Phase 2. The truly unused leftovers went first, before Phase 1 (V67). | You asked to remove the old payroll before Phase 1. Apart from the V67 leftovers, all of it is still used today (vacancy publish and cost preview, attendance grace period and auto-exit, refill signals, trial limits, credits), so deleting it all first would have broken dev for weeks. This way nothing breaks, and nothing old is left behind. |
 
 ---
 
@@ -1412,6 +1416,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 | *(round 5)* Too many database connections if Azure adds app copies | Set a pool size and a copy limit before allowing more than one or two copies (§8.3) |
 | *(round 5)* The numbers in §8.3 are estimates | The load test (waiting, §18 AA) measures the real ones before companies with thousands of workers go live |
 | *(round 5)* The Overtime base differs from spec §2.5 | Written down as your decision (§18 AB). Several options can be added later with a small change |
+| *(19 Dec, §18 AD)* A step deletes something another module still reads | Before each drop: search every module for readers, re-point them in the same commit, then run the full test suite. Data is copied before any column or table is dropped, and each step's report lists every drop |
 | Lock waits on running totals | One row per worker per month, short transactions, so waits are rare and tiny |
 | "Follow the date" surprises companies | Impact preview, a notice before the date, a contract clause |
 | Moving existing vacancies to the new tables | A backfill migration plus a check script. Today it is only dev/test data |
@@ -1439,7 +1444,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
   - vacancy response (`payTerms`);
   - credit detail (lines instead of fixed columns);
   - deductions (`deductionTypeId`).
-- **Removed APIs:** old pay-components, payroll-rates and payroll-settings.
+- **Removed APIs** *(deleted step by step, §18 AD)*: old pay-components (step 1b); payroll-rates, payroll-settings and masterdata's `PUT /admin/masterdata/designations/{id}/statutory-settings` (step 1c; the switches move to `/admin/payroll/designations/{designationId}/statutory`).
 - `docs/payroll-api.md` and `docs/vacancy-api.md` become **out of date** once Phase 1 starts. They will be rewritten as the slices land, and so will the Postman collections.
 
 ---
