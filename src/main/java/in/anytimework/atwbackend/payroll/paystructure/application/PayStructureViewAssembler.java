@@ -271,7 +271,7 @@ public class PayStructureViewAssembler {
                 .stream().map(PayStructureViewAssembler::categoryRule).toList();
 
         PayStructureFormRulesView.TryIt tryIt = new PayStructureFormRulesView.TryIt(tryItFields(type),
-                settings.assumptions(null));
+                settings.assumptions(today, null));
 
         PayStructureFormRulesView.DraftCandidates draft = versions.findDraft(structure.getId())
                 .map(d -> draftCandidates(d, loader.loadSpec(d.getId(), type)))

@@ -367,8 +367,9 @@ fields are simply null for a non-online row. **Status: 200 OK.**
 
 **Response:** `ApiResponse<AttendanceSettingResponse>` (§3.2) — the company's own customized row if one is
 effective **as of today**, else a synthesized platform default (currently seeded as 30 minutes grace, mode
-`AUTO` for all three conditions — these are admin-editable rate data, not hardcoded constants, so confirm
-the live values before assuming them in UI copy). **Status: 200 OK.** Never 404s for an unknown
+`AUTO` for all three conditions — the grace minutes come from the Payroll Setting
+`GRACE_PERIOD_DEFAULT_MINUTES` (`docs/payroll-api.md` §6.6), admin-editable data, not a hardcoded constant, so
+confirm the live values before assuming them in UI copy). **Status: 200 OK.** Never 404s for an unknown
 `companyId` — this read path is coded to never throw.
 
 | Code | HTTP | Why |
@@ -379,8 +380,8 @@ the live values before assuming them in UI copy). **Status: 200 OK.** Never 404s
 
 **Permission:** none of the `attendance.*` codes — requires **`SUPER_ADMIN` specifically**. Holding
 `attendance.approve` or any other `attendance.*` permission does **not** pass this check (same precedent as
-the designation module's statutory-settings update — this changes pay-adjacent, platform-wide behavior for
-a company, not a routine `attendance.*`-scoped action).
+the designation gross pay cap and the payroll designation statutory switches — this changes pay-adjacent,
+platform-wide behavior for a company, not a routine `attendance.*`-scoped action).
 
 **Request:** `UpdateAttendanceSettingRequest` (§3.2) — `graceMinutes` (`@Min(0)`), the three `ApprovalMode`
 fields (`@NotNull`). No `effectiveFrom` field — deliberate, see below.

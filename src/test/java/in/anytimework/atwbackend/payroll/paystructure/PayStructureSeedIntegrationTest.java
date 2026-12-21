@@ -1,8 +1,7 @@
 package in.anytimework.atwbackend.payroll.paystructure;
 
 import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.paystructure.domain.CalculationMethod;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentNameHistory;
@@ -23,6 +22,7 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersion
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersionRepository;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersionState;
 import in.anytimework.atwbackend.payroll.paystructure.domain.StartsAfter;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -129,7 +129,7 @@ class PayStructureSeedIntegrationTest {
     @Autowired
     private PayStructureStatutoryCategoryRepository switches;
     @Autowired
-    private PayrollRateLookupService rates;
+    private PayrollSettingLookup settings;
     @Autowired
     private PayComponentLookupService legacyLookup;
     @Autowired
@@ -316,9 +316,10 @@ class PayStructureSeedIntegrationTest {
                 + "'pay_component_statutory_mapping.view', 'pay_component_statutory_mapping.create', "
                 + "'pay_component_statutory_mapping.toggle_status')", Integer.class);
         assertThat(left).isZero();
-        Integer kept = jdbc.queryForObject("SELECT count(*) FROM admin_permission WHERE code IN "
-                + "('payroll_rate.view', 'payroll_setting.view', 'payroll.setup_view')", Integer.class);
-        assertThat(kept).as("only the six old codes were deleted").isEqualTo(3);
+        Integer kept = jdbc.queryForObject("SELECT count(*) FROM admin_permission WHERE code = 'payroll.setup_view'",
+                Integer.class);
+        assertThat(kept).as("payroll.setup_view stays (V70 later deleted payroll_rate.view and payroll_setting.view)")
+                .isEqualTo(1);
 
         assertThatThrownBy(() -> Class.forName("in.anytimework.atwbackend.payroll.api.admin.AdminPayComponentController"))
                 .isInstanceOf(ClassNotFoundException.class);
@@ -328,9 +329,9 @@ class PayStructureSeedIntegrationTest {
     void newLegalLimits_readBackAsTwoAndOneQuarter_forTheSeedDateAndForToday() {
         LocalDate today = LocalDate.now(clock);
         for (LocalDate date : List.of(SEED_DATE, today)) {
-            assertThat(rates.getRateValue(PayrollRateType.STATUTORY_MIN_OVERTIME_MULTIPLIER, date))
+            assertThat(settings.getNumber(PayrollSettingKey.STATUTORY_MIN_OVERTIME_MULTIPLIER, date))
                     .as("overtime legal minimum on " + date).isEqualByComparingTo("2");
-            assertThat(rates.getRateValue(PayrollRateType.STATUTORY_MIN_EL_DAYS_SALARY, date))
+            assertThat(settings.getNumber(PayrollSettingKey.STATUTORY_MIN_EL_DAYS_SALARY, date))
                     .as("Salary EL floor on " + date).isEqualByComparingTo("1.25");
         }
     }

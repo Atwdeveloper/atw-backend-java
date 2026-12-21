@@ -8,8 +8,8 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
@@ -66,7 +66,7 @@ class AttendanceServiceTest {
     private final AttendanceSettingService settingService = mock(AttendanceSettingService.class);
     private final FaceAuthService faceAuthService = mock(FaceAuthService.class);
     private final LeaveLookup leaveLookup = mock(LeaveLookup.class);
-    private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
@@ -79,7 +79,7 @@ class AttendanceServiceTest {
         // harmless for every other test here, which never reaches that code path.
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         return new AttendanceService(attendances, scheduleLookup, assignmentEnding, settingService, faceAuthService,
-                leaveLookup, payrollRateLookup, clock, transactionManager);
+                leaveLookup, payrollSettingLookup, clock, transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -555,7 +555,7 @@ class AttendanceServiceTest {
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
         when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
                 .thenReturn(List.of(mock(Attendance.class))); // only 1 row on file, not 3 -> no auto-exit
         stubSaveEchoesArgument();
@@ -590,7 +590,7 @@ class AttendanceServiceTest {
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
         when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
                 .thenReturn(List.of(mock(Attendance.class)));
         stubSaveEchoesArgument();
@@ -663,7 +663,7 @@ class AttendanceServiceTest {
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
         // The 3 most recent rows INCLUDING the one just derived for 2026-12-02 (the mocked repository's
         // save() does not actually persist anything, so this list must be stubbed explicitly - it is not
         // automatically updated by the save() call closeOutOneDay makes).
@@ -688,7 +688,7 @@ class AttendanceServiceTest {
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
         Attendance present = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), AttendanceStatus.PRESENT);
         Attendance day1 = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED);
         // The newest row (2026-12-02, being derived right now) is ALSO unexcused - 2 consecutive

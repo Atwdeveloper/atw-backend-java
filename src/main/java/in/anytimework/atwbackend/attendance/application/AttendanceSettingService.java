@@ -3,8 +3,8 @@ package in.anytimework.atwbackend.attendance.application;
 import in.anytimework.atwbackend.attendance.domain.AttendanceSetting;
 import in.anytimework.atwbackend.attendance.domain.AttendanceSettingRepository;
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
 import org.springframework.stereotype.Service;
@@ -22,7 +22,7 @@ import java.util.UUID;
  * same "never checked in the service layer" convention as every other service in this codebase).
  *
  * <p>See {@link AttendanceSetting}'s own class Javadoc for why this table is a LIGHTER effective-dated
- * shape than {@code payroll.domain.PayrollRate}/{@code PayrollSetting} - no {@code ACTIVE}/{@code INACTIVE}
+ * shape than {@code payroll.settings.domain.PayrollSetting} - no {@code ACTIVE}/{@code INACTIVE}
  * status, because the only mutation path here ({@link #update}) always schedules a change for TOMORROW,
  * never an arbitrary backdated correction.</p>
  */
@@ -31,14 +31,14 @@ public class AttendanceSettingService {
 
     private final AttendanceSettingRepository settings;
     private final CompanyLookupService companyLookup;
-    private final PayrollRateLookupService payrollRateLookup;
+    private final PayrollSettingLookup payrollSettingLookup;
     private final Clock clock;
 
     public AttendanceSettingService(AttendanceSettingRepository settings, CompanyLookupService companyLookup,
-                                    PayrollRateLookupService payrollRateLookup, Clock clock) {
+                                    PayrollSettingLookup payrollSettingLookup, Clock clock) {
         this.settings = settings;
         this.companyLookup = companyLookup;
-        this.payrollRateLookup = payrollRateLookup;
+        this.payrollSettingLookup = payrollSettingLookup;
         this.clock = clock;
     }
 
@@ -50,7 +50,7 @@ public class AttendanceSettingService {
 
     /**
      * The setting in force for this company as of {@code asOf} - its own customized row if one is
-     * effective by then, else the platform-wide default ({@code PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES}
+     * effective by then, else the platform-wide default ({@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES}
      * and {@link ApprovalMode#AUTO} for all three approval modes - the governing spec's own "auto by
      * default" wording). Never throws for an unknown {@code companyId} on this read path - callers that
      * need to validate the company itself exists do so separately (see {@link #update}).
@@ -61,7 +61,7 @@ public class AttendanceSettingService {
         if (row.isPresent()) {
             return toView(row.get(), true);
         }
-        int defaultGrace = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES, asOf).intValue();
+        int defaultGrace = payrollSettingLookup.getNumber(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES, asOf).intValue();
         return new AttendanceSettingView(companyId, defaultGrace, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, null, false);
     }
 
@@ -89,8 +89,8 @@ public class AttendanceSettingService {
             throw new ValidationException("Unknown company.");
         }
         LocalDate today = LocalDate.now(clock);
-        BigDecimal min = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_MIN_MINUTES, today);
-        BigDecimal max = payrollRateLookup.getRateValue(PayrollRateType.GRACE_PERIOD_MAX_MINUTES, today);
+        BigDecimal min = payrollSettingLookup.getNumber(PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES, today);
+        BigDecimal max = payrollSettingLookup.getNumber(PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES, today);
         BigDecimal requested = BigDecimal.valueOf(command.graceMinutes());
         if (requested.compareTo(min) < 0 || requested.compareTo(max) > 0) {
             throw new ValidationException("graceMinutes must be between " + min + " and " + max + " minutes (platform-configured range).");

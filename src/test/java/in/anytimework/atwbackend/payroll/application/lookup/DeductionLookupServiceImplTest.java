@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -39,11 +40,17 @@ class DeductionLookupServiceImplTest {
     private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-06-15T10:00:00Z"), ZoneId.of("UTC"));
 
     private final WorkerDeductionRepository deductions = mock(WorkerDeductionRepository.class);
-    private final DeductionLookupServiceImpl service = new DeductionLookupServiceImpl(deductions, FIXED_CLOCK);
+    private final DeductionTypeNames typeNames = mock(DeductionTypeNames.class);
+    private final DeductionLookupServiceImpl service = new DeductionLookupServiceImpl(deductions, typeNames, FIXED_CLOCK);
 
-    private static WorkerDeduction aDeduction(UUID companyId, UUID workerId, DeductionType type, boolean recurring, LocalDate createdOn) {
-        WorkerDeduction deduction = new WorkerDeduction(companyId, workerId, null, type, new BigDecimal("50.00"),
-                recurring, UUID.randomUUID(), "test reason");
+    private static final UUID FOOD = UUID.randomUUID();
+    private static final UUID ACCOMMODATION = UUID.randomUUID();
+    private static final UUID TRAVEL = UUID.randomUUID();
+    private static final UUID CUSTOM = UUID.randomUUID();
+
+    private static WorkerDeduction aDeduction(UUID companyId, UUID workerId, UUID type, boolean recurring, LocalDate createdOn) {
+        WorkerDeduction deduction = new WorkerDeduction(companyId, workerId, null, type, type.equals(CUSTOM),
+                new BigDecimal("50.00"), recurring, UUID.randomUUID(), "test reason");
         setCreatedAt(deduction, createdOn.atStartOfDay(ZoneId.of("UTC")).toInstant());
         return deduction;
     }
@@ -74,14 +81,16 @@ class DeductionLookupServiceImplTest {
     void activeDeductionsFor_mapsEachRowToDeductionAmount() {
         UUID workerId = UUID.randomUUID();
         UUID companyId = UUID.randomUUID();
-        WorkerDeduction food = aDeduction(companyId, workerId, DeductionType.FOOD, true, LocalDate.of(2026, 1, 1));
+        WorkerDeduction food = aDeduction(companyId, workerId, FOOD, true, LocalDate.of(2026, 1, 1));
         when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(food));
+        when(typeNames.of(List.of(FOOD))).thenReturn(Map.of(FOOD, "Food"));
 
         List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
 
         assertThat(result).hasSize(1);
         assertThat(result.get(0).deductionId()).isEqualTo(food.getId());
-        assertThat(result.get(0).type()).isEqualTo(DeductionType.FOOD);
+        assertThat(result.get(0).deductionTypeId()).isEqualTo(FOOD);
+        assertThat(result.get(0).deductionTypeName()).isEqualTo("Food");
         assertThat(result.get(0).amount()).isEqualByComparingTo("50.00");
         assertThat(result.get(0).reason()).isEqualTo("test reason");
     }
@@ -90,19 +99,20 @@ class DeductionLookupServiceImplTest {
     void activeDeductionsFor_excludesADeductionCreatedAfterTheCreditDate() {
         UUID workerId = UUID.randomUUID();
         UUID companyId = UUID.randomUUID();
-        WorkerDeduction createdAfterCreditDate = aDeduction(companyId, workerId, DeductionType.CUSTOM, false, LocalDate.of(2026, 7, 1));
+        WorkerDeduction createdAfterCreditDate = aDeduction(companyId, workerId, CUSTOM, false, LocalDate.of(2026, 7, 1));
         when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(createdAfterCreditDate));
 
         List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
 
         assertThat(result).isEmpty();
+        verify(typeNames, never()).of(any()); // nothing to name: no second query
     }
 
     @Test
     void activeDeductionsFor_includesADeductionCreatedOnOrBeforeTheCreditDate() {
         UUID workerId = UUID.randomUUID();
         UUID companyId = UUID.randomUUID();
-        WorkerDeduction createdOnCreditDate = aDeduction(companyId, workerId, DeductionType.TRAVEL, true, LocalDate.of(2026, 6, 15));
+        WorkerDeduction createdOnCreditDate = aDeduction(companyId, workerId, TRAVEL, true, LocalDate.of(2026, 6, 15));
         when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(createdOnCreditDate));
 
         List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
@@ -127,7 +137,7 @@ class DeductionLookupServiceImplTest {
 
     @Test
     void markApplied_onOneTimeDeduction_setsAppliedAtAndSaves() {
-        WorkerDeduction oneTime = aDeduction(UUID.randomUUID(), UUID.randomUUID(), DeductionType.FOOD, false, LocalDate.of(2026, 1, 1));
+        WorkerDeduction oneTime = aDeduction(UUID.randomUUID(), UUID.randomUUID(), FOOD, false, LocalDate.of(2026, 1, 1));
         when(deductions.findByIdForUpdate(oneTime.getId())).thenReturn(Optional.of(oneTime));
         when(deductions.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -139,7 +149,7 @@ class DeductionLookupServiceImplTest {
 
     @Test
     void markApplied_onRecurringDeduction_throwsIllegalStateException_neverSaves() {
-        WorkerDeduction recurring = aDeduction(UUID.randomUUID(), UUID.randomUUID(), DeductionType.ACCOMMODATION, true, LocalDate.of(2026, 1, 1));
+        WorkerDeduction recurring = aDeduction(UUID.randomUUID(), UUID.randomUUID(), ACCOMMODATION, true, LocalDate.of(2026, 1, 1));
         when(deductions.findByIdForUpdate(recurring.getId())).thenReturn(Optional.of(recurring));
 
         assertThatThrownBy(() -> service.markApplied(recurring.getId()))

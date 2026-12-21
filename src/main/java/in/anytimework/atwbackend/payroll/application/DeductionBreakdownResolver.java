@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
@@ -29,10 +30,13 @@ public class DeductionBreakdownResolver {
 
     private final PayrollCreditDeductionRepository creditDeductions;
     private final WorkerDeductionRepository deductions;
+    private final DeductionTypeNames typeNames;
 
-    public DeductionBreakdownResolver(PayrollCreditDeductionRepository creditDeductions, WorkerDeductionRepository deductions) {
+    public DeductionBreakdownResolver(PayrollCreditDeductionRepository creditDeductions, WorkerDeductionRepository deductions,
+                                      DeductionTypeNames typeNames) {
         this.creditDeductions = creditDeductions;
         this.deductions = deductions;
+        this.typeNames = typeNames;
     }
 
     /** The breakdown for one credit - empty if nothing was ever deducted from it. */
@@ -49,13 +53,16 @@ public class DeductionBreakdownResolver {
         Map<UUID, WorkerDeduction> byDeductionId = deductions
                 .findAllById(lines.stream().map(PayrollCreditDeduction::getWorkerDeductionId).distinct().toList())
                 .stream().collect(Collectors.toMap(WorkerDeduction::getId, d -> d));
+        Map<UUID, String> names = typeNames.of(byDeductionId.values().stream().map(WorkerDeduction::getDeductionTypeId).toList());
 
         return lines.stream().collect(Collectors.groupingBy(PayrollCreditDeduction::getPayrollCreditId,
-                Collectors.mapping(line -> toDeductionAmount(line, byDeductionId.get(line.getWorkerDeductionId())), Collectors.toList())));
+                Collectors.mapping(line -> toDeductionAmount(line, byDeductionId.get(line.getWorkerDeductionId()), names),
+                        Collectors.toList())));
     }
 
-    private static DeductionAmount toDeductionAmount(PayrollCreditDeduction line, WorkerDeduction deduction) {
-        return new DeductionAmount(line.getWorkerDeductionId(), deduction.getDeductionType(), line.getAmount(),
-                deduction.isRecurring(), deduction.getReason());
+    private static DeductionAmount toDeductionAmount(PayrollCreditDeduction line, WorkerDeduction deduction,
+                                                     Map<UUID, String> names) {
+        return new DeductionAmount(line.getWorkerDeductionId(), deduction.getDeductionTypeId(),
+                names.get(deduction.getDeductionTypeId()), line.getAmount(), deduction.isRecurring(), deduction.getReason());
     }
 }

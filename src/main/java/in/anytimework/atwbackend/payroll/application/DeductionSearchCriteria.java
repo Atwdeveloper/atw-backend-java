@@ -1,7 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 
 import java.time.LocalDate;
 import java.util.Set;
@@ -11,7 +10,7 @@ import java.util.UUID;
 public record DeductionSearchCriteria(
         UUID companyId,
         UUID workerId,
-        Set<DeductionType> types,
+        Set<UUID> deductionTypeIds,
         Set<DeductionApprovalStatus> approvalStatuses,
         LocalDate createdFrom,
         LocalDate createdTo

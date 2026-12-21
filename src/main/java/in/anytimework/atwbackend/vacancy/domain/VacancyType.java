@@ -21,7 +21,7 @@ import org.springframework.modulith.NamedInterface;
  * VacancyAssignmentSummary.vacancyType()} (the attendance module's one legitimate reason to know a
  * vacancy's pay-structure type, for the SALARY-only EL-eligibility rule) takes this type, so any other
  * module calling that lookup necessarily references this enum too. Same precedent as {@code
- * payroll.domain.PayrollRateType}'s identical annotation - see that enum's own Javadoc for the full
+ * payroll.settings.domain.PayrollSettingKey}'s identical annotation - see that enum's own Javadoc for the full
  * reasoning. Without this, {@code ApplicationModules.verify()} fails.</p>
  */
 @NamedInterface("api")

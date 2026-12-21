@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.vacancy.application;
 
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
@@ -40,14 +40,14 @@ class VacancyRefillSignalServiceTest {
 
     private final VacancyRefillSignalRepository signals = mock(VacancyRefillSignalRepository.class);
     private final VacancyRepository vacancies = mock(VacancyRepository.class);
-    private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
 
     private VacancyRefillSignalService service() {
-        return new VacancyRefillSignalService(signals, vacancies, payrollRateLookup, clock);
+        return new VacancyRefillSignalService(signals, vacancies, payrollSettingLookup, clock);
     }
 
     private Vacancy aVacancy(boolean autoRefillEnabled, int headcountRequired, int headcountFilled, LocalDate endDate) {
@@ -64,7 +64,7 @@ class VacancyRefillSignalServiceTest {
     }
 
     private void stubMinDaysRemaining(String days) {
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.AUTO_REFILL_MIN_DAYS_REMAINING), any()))
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_REFILL_MIN_DAYS_REMAINING), any()))
                 .thenReturn(new BigDecimal(days));
     }
 
@@ -92,7 +92,7 @@ class VacancyRefillSignalServiceTest {
         service().triggerIfEligible(vacancy, AssignmentEndedReason.COMPANY_REMOVAL);
 
         verify(signals, never()).save(any());
-        verify(payrollRateLookup, never()).getRateValue(any(), any());
+        verify(payrollSettingLookup, never()).getNumber(any(), any());
     }
 
     @Test

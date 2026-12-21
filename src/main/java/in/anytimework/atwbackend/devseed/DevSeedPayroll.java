@@ -6,7 +6,8 @@ import in.anytimework.atwbackend.payroll.application.DeductionService;
 import in.anytimework.atwbackend.payroll.application.PayrollAnomalyService;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeService;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeView;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import org.slf4j.Logger;
@@ -16,7 +17,9 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Dev-seed phase 5: company deductions (created BEFORE any sweep so they are actually applied at
@@ -40,16 +43,19 @@ public class DevSeedPayroll {
     private static final Logger log = LoggerFactory.getLogger(DevSeedPayroll.class);
 
     private final DeductionService deductionService;
+    private final DeductionTypeService deductionTypeService;
     private final PayrollCreditSweepService sweepService;
     private final PayrollCreditIngestionService ingestionService;
     private final PayrollMonthCloseService monthCloseService;
     private final PayrollAnomalyService anomalyService;
     private final PayrollAnomalyRepository anomalyRepository;
 
-    public DevSeedPayroll(DeductionService deductionService, PayrollCreditSweepService sweepService,
+    public DevSeedPayroll(DeductionService deductionService, DeductionTypeService deductionTypeService,
+                          PayrollCreditSweepService sweepService,
                           PayrollCreditIngestionService ingestionService, PayrollMonthCloseService monthCloseService,
                           PayrollAnomalyService anomalyService, PayrollAnomalyRepository anomalyRepository) {
         this.deductionService = deductionService;
+        this.deductionTypeService = deductionTypeService;
         this.sweepService = sweepService;
         this.ingestionService = ingestionService;
         this.monthCloseService = monthCloseService;
@@ -58,28 +64,31 @@ public class DevSeedPayroll {
     }
 
     public void seedDeductions(SeedContext ctx) {
+        // The V71 seed types, by name (their ids are random per database).
+        Map<String, UUID> type = deductionTypeService.list(null).stream()
+                .collect(Collectors.toMap(DeductionTypeView::name, DeductionTypeView::id));
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("blueoak"), ctx.workers.get("housekeeping_a"),
-                ctx.assignments.get("housekeeping_a"), DeductionType.ACCOMMODATION, new BigDecimal("30.00"),
+                ctx.assignments.get("housekeeping_a"), type.get("Accommodation"), new BigDecimal("30.00"),
                 true, ctx.superAdminId, "Staff accommodation facility"));
 
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("blueoak"), ctx.workers.get("housekeeping_b"),
-                ctx.assignments.get("housekeeping_b"), DeductionType.FOOD, new BigDecimal("50.00"),
+                ctx.assignments.get("housekeeping_b"), type.get("Food"), new BigDecimal("50.00"),
                 false, ctx.superAdminId, "Canteen meal"));
 
         // Deliberately exceeds this worker's per-day cap (gross 800, unskilled... semiskilled floor 720,
         // cap = min(800-720, 50%*800) = 80) - raises DEDUCTION_CAPPED automatically on ingestion.
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("blueoak"), ctx.workers.get("security_guard_a"),
-                ctx.assignments.get("security_guard_a"), DeductionType.TRAVEL, new BigDecimal("150.00"),
+                ctx.assignments.get("security_guard_a"), type.get("Travel"), new BigDecimal("150.00"),
                 false, ctx.superAdminId, "One-time relocation travel cost"));
 
         UUID customApproved = deductionService.create(new CreateDeductionCommand(ctx.companies.get("shreeram"),
-                ctx.workers.get("mason_a"), ctx.assignments.get("mason_a"), DeductionType.CUSTOM, new BigDecimal("200.00"),
+                ctx.workers.get("mason_a"), ctx.assignments.get("mason_a"), type.get("Custom"), new BigDecimal("200.00"),
                 false, ctx.secondAdminId, "Tool replacement cost")).id();
         deductionService.decide(customApproved, true, ctx.superAdminId);
 
         // Left PENDING_APPROVAL on purpose - a live "awaiting decision" worklist example.
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("shreeram"), ctx.workers.get("mason_b"),
-                ctx.assignments.get("mason_b"), DeductionType.CUSTOM, new BigDecimal("150.00"),
+                ctx.assignments.get("mason_b"), type.get("Custom"), new BigDecimal("150.00"),
                 false, ctx.superAdminId, "Uniform replacement cost"));
     }
 

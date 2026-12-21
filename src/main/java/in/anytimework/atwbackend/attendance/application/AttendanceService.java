@@ -8,8 +8,8 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
@@ -66,14 +66,14 @@ public class AttendanceService {
     private final AttendanceSettingService settingService;
     private final FaceAuthService faceAuthService;
     private final LeaveLookup leaveLookup;
-    private final PayrollRateLookupService payrollRateLookup;
+    private final PayrollSettingLookup payrollSettingLookup;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
     public AttendanceService(AttendanceRepository attendances, VacancyAssignmentLookupService scheduleLookup,
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
-                             PayrollRateLookupService payrollRateLookup, Clock clock,
+                             PayrollSettingLookup payrollSettingLookup, Clock clock,
                              PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.scheduleLookup = scheduleLookup;
@@ -81,7 +81,7 @@ public class AttendanceService {
         this.settingService = settingService;
         this.faceAuthService = faceAuthService;
         this.leaveLookup = leaveLookup;
-        this.payrollRateLookup = payrollRateLookup;
+        this.payrollSettingLookup = payrollSettingLookup;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -290,7 +290,7 @@ public class AttendanceService {
             return false;
         }
 
-        int threshold = payrollRateLookup.getRateValue(PayrollRateType.AUTO_EXIT_ABSENCE_DAYS, date).intValue();
+        int threshold = payrollSettingLookup.getNumber(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, date).intValue();
         List<Attendance> recent = attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(
                 vacancyApplicationId, PageRequest.of(0, threshold));
         boolean allUnexcused = recent.size() == threshold

@@ -163,10 +163,11 @@ nothing is silently skipped just because a rate happens to be missing.
    concept for a per-piece rate, so it can't be hard-blocked — the figure is still shown to the admin).
 4. If a bonus percent is set at all, it must be ≥ the statutory minimum bonus (`STATUTORY_MIN_BONUS_PERCENT`,
    8.33% today).
-5. If the shift overlaps the **night window (22:00–06:00)**, `transport_safety_confirmed` must be true.
-6. Resolve employer PF/ESIC/gratuity percentages — **each one individually zeroed out** if this vacancy's
-   designation has that statutory contribution switched off (`pf_enabled`/`esic_enabled`/`gratuity_enabled`
-   on `designation`, see §2.10). Then compute the full per-worker cost breakdown.
+5. If the shift overlaps the **night window** (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from
+   01-Jan-2026; no longer hardcoded since redesign step 1c), `transport_safety_confirmed` must be true.
+6. Resolve employer PF/ESIC/gratuity percentages from the Statutory screen — **each one individually zeroed
+   out** if this vacancy's designation has that statutory category switched Off on the date (§4.3). Then
+   compute the full per-worker cost breakdown.
 7. **Only for `SALARY`/`DAILY`** (never `HOURLY`/`PIECE_RATE`): if the designation has a
    `max_daily_gross_pay_cap` and this vacancy's daily-equivalent gross pay exceeds it, resolve the
    `GROSS_PAY_CAP_ENFORCEMENT` setting — `WARN` publishes anyway with a warning on the response;
@@ -504,7 +505,7 @@ grace, no overtime).
 | `grace_minutes` | INT | ≥ 0 |
 | `late_arrival_approval_mode` / `overtime_approval_mode` / `week_off_work_approval_mode` | VARCHAR(10) default `AUTO` | `AUTO`/`MANUAL` only |
 | `effective_from` | DATE | a change always schedules for **tomorrow** — never backdated |
-| UNIQUE (`company_id`, `effective_from`) | | lighter-weight effective-dated shape than `payroll_rate` (no `status` column — see §4.2) since there's no "undo a past entry" workflow here |
+| UNIQUE (`company_id`, `effective_from`) | | lighter-weight effective-dated shape than `payroll_setting` (no `status` column — see §4.2) since there's no "undo a past entry" workflow here |
 | audit columns | | |
 
 #### `attendance_adjustment` — append-only edit log
@@ -560,37 +561,38 @@ statutory rule. Priority order, straight from the project charter: **correctness
 
 ### 4.2 Reference data — the constants everything else is computed from
 
-`payroll_rate` is the single source of truth for every statutory/operational constant in this codebase —
-versioned, effective-dated (a correction is always a *new* row with a later `effective_from`, never an edit
-of an existing one), and scoped `ACTIVE`/`INACTIVE`.
+Since payroll redesign step 1c (`V70`) there are two sources, both versioned by date (a change is a *new* row
+from a future date, never an edit of an existing one) and both read "as of" the date being computed:
 
-| `rate_type` | Seeded value | What it's for |
+**Statutory law → the Statutory screen** (`statutory_category` / `statutory_version` / `statutory_row`,
+`docs/payroll-api.md` §6.9). Today's engine and the vacancy cost read these nine numbers from it, from
+01-Jan-2026: Employee PF 12%; Employer EPF 3.67%, EPS 8.33%, EDLI 0.50%, PF Admin 0.50% (together "employer PF",
+13%); PF wage ceiling ₹15,000/month; Employee ESIC 0.75%; Employer ESIC 3.25%; Gratuity 4.81% (flat, uncapped).
+A row or category Inactive on the date counts as 0; no version in force is an error.
+
+**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 26 keys). The ones
+this guide's flows read:
+
+| `setting_key` | Value from 01-Jan-2026 | What it's for |
 |---|---|---|
-| `EMPLOYEE_PF_PERCENT` | 12.00% | worker's own PF deduction |
-| `EMPLOYER_EPF_PERCENT` | 3.67% | } |
-| `EMPLOYER_EPS_PERCENT` | 8.33% | } sum to "employer PF" (13.00%) |
-| `EMPLOYER_EDLI_PERCENT` | 0.50% | } |
-| `EMPLOYER_PF_ADMIN_PERCENT` | 0.50% | } |
-| `PF_WAGE_CEILING` | ₹15,000/month | PF is only ever charged against the smaller of actual wage or this |
-| `EMPLOYEE_ESIC_PERCENT` | 0.75% | worker's own ESIC deduction |
-| `EMPLOYER_ESIC_PERCENT` | 3.25% | company's own ESIC contribution |
-| `GRATUITY_PERCENT` | 4.81% | flat accrual, uncapped (held-pool/payout lifecycle not built yet) |
 | `STATUTORY_MIN_BONUS_PERCENT` | 8.33% | the legal floor a vacancy's own bonus% must meet |
 | `BONUS_BASE_CEILING` | ₹7,000 | government ceiling the bonus is calculated against |
-| `GST_PERCENT` | 18.00% | (billing-time concern, not used per-credit) |
-| `STANDARD_MONTH_DAYS` | 26 | used in SALARY↔hourly conversions |
+| `GST_PERCENT` | 18% | (billing-time concern, not used per-credit) |
+| `SALARY_MIN_WAGE_CHECK_DAYS` | 26 | days used in the SALARY minimum-wage check and SALARY↔hourly conversions (was `STANDARD_MONTH_DAYS`) |
 | `NORMAL_WORKING_DAY_HOURS` | 8 | used in SALARY/DAILY↔hourly conversions |
+| `NIGHT_SHIFT_WINDOW` | 22:00–06:00 | the night window for transport safety (§2.5) — no longer hardcoded |
+| `MAX_TOTAL_DEDUCTION_PERCENT` / `MIN_WAGE_WALL` | 50% / On | the deduction walls (§4.7) |
 | `TRIAL_MAX_DAYS_SALARY` | 2 days | hard cap a SALARY vacancy's own trial can't exceed |
 | `TRIAL_MAX_HOURS_OTHER` | 4 hours | hard cap for DAILY/HOURLY/PIECE_RATE trials |
 | `AUTO_EXIT_ABSENCE_DAYS` | 3 | the auto-exit threshold (§3.5) |
 | `GRACE_PERIOD_DEFAULT_MINUTES` / `MIN` / `MAX` | 30 / 0 / 60 | attendance grace-window bounds |
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
 | `DEFAULT_BONUS_PERCENT` | 8.33% | DAILY/HOURLY/PIECE_RATE's own bonus % (SALARY uses the vacancy's own `bonus_percent` instead) |
-| `DEFAULT_EL_PERCENT` | 5.00% | DAILY/HOURLY/PIECE_RATE's own EL % (SALARY uses `elAmount`, a flat ₹) |
-| `STATUTORY_MIN_OVERTIME_MULTIPLIER` | 2× | (redesign step 1b, `V69`) Overtime legal minimum: a Pay Structure whose Overtime lower limit is below it gets an Activate warning |
-| `STATUTORY_MIN_EL_DAYS_SALARY` | 1.25 days a month | (redesign step 1b, `V69`) EL floor for Salary: a Salary Earned Leave on Days of Pay whose lower limit is below it blocks Activate |
+| `DEFAULT_EL_PERCENT` | 5% | DAILY/HOURLY/PIECE_RATE's own EL % (SALARY uses `elAmount`, a flat ₹) |
+| `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
+| `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
 
-`payroll_setting` holds policy switches, not numbers — today just `GROSS_PAY_CAP_ENFORCEMENT = WARN`.
+The old `payroll_rate` table and its admin API were dropped in step 1c.
 
 `legacy_pay_component` (called `pay_component` until payroll redesign step 1b) is a simple catalog of named
 pay pieces: `BONUS`, `EL`, `NIGHT_ALLOWANCE`, `HRA`, `CONVEYANCE`, `OVERTIME` (note: **no `BASIC` row** — it's
@@ -603,13 +605,16 @@ The credit engine's 50% add-back (§4.6) and the vacancy publish check (§2.5) k
 1e/1f, and step 1f drops both tables. The new admin screen that replaces them is Pay Structures
 (`docs/payroll-api.md` §6.10).
 
-### 4.3 Designation-level statutory opt-outs
+### 4.3 Designation-level statutory switches
 
-`designation` (owned by the Masterdata module, not this one) got 4 new columns in V50:
-`pf_enabled`/`esic_enabled`/`gratuity_enabled` (all default `true`) and an optional
-`max_daily_gross_pay_cap`. Both `VacancyService.publish()` and `PayrollCreditService` read these — if a
-designation has, say, `esic_enabled = false`, that contribution is **zeroed out and never even resolved**
-for every vacancy/credit under that designation, not just "shown as zero."
+Since payroll redesign step 1c (`V72`), a statutory category (EPF, ESIC, Gratuity, or one added later) can be
+switched **Off for one designation from a date** — table `designation_statutory_setting`, owned by Payroll,
+screen `docs/payroll-api.md` §6.11. No row means On. `V72` copied the old `pf_enabled`/`esic_enabled`/
+`gratuity_enabled` columns on `designation` as Off rows from 01-Jan-2026, then dropped those columns. Both
+`VacancyService.publish()` and `PayrollCreditService` ask for the switches in force on their date — if a
+designation has, say, ESIC Off, that contribution is **zeroed out and never even resolved** for every
+vacancy/credit under that designation, not just "shown as zero." The optional `max_daily_gross_pay_cap` stays
+on `designation` (Masterdata).
 
 ### 4.4 The sweep — turning a settled attendance day into money
 
@@ -735,17 +740,21 @@ Employer PF/ESIC and gratuity are **never capped** — flat percentages every ti
 > unresolved note: *"CA to confirm: ESIC on basic assumes HRA and conveyance are excluded components."* This
 > has never been signed off by a chartered accountant. See §6.
 
-### 4.7 Company deductions — food, accommodation, travel, custom
+### 4.7 Company deductions — one row per deduction type
 
-`worker_deduction` — a company charges a worker for food/accommodation/travel (no approval needed — usable
-immediately) or a `CUSTOM` deduction (needs a *different* admin's maker-checker approval first). Each
+`worker_deduction` — a company charges a worker under a **deduction type** from the `deduction_type` list
+(redesign step 1c, `V71`; seeded Food, Accommodation, Travel — no approval needed, usable immediately — and
+Custom, which needs a *different* admin's maker-checker approval first). Admins add types without a code
+change (`docs/payroll-api.md` §6.7); whether a deduction needs approval is fixed from its type when it is made. Each
 deduction is either **one-time** (consumed once, marked `applied_at`) or **recurring** (re-applied every
 eligible attended day, forever, with no separate "still active" flag — it naturally stops mattering once the
 worker has no more assignment to attach credits to).
 
-**Two walls cap how much can actually be deducted from any one day**, whichever is smaller:
-1. Gross earning minus the minimum-wage floor for that day (never push someone below minimum wage).
-2. 50% of gross earning (never take more than half a day's pay).
+**Two walls cap how much can actually be deducted from any one day**, whichever is smaller (both Payroll
+Settings, read for the credit date since step 1c):
+1. Gross earning minus the minimum-wage floor for that day (never push someone below minimum wage) — only
+   while `MIN_WAGE_WALL` is On (seeded On).
+2. `MAX_TOTAL_DEDUCTION_PERCENT` of gross earning (seeded 50%: never take more than half a day's pay).
 
 If the requested deductions exceed what's allowed, only the capped amount is applied, and a
 `DEDUCTION_CAPPED` anomaly is raised automatically (§4.9) — nothing fails silently.
@@ -802,26 +811,40 @@ month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 
 ### 4.11 Database tables — Payroll module
 
-#### `payroll_rate` — versioned statutory/operational constants (see table in §4.2 for the live values)
+#### `payroll_setting` — dated Payroll Settings (reshaped by `V70`; `payroll_rate` was dropped)
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `rate_type` | VARCHAR(40) | e.g. `EMPLOYEE_PF_PERCENT` |
-| `rate_value` | NUMERIC(14,4) | > 0 — except `GRACE_PERIOD_MIN_MINUTES`, deliberately allowed to be 0 |
-| `effective_from` | DATE | |
-| `status` | VARCHAR(20) default `ACTIVE` | `ACTIVE`/`INACTIVE` |
-| UNIQUE (`rate_type`, `effective_from`) WHERE `status='ACTIVE'` | | a correction is always a new row, never an edit |
+| `setting_key` | VARCHAR(40) | one of the 26 `PayrollSettingKey` values (keys, types and limits live in the Java enum) |
+| `value_number` / `value_text` / `value_json` | NUMERIC(14,4) / VARCHAR(40) / JSONB | one is set, by the key's type: a number; a choice token; a time window or cancellation windows (JSON). Month days keeps its mode in `value_text` (plus the days in `value_number` when Fixed); a CHECK enforces this |
+| `effective_from` | DATE | scheduled for a future date only, via the API |
+| `reason` | VARCHAR(500) | why it changed |
+| `status` | VARCHAR(20) default `ACTIVE` | `ACTIVE`/`CANCELLED` (a scheduled change cancelled before its date) |
+| UNIQUE (`setting_key`, `effective_from`) WHERE `status='ACTIVE'` | | |
 | audit columns | | |
 
-#### `payroll_setting`
+#### `deduction_type` — the deduction types list (`V71`)
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `setting_key` | VARCHAR(40) | only `GROSS_PAY_CAP_ENFORCEMENT` today |
-| `setting_value` | VARCHAR(20) | `WARN`/`BLOCK` |
-| `effective_from` / `status` | same shape as `payroll_rate` | |
+| `name` / `payslip_name` | VARCHAR(100) | not blank; name unique ignoring case and all spaces |
+| `needs_approval` | BOOLEAN | copied onto each deduction's approval status when it is made |
+| `display_order` | INT | > 0, screen order |
+| `status` | VARCHAR(20) default `ACTIVE` | `ACTIVE`/`INACTIVE` — never deleted |
+| audit columns | | |
+
+#### `designation_statutory_setting` — designation switches (`V72`)
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `designation_id` | UUID NOT NULL | FK → `designation`, `CASCADE` |
+| `statutory_category_id` | UUID NOT NULL | FK → `statutory_category`, `RESTRICT` |
+| `enabled` | BOOLEAN | On/Off from `effective_from` |
+| `effective_from` / `reason` / `status` | DATE / VARCHAR(500) / `ACTIVE`\|`CANCELLED` | |
+| UNIQUE (`designation_id`, `statutory_category_id`, `effective_from`) WHERE `status='ACTIVE'` | | |
 | audit columns | | |
 
 #### `legacy_pay_component` — read-only since redesign step 1b (no admin API), dropped in 1f
@@ -848,7 +871,7 @@ Renamed from `pay_component_statutory_mapping` by `V69`.
 | `pay_component_id` | UUID NOT NULL | FK → `legacy_pay_component`, `RESTRICT` |
 | `statutory_head` | VARCHAR(30) | only `WAGE_BASE_TEST` today |
 | `excluded` | BOOLEAN | true for HRA/CONVEYANCE/BONUS/EL/OVERTIME, false for NIGHT_ALLOWANCE |
-| `effective_from` / `status` | versioned, same shape as `payroll_rate` | |
+| `effective_from` / `status` | versioned by date, `ACTIVE`/`INACTIVE` | |
 | UNIQUE (`pay_component_id`, `statutory_head`, `effective_from`) WHERE `status='ACTIVE'` | | |
 | audit columns | | |
 
@@ -914,10 +937,10 @@ nothing was held).
 | `id` | UUID PK | |
 | `company_id` / `worker_id` | UUID NOT NULL | FK, `RESTRICT` |
 | `vacancy_application_id` | UUID nullable | FK, `SET NULL` — audit/display only, **never read by the payroll engine itself** |
-| `deduction_type` | VARCHAR(20) | `FOOD`/`ACCOMMODATION`/`TRAVEL`/`CUSTOM` |
+| `deduction_type_id` | UUID NOT NULL | FK → `deduction_type`, `RESTRICT` (replaced the old `deduction_type` enum column in `V71`) |
 | `amount` | NUMERIC(10,2) | > 0, per-occurrence |
 | `recurring` | BOOLEAN | |
-| `approval_status` | VARCHAR(20) default `NOT_REQUIRED` | `NOT_REQUIRED`/`PENDING_APPROVAL`/`APPROVED`/`REJECTED` — only `CUSTOM` is ever anything but `NOT_REQUIRED` |
+| `approval_status` | VARCHAR(20) default `NOT_REQUIRED` | `NOT_REQUIRED`/`PENDING_APPROVAL`/`APPROVED`/`REJECTED` — starts `PENDING_APPROVAL` only when its type needed approval when it was made |
 | `requested_by_admin_id` | UUID NOT NULL | FK, `RESTRICT` |
 | `decided_by_admin_id` / `decided_at` | nullable, paired | |
 | `applied_at` | TIMESTAMPTZ nullable | one-time deductions only — a recurring one never gets "used up" |

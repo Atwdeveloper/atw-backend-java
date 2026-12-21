@@ -15,7 +15,7 @@ import java.util.UUID;
 /**
  * Whether a {@link LegacyPayComponent} counts toward a given {@link StatutoryHead}'s base, effective from a
  * given date: the OLD design's way of storing the spec's "rate minus bonus minus EL" minimum-wage base. Same
- * dated, append-only shape as {@link PayrollRate}: a correction was always a new row, never an edit.
+ * dated, append-only shape as the old {@code payroll_rate} table (dropped in V70): a correction was always a new row, never an edit.
  *
  * <p>Read-only since payroll redesign step 1b: V69 renamed the table to
  * {@code legacy_pay_component_statutory_mapping} and step 1b deleted its admin API. Renamed from

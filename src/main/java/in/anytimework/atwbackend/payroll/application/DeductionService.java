@@ -1,8 +1,10 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeService;
+import in.anytimework.atwbackend.payroll.deduction.application.UsableDeductionType;
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
@@ -29,14 +31,16 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Company-side worker deductions (governing spec Sec 5.6) - creation (single + bulk), the CUSTOM-only
- * maker-checker decision, and the admin monthly listing. Authorization ({@code deduction.create/.approve/
+ * Company-side worker deductions (governing spec Sec 5.6) - creation (single + bulk), the maker-checker decision for
+ * deductions whose type needed approval when they were made, and the admin monthly listing. Authorization ({@code deduction.create/.approve/
  * .view}) is left entirely to the admin controller, this codebase's standing "service layer has zero
  * permission checks" convention.
  *
@@ -61,17 +65,22 @@ import java.util.UUID;
 @Service
 public class DeductionService {
 
-    private static final Set<String> ALLOWED_SORT = Set.of("deductionType", "amount", "recurring", "approvalStatus", "createdAt");
+    private static final Set<String> ALLOWED_SORT = Set.of("amount", "recurring", "approvalStatus", "createdAt");
 
     private final WorkerDeductionRepository deductions;
+    private final DeductionTypeService typeService;
+    private final DeductionTypeNames typeNames;
     private final CompanyLookupService companyLookup;
     private final WorkerLookupService workerLookup;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
-    public DeductionService(WorkerDeductionRepository deductions, CompanyLookupService companyLookup,
+    public DeductionService(WorkerDeductionRepository deductions, DeductionTypeService typeService,
+                            DeductionTypeNames typeNames, CompanyLookupService companyLookup,
                             WorkerLookupService workerLookup, Clock clock, PlatformTransactionManager transactionManager) {
         this.deductions = deductions;
+        this.typeService = typeService;
+        this.typeNames = typeNames;
         this.companyLookup = companyLookup;
         this.workerLookup = workerLookup;
         this.clock = clock;
@@ -79,10 +88,16 @@ public class DeductionService {
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    /** Creates one deduction for one worker. See this class's own Javadoc for why {@code vacancyApplicationId} is never ownership-validated. */
+    /**
+     * Creates one deduction for one worker. The type must exist (404) and be Active (422); its "needs approval" is
+     * fixed on the deduction now. See this class's own Javadoc for why {@code vacancyApplicationId} is never
+     * ownership-validated.
+     */
     @Transactional
     public DeductionView create(CreateDeductionCommand command) {
-        return toView(createOne(command));
+        validate(command);
+        UsableDeductionType type = typeService.requireUsable(command.deductionTypeId());
+        return toView(createOne(command, type), type.name());
     }
 
     /**
@@ -102,11 +117,23 @@ public class DeductionService {
      * and fixes the identical way.
      */
     public BulkActionResult createBulk(List<CreateDeductionCommand> commands) {
+        // The type is a request-level choice: read each distinct one once, before the loop. Unknown (404) or
+        // Inactive (422) fails the whole request, not each worker.
+        Map<UUID, UsableDeductionType> types = new HashMap<>();
+        for (CreateDeductionCommand command : commands) {
+            if (command.deductionTypeId() == null) {
+                throw new ValidationException("deductionTypeId is required.");
+            }
+            types.computeIfAbsent(command.deductionTypeId(), typeService::requireUsable);
+        }
         int successCount = 0;
         List<BulkActionFailure> failures = new ArrayList<>();
         for (CreateDeductionCommand command : commands) {
             try {
-                requiresNewTransaction.executeWithoutResult(status -> createOne(command));
+                requiresNewTransaction.executeWithoutResult(status -> {
+                    validate(command);
+                    createOne(command, types.get(command.deductionTypeId()));
+                });
                 successCount++;
             } catch (ApplicationException e) {
                 failures.add(new BulkActionFailure(command.workerId(), e.getMessage()));
@@ -115,8 +142,7 @@ public class DeductionService {
         return new BulkActionResult(successCount, failures);
     }
 
-    private WorkerDeduction createOne(CreateDeductionCommand command) {
-        validate(command);
+    private WorkerDeduction createOne(CreateDeductionCommand command, UsableDeductionType type) {
         if (!companyLookup.exists(command.companyId())) {
             throw new ResourceNotFoundException("Company not found");
         }
@@ -124,7 +150,8 @@ public class DeductionService {
             throw new ResourceNotFoundException("Worker not found");
         }
         WorkerDeduction deduction = new WorkerDeduction(command.companyId(), command.workerId(), command.vacancyApplicationId(),
-                command.deductionType(), command.amount(), command.recurring(), command.requestedByAdminId(), command.reason());
+                type.id(), type.needsApproval(), command.amount(), command.recurring(), command.requestedByAdminId(),
+                command.reason());
         return deductions.save(deduction);
     }
 
@@ -135,8 +162,8 @@ public class DeductionService {
         if (command.workerId() == null) {
             throw new ValidationException("workerId is required.");
         }
-        if (command.deductionType() == null) {
-            throw new ValidationException("deductionType is required.");
+        if (command.deductionTypeId() == null) {
+            throw new ValidationException("deductionTypeId is required.");
         }
         if (command.requestedByAdminId() == null) {
             throw new ValidationException("requestedByAdminId is required.");
@@ -147,19 +174,19 @@ public class DeductionService {
     }
 
     /**
-     * Approves or rejects a {@code PENDING_APPROVAL} CUSTOM deduction (the spec's own maker-checker
-     * requirement - FOOD/ACCOMMODATION/TRAVEL never reach this method at all, since they are never anything
-     * but {@code NOT_REQUIRED}). Rejected (422) if the deduction's type is not CUSTOM, if it is not
-     * currently {@code PENDING_APPROVAL}, or if {@code decidingAdminId} is the SAME admin who requested it -
-     * mirrors {@code ManualAttendanceService.approveAttendance}'s identical "different admin must approve" rule.
+     * Approves or rejects a {@code PENDING_APPROVAL} deduction (the spec's own maker-checker requirement). Only the
+     * deduction's own approval status counts, never its type's current "needs approval" (step 1c decision U1): a
+     * deduction made while its type needed no approval is {@code NOT_REQUIRED} and never reaches a decision.
+     * Rejected (422) if it is not currently {@code PENDING_APPROVAL}, or if {@code decidingAdminId} is the SAME admin
+     * who requested it - mirrors {@code ManualAttendanceService.approveAttendance}'s identical "different admin must
+     * approve" rule.
      */
     @Transactional
     public DeductionView decide(UUID deductionId, boolean approved, UUID decidingAdminId) {
         WorkerDeduction deduction = deductions.findByIdForUpdate(deductionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Worker deduction not found"));
-        if (deduction.getDeductionType() != DeductionType.CUSTOM) {
-            throw new BusinessRuleException("Only CUSTOM deductions require approval (this deduction's type is "
-                    + deduction.getDeductionType() + ").");
+        if (deduction.getApprovalStatus() == DeductionApprovalStatus.NOT_REQUIRED) {
+            throw new BusinessRuleException("This deduction needs no approval: its type needed none when it was made.");
         }
         if (deduction.getApprovalStatus() != DeductionApprovalStatus.PENDING_APPROVAL) {
             throw new BusinessRuleException("This deduction is not pending approval (current status: "
@@ -183,7 +210,11 @@ public class DeductionService {
         return toView(deductions.findById(id).orElseThrow(() -> new ResourceNotFoundException("Worker deduction not found")));
     }
 
-    /** The "monthly list for admin" screen the spec requires for CUSTOM deductions - in practice usable for every type. Paginated: this table grows without bound over time. */
+    private DeductionView toView(WorkerDeduction d) {
+        return toView(d, typeNames.of(List.of(d.getDeductionTypeId())).get(d.getDeductionTypeId()));
+    }
+
+    /** The "monthly list for admin" screen the spec requires for deductions that need approval - in practice usable for every type. Paginated: this table grows without bound over time. */
     @Transactional(readOnly = true)
     public PageResponse<DeductionView> list(DeductionSearchCriteria criteria, Pageable pageable) {
         SortValidation.assertSortable(pageable, ALLOWED_SORT);
@@ -194,8 +225,8 @@ public class DeductionService {
         if (criteria.workerId() != null) {
             predicates.add(DeductionSpecifications.hasWorkerId(criteria.workerId()));
         }
-        if (criteria.types() != null && !criteria.types().isEmpty()) {
-            predicates.add(DeductionSpecifications.hasTypes(criteria.types()));
+        if (criteria.deductionTypeIds() != null && !criteria.deductionTypeIds().isEmpty()) {
+            predicates.add(DeductionSpecifications.hasTypeIds(criteria.deductionTypeIds()));
         }
         if (criteria.approvalStatuses() != null && !criteria.approvalStatuses().isEmpty()) {
             predicates.add(DeductionSpecifications.hasApprovalStatuses(criteria.approvalStatuses()));
@@ -208,11 +239,14 @@ public class DeductionService {
                     from.atStartOfDay(zone).toInstant(), to.plusDays(1).atStartOfDay(zone).toInstant().minusNanos(1)));
         }
         Page<WorkerDeduction> page = deductions.findAll(Specifications.allOf(predicates), pageable);
-        return PageResponse.from(page.map(DeductionService::toView));
+        // One query for the page's type names, never one per row.
+        Map<UUID, String> names = typeNames.of(page.getContent().stream().map(WorkerDeduction::getDeductionTypeId).toList());
+        return PageResponse.from(page.map(d -> toView(d, names.get(d.getDeductionTypeId()))));
     }
 
-    private static DeductionView toView(WorkerDeduction d) {
-        return new DeductionView(d.getId(), d.getCompanyId(), d.getWorkerId(), d.getVacancyApplicationId(), d.getDeductionType(),
+    private static DeductionView toView(WorkerDeduction d, String typeName) {
+        return new DeductionView(d.getId(), d.getCompanyId(), d.getWorkerId(), d.getVacancyApplicationId(),
+                d.getDeductionTypeId(), typeName,
                 d.getAmount(), d.isRecurring(), d.getApprovalStatus(), d.getRequestedByAdminId(), d.getDecidedByAdminId(),
                 d.getDecidedAt(), d.getAppliedAt(), d.getReason(), d.getCreatedAt());
     }

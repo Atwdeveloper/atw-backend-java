@@ -2,9 +2,6 @@ package in.anytimework.atwbackend.payroll.paystructure.application;
 
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
-import in.anytimework.atwbackend.payroll.application.PayrollRateService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.payroll.engine.BenefitPayout;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.AdminPayStructureController;
@@ -31,11 +28,14 @@ import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryRounding;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSetting;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingRepository;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingStatus;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
-import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -98,9 +98,7 @@ class PayStructureTryIntegrationTest {
     @Autowired
     private StatutoryService statutoryService;
     @Autowired
-    private PayrollRateRepository rates;
-    @Autowired
-    private PayrollRateService rateService;
+    private PayrollSettingRepository settingRows;
     @Autowired
     private AdminUserRepository adminUsers;
     @Autowired
@@ -200,9 +198,12 @@ class PayStructureTryIntegrationTest {
                 .orElseThrow();
     }
 
-    private UUID activeRateId(PayrollRateType type) {
-        return rates.findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(type,
-                ActiveStatus.ACTIVE, today()).orElseThrow().getId();
+    /** Takes away the value in force today (only a test can: the API cancels future changes only). */
+    private void retract(PayrollSettingKey key) {
+        PayrollSetting row = settingRows.findFirstBySettingKeyAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
+                key, PayrollSettingStatus.ACTIVE, today()).orElseThrow();
+        row.cancel();
+        settingRows.saveAndFlush(row);
     }
 
     /** Try it's sample, filled the way the screen fills it; every field starts empty (the service's defaults). */
@@ -632,7 +633,7 @@ class PayStructureTryIntegrationTest {
 
     @Test
     void aSettingWithNoValueOnAsOf_is422_neverA500() {
-        rateService.updateStatus(activeRateId(PayrollRateType.NORMAL_WORKING_DAY_HOURS), ActiveStatus.INACTIVE);
+        retract(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS);
 
         assertOneProblem(refused(BusinessRuleException.class, inForce(HOURLY), Sample.rate("100")), null,
                 "No value for “Normal working-day hours” on " + PayText.date(today()) + ".");
@@ -645,11 +646,14 @@ class PayStructureTryIntegrationTest {
         BusinessRuleException ex = refused(BusinessRuleException.class, inForce(DAILY),
                 Sample.rate("1000").asOf(before));
 
-        assertThat(ex).hasMessage("The Try it inputs have 3 problems. Fix them and try again.");
+        assertThat(ex).hasMessage("The Try it inputs have 6 problems. Fix them and try again.");
         assertThat(ex.getFieldErrors()).extracting(ApiError.FieldError::message).containsExactly(
                 "No value for “Normal working-day hours” on " + PayText.date(before) + ".",
                 "No value for “Bonus base ceiling” on " + PayText.date(before) + ".",
-                "No value for “GST” on " + PayText.date(before) + ".");
+                "No value for “GST” on " + PayText.date(before) + ".",
+                "No value for “Minimum-wage top-up for Piece Rate” on " + PayText.date(before) + ".",
+                "No value for “Bonus & EL payout: Daily / Hourly / Piece” on " + PayText.date(before) + ".",
+                "No value for “Bonus & EL payout: Salary” on " + PayText.date(before) + ".");
     }
 
     @Test

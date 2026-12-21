@@ -23,7 +23,7 @@ public interface WorkerDeductionRepository extends JpaRepository<WorkerDeduction
      * The exact set {@code DeductionLookupServiceImpl.activeDeductionsFor} needs for one worker+company:
      * every RECURRING row (read fresh every eligible day, regardless of {@code appliedAt}) plus every
      * ONE_TIME row not yet consumed ({@code appliedAt IS NULL}) - both restricted to an {@code
-     * approvalStatus} the caller considers usable (an unapproved CUSTOM deduction must never silently
+     * approvalStatus} the caller considers usable (an unapproved deduction must never silently
      * reduce anyone's pay - see that interface's own Javadoc).
      */
     @Query("""

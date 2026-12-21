@@ -1,9 +1,10 @@
 # ATW Admin API — Payroll
 
 Reference for the admin frontend. Covers the Payroll module: the per-credit computation engine, worker
-deductions, the anomaly worklist, two-step month close, the four Sec 9.4 reports, the statutory
-configuration screens (payroll rates, payroll settings), and the first screens of the payroll redesign,
-Payroll Setup → Statutory Components (§6.9) and Pay Structures (§6.10).
+deductions, the anomaly worklist, two-step month close, the four Sec 9.4 reports, and the payroll redesign's
+Payroll Setup screens: Statutory Components (§6.9), Pay Structures (§6.10), Payroll Settings (§6.6), Deduction
+Types (§6.7) and Designation statutory switches (§6.11). The old payroll rates / payroll settings screens were
+deleted in step 1c.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -95,13 +96,15 @@ endpoint, on top of the always-possible `UNAUTHENTICATED` / `SESSION_REVOKED` / 
   `SUPER_ADMIN`) bypasses every permission check on every endpoint in this document — confirmed directly in
   `shared/security/PermissionChecker.java`. That class checks only the literal string `SUPER_ADMIN`; there is
   no `"*"` wildcard check anywhere in it (see Open Questions).
-- None of this module's 15 permission codes (see §8's catalog table) are auto-granted to any role by their
+- None of this module's 10 permission codes (see §8's catalog table) are auto-granted to any role by their
   migrations — every one must be explicitly assigned to a staff role via the Roles screen before a
   non-super-admin can use it.
 - **Exception — Super Admin only:** every statutory change (§6.9: create a category, preview, change from a
-  date, cancel) and every Pay Structure draft action (§6.10: start, copy, add, save, validate, delete, order,
-  switch row, status, activation check, activate, discard) is checked with `@authz.isSuperAdmin()`. No
-  permission code grants it; `payroll.setup_view` only allows reading (and Pay Structures' Try it).
+  date, cancel), every Pay Structure draft action (§6.10: start, copy, add, save, validate, delete, order,
+  switch row, status, activation check, activate, discard), every Payroll Settings change and preview (§6.6)
+  and every designation switch change (§6.11) is checked with `@authz.isSuperAdmin()`. No permission code grants
+  it; `payroll.setup_view` only allows reading (and Pay Structures' Try it). Deduction types (§6.7) need
+  `payroll.deduction_type_manage`, plus Super Admin for a type without approval.
 - `AdminSessionPolicyFilter` runs on every one of these paths (none of them start with `/admin/auth/`) and
   can reject a request before any payroll controller code runs at all — see `SESSION_REVOKED` and
   `MUST_CHANGE_PASSWORD` above.
@@ -125,7 +128,7 @@ deliberately departs from that in several places, confirmed directly in the enti
 | `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row | Same 6dp, unrounded | Same as above | A single day is never "month end" — confirmed by a dedicated unit test asserting 6dp precision survives into both. |
 | `PayslipResponse` top-level `totalXxx` fields, every `SalarySheetRowResponse.totalXxx`, every `EcrEsicRowResponse.totalXxx` | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field** | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
 | `DeductionResponse.amount` | `NUMERIC(10,2)` — this codebase's ordinary 2dp money convention | Admin-entered directly, not computed | A deduction is a flat, admin-entered rupee figure, not a derived payroll output. |
-| `PayrollRateResponse.rateValue` | `NUMERIC(14,4)` — 4dp, **not** 2dp | Admin-entered directly | One column serves percentages (e.g. `3.6700`), rupee amounts (e.g. `15000.0000`), and plain counts (e.g. `26.0000`) — see §7. |
+| A Payroll Setting's number (`value` of a `NUMBER` key, §6.6) | `NUMERIC(14,4)` — 4dp, **not** 2dp | Admin-entered directly | One column serves percentages (e.g. `8.3300`), rupee amounts (e.g. `7000.0000`), and plain counts (e.g. `26.0000`) — see §7. `displayValue` prints it without trailing zeros. |
 
 Because each report total is rounded **independently**, they will not always cross-foot exactly — e.g.
 `totalGrossEarning − totalDeductions − totalEmployeePf − totalEmployeeEsic` can differ from the separately-
@@ -287,7 +290,9 @@ permission for "get one" vs "list".
 
 Request: path variable `id` (UUID).
 
-Response: `ApiResponse<PayrollCreditResponse>` — same shape as one list row.
+Response: `ApiResponse<PayrollCreditDetailResponse>` — one list row's fields plus `deductions: [{deductionId,
+deductionTypeId, deductionTypeName, amount, recurring, reason}]`, what each deduction actually took from this
+credit (step 1c: `type` became `deductionTypeId` + `deductionTypeName`, the type's current name).
 
 **No ownership check of any kind** — `PayrollCreditService.get()` is a plain `findById`; any admin holding
 `payroll.view_credits` (or super-admin) can fetch any credit, for any company or worker, by id.
@@ -299,14 +304,19 @@ dedicated integration test confirms it), `VALIDATION_ERROR` (id not a parseable 
 
 ### 6.2 Deductions — `/api/v1/admin/deductions`
 
-Company-side worker deductions (FOOD / ACCOMMODATION / TRAVEL / CUSTOM). **Uniform is explicitly not a
-deduction type** — it is a separate module. Statutory values (PF/ESIC/gratuity) are **not** represented here
-at all — those are computed directly inside the credit engine (§6.1) from `payroll_rate` percentages, never
-as a `WorkerDeduction` row. TDS/income tax is explicitly out of scope and not implemented anywhere in this
-codebase.
+Company-side worker deductions, each of one **deduction type** from the Deduction Types list (§6.7; seeded
+Food, Accommodation, Travel, Custom). **Uniform is explicitly not a deduction type** — it is a separate module.
+Statutory values (PF/ESIC/gratuity) are **not** represented here at all — the credit engine (§6.1) computes
+them from the Statutory screen (§6.9), never as a `WorkerDeduction` row. TDS/income tax is explicitly out of
+scope and not implemented anywhere in this codebase.
 
-**List, get, create, and decide all share one DTO** (`DeductionResponse`) — a flat read of one row, no
-heavier per-row cost anywhere in this module.
+> **Changed in step 1c (`V71`).** The old `deductionType` enum (`FOOD`/`ACCOMMODATION`/`TRAVEL`/`CUSTOM`) is
+> gone: requests send `deductionTypeId`, responses return `deductionTypeId` + `deductionTypeName`, the list
+> filter `types` became `deductionTypeIds`, and `deductionType` is no longer a sort field. Existing deductions
+> were mapped to the seeded type of the same name.
+
+**List, get, create, and decide all share one DTO** (`DeductionResponse`) — a flat read of one row; the page's
+type names are read in one query, never one per row.
 
 #### `POST /`
 **Permission:** `deduction.create`
@@ -318,7 +328,7 @@ Request (`CreateDeductionRequest`):
 | `companyId` | UUID | required |
 | `workerId` | UUID | required |
 | `vacancyApplicationId` | UUID | optional — **audit/display only**, never ownership-validated against `workerId`/`companyId` |
-| `deductionType` | `FOOD`\|`ACCOMMODATION`\|`TRAVEL`\|`CUSTOM` | required |
+| `deductionTypeId` | UUID | required; an **Active** deduction type (`GET /api/v1/admin/payroll/deduction-types?status=ACTIVE`) |
 | `amount` | BigDecimal | required, `>= 0.01`, up to 8 integer + 2 fraction digits |
 | `recurring` | boolean | primitive — defaults `false` if omitted (no `@NotNull`) |
 | `reason` | string | optional, max 500 chars |
@@ -326,23 +336,29 @@ Request (`CreateDeductionRequest`):
 `requestedByAdminId` is **not** a request field — the controller fills it server-side from the caller's own
 JWT subject (`CurrentAdmin.id()`).
 
-Response: `ApiResponse<DeductionResponse>` — `{id, companyId, workerId, vacancyApplicationId, deductionType,
-amount, recurring, approvalStatus, requestedByAdminId, decidedByAdminId, decidedAt, appliedAt, reason,
-createdAt}`.
+Response: `ApiResponse<DeductionResponse>` — `{id, companyId, workerId, vacancyApplicationId, deductionTypeId,
+deductionTypeName, amount, recurring, approvalStatus, requestedByAdminId, decidedByAdminId, decidedAt,
+appliedAt, reason, createdAt}`. `deductionTypeName` is the type's **current** name: a renamed type shows its
+new name on old deductions too.
 
 Business rules:
-- Only `CUSTOM` starts `approvalStatus: PENDING_APPROVAL`. `FOOD`/`ACCOMMODATION`/`TRAVEL` start
-  `NOT_REQUIRED` and are usable **immediately** — no worker-consent step exists for any type.
+- A type with `needsApproval: true` (seeded: Custom) starts `approvalStatus: PENDING_APPROVAL`; a type with
+  `needsApproval: false` (seeded: Food, Accommodation, Travel) starts `NOT_REQUIRED` and is usable
+  **immediately** — no worker-consent step exists for any type.
+- The approval need is **fixed when the deduction is made**: switching the type's "needs approval" later never
+  strands a pending deduction or unlocks one that skipped approval.
+- An Inactive type can't be used for new deductions (existing ones keep applying).
 - Both `companyId` and `workerId` must resolve to real rows, but there is **no check that the worker is
   actually assigned to/employed by that company** — flagged in Open Questions.
 
-Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `RESOURCE_NOT_FOUND` ("Company not
-found" or "Worker not found").
+Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `RESOURCE_NOT_FOUND` ("Deduction
+type not found", "Company not found" or "Worker not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is
+Inactive. Pick an active deduction type.`, field `deductionTypeId`).
 
 #### `POST /bulk`
 **Permission:** `deduction.create`
 
-Request (`CreateBulkDeductionRequest`): one shared `companyId`/`deductionType`/`amount`/`recurring`/`reason`
+Request (`CreateBulkDeductionRequest`): one shared `companyId`/`deductionTypeId`/`amount`/`recurring`/`reason`
 fanned out across `targets: [{workerId, vacancyApplicationId?}]` (`@NotEmpty`) — one `WorkerDeduction` row
 created per target.
 
@@ -350,6 +366,8 @@ Response: `ApiResponse<BulkActionResult>` — `{successCount: int, failures: [{i
 (`id` here is the **failing target's `workerId`**, not a deduction id).
 
 Business rules:
+- The type is checked **once for the whole request**, before any row is made: an unknown (404) or Inactive
+  (422) type fails the whole request.
 - The caller (admin frontend) must already have resolved a "whole vacancy" selection into its currently-
   assigned worker list itself — `DeductionService` deliberately has no dependency on the vacancy module
   (doing so would form a forbidden Spring Modulith cycle, since vacancy already depends on payroll).
@@ -358,9 +376,9 @@ Business rules:
   lookup throws. Only `ResourceNotFoundException`/`ValidationException`-shaped per-item failures are caught
   into `failures`; this is a genuine partial-success endpoint.
 
-Errors: `VALIDATION_ERROR` (request-level only — null `companyId`/`deductionType`/`amount`, empty `targets`,
+Errors: `VALIDATION_ERROR` (request-level only — null `companyId`/`deductionTypeId`/`amount`, empty `targets`,
 or a target missing its own `workerId`; an individual bad `workerId` instead lands in `data.failures`, not a
-top-level error).
+top-level error), `RESOURCE_NOT_FOUND`/`BUSINESS_RULE_VIOLATION` for the type, as above.
 
 #### `POST /{id}/decide`
 **Permission:** `deduction.approve`
@@ -371,7 +389,9 @@ an omitted/null value is rejected (unlike the primitive `recurring` field elsewh
 Response: `ApiResponse<DeductionResponse>` — same shape as create.
 
 Business rules (maker-checker, all enforced in `DeductionService.decide`):
-- Only a deduction whose `deductionType == CUSTOM` may ever be decided.
+- Only the deduction's **own** `approvalStatus` counts, never its type's current "needs approval". A deduction
+  made while its type needed no approval is `NOT_REQUIRED` for good: `This deduction needs no approval: its
+  type needed none when it was made.`
 - The deduction must currently be `approvalStatus == PENDING_APPROVAL`.
 - The deciding admin must **differ** from the deduction's own `requestedByAdminId` — the same admin who
   requested it cannot also decide it.
@@ -379,7 +399,7 @@ Business rules (maker-checker, all enforced in `DeductionService.decide`):
 - `approved: true` → `APPROVED`; `approved: false` → `REJECTED`. Both are terminal.
 
 Errors: `VALIDATION_ERROR` (`approved` missing/null), `RESOURCE_NOT_FOUND` ("Worker deduction not found"),
-`BUSINESS_RULE_VIOLATION` (one of three distinct causes — type is not `CUSTOM`; status is not
+`BUSINESS_RULE_VIOLATION` (one of three distinct causes — needs no approval; status is not
 `PENDING_APPROVAL`; deciding admin == requesting admin — the message text names which one).
 
 #### `GET /{id}`
@@ -392,16 +412,15 @@ Errors: `RESOURCE_NOT_FOUND` ("Worker deduction not found"), `VALIDATION_ERROR` 
 #### `GET /`
 **Permission:** `deduction.view`
 
-Request — all optional: `companyId`, `workerId` (UUID), `types: Set<DeductionType>`,
+Request — all optional: `companyId`, `workerId` (UUID), `deductionTypeIds: Set<UUID>`,
 `approvalStatuses: Set<DeductionApprovalStatus>`, `createdFrom`/`createdTo` (ISO date, filters on
 `createdAt` — row creation time, **not** any business-effective date), plus standard Pageable. Allowed
-`sort` values: `deductionType`, `amount`, `recurring`, `approvalStatus`, `createdAt`.
+`sort` values: `amount`, `recurring`, `approvalStatus`, `createdAt`.
 
-> **Confirmed documentation/code mismatch:** this endpoint's own API description states "Default sort is
-> `createdAt,desc`", but unlike every other list endpoint in this module, the controller method's
-> `Pageable` parameter carries **no `@PageableDefault` annotation**, and the service passes it straight
-> through with no fallback. Calling this endpoint with no `?sort=` returns database-decided (effectively
-> unsorted) order, not `createdAt,desc`. Flagged in Open Questions rather than papered over.
+> **No default sort:** the controller method's `Pageable` parameter carries **no `@PageableDefault`
+> annotation**, and the service passes it straight through. Calling this endpoint with no `?sort=` returns
+> database-decided (effectively unsorted) order. (The endpoint description used to claim `createdAt,desc`;
+> it now says "no default sort".) Flagged in Open Questions.
 
 Response: `ApiResponse<PageResponse<DeductionResponse>>`.
 
@@ -657,7 +676,7 @@ calendar date — a day with both a `DAY` and an `OVERTIME` credit produces two 
 
 ```
 {creditDate, companyId, companyName, jobType, gross, employeePf, employeeEsic,
- deductions: [{deductionId, type, amount, recurring, reason}],
+ deductions: [{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}],
  totalDeductionsApplied, net}
 ```
 
@@ -744,95 +763,110 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 
 ---
 
-### 6.6 Payroll rates — `/api/v1/admin/payroll-rates`
+### 6.6 Payroll Settings (payroll redesign, step 1c) — `/api/v1/admin/payroll/settings`
 
-Statutory/payroll numeric constants (PF/ESIC/gratuity/bonus/GST percentages, wage ceilings, plus plain
-operational counts) — see the full `PayrollRateType` catalog in §7. **Rows are immutable once created: there
-is no edit endpoint and no delete/bulk-delete endpoint anywhere** — a correction is always a brand-new
-`create` carrying its own `effectiveFrom`; a mis-entered row is retracted via status only, never removed.
-This is a platform-wide table — no `companyId` column exists anywhere in this concept.
+> **Replaces** the old `/api/v1/admin/payroll-rates` and `/api/v1/admin/payroll-settings` APIs and their six
+> permission codes (`payroll_rate.view` / `.create` / `.toggle_status`, `payroll_setting.view` / `.create` /
+> `.toggle_status`), deleted in step 1c. `V70` copied every non-statutory rate into Payroll Settings, then
+> **dropped the `payroll_rate` table**; role grants of the old codes went with them (not remapped). Statutory
+> rates (PF, ESIC, Gratuity) now come only from the Statutory screen (§6.9), which today's engine reads too.
+> Plan: `docs/payroll-redesign-plan.md` §4.4, §10, §11.
 
-**List, current, get, create, and status-update all share one DTO** (`PayrollRateResponse`) — a tiny flat
-row with no heavier per-row cost.
+**One list of dated settings** for everything that isn't statutory law: month & time, legal limits,
+deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged),
+billing, and two keys today's engine reads until step 1f (§7). A key's value is in force from its
+`effectiveFrom` until the next one. Changing one is **"Schedule a change"**: a new value from a **future**
+date, with a reason. It applies to all companies from that date; earlier dates keep the old value, and closed
+months never change. A scheduled change can be cancelled before its date; a value in force can't (schedule a
+new one). All values seeded by `V70` are in force from 01-Jan-2026.
 
-| Method & path | Permission | Request | Notes |
-|---|---|---|---|
-| `GET /` | `payroll_rate.view` | query: `rateTypes` (`Set<PayrollRateType>`), `statuses` (`Set<ActiveStatus>`), Pageable | Every version of every rate type ever created (full append-only history). Default sort `effectiveFrom,DESC`. Allowed `sort`: `rateType`, `effectiveFrom`, `rateValue`, `status`, `createdAt`. |
-| `GET /current` | `payroll_rate.view` | query: `rateTypes`, `asOf` (date, defaults to today), Pageable | Exactly **one row per `rateType`** — the latest `ACTIVE` row with `effectiveFrom <= asOf`. Uses the **identical** resolution rule the real calculation engine (`PayrollRateLookupService.getRateValue`) uses internally — this screen previews exactly what the engine would resolve as of that date. A type with no `ACTIVE` row in force simply does not appear — never an error. No `statuses` filter exposed (every row is `ACTIVE` by construction). Allowed `sort`: `rateType`, `effectiveFrom`, `rateValue`, `createdAt` (no `status`). |
-| `GET /{id}` | `payroll_rate.view` | path `id` | One specific version row, whatever its status. `RESOURCE_NOT_FOUND` if unknown. |
-| `POST /` | `payroll_rate.create` | `{rateType, rateValue, effectiveFrom}` | See validation/business-rule notes below. |
-| `POST /{id}/status` | `payroll_rate.toggle_status` | `{status: ACTIVE\|INACTIVE}` | Explicit target, not a blind toggle — the **only** retraction mechanism. |
-| `POST /bulk-status` | `payroll_rate.toggle_status` | `{ids: Set<UUID>, status}` | Partial success is normal — check `data.failures`. |
+| Method & path | Permission | Notes |
+|---|---|---|
+| `GET /` | `payroll.setup_view` | query `asOf` (default today). Every key in screen order with its `current` value on `asOf` and its `upcoming` changes. |
+| `GET /{key}/history` | `payroll.setup_view` | One key's rows, newest date first, cancelled ones included. |
+| `POST /preview` | Super Admin | Same body as `POST /`; the same checks except the reason; saves nothing; returns the impact text. |
+| `POST /` | Super Admin | Schedule a change. |
+| `DELETE /{id}` | Super Admin | Cancel a scheduled change. |
 
-`CreatePayrollRateRequest` validation: `rateType` required; `rateValue` required, **`>= 0.0001`** (strictly
-positive), up to 10 integer + 4 fraction digits; `effectiveFrom` required — **no `@Future`/`@FutureOrPresent`
-constraint**, so a past date is accepted (a deliberate design allowing a backdated correction, see §8's
-retroactive-vs-prospective note).
+A setting (`PayrollSettingResponse`): `key`, `group`, `groupLabel`, `label`, `type` (`NUMBER`, `CHOICE`,
+`MONTH_DAYS`, `TIME_WINDOW`, `CANCELLATION_WINDOWS`), `unit` (e.g. `hours`, `%`, `₹`, `×`), `changesOnlyFromFirstOfMonth`,
+`usedFor`, `choices` (`[{value, label}]`, `CHOICE` only), `limits` (`{min, minExclusive, max, wholeNumber}`,
+`NUMBER` only), `current` and `upcoming`. Each row: `{id, key, value, displayValue, effectiveFrom, reason,
+status (ACTIVE|CANCELLED), createdBy {id, name, userType}, createdAt}`; `displayValue` is how the screen prints
+it (e.g. `8 hours`, `₹7,000`, `8.33%`, `22:00–06:00`, `Calendar (28–31)`, `Warn`).
 
-> **Confirmed bug, not a guess:** the database's own `chk_payroll_rate_value_positive` CHECK constraint was
-> deliberately narrowed (migration `V53`) to allow `rate_value = 0` specifically for
-> `rate_type = 'GRACE_PERIOD_MIN_MINUTES'` (since "no grace period" is a legitimate, strictly-zero company
-> configuration — and the original seed row for this exact type relies on the value being `0`). The DTO's
-> `@DecimalMin("0.0001")` above does **not** carve out this exception — it rejects `0` for every rate type,
-> `GRACE_PERIOD_MIN_MINUTES` included. As it stands, **this endpoint can never be used to (re-)create a
-> zero-valued `GRACE_PERIOD_MIN_MINUTES` version**, even though the database explicitly allows it. See Open
-> Questions — flagging this rather than guessing a fix.
+Body of `POST /` and `POST /preview` (`ScheduleSettingChangeRequest`): `{key, value, effectiveFrom, reason}`;
+`value` is JSON in the key's shape:
 
-Business rules:
-- Rejects (`CONFLICT` 409, via an explicit check) if an `ACTIVE` row already exists for the exact same
-  `(rateType, effectiveFrom)` pair — backstopped by a partial unique DB index for the same rule under a race.
-- Reactivating a retracted row (`INACTIVE → ACTIVE` via the status endpoint) is subject to the **same**
-  uniqueness rule, but — unlike `create` — **performs no pre-check for it**; a collision surfaces only as a
-  generic DB-level `CONFLICT`, not a clear business message.
-- Changing a rate's value **never** alters an already-computed `PayrollCredit` row (§6.1) — it only changes
-  what a **future** lookup resolves, for any business date on/after its own `effectiveFrom`, including a past
-  business date whose payroll hasn't actually been computed yet.
-- The bulk-status endpoint runs its whole id loop inside **one single transaction** — only an unknown id
-  (`ResourceNotFoundException`) is caught per-item into `failures`; any *other* failure (e.g. the
-  reactivation-collision case above) would roll back the **entire batch**, not just the offending id.
+| `type` | `value` | Example |
+|---|---|---|
+| `NUMBER` | a number | `8` |
+| `CHOICE` | one of `choices[].value` | `"WARN"`, `"ON"`, `"WITH_EACH_CREDIT"` |
+| `MONTH_DAYS` | `{mode: "CALENDAR"}` or `{mode: "FIXED", days: 20–31}` | `{"mode": "FIXED", "days": 26}` |
+| `TIME_WINDOW` | `{start, end}` as `HH:mm`; may cross midnight | `{"start": "22:00", "end": "06:00"}` |
+| `CANCELLATION_WINDOWS` | `[{withinHours, percent}]`: the first has `withinHours: null` (no applicant, or more time left than the next window), then "within X h" windows with fewer hours each and a % that never goes down; each % is 0–100 | `[{"withinHours": null, "percent": 0}, {"withinHours": 24, "percent": 25}, {"withinHours": 12, "percent": 50}, {"withinHours": 3, "percent": 100}]` |
 
-Errors (beyond the cross-cutting set): `VALIDATION_ERROR` (bad sort field; missing/invalid create fields),
-`RESOURCE_NOT_FOUND` (unknown id on get/status), `CONFLICT` (duplicate active rate, or a reactivation
-collision, or a concurrent-edit optimistic-lock conflict on status-update).
+Rules — 422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem; one problem gives its own message,
+several give `The change has N problems. Fix them and try again.`:
+- `Reason is required.` (not checked by preview); max 500 characters.
+- `Pick a future date.`; Month days changes only from the 1st of a month.
+- The value fits its type and the key's limits, e.g. `Normal working-day hours must be between 1 and 24
+  hours.`, `GST must be between 0% and 100%.`, `Bonus base ceiling must be above ₹0.`
+- `A change from 01-Jan-2027 is already scheduled. Cancel it first.`
+- `That is already the value on 01-Jan-2027.`
+- Grace period minimum ≤ default ≤ maximum, on the date and on every later date one of the three changes:
+  `On 01-Jan-2027 the grace period would be minimum 10, default 5 and maximum 60 minutes: the default must be
+  between the minimum and the maximum.` (also checked when cancelling).
+
+`POST /` and `DELETE /{id}` return `PayrollSettingChangeResponse` `{setting, message, warnings}`, e.g.
+`Normal working-day hours changes to 9 hours from 01-Jan-2027. Until then the current value stays.` and
+`Scheduled change cancelled.` Cancel errors: 404 `Payroll setting change not found`; `This change was already
+cancelled.`; `This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new
+change instead.` Cancelling warns about each later change of the same key (`The later change from … was
+scheduled while this one was, so check that it still makes sense.`).
+
+`POST /preview` returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text}`:
+`Impact preview (example): 8 hours → 9 hours. Applies from 01-Jan-2027 for all companies (it follows the
+date): earlier dates keep the old value, and closed months never change.`, plus a worked example for Month days
+(salary ₹20,000, 31-day month, 2 unpaid absences), the cancellation windows (Daily ₹1,000, 5 booked workers,
+cancelled 10 h before the shift) and the Piece Rate one-day wage (4 booked workers, cancelled within 3 h).
+
+Who reads them: attendance (grace period, auto-exit), vacancy (auto-refill, trial caps, salary minimum-wage
+check days, normal hours, bonus legal minimum, gross pay cap enforcement, **night shift window** — no longer
+hardcoded), today's engine (normal hours, bonus base ceiling, Bonus %/EL %, **maximum total deductions** and
+the **minimum-wage wall**: the deduction cap now reads both), and Pay Structures (legal limits, Try it
+assumptions). A missing value for a key a caller needs is an error (`PayrollRateNotConfiguredException`), never
+a silent default.
 
 ---
 
-### 6.7 Payroll settings — `/api/v1/admin/payroll-settings`
+### 6.7 Deduction Types (payroll redesign, step 1c) — `/api/v1/admin/payroll/deduction-types`
 
-Admin-configurable payroll **policy switches** — only one key exists this phase, `GROSS_PAY_CAP_ENFORCEMENT`
-(`WARN` or `BLOCK` — whether exceeding the gross-pay cap during a payroll run only warns or actually blocks
-it; seeded `WARN`). Same immutable-version/no-edit/no-delete shape as §6.6 — read that section's shared
-reasoning first.
+The list behind every worker deduction (§6.2), grown **without a code change** (`V71`). Seeded: Food,
+Accommodation, Travel (no approval) and Custom (needs approval, payslip name `Other deduction`). Types are
+**never deleted**: an Inactive type can't be used for new deductions, and existing ones keep applying.
 
-**List, current, get, create, and status-update all share one DTO** (`PayrollSettingResponse`).
+| Method & path | Permission | Notes |
+|---|---|---|
+| `GET /` | `payroll.deduction_type_manage`, `deduction.view` or `deduction.create` | query `status` (`ACTIVE`/`INACTIVE`, optional). In screen order (`displayOrder`, then name). The deduction screens use it for their picker and filter. |
+| `POST /` | `payroll.deduction_type_manage`; **Super Admin** when `needsApproval` is `false` | Add a type; it goes last and is Active. |
+| `PUT /{id}` | `payroll.deduction_type_manage`; **Super Admin** to switch `needsApproval` from `true` to `false` | Edit name, payslip name, needs approval. |
+| `PATCH /{id}/status` | `payroll.deduction_type_manage` | `{status: ACTIVE\|INACTIVE}` — an explicit target, never a toggle. |
 
-| Method & path | Permission | Request | Notes |
-|---|---|---|---|
-| `GET /` | `payroll_setting.view` | query: `settingKeys`, `statuses`, Pageable | Full version history. Default sort `effectiveFrom,DESC`. Allowed `sort`: `settingKey`, `effectiveFrom`, `settingValue`, `status`, `createdAt`. |
-| `GET /current` | `payroll_setting.view` | query: `settingKeys`, `asOf`, Pageable | One row per key, same "latest ACTIVE as-of" resolution the real engine uses. Allowed `sort`: `settingKey`, `effectiveFrom`, `settingValue`, `createdAt`. |
-| `GET /{id}` | `payroll_setting.view` | path `id` | `RESOURCE_NOT_FOUND` if unknown. |
-| `POST /` | `payroll_setting.create` | `{settingKey, settingValue, effectiveFrom}` | See below. |
-| `POST /{id}/status` | `payroll_setting.toggle_status` | `{status}` | Explicit target, only retraction mechanism. |
-| `POST /bulk-status` | `payroll_setting.toggle_status` | `{ids, status}` | Partial success — check `data.failures`. |
+Why the Super Admin rule (step 1c decision U1): otherwise one admin could switch Custom's approval off, add an
+unchecked deduction and switch it back. It is a 403 `ACCESS_DENIED`, like every permission refusal.
 
-`CreatePayrollSettingRequest` validation: `settingKey` required; `settingValue` required, non-blank, max 20
-chars; `effectiveFrom` required (no past/future restriction).
+A type (`DeductionTypeResponse`): `{id, name, payslipName, needsApproval, displayOrder, status, createdAt,
+updatedAt}`. Add/edit/status return `{deductionType, message}`, e.g. `Added Uniform wash. No code change
+needed.`, `Saved Meals. Deductions already made keep the approval they started with.`, `Travel is now
+Inactive: new deductions can't use it; existing ones keep applying.`, `Travel is already Inactive.`
 
-> **`settingValue` is deliberately not validated against its allowed token set (`WARN`/`BLOCK`) in Java** —
-> only `@NotBlank`/`@Size` at the DTO layer. The database's `chk_payroll_setting_value` CHECK constraint is
-> the single source of truth for which values are allowed per key. Consequence: an out-of-set value (e.g.
-> `"MAYBE"`) passes Bean Validation and is rejected only at the database — surfacing as `CONFLICT` (409),
-> **not** `VALIDATION_ERROR` (400). This is intentional (so a future key's allowed values are purely a
-> migration change), but it means a `CONFLICT` from this endpoint can mean either "duplicate active row" or
-> "invalid token for this key" — a client cannot distinguish the two from the response alone.
-
-Business rules: same duplicate-`(key, effectiveFrom)` rejection, same no-pre-check-on-reactivation caveat,
-same "a new version never rewrites an already-computed result" guarantee, same single-transaction
-bulk-status shape as §6.6.
-
-Errors: `VALIDATION_ERROR` (bad sort field; blank/oversized `settingValue`; missing fields),
-`RESOURCE_NOT_FOUND`, `CONFLICT` (duplicate active setting, **or** an out-of-allowed-token `settingValue`,
-**or** a reactivation collision — all three map to the identical generic message).
+Body of add/edit (`DeductionTypeRequest`): `{name, payslipName, needsApproval}`. Rules (422, one `fieldErrors`
+entry per problem, same message style as §6.6): `Name is required.`; a name is unique **ignoring capital
+letters and all spaces** (`“f O o D” already exists (names ignore capital letters and spaces).`, backed by a
+unique index); names and payslip names at most 100 characters; a blank payslip name means the name;
+`Choose whether this type needs approval.` Spaces are tidied (runs collapsed, ends trimmed). 404 `Deduction
+type not found`.
 
 ---
 
@@ -853,9 +887,10 @@ the figure. Steps 1e and 1f move both onto the new engine; step 1f drops the leg
 
 ### 6.9 Statutory components (payroll redesign, step 1a) — `/api/v1/admin/payroll/statutory-categories`
 
-> **New, and not read by any calculation yet.** Until redesign step 1c the credit engine still reads the old
-> payroll rates (§6.6), so changing a number here changes no pay. Step 1c switches the engine's rate lookup to
-> these tables; step 1f removes the old ones. Plan: `docs/payroll-redesign-plan.md` §4.2, §9.1, §10, §11.
+> **Read by today's engine since step 1c.** The old payroll rates are gone (`V70`); today's credit engine and the
+> vacancy cost read their nine statutory numbers from these tables, version in force on the date (a category or
+> row Inactive on the date counts as 0; no version in force is an error). Step 1f moves the engine itself onto
+> the new lines. Plan: `docs/payroll-redesign-plan.md` §4.2, §9.1, §10, §11.
 
 **ONE global copy of the statutory law**, one tab per **category**: EPF, ESIC and Gratuity (seeded, in force
 from 01-Jan-2026, the same values as the old rates), plus any category a Super Admin adds. Every change is a
@@ -1095,8 +1130,7 @@ hardcodes no rule.
   choice); each box is `{componentId, name, extraPay, label}`.
 
 `legalLimits`, read as of today, each `{key, label, unit, value, effectiveFrom, nextValue, nextEffectiveFrom}`
-(`next…` = the next scheduled change, if any). They are `payroll_rate` rows (§6.6, §7); step 1c moves them into
-Payroll Settings.
+(`next…` = the next scheduled change, if any). They are Payroll Settings (§6.6, §7), read for the date.
 
 | `key` | `label` | `unit` | Seed (from 01-Jan-2026) | Used for |
 |---|---|---|---|---|
@@ -1417,8 +1451,11 @@ tried.
 
 **Assumptions** (the same four in the form rules' `tryIt.assumptions` and in the response), each `{label,
 value, note}`: `Minimum-wage top-up for Piece Rate` = `Off`; `Bonus & EL payout, Daily / Hourly / Piece` =
-`With each credit`; `Bonus & EL payout, Salary` = `Into the fund` (these three with the note `Payroll Settings
-arrive in step 1c: starting value used`); then `Service fee {fee}% (billing, example slab)` = `{fee}%`, no note.
+`With each credit`; `Bonus & EL payout: Salary` = `Into the fund` — each the Payroll Setting (§6.6) in force on
+the date, labelled with the setting's own label (`Minimum-wage top-up for Piece Rate`, `Bonus & EL payout: Daily /
+Hourly / Piece`, `Bonus & EL payout: Salary`), with the note `Payroll Settings on 21-Dec-2026` (`Not set` when a
+setting has no value then); then `Service fee {fee}% (billing, example slab)` = `{fee}%`, no note. A missing
+normal-hours, bonus base ceiling, GST, top-up or payout setting is a problem Try it reports by label.
 
 **The form's fields** (`tryIt.fields` in the form rules, in screen order, each `{key, label, inputType
 (NUMBER or CHECKBOX), defaultValue, defaultChecked}`). Their defaults are sample values for the screen; the
@@ -1471,9 +1508,9 @@ in the JSON (e.g. `2.0000`).
     "companyValues": { "<Overtime Pay id>": 2, "<Festival Pay id>": 2 }   // the two company choices, at their defaults
   },                                               // units and workedShifts are null, so left out
   "assumptions": [
-    { "label": "Minimum-wage top-up for Piece Rate", "value": "Off", "note": "Payroll Settings arrive in step 1c: starting value used" },
-    { "label": "Bonus & EL payout, Daily / Hourly / Piece", "value": "With each credit", "note": "…" },
-    { "label": "Bonus & EL payout, Salary", "value": "Into the fund", "note": "…" },
+    { "label": "Minimum-wage top-up for Piece Rate", "value": "Off", "note": "Payroll Settings on 21-Dec-2026" },
+    { "label": "Bonus & EL payout: Daily / Hourly / Piece", "value": "With each credit", "note": "…" },
+    { "label": "Bonus & EL payout: Salary", "value": "Into the fund", "note": "…" },
     { "label": "Service fee 8% (billing, example slab)", "value": "8%" }
   ],
   "serviceFeePercent": 8, "gstPercent": 18,
@@ -1549,68 +1586,103 @@ statutory screen has one), and the collections in `postman/` have no Pay Structu
 
 ---
 
+### 6.11 Designation statutory switches (payroll redesign, step 1c) — `/api/v1/admin/payroll/designations/{designationId}/statutory`
+
+> **Replaces** masterdata's `PUT /api/v1/admin/masterdata/designations/{id}/statutory-settings` and the
+> designation's `pfEnabled` / `esicEnabled` / `gratuityEnabled` fields (`V72` copied every OFF switch as a row
+> from 01-Jan-2026, then **dropped the three columns**). The daily gross pay cap stays on the designation, now
+> set with `PUT /api/v1/admin/masterdata/designations/{id}/gross-pay-cap` (Super Admin, `{maxDailyGrossPayCap}`,
+> `null` removes it).
+
+A statutory category (EPF, ESIC, Gratuity, or one added later) can be switched **Off for one designation from a
+date** (plan §4.2 condition 3). With no change, every category is **On** ("no row = On"), so a new designation
+or a new category needs nothing. A category applies to a credit only if it is also active in the law (§6.9)
+and, from step 1e, switched on in the vacancy's Pay Structure. Today the vacancy cost at publish (employer PF,
+ESIC, Gratuity) and the old engine (employee and employer shares) read the switches in force on their date.
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| `GET /` | `payroll.setup_view` | query `asOf` (default today). 404 `Designation not found`. |
+| `PUT /` | Super Admin | Schedule a change for one or more categories from a future date. |
+| `DELETE /{switchId}` | Super Admin | Cancel a scheduled change. |
+
+Response (`DesignationStatutoryResponse`): `{designationId, designationName, asOf, categories: [{statutoryCategoryId,
+code, name, enabled, current, upcoming}]}` in tab order. `enabled` is the switch on `asOf`; `current` is the row in
+force (`null` = On by default); `upcoming` are scheduled rows after `asOf`. Each row: `{id, enabled,
+effectiveFrom, reason, status, createdBy, createdAt}`.
+
+Body of `PUT /` (`ScheduleDesignationSwitchRequest`): `{effectiveFrom, reason, switches: [{statutoryCategoryId,
+enabled}]}`. Rules (422, one `fieldErrors` entry per problem; same style as §6.6): `Reason is required.`;
+`Pick a future date.`; `Pick at least one category to switch.`; `Unknown statutory category.`; `EPF is listed
+twice.`; `Choose On or Off for EPF.`; `A change for EPF from 01-Jan-2027 is already scheduled. Cancel it
+first.`; `EPF is already Off on 01-Jan-2027.` Message: `From 01-Jan-2027, Apprentice: EPF Off, ESIC Off. Until
+then the current switches stay.`
+
+`DELETE /{switchId}`: 404 `Designation switch change not found` (also when the row belongs to another
+designation); `This change was already cancelled.`; `This switch is in force since 01-Jan-2026. A switch in
+force can't be cancelled; schedule a new change instead.`; warns about a later change of the same category.
+The cancelled row stays (status `CANCELLED`) for the audit trail.
+
+---
+
 ## 7. Configuration reference
 
-### `PayrollRateType` (25 values, all platform-wide, all seeded with an `ACTIVE` row from day one)
+### Statutory rates read by today's engine
 
-| Value | What it is |
-|---|---|
-| `EMPLOYEE_PF_PERCENT` | Employee's EPF contribution %, deducted from wages |
-| `EMPLOYER_EPF_PERCENT` | Employer's EPF (provident fund) cost % |
-| `EMPLOYER_EPS_PERCENT` | Employer's EPS (pension) cost % |
-| `EMPLOYER_EDLI_PERCENT` | Employer's EDLI (insurance) cost % |
-| `EMPLOYER_PF_ADMIN_PERCENT` | Employer's PF admin-charges % |
-| `PF_WAGE_CEILING` | Statutory wage ceiling PF contributions are capped against |
-| `EMPLOYEE_ESIC_PERCENT` | Employee's ESIC contribution %, deducted from wages |
-| `EMPLOYER_ESIC_PERCENT` | Employer's ESIC cost % |
-| `GRATUITY_PERCENT` | Gratuity accrual % of wages |
-| `STATUTORY_MIN_BONUS_PERCENT` | Statutory minimum bonus % |
-| `BONUS_BASE_CEILING` | Wage ceiling the bonus calculation base is capped against |
-| `GST_PERCENT` | GST % for billing/invoicing |
-| `STANDARD_MONTH_DAYS` | Standard working days/month (derives a per-day rate from a monthly salary) |
-| `NORMAL_WORKING_DAY_HOURS` | Normal working hours/day (overtime threshold) |
-| `TRIAL_MAX_DAYS_SALARY` | Max trial days for salary-basis workers |
-| `TRIAL_MAX_HOURS_OTHER` | Max trial hours for hourly/other-basis workers |
-| `AUTO_EXIT_ABSENCE_DAYS` | Consecutive unexcused-absence days after which a worker auto-exits |
-| `GRACE_PERIOD_DEFAULT_MINUTES` | Default company check-in grace window (minutes) |
-| `GRACE_PERIOD_MIN_MINUTES` | Lowest grace-window a company may configure (see §6.6's confirmed bug) |
-| `GRACE_PERIOD_MAX_MINUTES` | Highest grace-window a company may configure |
-| `AUTO_REFILL_MIN_DAYS_REMAINING` | Min days before a vacancy's `endDate` for an auto-refill signal to be worth raising (vacancy module) |
-| `DEFAULT_BONUS_PERCENT` | Bonus % a `DAILY`/`HOURLY`/`PIECE_RATE` credit's split uses — **never** read for `SALARY` credits, which instead use the company-chosen `Vacancy.bonusPercent` |
-| `DEFAULT_EL_PERCENT` | EL % (of basic) a `DAILY`/`HOURLY`/`PIECE_RATE` credit's split uses — the non-SALARY counterpart of `Vacancy.elAmount` |
-| `STATUTORY_MIN_OVERTIME_MULTIPLIER` | Overtime legal minimum multiplier, seeded `2.0000` from 2026-01-01 by `V69`. A Pay Structure whose Overtime lower limit is below it gets an Activate **warning** (§6.10) |
-| `STATUTORY_MIN_EL_DAYS_SALARY` | EL floor for Salary, in days a month, seeded `1.2500` from 2026-01-01 by `V69`. A Salary Earned Leave on Days of Pay whose lower limit is below it **blocks** Activate (§6.10) |
+The old `PayrollRateType` enum and the `payroll_rate` table are gone (step 1c, `V70`). Today's engine and the
+vacancy cost read the nine statutory numbers from the **Statutory screen** (§6.9), version in force on the
+date: Employee PF, Employer EPF, EPS, EDLI, Admin Charges, the PF wage ceiling, Employee ESIC, Employer ESIC and
+Gratuity (decision U3). A category or row that is Inactive on the date counts as 0; no version in force on the
+date is an error, never a silent default. A designation's switch Off (§6.11) makes that category 0 too.
 
-### `PayrollSettingKey`
+### `PayrollSettingKey` (26 keys, §6.6)
 
-| Value | Allowed values | Meaning |
-|---|---|---|
-| `GROSS_PAY_CAP_ENFORCEMENT` | `WARN`, `BLOCK` | Whether exceeding the gross-pay cap during a payroll run only warns or blocks it. Seeded `WARN`. Read by the vacancy module when projecting a new vacancy's pay structure. |
+| Group | Key | Label | Type, unit | Value from 01-Jan-2026 (`V70`) |
+|---|---|---|---|---|
+| Month & time | `MONTH_DAYS` | Month days (changes only from the 1st) | MONTH_DAYS | Calendar |
+| | `NORMAL_WORKING_DAY_HOURS` | Normal working-day hours | NUMBER, hours | 8 |
+| | `NIGHT_SHIFT_WINDOW` | Night shift window | TIME_WINDOW | 22:00–06:00 |
+| Legal limits | `STATUTORY_MIN_BONUS_PERCENT` | Bonus legal minimum | NUMBER, % | 8.33 |
+| | `BONUS_BASE_CEILING` | Bonus base ceiling | NUMBER, ₹ | 7,000 |
+| | `STATUTORY_MIN_OVERTIME_MULTIPLIER` | Overtime legal minimum multiplier | NUMBER, × | 2 |
+| | `STATUTORY_MIN_EL_DAYS_SALARY` | EL floor (Salary) | NUMBER, days / month | 1.25 |
+| | `SALARY_MIN_WAGE_CHECK_DAYS` | Salary minimum-wage check: days (was `STANDARD_MONTH_DAYS`) | NUMBER, days | 26 |
+| Deductions | `MAX_TOTAL_DEDUCTION_PERCENT` | Maximum total deductions | NUMBER, % of gross | 50 |
+| | `MIN_WAGE_WALL` | Minimum-wage wall | CHOICE `ON`/`OFF` | On |
+| Piece rate | `PIECE_RATE_MIN_WAGE_TOP_UP` | Minimum-wage top-up for Piece Rate | CHOICE `ON`/`OFF` | Off |
+| Cancellation | `CANCELLATION_WINDOWS` | Cancellation Compensation windows | CANCELLATION_WINDOWS | >24 h 0% · 24 h 25% · 12 h 50% · 3 h 100% |
+| | `CANCELLATION_PIECE_RATE_DAY_WAGE` | Piece Rate one-day wage (for cancellation) | NUMBER, ₹ | 300 (placeholder, the PO sets it) |
+| Funds | `BONUS_EL_PAYOUT_OTHER` | Bonus & EL payout: Daily / Hourly / Piece | CHOICE `WITH_EACH_CREDIT`/`INTO_FUND` | With each credit |
+| | `BONUS_EL_PAYOUT_SALARY` | Bonus & EL payout: Salary | CHOICE, same | Into the fund |
+| Alerts | `GROSS_PAY_CAP_ENFORCEMENT` | Gross pay cap enforcement | CHOICE `WARN`/`BLOCK` | Warn |
+| Attendance & vacancy | `GRACE_PERIOD_DEFAULT_MINUTES` / `_MIN_` / `_MAX_` | Grace period: default / minimum / maximum | NUMBER, minutes | 30 / 0 / 60 |
+| | `AUTO_EXIT_ABSENCE_DAYS` | Auto-exit absence days | NUMBER, days | 3 |
+| | `AUTO_REFILL_MIN_DAYS_REMAINING` | Auto-refill minimum days remaining | NUMBER, days | 7 |
+| | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | NUMBER, days | 2 |
+| | `TRIAL_MAX_HOURS_OTHER` | Trial max hours (others) | NUMBER, hours | 4 |
+| Billing | `GST_PERCENT` | GST | NUMBER, % | 18 |
+| Today's engine (until step 1f) | `DEFAULT_BONUS_PERCENT` | Bonus % (Daily / Hourly / Piece) | NUMBER, % | 8.33 |
+| | `DEFAULT_EL_PERCENT` | EL % (Daily / Hourly / Piece) | NUMBER, % | 5 |
 
-### `DeductionType` / `DeductionApprovalStatus`
+### Deduction types / `DeductionApprovalStatus`
 
-See §6.2 — `FOOD`/`ACCOMMODATION`/`TRAVEL`/`CUSTOM`, and `NOT_REQUIRED`/`PENDING_APPROVAL`/`APPROVED`/
-`REJECTED` respectively.
+Deduction types are a list in the database (§6.7), not an enum. `DeductionApprovalStatus`: `NOT_REQUIRED` /
+`PENDING_APPROVAL` / `APPROVED` / `REJECTED` (§6.2).
 
 ### `ActiveStatus`
 
-`ACTIVE`/`INACTIVE` — shared by `payroll_rate` and `payroll_setting`. Always an **explicit target value** on
-the status-update endpoints, never
-a blind toggle, specifically so two concurrent calls cannot race into an unpredictable end state. Setting a
-row to the status it already has succeeds silently (no-op, still `200`).
+`ACTIVE`/`INACTIVE` — used by deduction types (§6.7). Always an **explicit target value** on the status
+endpoint, never a blind toggle, so two concurrent calls cannot race into an unpredictable end state. Setting
+the status it already has succeeds (`200`) and says so.
 
-### How a rate/setting change interacts with time
+### How a dated change interacts with time
 
-Confirmed directly from the real call sites (not assumed): callers pass different kinds of "as of" dates.
-The vacancy module passes **today** when projecting a *new* vacancy's pay structure — naturally
-forward-looking. The credit engine (§6.1), however, passes the actual **`creditDate`** being computed, which
-can itself be in the past relative to when the attendance sweep finally processes it. Neither of the two
-`effectiveFrom` fields across §6.6/§6.7 carries a `@Future`/`@FutureOrPresent` constraint, so an admin
-**can** backdate a correction. The precise rule: a new version changes the answer for every **future
-resolution** (every lookup made from the moment the row is saved onward), for any business date on/after its
-own `effectiveFrom` — including a past business date whose payroll hasn't actually been computed yet. What it
-can **never** do is reach back and change a result that has already been computed and persisted — a
-`PayrollCredit` row, once saved, is never recomputed by any code path in this codebase.
+Payroll Settings, statutory versions and designation switches all **follow the date**: every lookup asks "what
+was in force on this date?". The vacancy module asks for **today** when publishing; the credit engine (§6.1)
+asks for the **`creditDate`** being computed, which can be in the past when the attendance sweep processes it
+late. Settings and switches can only be scheduled for a **future** date (statutory changes allow a past date
+only as a late government notice, §6.9). What a change can **never** do is reach back and change a result
+already computed and saved — a `PayrollCredit` row, once saved, is never recomputed by any code path.
 
 ---
 
@@ -1623,12 +1695,16 @@ can **never** do is reach back and change a result that has already been compute
 | `payroll.run_sweep` | Not covered in this document — lives on a different controller (`AdminPayrollSweepController`, attendance module) |
 | `payroll.close_month` | All four month-close endpoints, **including the plain read** (§6.4) |
 | `payroll.manage_anomalies` | List + resolve anomalies (§6.3) — one code for both read and the one write action |
-| `deduction.view` | Get/list deductions (§6.2) |
-| `deduction.create` | Create single/bulk deductions (§6.2) |
-| `deduction.approve` | Decide a pending `CUSTOM` deduction (§6.2) |
-| `payroll_rate.view` / `.create` / `.toggle_status` | Payroll rates (§6.6) |
-| `payroll_setting.view` / `.create` / `.toggle_status` | Payroll settings (§6.7) |
-| `payroll.setup_view` | Read Payroll Setup: statutory categories and their history (§6.9); Pay Structures (§6.10) use it from step 1b (reads and Try it), settings from 1c. Seeded by `V68`. Statutory changes and Pay Structure draft actions need Super Admin — no code grants them |
+| `deduction.view` | Get/list deductions (§6.2); read the deduction types list (§6.7) |
+| `deduction.create` | Create single/bulk deductions (§6.2); read the deduction types list (§6.7) |
+| `deduction.approve` | Decide a pending deduction (§6.2) |
+| `payroll.setup_view` | Read Payroll Setup: statutory categories (§6.9), Pay Structures incl. Try it (§6.10), Payroll Settings (§6.6), designation switches (§6.11). Seeded by `V68` |
+| `payroll.deduction_type_manage` | Deduction types (§6.7): add (with approval), rename, payslip name, Active/Inactive. Seeded by `V71` |
+
+**Super Admin only, no code grants it:** statutory changes, Pay Structure draft actions, every Payroll Settings
+change and preview, designation switch changes, a deduction type without approval (new, or switched off), and
+masterdata's designation gross pay cap. The six old `payroll_rate.*` / `payroll_setting.*` codes were deleted
+in step 1c (`V70`).
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).
@@ -1641,12 +1717,9 @@ These are gaps, inconsistencies, or genuinely ambiguous points found directly in
 this document. None are guessed at or papered over — each is exactly what the code does today, flagged
 because it may not be what the business actually wants.
 
-1. **`GRACE_PERIOD_MIN_MINUTES` can never be (re-)created as `0` through the API**, even though the database
-   explicitly allows it and the original seed row relies on exactly that value. `CreatePayrollRateRequest`'s
-   `@DecimalMin("0.0001")` rejects `0` for every rate type, with no carve-out for this one — but migration
-   `V53` deliberately narrowed the DB's own CHECK constraint to permit `rate_value = 0` only for this type
-   ("no grace period" is a legitimate, strict company configuration). This looks like an unreviewed gap
-   between the validation layer and the database layer, not an intentional restriction. (§6.6)
+1. **Resolved in step 1c: `GRACE_PERIOD_MIN_MINUTES` can be `0` again.** The old payroll-rates API rejected `0`
+   for every rate type. Payroll Settings (§6.6) give each key its own limits; the grace period keys allow 0 and
+   check minimum ≤ default ≤ maximum instead.
 
 2. **A month can be fully closed while credits for that same company+month are still `HELD`.** Neither
    `close-earnings` nor `close-fully` check for `HELD` credits — they simply exclude them from their own
@@ -1693,12 +1766,12 @@ because it may not be what the business actually wants.
    `SUPER_ADMIN` authority before it reaches this bean, but that was not traced in this pass — flagging
    rather than asserting either way. (§2)
 
-9. **Bulk-status endpoints are not truly all-or-nothing-safe nor truly independent.** Every bulk-status
-   action across this module (rates, settings) runs its whole id loop inside
+9. **Removed in step 1c: the bulk-status endpoints.** They belonged to the old payroll rates and settings
+   APIs, deleted with them. For the record, every bulk-status action ran its whole id loop inside
    **one single transaction**, catching only `ResourceNotFoundException` per item into `failures`. Any other
    failure mid-batch (e.g. the documented reactivation-uniqueness collision, or a concurrent-edit
    optimistic-lock conflict) would silently roll back every id's update in that call, not just the offending
-   one — only partially matching each endpoint's own "partial success is normal" description. (§6.6–§6.7)
+   one — only partially matching each endpoint's own "partial success is normal" description.
 
 10. **`PayrollSplitCalculator.splitLowEarning`'s own code comment says it is "NOT wired into the live sweep
     (PIECE_RATE credit generation is deferred)"** — this is stale. `PayrollCreditService` demonstrably calls

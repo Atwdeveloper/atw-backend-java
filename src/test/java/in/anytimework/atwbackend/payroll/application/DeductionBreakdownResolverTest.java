@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,13 +28,18 @@ class DeductionBreakdownResolverTest {
 
     private final PayrollCreditDeductionRepository creditDeductions = mock(PayrollCreditDeductionRepository.class);
     private final WorkerDeductionRepository deductions = mock(WorkerDeductionRepository.class);
+    private final DeductionTypeNames typeNames = mock(DeductionTypeNames.class);
+
+    private static final UUID FOOD = UUID.randomUUID();
+    private static final UUID TRAVEL = UUID.randomUUID();
 
     private DeductionBreakdownResolver resolver() {
-        return new DeductionBreakdownResolver(creditDeductions, deductions);
+        when(typeNames.of(any())).thenReturn(Map.of(FOOD, "Food", TRAVEL, "Travel"));
+        return new DeductionBreakdownResolver(creditDeductions, deductions, typeNames);
     }
 
-    private WorkerDeduction workerDeduction(UUID id, DeductionType type, boolean recurring, String reason) {
-        WorkerDeduction deduction = new WorkerDeduction(UUID.randomUUID(), UUID.randomUUID(), null, type,
+    private WorkerDeduction workerDeduction(UUID id, UUID type, boolean recurring, String reason) {
+        WorkerDeduction deduction = new WorkerDeduction(UUID.randomUUID(), UUID.randomUUID(), null, type, false,
                 new BigDecimal("50.00"), recurring, UUID.randomUUID(), reason);
         ReflectionTestUtils.setField(deduction, "id", id);
         return deduction;
@@ -56,14 +62,15 @@ class DeductionBreakdownResolverTest {
         when(creditDeductions.findByPayrollCreditIdIn(List.of(creditId)))
                 .thenReturn(List.of(new PayrollCreditDeduction(creditId, deductionId, new BigDecimal("18.75"))));
         when(deductions.findAllById(List.of(deductionId)))
-                .thenReturn(List.of(workerDeduction(deductionId, DeductionType.FOOD, true, "Daily canteen charge")));
+                .thenReturn(List.of(workerDeduction(deductionId, FOOD, true, "Daily canteen charge")));
 
         List<DeductionAmount> result = resolver().resolveForCredit(creditId);
 
         assertThat(result).hasSize(1);
         DeductionAmount line = result.get(0);
         assertThat(line.deductionId()).isEqualTo(deductionId);
-        assertThat(line.type()).isEqualTo(DeductionType.FOOD);
+        assertThat(line.deductionTypeId()).isEqualTo(FOOD);
+        assertThat(line.deductionTypeName()).isEqualTo("Food");
         assertThat(line.amount()).isEqualByComparingTo("18.75");
         assertThat(line.recurring()).isTrue();
         assertThat(line.reason()).isEqualTo("Daily canteen charge");
@@ -79,8 +86,8 @@ class DeductionBreakdownResolverTest {
                 new PayrollCreditDeduction(creditA, deductionA, new BigDecimal("10.00")),
                 new PayrollCreditDeduction(creditB, deductionB, new BigDecimal("20.00"))));
         when(deductions.findAllById(List.of(deductionA, deductionB))).thenReturn(List.of(
-                workerDeduction(deductionA, DeductionType.FOOD, true, "food"),
-                workerDeduction(deductionB, DeductionType.TRAVEL, false, "travel")));
+                workerDeduction(deductionA, FOOD, true, "food"),
+                workerDeduction(deductionB, TRAVEL, false, "travel")));
 
         Map<UUID, List<DeductionAmount>> byCredit = resolver().resolveForCredits(List.of(creditA, creditB));
 
@@ -88,5 +95,6 @@ class DeductionBreakdownResolverTest {
         assertThat(byCredit.get(creditA).get(0).amount()).isEqualByComparingTo("10.00");
         assertThat(byCredit.get(creditB)).hasSize(1);
         assertThat(byCredit.get(creditB).get(0).amount()).isEqualByComparingTo("20.00");
+        assertThat(byCredit.get(creditB).get(0).deductionTypeName()).isEqualTo("Travel");
     }
 }

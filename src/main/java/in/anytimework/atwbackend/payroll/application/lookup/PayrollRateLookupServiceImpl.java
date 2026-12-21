@@ -1,12 +1,7 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
-import in.anytimework.atwbackend.payroll.domain.PayrollRate;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
-import in.anytimework.atwbackend.payroll.domain.PayrollSetting;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingRepository;
-import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
+import in.anytimework.atwbackend.payroll.statutory.domain.LegacyStatutoryRateRow;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryVersionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,40 +9,38 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 
+/** The thin statutory adapter (plan §13): see {@link PayrollRateLookupService}. Deleted in step 1f. */
 @Service
 @Transactional(readOnly = true)
 class PayrollRateLookupServiceImpl implements PayrollRateLookupService {
 
-    private final PayrollRateRepository rates;
-    private final PayrollSettingRepository settings;
+    private final StatutoryCategoryVersionRepository versions;
     private final Clock clock;
 
-    PayrollRateLookupServiceImpl(PayrollRateRepository rates, PayrollSettingRepository settings, Clock clock) {
-        this.rates = rates;
-        this.settings = settings;
+    PayrollRateLookupServiceImpl(StatutoryCategoryVersionRepository versions, Clock clock) {
+        this.versions = versions;
         this.clock = clock;
     }
 
     @Override
-    public BigDecimal getRateValue(PayrollRateType type, LocalDate asOf) {
-        // null asOf means "today", same convention as every other *LookupServiceImpl.resolve() in this
-        // codebase - without this, effective_from <= NULL is SQL-UNKNOWN for every row, so the query
-        // would silently return zero rows, indistinguishable from "nothing configured".
-        LocalDate effectiveAsOf = asOf != null ? asOf : LocalDate.now(clock);
-        return rates.findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
-                        type, ActiveStatus.ACTIVE, effectiveAsOf)
-                .map(PayrollRate::getRateValue)
-                .orElseThrow(() -> new PayrollRateNotConfiguredException(
-                        "No active " + type + " payroll rate is configured effective on or before " + effectiveAsOf + "."));
-    }
-
-    @Override
-    public String getSettingValue(PayrollSettingKey key, LocalDate asOf) {
-        LocalDate effectiveAsOf = asOf != null ? asOf : LocalDate.now(clock);
-        return settings.findFirstBySettingKeyAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
-                        key, ActiveStatus.ACTIVE, effectiveAsOf)
-                .map(PayrollSetting::getSettingValue)
-                .orElseThrow(() -> new PayrollRateNotConfiguredException(
-                        "No active " + key + " payroll setting is configured effective on or before " + effectiveAsOf + "."));
+    public BigDecimal getRateValue(LegacyStatutoryRate rate, LocalDate asOf) {
+        // null asOf means "today": effective_from <= NULL would match nothing, indistinguishable from "not set up".
+        LocalDate date = asOf != null ? asOf : LocalDate.now(clock);
+        LegacyStatutoryRateRow row = versions.findLegacyRate(rate.categoryCode(), rate.displayOrder(), date)
+                .orElseThrow(() -> new PayrollRateNotConfiguredException("No " + rate.categoryCode()
+                        + " statutory version is in force on " + date + " (needed for " + rate + ")."));
+        if (row.getComponentId() == null) {
+            throw new PayrollRateNotConfiguredException("The " + rate.categoryCode() + " category has no row number "
+                    + rate.displayOrder() + " (needed for " + rate + ").");
+        }
+        if (rate.wageCeiling()) {
+            if (row.getWageCeiling() == null) {
+                throw new PayrollRateNotConfiguredException("The " + rate.categoryCode() + " row number "
+                        + rate.displayOrder() + " has no wage ceiling on " + date + " (needed for " + rate + ").");
+            }
+            return row.getWageCeiling();
+        }
+        boolean on = Boolean.TRUE.equals(row.getCategoryActive()) && Boolean.TRUE.equals(row.getRowActive());
+        return on ? row.getRatePercent() : BigDecimal.ZERO;
     }
 }

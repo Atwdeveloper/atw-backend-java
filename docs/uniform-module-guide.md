@@ -91,8 +91,8 @@ and a Cap item, but not twice under Shirt.
 
 ### 3.3 `uniform_setting` — the admin-adjustable numbers
 
-The "7 days" and "2 free units" rules, editable without a code deploy. Same shape as Payroll's own
-`payroll_rate` table — versioned by date, never overwritten in place.
+The "7 days" and "2 free units" rules, editable without a code deploy. Versioned by date, never overwritten
+in place (the same idea as Payroll Settings, `payroll_setting`).
 
 | Column | Type | Meaning |
 |---|---|---|

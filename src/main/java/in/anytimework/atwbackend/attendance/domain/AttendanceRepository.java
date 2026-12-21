@@ -69,7 +69,7 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     /**
      * The most recent N attendance rows for one assignment, newest first - backs the 3-consecutive-
      * unannounced-absence auto-exit check ({@code pageable} of size 3) and is deliberately general (any N)
-     * since the governing spec's own auto-exit threshold ({@code PayrollRateType.AUTO_EXIT_ABSENCE_DAYS})
+     * since the governing spec's own auto-exit threshold ({@code PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS})
      * is admin-configurable, not hardcoded to 3.
      */
     List<Attendance> findByVacancyApplicationIdOrderByAttendanceDateDesc(UUID vacancyApplicationId, Pageable pageable);

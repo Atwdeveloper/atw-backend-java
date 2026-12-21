@@ -39,7 +39,7 @@ import java.util.function.Function;
  * units/year). No update/edit of an existing setting's value and no delete - a correction is always a new
  * effective-dated version (see {@code UniformSettingService}'s own Javadoc). The create and status-toggle
  * endpoints are Super-Admin-only - no amount of regular {@code uniform_setting.*} permission grants them,
- * same precedent {@code AdminDesignationController}'s {@code statutory-settings} endpoint already
+ * same precedent {@code AdminDesignationController}'s {@code gross-pay-cap} endpoint already
  * establishes: these settings change the free-uniform cost/eligibility rule for every worker
  * platform-wide, not just one row.
  */

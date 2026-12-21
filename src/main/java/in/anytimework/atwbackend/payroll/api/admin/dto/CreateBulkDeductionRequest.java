@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.payroll.api.admin.dto;
 
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
@@ -25,7 +24,7 @@ import java.util.UUID;
 public record CreateBulkDeductionRequest(
         @Schema(description = "The company every target in this batch is billed against.") @NotNull UUID companyId,
         @Valid @NotEmpty List<DeductionTargetRequest> targets,
-        @NotNull DeductionType deductionType,
+        @Schema(description = "An Active deduction type, shared by every target.") @NotNull UUID deductionTypeId,
         @NotNull @DecimalMin(value = "0.01") @Digits(integer = 8, fraction = 2) BigDecimal amount,
         boolean recurring,
         @Size(max = 500) String reason

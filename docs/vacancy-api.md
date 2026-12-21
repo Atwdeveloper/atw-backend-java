@@ -444,7 +444,7 @@ Request body `CreateVacancyRequest`:
 | `payoutFrequency` | enum | no | `DAILY` \| `WEEKLY` \| `MONTHLY` (no `FORTNIGHTLY`). |
 | `bonusPercent` | decimal | no | `>= 0.0`, up to 3 integer + 2 fraction digits. When set (zero counts as set), checked against the statutory minimum only at Publish. |
 | `elAmount` | decimal | no | `>= 0.0`, up to 8 integer + 2 fraction digits. |
-| `transportSafetyConfirmed` | boolean | yes | Must be `true` before publish if the shift overlaps the hardcoded 22:00–06:00 night window (checked at Publish, not here). |
+| `transportSafetyConfirmed` | boolean | yes | Must be `true` before publish if the shift overlaps the night window — Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from 01-Jan-2026 (checked at Publish, not here). |
 | `trialPeriodDays` | int | no | `@PositiveOrZero`. Checked against a global cap **here** (see below) when `vacancyType=SALARY`. |
 | `trialPeriodHours` | int | no | `@PositiveOrZero`. Checked against a global cap **here** when `vacancyType != SALARY`. |
 | `trialPeriodPaid` | boolean | yes | — |
@@ -460,14 +460,14 @@ from a dedicated Postgres sequence) and returned in the response.
 
 1. Created in status `DRAFT`; `headcountFilled` starts at `0`. Every field is freely re-editable later
    while it stays `DRAFT` — no lock tier applies yet (§3.2).
-2. **Deliberately does not check** the minimum-wage floor, the bonus floor, or any payroll-rate
-   configuration here — those are Publish-only (§5.1 `POST /{id}/publish`), so an admin can start a draft
-   before every statutory rate is configured.
+2. **Deliberately does not check** the minimum-wage floor, the bonus floor, or any statutory or Payroll
+   Settings value here — those are Publish-only (§5.1 `POST /{id}/publish`), so an admin can start a draft
+   before every value is configured.
 3. Service-layer checks beyond the table above: `companyId` active, `companyAddressId` belongs to that
    company, `designationId` exists — each a plain `400 VALIDATION_ERROR` with a specific message, not a
    field-level Bean Validation error.
 4. **Trial-period cap, new this session:** if `vacancyType=SALARY` and `trialPeriodDays` is supplied, it
-   must be `<=` the globally-configured `TRIAL_MAX_DAYS_SALARY` payroll rate (as of today); if
+   must be `<=` the globally-configured `TRIAL_MAX_DAYS_SALARY` Payroll Setting (as of today); if
    `vacancyType != SALARY` and `trialPeriodHours` is supplied, it must be `<=` `TRIAL_MAX_HOURS_OTHER`.
    Only **one** of the two is ever checked, selected purely by `vacancyType` — and each check is skipped
    entirely when its own field is `null`.
@@ -479,7 +479,7 @@ from a dedicated Postgres sequence) and returned in the response.
 | `VALIDATION_ERROR` | 400 | `companyId` unknown or not currently `ACTIVE`; `companyAddressId` doesn't belong to `companyId`; `designationId` unknown. |
 | `MALFORMED_REQUEST` | 400 | An unknown enum literal anywhere in the body (`vacancyType`, `overtimeBase`, `payoutFrequency`, or a `weekOffDays` entry that isn't a real day-of-week name) — Jackson rejects this while deserializing, before Bean Validation runs, so it is this code, not `VALIDATION_ERROR`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | `trialPeriodDays` exceeds `TRIAL_MAX_DAYS_SALARY` (`SALARY` only) or `trialPeriodHours` exceeds `TRIAL_MAX_HOURS_OTHER` (non-`SALARY` only). The message explains which cap and the exact limit. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The relevant trial-cap rate (`TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER`) has **no configured value at all** for today. **Important:** this is reachable from Create (and Update), not only Publish, the moment the matching trial field is supplied — a genuine configuration gap on ATW's own side, not something the caller's input could have avoided. |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The relevant trial-cap Payroll Setting (`TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER`) has **no configured value at all** for today. **Important:** this is reachable from Create (and Update), not only Publish, the moment the matching trial field is supplied — a genuine configuration gap on ATW's own side, not something the caller's input could have avoided. |
 
 #### PUT `/{id}`
 
@@ -550,10 +550,13 @@ populates `hourlyEquivalentWageBase` and `warnings`. **Status: 200 OK.**
    computed and returned only as the informational `hourlyEquivalentWageBase`.
 4. If `bonusPercent` is set at all (zero counts as set), it must be `>=` the current statutory minimum
    bonus rate, else `422`. Skipped entirely if `bonusPercent` is unset.
-5. If the shift overlaps the hardcoded 22:00–06:00 night window **at all** (any partial overlap counts),
+5. If the shift overlaps the night window **at all** (any partial overlap counts) — Payroll Setting
+   `NIGHT_SHIFT_WINDOW` as of today, 22:00–06:00 from 01-Jan-2026, no longer hardcoded —
    `transportSafetyConfirmed` must already be `true`, else `422`.
-6. Resolves employer PF/ESIC/gratuity percentages — each individually **zero**, and never even looked up,
-   when this vacancy's designation has that specific statutory switch (PF/ESIC/gratuity) disabled.
+6. Resolves employer PF/ESIC/gratuity percentages from the Statutory screen (version in force today) — each
+   individually **zero**, and never even looked up, when this vacancy's designation has that statutory
+   category switched Off today (designation switches, `docs/payroll-api.md` §6.11). A statutory row or
+   category Inactive today also counts as zero.
    Computes the full per-worker cost breakdown.
 7. **Gross-pay cap — `SALARY`/`DAILY` only** (never `HOURLY`/`PIECE_RATE`, regardless of pay rate — the
    designation's cap and the enforcement setting aren't even resolved for those two): `payRate + bonus +
@@ -568,7 +571,7 @@ populates `hourlyEquivalentWageBase` and `warnings`. **Status: 200 OK.**
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
 | `BUSINESS_RULE_VIOLATION` | 422 | Not currently `DRAFT`; no resolvable state/minimum-wage row for this designation+address; below minimum wage (`SALARY`/`DAILY`/`HOURLY` only); `bonusPercent` set but below the statutory minimum; a night shift without `transportSafetyConfirmed`; gross-pay cap exceeded under `BLOCK` enforcement. Each message explains which specific figure and threshold were compared. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Any of the numeric payroll rates/settings this gate reads is genuinely unconfigured for today (the month-days/hours constants, the wage-base-exclusion list, the statutory minimum bonus when `bonusPercent` is set, an employer PF/ESIC/gratuity sub-rate when its designation switch is on, the PF wage ceiling, or the gross-pay-cap enforcement setting when the cap is set and exceeded). This represents a configuration gap on ATW's own side — the frontend should surface this differently from a `422` (the caller's input didn't cause it, and retrying with different input won't fix it; an admin must configure the missing rate first). |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Any of the numeric payroll rates/settings this gate reads is genuinely unconfigured for today (the month-days/hours settings, the night shift window, the wage-base-exclusion list, the statutory minimum bonus when `bonusPercent` is set, no statutory version in force today for EPF/ESIC/Gratuity when its designation switch is On, or the gross-pay-cap enforcement setting when the cap is set and exceeded). This represents a configuration gap on ATW's own side — the frontend should surface this differently from a `422` (the caller's input didn't cause it, and retrying with different input won't fix it; an admin must configure the missing value first). |
 
 #### GET `/{id}/cost-preview`
 

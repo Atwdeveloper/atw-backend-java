@@ -33,7 +33,7 @@ public interface DeductionLookupService {
      *       what stops this).</li>
      * </ul>
      * Both groups are additionally restricted to {@code NOT_REQUIRED}/{@code APPROVED} {@code
-     * approvalStatus} - never {@code PENDING_APPROVAL}/{@code REJECTED} (an unapproved CUSTOM deduction
+     * approvalStatus} - never {@code PENDING_APPROVAL}/{@code REJECTED} (an unapproved deduction
      * must never silently reduce anyone's pay), and to a deduction created on or before {@code
      * creditDate} (a deduction must never apply retroactively to a credit that happened before it even
      * existed, if the caller ever reprocesses a past date).

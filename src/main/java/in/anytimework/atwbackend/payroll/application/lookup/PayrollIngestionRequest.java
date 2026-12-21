@@ -50,9 +50,9 @@ public record PayrollIngestionRequest(
         LocalTime shiftEndTime,
         Set<DayOfWeek> weekOffDays,
         BigDecimal payRate,
-        /** SALARY-only input - see {@code PayrollRateType.DEFAULT_BONUS_PERCENT}'s own Javadoc for why this is never read for the other types. */
+        /** SALARY-only input - see {@code PayrollSettingKey.DEFAULT_BONUS_PERCENT}'s own Javadoc for why this is never read for the other types. */
         BigDecimal bonusPercent,
-        /** SALARY-only input, already a flat MONTHLY rupee figure - see {@code PayrollRateType.DEFAULT_EL_PERCENT}'s own Javadoc. */
+        /** SALARY-only input, already a flat MONTHLY rupee figure - see {@code PayrollSettingKey.DEFAULT_EL_PERCENT}'s own Javadoc. */
         BigDecimal elAmount,
         boolean overtimeAllowed,
         BigDecimal overtimeRateMultiplier,

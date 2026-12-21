@@ -14,7 +14,7 @@ import java.util.UUID;
 /**
  * One company's check-in grace window and per-condition (late-arrival/overtime/week-off-work)
  * approval-routing mode - effective-dated, but DELIBERATELY NOT a full {@code ACTIVE}/{@code INACTIVE}
- * versioned history like {@code payroll.domain.PayrollRate}/{@code PayrollSetting} (see this class's own
+ * versioned history like {@code payroll.settings.domain.PayrollSetting} (see this class's own
  * Javadoc below for the judgment call and why).
  *
  * <p><strong>Judgment call - why this is a LIGHTER effective-dated shape than PayrollRate/PayrollSetting,
@@ -37,11 +37,11 @@ import java.util.UUID;
  * query shape {@code PayrollRateRepository} uses, minus the status filter.</p>
  *
  * <p>{@code gracePeriodMinutes} is bounded, at write time, by the admin-configured
- * {@code PayrollRateType.GRACE_PERIOD_MIN_MINUTES}/{@code GRACE_PERIOD_MAX_MINUTES} platform-wide range
+ * {@code PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES}/{@code GRACE_PERIOD_MAX_MINUTES} platform-wide range
  * (see {@code AttendanceSettingService}) - NOT a column-level CHECK here, since that range is itself
  * effective-dated admin data, not a fixed constant this table's own DDL could express. A company with no
  * row at all yet (never customized its setting) falls back to
- * {@code PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES} and {@link ApprovalMode#AUTO} for all three modes -
+ * {@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES} and {@link ApprovalMode#AUTO} for all three modes -
  * see {@code AttendanceSettingService#getEffective}.</p>
  */
 @Getter

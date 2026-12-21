@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
+import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
@@ -10,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -21,25 +23,34 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 class DeductionLookupServiceImpl implements DeductionLookupService {
 
-    /** Never {@code PENDING_APPROVAL}/{@code REJECTED} - an unapproved CUSTOM deduction must never silently reduce anyone's pay. */
+    /** Never {@code PENDING_APPROVAL}/{@code REJECTED} - an unapproved deduction must never silently reduce anyone's pay. */
     private static final List<DeductionApprovalStatus> USABLE_STATUSES =
             List.of(DeductionApprovalStatus.NOT_REQUIRED, DeductionApprovalStatus.APPROVED);
 
     private final WorkerDeductionRepository deductions;
+    private final DeductionTypeNames typeNames;
     private final Clock clock;
 
-    DeductionLookupServiceImpl(WorkerDeductionRepository deductions, Clock clock) {
+    DeductionLookupServiceImpl(WorkerDeductionRepository deductions, DeductionTypeNames typeNames, Clock clock) {
         this.deductions = deductions;
+        this.typeNames = typeNames;
         this.clock = clock;
     }
 
     @Override
     public List<DeductionAmount> activeDeductionsFor(UUID workerId, UUID companyId, LocalDate creditDate) {
         LocalDate effectiveCreditDate = creditDate != null ? creditDate : LocalDate.now(clock);
-        return deductions.findActiveForCredit(workerId, companyId, USABLE_STATUSES).stream()
+        List<WorkerDeduction> active = deductions.findActiveForCredit(workerId, companyId, USABLE_STATUSES).stream()
                 // Never apply a deduction retroactively to a credit that happened before the deduction even existed.
                 .filter(d -> !d.getCreatedAt().atZone(clock.getZone()).toLocalDate().isAfter(effectiveCreditDate))
-                .map(d -> new DeductionAmount(d.getId(), d.getDeductionType(), d.getAmount(), d.isRecurring(), d.getReason()))
+                .toList();
+        if (active.isEmpty()) {
+            return List.of(); // the common case in the sweep: no second query
+        }
+        Map<UUID, String> names = typeNames.of(active.stream().map(WorkerDeduction::getDeductionTypeId).toList());
+        return active.stream()
+                .map(d -> new DeductionAmount(d.getId(), d.getDeductionTypeId(), names.get(d.getDeductionTypeId()),
+                        d.getAmount(), d.isRecurring(), d.getReason()))
                 .toList();
     }
 

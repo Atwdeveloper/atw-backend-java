@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.payroll.paystructure.application;
 
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
+import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.AdminPayStructureController;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.dto.BaseCandidateResponse;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.dto.PayStructureDraftResponse;
@@ -496,11 +497,11 @@ class PayStructureQueryIntegrationTest {
         assertThat(rules.tryIt().assumptions()).extracting(PayStructureFormRulesResponse.Assumption::label,
                 PayStructureFormRulesResponse.Assumption::value).containsExactly(
                 tuple("Minimum-wage top-up for Piece Rate", "Off"),
-                tuple("Bonus & EL payout, Daily / Hourly / Piece", "With each credit"),
-                tuple("Bonus & EL payout, Salary", "Into the fund"),
+                tuple("Bonus & EL payout: Daily / Hourly / Piece", "With each credit"),
+                tuple("Bonus & EL payout: Salary", "Into the fund"),
                 tuple("Service fee 8% (billing, example slab)", "8%"));
         assertThat(rules.tryIt().assumptions().subList(0, 3)).allSatisfy(a ->
-                assertThat(a.note()).isEqualTo("Payroll Settings arrive in step 1c: starting value used"));
+                assertThat(a.note()).isEqualTo("Payroll Settings on " + PayText.date(LocalDate.now(clock))));
     }
 
     @Test

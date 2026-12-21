@@ -11,7 +11,6 @@ import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.payroll.api.admin.AdminDeductionController;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreateDeductionRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.DecideDeductionRequest;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,12 +35,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Proves EVERY new {@code deduction.*} permission code (introduced by {@code V55__worker_deduction.sql})
- * genuinely gates its endpoint - mirrors {@code PayrollAuthorizationIntegrationTest}'s exact approach (the
- * real, Spring-proxied controller bean, under a simulated {@code SecurityContext}; {@code @PreAuthorize}'s
+ * genuinely gates its endpoint (the real, Spring-proxied controller bean, under a simulated {@code SecurityContext}; {@code @PreAuthorize}'s
  * method-security interceptor runs before the target method body, so every denial case never actually
  * touches the database and needs no real fixture). The "holding the permission is NOT also denied" direction
- * uses random/unknown ids on purpose (same precedent as {@code PayrollAuthorizationIntegrationTest}'s own
- * {@code statutoryMapping_create}/{@code updateSetting} cases): reaching the service's own business
+ * uses random/unknown ids on purpose: reaching the service's own business
  * validation (never {@link AccessDeniedException}) is exactly what proves authorization passed, without
  * needing a real company/worker fixture.
  */
@@ -120,7 +117,7 @@ class DeductionAuthorizationIntegrationTest {
     @Test
     void create_withoutCreatePermission_isRejected() {
         UUID noPerms = createStaffWithPermissions();
-        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, DeductionType.FOOD, new BigDecimal("10.00"), false, null);
+        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), new BigDecimal("10.00"), false, null);
 
         actingAs(noPerms, () -> assertThatThrownBy(() -> deductionController.create(request))
                 .isInstanceOf(AccessDeniedException.class));
@@ -129,10 +126,10 @@ class DeductionAuthorizationIntegrationTest {
     @Test
     void create_withCreatePermission_passesAuthorization() {
         UUID withPerm = createStaffWithPermissions("deduction.create");
-        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, DeductionType.FOOD, new BigDecimal("10.00"), false, null);
+        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), new BigDecimal("10.00"), false, null);
 
-        // Proves authorization passed (never AccessDeniedException) - unknown companyId, so the service's
-        // own existence check rejects it, a BUSINESS rejection, not a permission one.
+        // Proves authorization passed (never AccessDeniedException) - unknown deduction type, so the service's
+        // own existence check rejects it (404), a BUSINESS rejection, not a permission one.
         actingAs(withPerm, () -> assertThatThrownBy(() -> deductionController.create(request))
                 .isInstanceOf(ResourceNotFoundException.class));
     }
@@ -204,9 +201,9 @@ class DeductionAuthorizationIntegrationTest {
             }
             try {
                 deductionController.create(new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null,
-                        DeductionType.FOOD, new BigDecimal("10.00"), false, null));
+                        UUID.randomUUID(), new BigDecimal("10.00"), false, null));
             } catch (ResourceNotFoundException expected) {
-                // Expected business rejection for an unknown company - proves authorization passed, not denied.
+                // Expected business rejection for an unknown type - proves authorization passed, not denied.
             }
             try {
                 deductionController.decide(UUID.randomUUID(), new DecideDeductionRequest(true));

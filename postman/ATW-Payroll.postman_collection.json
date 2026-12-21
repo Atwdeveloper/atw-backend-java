@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ATW Backend — Payroll",
-    "description": "# ATW Backend — Payroll\n\nAdmin-console-only surface over ATW's financial engine: the read-only per-credit ledger the attendance-module\nsweep produces, the admin configuration screens that feed it (payroll rates and payroll settings), company-side worker deductions with `CUSTOM`\nmaker-checker approval, the Sec 9.5 live anomaly worklist, the Sec 9.2 two-step month-close state machine, and\nthe four Sec 9.4 reports (pay slip, earning calendar, salary sheet, ECR/ESIC file data).\n\nThere is currently no worker-facing or company-facing portal auth anywhere in this codebase - every endpoint\nbelow is reachable only by an authenticated admin holding the specific permission code it requires (or a\nsuper-admin). This module is entirely **read / configure / resolve**: the only things that ever CREATE a\n`PayrollCredit` row are the attendance module's own sweep (a different controller/module, not in this\ncollection) and the Month Close actions below only ever ADVANCE an existing row's `status` - nothing here can\nfabricate or recompute a credit's own figures.\n\n**Run order:** get a bearer token first (Login / Verify OTP in `ATW-Auth-Account`), then from `ATW-Company`\ncreate a company (`{{companyId}}`) and from `ATW-Worker` create a worker (`{{workerId}}`) if you don't already\nhave one. Every `payroll_rate`/`payroll_setting` row this\nmodule reads is already seeded with working defaults by this codebase's own Flyway migrations (`V49`, `V53`,\n`V56`, `V57`, `V69`) - the whole **Payroll Configuration** folder is runnable immediately, nothing needs manual setup\nfirst. A real `PayrollCredit` row, however, is only ever produced by the attendance module's own sweep against\na real worked day, so **Payroll Credits**, **Month Close**, and **Reports** below show realistic, illustrative\nexample responses rather than a request chain you can run end-to-end purely from this collection - populate\n`{{payrollCreditId}}` from a real `List Payroll Credits` call once your environment has swept some attendance.\n\n**Shared conventions across every request in this collection:**\n- Every endpoint requires `Authorization: Bearer {{accessToken}}` **and** its own specific permission code\n  (shown at the top of each request's own description) - there is no endpoint here usable by a bare\n  authenticated caller, and none reachable by a worker/company portal account (none exists yet).\n- A super-admin bypasses every permission check below - but precisely: `shared.security.PermissionChecker`\n  (the bean every `@PreAuthorize(\"@authz.has('...')\")` check in this module calls) only ever tests for the\n  literal granted authority `SUPER_ADMIN`. There is no `\"*\"` wildcard bypass anywhere in that class.\n- **Every money field in every example response below is illustrative, invented sample data - it is\n  internally consistent (a credit's own `basic + hra + conveyance + bonus + el` sums to its own\n  `grossEarning`; a pay slip's monthly totals plausibly foot against its own abridged `lineItems`) but it is\n  NOT a real computed payroll result. Never recompute, validate, or rely on a real figure against these\n  example numbers.**\n- Almost every concept in this module is effective-dated/append-only and version-immutable (`PayrollRate`,\n  `PayrollSetting`) - there is no edit endpoint for an existing row's value; a\n  correction is always a brand-new `create` with its own `effectiveFrom`, and the only retraction mechanism is\n  each resource's own `.../status`/`.../bulk-status` action (an explicit target status, never a blind toggle).\n- One shared response DTO is used for both List and single-Get on every resource in this module (this\n  codebase's locked list-vs-view DTO rule) - there is no split Summary/full-Response pair anywhere below;\n  every row here is either a flat scalar mapping or already batch-resolved cheaply enough that a lighter list\n  shape was never justified.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`.\n\n## Error codes that can appear on (almost) any endpoint\n\nProduced centrally - by `GlobalExceptionHandler`, Spring Security's own filters, or the admin session-policy\nfilter that runs before a controller is even reached - so they are not re-documented on every individual\nrequest below; only a request's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` body field failed Bean Validation, a path/query value didn't fit its type, or a service-level input/sort check failed. |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON. |\n| `UNSUPPORTED_MEDIA_TYPE` | 415 | Wrong `Content-Type` on a request with a body (must be `application/json`). |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version/active status has moved on since it was issued. |\n| `MUST_CHANGE_PASSWORD` | 403 | The token is flagged must-change-password and this path isn't one of the two exempted account paths. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific permission code the endpoint requires. |\n| `RESOURCE_NOT_FOUND` | 404 | The id/company/worker named in the request doesn't exist. |\n| `METHOD_NOT_ALLOWED` | 405 | Right path, wrong HTTP verb. |\n| `CONFLICT` | 409 | An `ACTIVE` row already exists for this exact (type/key, `effectiveFrom`) combination, a unique `code` is already taken, or a concurrent update raced this one. |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically valid but violates a business/state rule (e.g. deciding a non-`CUSTOM`/non-pending deduction, resolving an anomaly twice). |\n| `INTERNAL_ERROR` | 500 | Unexpected failure - including, in this module specifically, a month closed twice/out of order (a plain `IllegalStateException`, deliberately **not** typed as a 422 - see **Month Close**'s own description) and a request missing one of its required query parameters entirely (a confirmed, pre-existing, codebase-wide gap: `GlobalExceptionHandler` has no handler for Spring's `MissingServletRequestParameterException`, so it falls through to this same generic catch-all instead of a 400). |\n\n`RATE_LIMITED` is NOT realistically reachable on any endpoint in this collection - this codebase's own rate\nlimiter (`AuthRateLimitFilter`) is scoped only to the public, abuse-prone admin auth endpoints (login/OTP/\nreset/invite), confirmed by reading that filter directly; it never runs against an already-bearer-token-gated\npath like the ones below.\n\n## Running this collection\n\n1. Run **Login** / **Verify OTP** from `ATW-Auth-Account.postman_collection.json` to populate `{{accessToken}}`.\n2. From `ATW-Company.postman_collection.json`: create a company (`{{companyId}}`).\n3. From `ATW-Worker.postman_collection.json`: create a worker (`{{workerId}}`).\n4. **Payroll Configuration** is runnable immediately - every rate/setting it reads is\n   already seeded by migration; create a new version of any of them to see the immutable, append-only,\n   explicit-status-retraction-only pattern in action first-hand.\n5. **Payroll Credits**, **Month Close**, and **Reports** read or advance whatever `PayrollCredit` rows the\n   attendance module's own sweep has already produced for `{{companyId}}`/`{{workerId}}` - run that sweep\n   first (a different collection/module) if your environment has none yet; otherwise treat this collection's\n   own example responses as illustrative only.\n6. **Deductions** and **Anomalies** can be exercised against `{{companyId}}`/`{{workerId}}` at any time -\n   Deductions' `CUSTOM` maker-checker flow needs a SECOND admin account (a different `{{accessToken}}`) to\n   decide what the first admin created.\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `payroll.*`/`payroll_rate.*`/`payroll_setting.*`/\n  `deduction.*` permissions this collection exercises.\n  None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them).\n- **ATW-Company.postman_collection.json** - `{{companyId}}` is created there.\n- **ATW-Worker.postman_collection.json** - `{{workerId}}` is created there.\n- **ATW-Vacancy.postman_collection.json** - the vacancy-publish flow this module's own rates/settings feed\n  (minimum-wage floor, bonus floor, employer PF/ESIC/gratuity, the gross-pay cap); vacancy applications/\n  assignments (`vacancyApplicationId`) are not yet a built, callable flow anywhere in this codebase.\n",
+    "description": "# ATW Backend — Payroll\n\nAdmin-console-only surface over ATW's financial engine: the read-only per-credit ledger the attendance-module\nsweep produces, the Payroll Setup screens that feed it (Payroll Settings, Deduction Types, designation statutory switches; statutory\ncomponents and Pay Structures are documented in `docs/payroll-api.md` §6.9–§6.10), company-side worker deductions\nwith maker-checker approval for the types that need it, the Sec 9.5 live anomaly worklist, the Sec 9.2 two-step month-close state machine, and\nthe four Sec 9.4 reports (pay slip, earning calendar, salary sheet, ECR/ESIC file data).\n\nThere is currently no worker-facing or company-facing portal auth anywhere in this codebase - every endpoint\nbelow is reachable only by an authenticated admin holding the specific permission code it requires (or a\nsuper-admin). This module is entirely **read / configure / resolve**: the only things that ever CREATE a\n`PayrollCredit` row are the attendance module's own sweep (a different controller/module, not in this\ncollection) and the Month Close actions below only ever ADVANCE an existing row's `status` - nothing here can\nfabricate or recompute a credit's own figures.\n\n**Run order:** get a bearer token first (Login / Verify OTP in `ATW-Auth-Account`), then from `ATW-Company`\ncreate a company (`{{companyId}}`) and from `ATW-Worker` create a worker (`{{workerId}}`) if you don't already\nhave one. Every Payroll Setting, deduction type and statutory\nvalue this module reads is already seeded by this codebase's own Flyway migrations (`V68`, `V70`, `V71`, `V72`) -\n**Payroll Settings**, **Deduction Types** and **Designation Statutory Switches** are runnable immediately (the\nswitches need a `{{designationId}}` from `ATW-Masterdata`), nothing needs manual setup first. A real `PayrollCredit` row, however, is only ever produced by the attendance module's own sweep against\na real worked day, so **Payroll Credits**, **Month Close**, and **Reports** below show realistic, illustrative\nexample responses rather than a request chain you can run end-to-end purely from this collection - populate\n`{{payrollCreditId}}` from a real `List Payroll Credits` call once your environment has swept some attendance.\n\n**Shared conventions across every request in this collection:**\n- Every endpoint requires `Authorization: Bearer {{accessToken}}` **and** its own specific permission code\n  (shown at the top of each request's own description) - there is no endpoint here usable by a bare\n  authenticated caller, and none reachable by a worker/company portal account (none exists yet).\n- A super-admin bypasses every permission check below - but precisely: `shared.security.PermissionChecker`\n  (the bean every `@PreAuthorize(\"@authz.has('...')\")` check in this module calls) only ever tests for the\n  literal granted authority `SUPER_ADMIN`. There is no `\"*\"` wildcard bypass anywhere in that class.\n- **Every money field in every example response below is illustrative, invented sample data - it is\n  internally consistent (a credit's own `basic + hra + conveyance + bonus + el` sums to its own\n  `grossEarning`; a pay slip's monthly totals plausibly foot against its own abridged `lineItems`) but it is\n  NOT a real computed payroll result. Never recompute, validate, or rely on a real figure against these\n  example numbers.**\n- Payroll Settings and designation switches are dated and never edited in place: a change is a new row from\n  a **future** date, with a reason, and only a change that hasn't started yet can be cancelled (`DELETE`).\n  Deduction types are edited in place and never deleted (Active/Inactive, an explicit target status, never a\n  blind toggle).\n- One shared response DTO is used for both List and single-Get on every resource in this module (this\n  codebase's locked list-vs-view DTO rule) - there is no split Summary/full-Response pair anywhere below;\n  every row here is either a flat scalar mapping or already batch-resolved cheaply enough that a lighter list\n  shape was never justified.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`.\n\n## Error codes that can appear on (almost) any endpoint\n\nProduced centrally - by `GlobalExceptionHandler`, Spring Security's own filters, or the admin session-policy\nfilter that runs before a controller is even reached - so they are not re-documented on every individual\nrequest below; only a request's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` body field failed Bean Validation, a path/query value didn't fit its type, or a service-level input/sort check failed. |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON. |\n| `UNSUPPORTED_MEDIA_TYPE` | 415 | Wrong `Content-Type` on a request with a body (must be `application/json`). |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version/active status has moved on since it was issued. |\n| `MUST_CHANGE_PASSWORD` | 403 | The token is flagged must-change-password and this path isn't one of the two exempted account paths. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific permission code the endpoint requires. |\n| `RESOURCE_NOT_FOUND` | 404 | The id/company/worker named in the request doesn't exist. |\n| `METHOD_NOT_ALLOWED` | 405 | Right path, wrong HTTP verb. |\n| `CONFLICT` | 409 | An `ACTIVE` row already exists for this exact (type/key, `effectiveFrom`) combination, a unique `code` is already taken, or a concurrent update raced this one. |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically valid but violates a business/state rule (e.g. deciding a deduction that needs no approval or is not pending, resolving an anomaly twice). |\n| `INTERNAL_ERROR` | 500 | Unexpected failure - including, in this module specifically, a month closed twice/out of order (a plain `IllegalStateException`, deliberately **not** typed as a 422 - see **Month Close**'s own description) and a request missing one of its required query parameters entirely (a confirmed, pre-existing, codebase-wide gap: `GlobalExceptionHandler` has no handler for Spring's `MissingServletRequestParameterException`, so it falls through to this same generic catch-all instead of a 400). |\n\n`RATE_LIMITED` is NOT realistically reachable on any endpoint in this collection - this codebase's own rate\nlimiter (`AuthRateLimitFilter`) is scoped only to the public, abuse-prone admin auth endpoints (login/OTP/\nreset/invite), confirmed by reading that filter directly; it never runs against an already-bearer-token-gated\npath like the ones below.\n\n## Running this collection\n\n1. Run **Login** / **Verify OTP** from `ATW-Auth-Account.postman_collection.json` to populate `{{accessToken}}`.\n2. From `ATW-Company.postman_collection.json`: create a company (`{{companyId}}`).\n3. From `ATW-Worker.postman_collection.json`: create a worker (`{{workerId}}`).\n4. **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches** are runnable immediately\n   (seeded by migration). Run **List Deduction Types** before **Deductions** - it saves `{{deductionTypeId}}`.\n   Schedule/cancel actions need a Super Admin token.\n5. **Payroll Credits**, **Month Close**, and **Reports** read or advance whatever `PayrollCredit` rows the\n   attendance module's own sweep has already produced for `{{companyId}}`/`{{workerId}}` - run that sweep\n   first (a different collection/module) if your environment has none yet; otherwise treat this collection's\n   own example responses as illustrative only.\n6. **Deductions** and **Anomalies** can be exercised against `{{companyId}}`/`{{workerId}}` at any time -\n   Deductions' maker-checker flow (a type that needs approval, e.g. Custom) needs a SECOND admin account (a different `{{accessToken}}`) to\n   decide what the first admin created.\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `payroll.*` (incl. `payroll.setup_view`,\n  `payroll.deduction_type_manage`) and `deduction.*` permissions this collection exercises.\n  None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them).\n- **ATW-Company.postman_collection.json** - `{{companyId}}` is created there.\n- **ATW-Worker.postman_collection.json** - `{{workerId}}` is created there.\n- **ATW-Vacancy.postman_collection.json** - the vacancy-publish flow this module's statutory values, settings and switches feed\n  (minimum-wage floor, bonus floor, employer PF/ESIC/gratuity, the gross-pay cap); vacancy applications/\n  assignments (`vacancyApplicationId`) are not yet a built, callable flow anywhere in this codebase.\n",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -194,7 +194,7 @@
                 "{{payrollCreditId}}"
               ]
             },
-            "description": "**Permission:** `payroll.view_credits` - the identical code **List Payroll Credits** requires;\nthere is no separate, finer-grained permission for \"get one\".\n\nReturns the exact same `PayrollCreditResponse` shape the list endpoint's rows use (one shared DTO across list\nand get - this collection's locked list-vs-view rule; justified here because the service does a flat 1:1\ncolumn mapping with zero extra per-row lookups, so there is no heavier list-time cost to economize on). No\nownership check here either - any caller holding `payroll.view_credits` can fetch any credit by id regardless\nof which company/worker it belongs to.\n\nThe example below is an `OVERTIME` credit specifically, to show its distinctive shape: `basic`/`hra`/\n`conveyance`/`bonus`/`el`/`employeePf`/`employeeEsic`/`employerPfTotal`/`employerEsic`/`gratuity` are all\n`null` (not zero - genuinely not applicable: overtime is one lump gross, never split, with no employer-cost\nstep), `overtimeMinutes` is populated, `netAmount` equals `grossEarning`, and `totalDeductionsApplied` is a\nreal `0` (never null - deductions are simply never looked up for this credit type).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll credit id | `RESOURCE_NOT_FOUND` | 404 |\n"
+            "description": "**Permission:** `payroll.view_credits` - the identical code **List Payroll Credits** requires;\nthere is no separate, finer-grained permission for \"get one\".\n\nReturns `PayrollCreditDetailResponse`: the list row's fields plus `deductions: [{deductionId, deductionTypeId,\ndeductionTypeName, amount, recurring, reason}]` - what each deduction actually took from this credit\n(`deductionTypeName` is the type's current name; step 1c replaced the old `type` enum field). No\nownership check here either - any caller holding `payroll.view_credits` can fetch any credit by id regardless\nof which company/worker it belongs to.\n\nThe example below is an `OVERTIME` credit specifically, to show its distinctive shape: `basic`/`hra`/\n`conveyance`/`bonus`/`el`/`employeePf`/`employeeEsic`/`employerPfTotal`/`employerEsic`/`gratuity` are all\n`null` (not zero - genuinely not applicable: overtime is one lump gross, never split, with no employer-cost\nstep), `overtimeMinutes` is populated, `netAmount` equals `grossEarning`, and `totalDeductionsApplied` is a\nreal `0` (never null - deductions are simply never looked up for this credit type).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll credit id | `RESOURCE_NOT_FOUND` | 404 |\n"
           },
           "event": [
             {
@@ -281,143 +281,60 @@
       ]
     },
     {
-      "name": "Payroll Configuration",
-      "description": "Admin setup/configuration screens for the payroll engine's own inputs (`AdminPayrollRateController`, `AdminPayrollSettingController`) - GLOBAL/platform-wide (neither table has a `company_id` column at all), not per-tenant, and already seeded with working defaults by this codebase's own Flyway migrations (`V49`, `V53`, `V56`, `V57`, `V69`) before any manual setup. `payroll_rate`/`payroll_setting` are effective-dated, immutable, append-only version history (no edit endpoint anywhere - a correction is always a brand-new `create` carrying its own `effectiveFrom`; the only retraction mechanism is the explicit `.../status`/`.../bulk-status` action, an explicit target status, never a blind toggle). Every `GET /current` variant below runs the IDENTICAL resolution this module's own internal lookup services use for every real payroll/attendance/vacancy calculation - these screens are a live preview of what the calculation engine resolves as of a chosen date, not just a display convenience.",
+      "name": "Payroll Settings",
+      "description": "**Payroll Setup → Payroll Settings** (payroll redesign step 1c, `V70`; `docs/payroll-api.md` §6.6). One list of dated settings for everything that isn't statutory law: month & time (incl. the **night shift window**, no longer hardcoded), legal limits, deductions (the two deduction walls), piece rate, cancellation, funds, alerts, the attendance & vacancy keys, billing, and two keys today's engine reads until step 1f. 26 keys, all seeded from 01-Jan-2026.\n\nA change is **\"Schedule a change\"**: a new value from a **future** date, with a reason, for all companies; earlier dates keep the old value and closed months never change. A scheduled change can be cancelled before its date. Reading needs `payroll.setup_view`; preview, schedule and cancel need a **Super Admin** (no permission code grants them).\n\nReplaces the deleted `/api/v1/admin/payroll-rates` and `/api/v1/admin/payroll-settings` APIs and their six `payroll_rate.*` / `payroll_setting.*` codes (`V70` dropped `payroll_rate`; statutory rates now come only from the Statutory screen).",
       "item": [
         {
-          "name": "Payroll Rates",
-          "description": "Statutory/payroll numeric constants (PF/ESIC/gratuity/bonus/GST percentages, wage ceilings, and the plain-count constants payroll/attendance formulas need - 25 `PayrollRateType` values, all seeded with working defaults by this codebase's own Flyway migrations), effective from a given date. `AdminPayrollRateController`; every endpoint requires the matching `payroll_rate.*` permission.",
-          "item": [
-            {
-              "name": "List Payroll Rates",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates?rateTypes=GST_PERCENT&statuses=ACTIVE&sort=effectiveFrom,desc",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-rates"
-                  ],
-                  "query": [
-                    {
-                      "key": "rateTypes",
-                      "value": "GST_PERCENT"
-                    },
-                    {
-                      "key": "statuses",
-                      "value": "ACTIVE"
-                    },
-                    {
-                      "key": "sort",
-                      "value": "effectiveFrom,desc"
-                    }
-                  ]
-                },
-                "description": "**Permission:** `payroll_rate.view`.\n\nEvery version of every `PayrollRateType` ever created (full append-only history, not just the currently\neffective one) - use **List Current Payroll Rates** for the \"one row per type, currently in force\" view.\nDefault sort `effectiveFrom,desc`. Allowed `sort` values: createdAt, effectiveFrom, rateType, rateValue, status.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| An unrecognized `rateTypes`/`statuses` token | `VALIDATION_ERROR` | 400 |\n"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
+          "name": "List Payroll Settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/settings?asOf=2026-12-21",
+              "host": [
+                "{{baseUrl}}"
               ],
-              "response": [
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "settings"
+              ],
+              "query": [
                 {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates?sort=effectiveFrom,desc",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates"
-                      ],
-                      "query": [
-                        {
-                          "key": "sort",
-                          "value": "effectiveFrom,desc"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"9f8e7d6c-5b4a-4f3e-8d2c-1b0a9f8e7d6c\",\n        \"rateType\": \"GST_PERCENT\",\n        \"rateValue\": 18.0000,\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      },\n      {\n        \"id\": \"18ff5ede-3aa6-51ea-a958-9e06a9ac888e\",\n        \"rateType\": \"EMPLOYEE_PF_PERCENT\",\n        \"rateValue\": 12.0000,\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - Unsupported sort property",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates?sort=companyId",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates"
-                      ],
-                      "query": [
-                        {
-                          "key": "sort",
-                          "value": "companyId"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'companyId'. Allowed fields: createdAt, effectiveFrom, rateType, rateValue, status\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+                  "key": "asOf",
+                  "value": "2026-12-21"
                 }
               ]
             },
+            "description": "**Permission:** `payroll.setup_view`.\n\nEvery key in screen order with its `current` value on `asOf` (default today) and its `upcoming` changes. A setting: `key`, `group`, `groupLabel`, `label`, `type` (`NUMBER`, `CHOICE`, `MONTH_DAYS`, `TIME_WINDOW`, `CANCELLATION_WINDOWS`), `unit`, `changesOnlyFromFirstOfMonth`, `usedFor`, `choices` (CHOICE only), `limits` (NUMBER only), `current`, `upcoming`. Each row: `{id, key, value, displayValue, effectiveFrom, reason, status, createdBy, createdAt}`. The example shows two of the 26."
+          },
+          "event": [
             {
-              "name": "List Current Payroll Rates",
-              "request": {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/current?asOf=2026-12-05",
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings?asOf=2026-12-21",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -425,604 +342,77 @@
                     "api",
                     "v1",
                     "admin",
-                    "payroll-rates",
-                    "current"
+                    "payroll",
+                    "settings"
                   ],
                   "query": [
                     {
                       "key": "asOf",
-                      "value": "2026-12-05"
+                      "value": "2026-12-21"
                     }
                   ]
-                },
-                "description": "**Permission:** `payroll_rate.view`.\n\nExactly ONE row per `rateType` - whichever version is currently in force as of `asOf` (defaults to today). A\ntype with no `ACTIVE` row in force as of `asOf` simply does not appear - never reported as an error. This runs\nthe IDENTICAL \"latest `ACTIVE` row whose `effectiveFrom` <= `asOf`\" resolution `PayrollRateLookupService.\ngetRateValue` uses internally for every real calculation elsewhere in this codebase (attendance grace\nwindows, vacancy-publish cost checks, this module's own per-credit PF/ESIC/gratuity figures) - this screen is\na live preview of what those callers would resolve as of the chosen date. Allowed `sort` values: createdAt, effectiveFrom, rateType, rateValue (no `status` - every row returned is `ACTIVE` by construction).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| Unparseable `asOf` | `VALIDATION_ERROR` | 400 |\n"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/current?asOf=2026-12-05",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "current"
-                      ],
-                      "query": [
-                        {
-                          "key": "asOf",
-                          "value": "2026-12-05"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"9f8e7d6c-5b4a-4f3e-8d2c-1b0a9f8e7d6c\",\n        \"rateType\": \"GST_PERCENT\",\n        \"rateValue\": 18.0000,\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      },\n      {\n        \"id\": \"e575b45e-6479-5c4d-9dff-8696f3067798\",\n        \"rateType\": \"STANDARD_MONTH_DAYS\",\n        \"rateValue\": 26.0000,\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - Unparseable asOf",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/current?asOf=not-a-date",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "current"
-                      ],
-                      "query": [
-                        {
-                          "key": "asOf",
-                          "value": "not-a-date"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Invalid value for parameter 'asOf'\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
-            {
-              "name": "Get Payroll Rate",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/{{payrollRateId}}",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-rates",
-                    "{{payrollRateId}}"
-                  ]
-                },
-                "description": "**Permission:** `payroll_rate.view`.\n\nReturns one specific version row by its own id, whatever its status (`ACTIVE` or `INACTIVE`) - not filtered\nto \"current\".\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll rate id | `RESOURCE_NOT_FOUND` | 404 |\n"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/{{payrollRateId}}",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "{{payrollRateId}}"
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"9f8e7d6c-5b4a-4f3e-8d2c-1b0a9f8e7d6c\",\n    \"rateType\": \"GST_PERCENT\",\n    \"rateValue\": 18.0000,\n    \"effectiveFrom\": \"2026-01-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "404 - Unknown payroll rate id",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/00000000-0000-4000-8000-000000000000",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "00000000-0000-4000-8000-000000000000"
-                      ]
-                    }
-                  },
-                  "status": "Not Found",
-                  "code": 404,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Payroll rate not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
-            {
-              "name": "Create Payroll Rate",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-rates"
-                  ]
-                },
-                "description": "**Permission:** `payroll_rate.create`.\n\nAlways creates a brand-new, independent, immutable version - `PayrollRate` has no setter for `rateType`/\n`rateValue`/`effectiveFrom`, only `activate()`/`deactivate()`; there is no edit endpoint anywhere on this\ncontroller. A correction is always a new `create` carrying its own `effectiveFrom`.\n\n**Validation:** `rateType` required; `rateValue` required, strictly `> 0` (yes, even for a rate type whose own\nDB `CHECK` constraint happens to allow exactly `0` for one specific rate type, `GRACE_PERIOD_MIN_MINUTES` -\nmigration `V53` deliberately narrowed `chk_payroll_rate_value_positive` to permit `rate_value = 0` there, but\nthis DTO's own validation rejects `0` uniformly for every rate type, a confirmed, not-yet-fixed mismatch (see\n`docs/payroll-api.md` section 6.6), up to 10 integer and 4 fraction digits; `effectiveFrom`\nrequired.\n\n**Business rule:** rejected if an `ACTIVE` rate for this exact (`rateType`, `effectiveFrom`) pair already\nexists - checked in Java first, backstopped by a partial unique index scoped to `ACTIVE` rows.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/invalid field (`rateValue` <= 0, wrong digit shape, missing `rateType`/`effectiveFrom`) | `VALIDATION_ERROR` | 400 |\n| Missing/unparseable JSON body | `MALFORMED_REQUEST` | 400 |\n| An `ACTIVE` rate for this exact (`rateType`, `effectiveFrom`) already exists | `CONFLICT` | 409 |\n",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"rateType\": \"GST_PERCENT\",\n  \"rateValue\": 18.5000,\n  \"effectiveFrom\": \"2026-12-01\"\n}"
                 }
               },
-              "event": [
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
                 {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
+                  "key": "Content-Type",
+                  "value": "application/json"
                 }
               ],
-              "response": [
-                {
-                  "name": "200 - Created",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"rateType\": \"GST_PERCENT\",\n  \"rateValue\": 18.5000,\n  \"effectiveFrom\": \"2026-12-01\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"27450a2d-2e73-5c3d-a7c0-9d04e20526e3\",\n    \"rateType\": \"GST_PERCENT\",\n    \"rateValue\": 18.5000,\n    \"effectiveFrom\": \"2026-12-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "409 - Active rate already exists for this date",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"rateType\": \"GST_PERCENT\",\n  \"rateValue\": 18.5000,\n  \"effectiveFrom\": \"2026-12-01\"\n}"
-                    }
-                  },
-                  "status": "Conflict",
-                  "code": 409,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"An active rate for GST_PERCENT already exists effective from 2026-12-01. Deactivate it first if this is a correction, then create the new version.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
-            {
-              "name": "Set Payroll Rate Status",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/{{payrollRateId}}/status",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-rates",
-                    "{{payrollRateId}}",
-                    "status"
-                  ]
-                },
-                "description": "**Permission:** `payroll_rate.toggle_status`.\n\nExplicit target status, never a blind toggle - so two concurrent calls can't race into an unpredictable end\nstate. This is the ONLY way to retract a wrongly-entered rate - there is no delete/bulk-delete endpoint\nanywhere on this controller, by design (append-only statutory-constant history). No guard prevents setting a\nrow to the status it already has (a silent no-op, still `200`).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll rate id | `RESOURCE_NOT_FOUND` | 404 |\n| `status` missing/not a valid `ActiveStatus` token | `VALIDATION_ERROR` | 400 |\n| Reactivating (`INACTIVE` -> `ACTIVE`) collides with another already-`ACTIVE` row for the same (`rateType`, `effectiveFrom`) - no pre-check exists for this path, unlike `create` | `CONFLICT` | 409 |\n",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"status\": \"INACTIVE\"\n}"
-                }
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/{{payrollRateId}}/status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "{{payrollRateId}}",
-                        "status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"9f8e7d6c-5b4a-4f3e-8d2c-1b0a9f8e7d6c\",\n    \"rateType\": \"GST_PERCENT\",\n    \"rateValue\": 18.0000,\n    \"effectiveFrom\": \"2026-01-01\",\n    \"status\": \"INACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "404 - Unknown payroll rate id",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/00000000-0000-4000-8000-000000000000/status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "00000000-0000-4000-8000-000000000000",
-                        "status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "Not Found",
-                  "code": 404,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Payroll rate not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
-            {
-              "name": "Bulk Set Payroll Rate Status",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/bulk-status",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-rates",
-                    "bulk-status"
-                  ]
-                },
-                "description": "**Permission:** `payroll_rate.toggle_status`.\n\nBulk version of **Set Payroll Rate Status**. Each id is attempted independently, inside one `@Transactional`\nmethod with a plain `for` loop (NOT per-item `REQUIRES_NEW` transactions) - only an unknown id (`Resource\nNotFoundException`) is caught and folded into `failures`; the Operation doc's own \"partial success is\nnormal\" claim is accurate for that one case, but any OTHER failure mid-batch (e.g. a reactivation-uniqueness\ncollision, or an optimistic-locking conflict) would propagate and roll back the WHOLE batch, not just the\noffending id.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty or `status` missing | `VALIDATION_ERROR` | 400 |\n| An unknown id | reported in `data.failures`, not an HTTP error | 200 |\n",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"ids\": [\n    \"e575b45e-6479-5c4d-9dff-8696f3067798\",\n    \"00000000-0000-4000-8000-000000000000\"\n  ],\n  \"status\": \"INACTIVE\"\n}"
-                }
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "response": [
-                {
-                  "name": "200 - Partial success",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/bulk-status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "bulk-status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"ids\": [\n    \"e575b45e-6479-5c4d-9dff-8696f3067798\",\n    \"00000000-0000-4000-8000-000000000000\"\n  ],\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": [\n      {\n        \"id\": \"00000000-0000-4000-8000-000000000000\",\n        \"reason\": \"Not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - status missing",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-rates/bulk-status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-rates",
-                        "bulk-status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"ids\": [\n    \"e575b45e-6479-5c4d-9dff-8696f3067798\"\n  ]\n}"
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"status\",\n        \"message\": \"must not be null\"\n      }\n    ],\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n      \"group\": \"MONTH_AND_TIME\",\n      \"groupLabel\": \"Month & time\",\n      \"label\": \"Normal working-day hours\",\n      \"type\": \"NUMBER\",\n      \"unit\": \"hours\",\n      \"changesOnlyFromFirstOfMonth\": false,\n      \"usedFor\": \"The hourly minimum wage and the salary hourly rate\",\n      \"choices\": [],\n      \"limits\": {\n        \"min\": 1,\n        \"minExclusive\": false,\n        \"max\": 24,\n        \"wholeNumber\": false\n      },\n      \"current\": {\n        \"id\": \"0b5e6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d\",\n        \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n        \"value\": 8,\n        \"displayValue\": \"8 hours\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"reason\": \"Copied from the old payroll rates (V70)\",\n        \"status\": \"ACTIVE\",\n        \"createdBy\": {\n          \"id\": null,\n          \"name\": \"System\",\n          \"userType\": \"SYSTEM\"\n        },\n        \"createdAt\": \"2026-12-21T04:30:00Z\"\n      },\n      \"upcoming\": []\n    },\n    {\n      \"key\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n      \"group\": \"ALERTS\",\n      \"groupLabel\": \"Alerts\",\n      \"label\": \"Gross pay cap enforcement\",\n      \"type\": \"CHOICE\",\n      \"unit\": null,\n      \"changesOnlyFromFirstOfMonth\": false,\n      \"usedFor\": \"A vacancy whose daily gross is over its designation's daily cap: warn, or block publishing\",\n      \"choices\": [\n        {\n          \"value\": \"WARN\",\n          \"label\": \"Warn\"\n        },\n        {\n          \"value\": \"BLOCK\",\n          \"label\": \"Block\"\n        }\n      ],\n      \"limits\": null,\n      \"current\": {\n        \"id\": \"1c6f7d8e-9fa0-4b1c-8d2e-3f4a5b6c7d8e\",\n        \"key\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n        \"value\": \"WARN\",\n        \"displayValue\": \"Warn\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"reason\": \"Copied from the old payroll settings (V70)\",\n        \"status\": \"ACTIVE\",\n        \"createdBy\": {\n          \"id\": null,\n          \"name\": \"System\",\n          \"userType\": \"SYSTEM\"\n        },\n        \"createdAt\": \"2026-12-21T04:30:00Z\"\n      },\n      \"upcoming\": []\n    }\n  ],\n  \"error\": null\n}"
             }
           ]
         },
         {
-          "name": "Payroll Settings",
-          "description": "Admin-configurable payroll policy switches (only `GROSS_PAY_CAP_ENFORCEMENT` exists this phase: whether exceeding a designation's gross-pay cap at vacancy-publish time only `WARN`s or `BLOCK`s), effective from a given date. `AdminPayrollSettingController`; same immutable/append-only/no-edit shape as **Payroll Rates**. Every endpoint requires the matching `payroll_setting.*` permission.",
-          "item": [
+          "name": "Payroll Setting History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/NORMAL_WORKING_DAY_HOURS/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "settings",
+                "NORMAL_WORKING_DAY_HOURS",
+                "history"
+              ]
+            },
+            "description": "**Permission:** `payroll.setup_view`.\n\nOne key's rows, newest date first, cancelled ones included. An unknown key in the path is a `VALIDATION_ERROR` (400)."
+          },
+          "event": [
             {
-              "name": "List Payroll Settings",
-              "request": {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings?settingKeys=GROSS_PAY_CAP_ENFORCEMENT&sort=effectiveFrom,desc",
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/NORMAL_WORKING_DAY_HOURS/history",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -1030,332 +420,77 @@
                     "api",
                     "v1",
                     "admin",
-                    "payroll-settings"
-                  ],
-                  "query": [
-                    {
-                      "key": "settingKeys",
-                      "value": "GROSS_PAY_CAP_ENFORCEMENT"
-                    },
-                    {
-                      "key": "sort",
-                      "value": "effectiveFrom,desc"
-                    }
+                    "payroll",
+                    "settings",
+                    "NORMAL_WORKING_DAY_HOURS",
+                    "history"
                   ]
-                },
-                "description": "**Permission:** `payroll_setting.view`.\n\nEvery version of every `PayrollSettingKey` ever created (only one key exists this phase: `GROSS_PAY_CAP_\nENFORCEMENT`) - use **List Current Payroll Settings** for the \"one row per key\" view. Default sort\n`effectiveFrom,desc`. Allowed `sort` values: createdAt, effectiveFrom, settingKey, settingValue, status.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| An unrecognized `settingKeys`/`statuses` token | `VALIDATION_ERROR` | 400 |\n"
+                }
               },
-              "event": [
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
                 {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
+                  "key": "Content-Type",
+                  "value": "application/json"
                 }
               ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings?sort=effectiveFrom,desc",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings"
-                      ],
-                      "query": [
-                        {
-                          "key": "sort",
-                          "value": "effectiveFrom,desc"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\",\n        \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n        \"settingValue\": \"WARN\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - Unsupported sort property",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings?sort=companyId",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings"
-                      ],
-                      "query": [
-                        {
-                          "key": "sort",
-                          "value": "companyId"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'companyId'. Allowed fields: createdAt, effectiveFrom, settingKey, settingValue, status\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
-            {
-              "name": "List Current Payroll Settings",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/current?asOf=2026-12-05",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-settings",
-                    "current"
-                  ],
-                  "query": [
-                    {
-                      "key": "asOf",
-                      "value": "2026-12-05"
-                    }
-                  ]
-                },
-                "description": "**Permission:** `payroll_setting.view`.\n\nExactly ONE row per `settingKey` - whichever version is currently in force as of `asOf` (defaults to today).\nMirrors `PayrollRateLookupService.getSettingValue`'s own internal resolution exactly - e.g. the vacancy\nmodule reads `GROSS_PAY_CAP_ENFORCEMENT` through this identical rule when deciding whether exceeding a\ndesignation's gross-pay cap at publish time only warns or blocks. Allowed `sort` values: createdAt, effectiveFrom, settingKey, settingValue (no `status`).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| Unparseable `asOf` | `VALIDATION_ERROR` | 400 |\n"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"{{payrollSettingChangeId}}\",\n      \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n      \"value\": 9,\n      \"displayValue\": \"9 hours\",\n      \"effectiveFrom\": \"2027-01-01\",\n      \"reason\": \"Factories moved to 9-hour shifts\",\n      \"status\": \"ACTIVE\",\n      \"createdBy\": {\n        \"id\": \"5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-21T10:00:00Z\"\n    },\n    {\n      \"id\": \"0b5e6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d\",\n      \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n      \"value\": 8,\n      \"displayValue\": \"8 hours\",\n      \"effectiveFrom\": \"2026-01-01\",\n      \"reason\": \"Copied from the old payroll rates (V70)\",\n      \"status\": \"ACTIVE\",\n      \"createdBy\": {\n        \"id\": null,\n        \"name\": \"System\",\n        \"userType\": \"SYSTEM\"\n      },\n      \"createdAt\": \"2026-12-21T04:30:00Z\"\n    }\n  ],\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Preview a Setting Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/preview",
+              "host": [
+                "{{baseUrl}}"
               ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/current?asOf=2026-12-05",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "current"
-                      ],
-                      "query": [
-                        {
-                          "key": "asOf",
-                          "value": "2026-12-05"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\",\n        \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n        \"settingValue\": \"WARN\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"status\": \"ACTIVE\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - Unparseable asOf",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/current?asOf=not-a-date",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "current"
-                      ],
-                      "query": [
-                        {
-                          "key": "asOf",
-                          "value": "not-a-date"
-                        }
-                      ]
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Invalid value for parameter 'asOf'\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "settings",
+                "preview"
               ]
             },
+            "description": "**Super Admin only.**\n\nSame body and checks as **Schedule a Setting Change** except the reason; saves nothing. Returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text}`; Month days, the cancellation windows and the Piece Rate one-day wage add a worked example to `text`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 9,\n  \"effectiveFrom\": \"2027-01-01\"\n}"
+            }
+          },
+          "event": [
             {
-              "name": "Get Payroll Setting",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/{{payrollSettingId}}",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "v1",
-                    "admin",
-                    "payroll-settings",
-                    "{{payrollSettingId}}"
-                  ]
-                },
-                "description": "**Permission:** `payroll_setting.view`.\n\nReturns one specific version row by its own id, regardless of status.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll setting id | `RESOURCE_NOT_FOUND` | 404 |\n"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
-                }
-              ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/{{payrollSettingId}}",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "{{payrollSettingId}}"
-                      ]
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\",\n    \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n    \"settingValue\": \"WARN\",\n    \"effectiveFrom\": \"2026-01-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "404 - Unknown payroll setting id",
-                  "originalRequest": {
-                    "method": "GET",
-                    "header": [],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/00000000-0000-4000-8000-000000000000",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "00000000-0000-4000-8000-000000000000"
-                      ]
-                    }
-                  },
-                  "status": "Not Found",
-                  "code": 404,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Payroll setting not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
-            },
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
             {
-              "name": "Create Payroll Setting",
-              "request": {
+              "name": "200 - OK",
+              "originalRequest": {
                 "method": "POST",
                 "header": [
                   {
@@ -1364,7 +499,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings",
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/preview",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -1372,114 +507,30 @@
                     "api",
                     "v1",
                     "admin",
-                    "payroll-settings"
+                    "payroll",
+                    "settings",
+                    "preview"
                   ]
                 },
-                "description": "**Permission:** `payroll_setting.create`.\n\nAlways creates a brand-new, independent, immutable version - no edit endpoint exists; a correction is always\na new `create` with its own `effectiveFrom`.\n\n**Validation:** `settingKey` required; `settingValue` required, non-blank, max 20 chars; `effectiveFrom`\nrequired. `settingValue` is deliberately **not** validated against its allowed token set here (e.g. `WARN`/\n`BLOCK` for `GROSS_PAY_CAP_ENFORCEMENT`) - the database's own `chk_payroll_setting_value` CHECK constraint is\nthe single source of truth for which values are allowed per `settingKey`, precisely so a future key's own\nallowed values are purely a migration change, never a Java change. An out-of-set value (e.g. `\"MAYBE\"`)\ntherefore passes Bean Validation and is rejected only once it reaches the database - surfacing as a generic\n`409 CONFLICT` (via this codebase's standard `DataIntegrityViolationException` mapping), not a `400`.\n\n**Business rule:** rejected if an `ACTIVE` setting for this exact (`settingKey`, `effectiveFrom`) pair already\nexists.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/blank/oversized `settingValue`, missing `settingKey`/`effectiveFrom` | `VALIDATION_ERROR` | 400 |\n| An `ACTIVE` setting for this exact (`settingKey`, `effectiveFrom`) already exists | `CONFLICT` | 409 |\n| `settingValue` outside this key's allowed token set (caught only at the DB, indistinguishable from the row above from the response alone) | `CONFLICT` | 409 |\n",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n  \"settingValue\": \"BLOCK\",\n  \"effectiveFrom\": \"2026-12-01\"\n}"
+                  "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 9,\n  \"effectiveFrom\": \"2027-01-01\"\n}"
                 }
               },
-              "event": [
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
                 {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
+                  "key": "Content-Type",
+                  "value": "application/json"
                 }
               ],
-              "response": [
-                {
-                  "name": "200 - Created",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n  \"settingValue\": \"BLOCK\",\n  \"effectiveFrom\": \"2026-12-01\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"22206b64-d97a-572e-bb0d-5341c80694a1\",\n    \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n    \"settingValue\": \"BLOCK\",\n    \"effectiveFrom\": \"2026-12-01\",\n    \"status\": \"ACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "409 - Active setting already exists for this date",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n  \"settingValue\": \"BLOCK\",\n  \"effectiveFrom\": \"2026-12-01\"\n}"
-                    }
-                  },
-                  "status": "Conflict",
-                  "code": 409,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"An active setting for GROSS_PAY_CAP_ENFORCEMENT already exists effective from 2026-12-01. Deactivate it first if this is a correction, then create the new version.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n    \"effectiveFrom\": \"2027-01-01\",\n    \"valueBefore\": 8,\n    \"displayBefore\": \"8 hours\",\n    \"valueAfter\": 9,\n    \"displayAfter\": \"9 hours\",\n    \"text\": \"Impact preview (example): 8 hours → 9 hours. Applies from 01-Jan-2027 for all companies (it follows the date): earlier dates keep the old value, and closed months never change.\"\n  },\n  \"error\": null\n}"
             },
             {
-              "name": "Set Payroll Setting Status",
-              "request": {
+              "name": "403 - Not a Super Admin",
+              "originalRequest": {
                 "method": "POST",
                 "header": [
                   {
@@ -1488,7 +539,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/{{payrollSettingId}}/status",
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/preview",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -1496,121 +547,742 @@
                     "api",
                     "v1",
                     "admin",
-                    "payroll-settings",
-                    "{{payrollSettingId}}",
+                    "payroll",
+                    "settings",
+                    "preview"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 9,\n  \"effectiveFrom\": \"2027-01-01\"\n}"
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"ACCESS_DENIED\",\n    \"message\": \"You do not have permission to perform this action\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Schedule a Setting Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "settings"
+              ]
+            },
+            "description": "**Super Admin only.**\n\nBody `{key, value, effectiveFrom, reason}`; `value` is JSON in the key's shape: NUMBER `9`; CHOICE `\"BLOCK\"`; MONTH_DAYS `{\"mode\": \"CALENDAR\"}` or `{\"mode\": \"FIXED\", \"days\": 26}`; TIME_WINDOW `{\"start\": \"22:00\", \"end\": \"06:00\"}`; CANCELLATION_WINDOWS `[{\"withinHours\": null, \"percent\": 0}, {\"withinHours\": 24, \"percent\": 25}, …]`.\n\n**Rules** (422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem; several give \"The change has N problems. Fix them and try again.\"): reason required (max 500); a future date (Month days only from the 1st); the value fits the type and the key's limits; no other change of the key already scheduled on that date; not the value already in force then; grace period minimum ≤ default ≤ maximum on every affected date.\n\nReturns `{setting, message, warnings}`. Saves the new change's id as `{{payrollSettingChangeId}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 9,\n  \"effectiveFrom\": \"2027-01-01\",\n  \"reason\": \"Factories moved to 9-hour shifts\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "const up = body.data && body.data.setting && body.data.setting.upcoming;",
+                  "if (up && up.length) { pm.environment.set('payrollSettingChangeId', up[up.length - 1].id); }"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Scheduled",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "settings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 9,\n  \"effectiveFrom\": \"2027-01-01\",\n  \"reason\": \"Factories moved to 9-hour shifts\"\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"setting\": {\n      \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n      \"group\": \"MONTH_AND_TIME\",\n      \"groupLabel\": \"Month & time\",\n      \"label\": \"Normal working-day hours\",\n      \"type\": \"NUMBER\",\n      \"unit\": \"hours\",\n      \"changesOnlyFromFirstOfMonth\": false,\n      \"usedFor\": \"The hourly minimum wage and the salary hourly rate\",\n      \"choices\": [],\n      \"limits\": {\n        \"min\": 1,\n        \"minExclusive\": false,\n        \"max\": 24,\n        \"wholeNumber\": false\n      },\n      \"current\": {\n        \"id\": \"0b5e6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d\",\n        \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n        \"value\": 8,\n        \"displayValue\": \"8 hours\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"reason\": \"Copied from the old payroll rates (V70)\",\n        \"status\": \"ACTIVE\",\n        \"createdBy\": {\n          \"id\": null,\n          \"name\": \"System\",\n          \"userType\": \"SYSTEM\"\n        },\n        \"createdAt\": \"2026-12-21T04:30:00Z\"\n      },\n      \"upcoming\": [\n        {\n          \"id\": \"{{payrollSettingChangeId}}\",\n          \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n          \"value\": 9,\n          \"displayValue\": \"9 hours\",\n          \"effectiveFrom\": \"2027-01-01\",\n          \"reason\": \"Factories moved to 9-hour shifts\",\n          \"status\": \"ACTIVE\",\n          \"createdBy\": {\n            \"id\": \"5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\n            \"name\": \"Super Admin\",\n            \"userType\": \"ADMIN\"\n          },\n          \"createdAt\": \"2026-12-21T10:00:00Z\"\n        }\n      ]\n    },\n    \"message\": \"Normal working-day hours changes to 9 hours from 01-Jan-2027. Until then the current value stays.\",\n    \"warnings\": []\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Two problems",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "settings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n  \"value\": 30,\n  \"effectiveFrom\": \"2026-12-01\",\n  \"reason\": \"Typo test\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The change has 2 problems. Fix them and try again.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"effectiveFrom\",\n        \"message\": \"Pick a future date.\"\n      },\n      {\n        \"field\": \"value\",\n        \"message\": \"Normal working-day hours must be between 1 and 24 hours.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cancel a Scheduled Setting Change",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/{{payrollSettingChangeId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "settings",
+                "{{payrollSettingChangeId}}"
+              ]
+            },
+            "description": "**Super Admin only.**\n\nCancels a scheduled change (the row stays, `status: CANCELLED`). A value already in force can't be cancelled: schedule a new one. Warns about later changes of the same key.\n\n**Errors:** 404 `Payroll setting change not found`; 422 `This change was already cancelled.` / `This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new change instead.`"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Cancelled",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/{{payrollSettingChangeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "settings",
+                    "{{payrollSettingChangeId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"setting\": {\n      \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n      \"group\": \"MONTH_AND_TIME\",\n      \"groupLabel\": \"Month & time\",\n      \"label\": \"Normal working-day hours\",\n      \"type\": \"NUMBER\",\n      \"unit\": \"hours\",\n      \"changesOnlyFromFirstOfMonth\": false,\n      \"usedFor\": \"The hourly minimum wage and the salary hourly rate\",\n      \"choices\": [],\n      \"limits\": {\n        \"min\": 1,\n        \"minExclusive\": false,\n        \"max\": 24,\n        \"wholeNumber\": false\n      },\n      \"current\": {\n        \"id\": \"0b5e6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d\",\n        \"key\": \"NORMAL_WORKING_DAY_HOURS\",\n        \"value\": 8,\n        \"displayValue\": \"8 hours\",\n        \"effectiveFrom\": \"2026-01-01\",\n        \"reason\": \"Copied from the old payroll rates (V70)\",\n        \"status\": \"ACTIVE\",\n        \"createdBy\": {\n          \"id\": null,\n          \"name\": \"System\",\n          \"userType\": \"SYSTEM\"\n        },\n        \"createdAt\": \"2026-12-21T04:30:00Z\"\n      },\n      \"upcoming\": []\n    },\n    \"message\": \"Scheduled change cancelled.\",\n    \"warnings\": []\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Already in force",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/settings/{{payrollSettingChangeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "settings",
+                    "{{payrollSettingChangeId}}"
+                  ]
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new change instead.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"id\",\n        \"message\": \"This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new change instead.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Deduction Types",
+      "description": "**Payroll Setup → Deduction Types** (payroll redesign step 1c, `V71`; `docs/payroll-api.md` §6.7). The list behind every worker deduction, grown without a code change. Seeded: Food, Accommodation, Travel (no approval) and Custom (needs approval, payslip name \"Other deduction\"). Types are never deleted: an Inactive type can't be used for new deductions, existing ones keep applying.\n\n**Who may do what (decision U1):** `payroll.deduction_type_manage` adds types that need approval, renames, changes the payslip name and sets Active/Inactive. Adding a type **without** approval, or switching approval **off**, needs a **Super Admin** (403 `ACCESS_DENIED` otherwise, with the generic permission message — the screen should offer \"No approval\" only to a Super Admin). The list is also readable with `deduction.view` or `deduction.create`, for the deduction screens' picker. A deduction's approval need is fixed when it is made.",
+      "item": [
+        {
+          "name": "List Deduction Types",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types?status=ACTIVE",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "deduction-types"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "ACTIVE"
+                }
+              ]
+            },
+            "description": "**Permission:** `payroll.deduction_type_manage`, `deduction.view` or `deduction.create`.\n\nIn screen order (`displayOrder`, then name). Optional `status` (`ACTIVE`/`INACTIVE`); the deduction create screen should ask for `ACTIVE`. The test saves the first row's id as `{{deductionTypeId}}`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const rows = pm.response.json().data;",
+                  "if (rows && rows.length) { pm.environment.set('deductionTypeId', rows[0].id); }"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types?status=ACTIVE",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "ACTIVE"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n      \"name\": \"Food\",\n      \"payslipName\": \"Food\",\n      \"needsApproval\": false,\n      \"displayOrder\": 1,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T04:30:00Z\"\n    },\n    {\n      \"id\": \"0228fad3-1056-49a5-94e1-63a7e2066a8a\",\n      \"name\": \"Accommodation\",\n      \"payslipName\": \"Accommodation\",\n      \"needsApproval\": false,\n      \"displayOrder\": 2,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T04:30:00Z\"\n    },\n    {\n      \"id\": \"3c92e858-fd60-4e69-8953-9f9de65c9736\",\n      \"name\": \"Travel\",\n      \"payslipName\": \"Travel\",\n      \"needsApproval\": false,\n      \"displayOrder\": 3,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T04:30:00Z\"\n    },\n    {\n      \"id\": \"fd976b3f-41ee-4239-b3f5-cbc898c125e6\",\n      \"name\": \"Custom\",\n      \"payslipName\": \"Other deduction\",\n      \"needsApproval\": true,\n      \"displayOrder\": 4,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T04:30:00Z\"\n    }\n  ],\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Add Deduction Type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "deduction-types"
+              ]
+            },
+            "description": "**Permission:** `payroll.deduction_type_manage`; **Super Admin** when `needsApproval` is `false`.\n\nBody `{name, payslipName, needsApproval}`. The new type goes last and is Active. Names are unique **ignoring capital letters and all spaces**; spaces are tidied; a blank payslip name means the name; names and payslip names at most 100 characters; `needsApproval` required. 422 with one `fieldErrors` entry per problem.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Uniform wash\",\n  \"payslipName\": \"Uniform washing\",\n  \"needsApproval\": true\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Added",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Uniform wash\",\n  \"payslipName\": \"Uniform washing\",\n  \"needsApproval\": true\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"deductionType\": {\n      \"id\": \"6a0e5f4d-3c2b-4a19-8f7e-1d2c3b4a5f6e\",\n      \"name\": \"Uniform wash\",\n      \"payslipName\": \"Uniform washing\",\n      \"needsApproval\": true,\n      \"displayOrder\": 5,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T10:00:00Z\",\n      \"updatedAt\": \"2026-12-21T10:00:00Z\"\n    },\n    \"message\": \"Added Uniform wash. No code change needed.\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "403 - No-approval type by a non-Super-Admin",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Uniform wash\",\n  \"payslipName\": \"\",\n  \"needsApproval\": false\n}"
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"ACCESS_DENIED\",\n    \"message\": \"You do not have permission to perform this action\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            },
+            {
+              "name": "422 - Duplicate name",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"f O o D\",\n  \"payslipName\": \"\",\n  \"needsApproval\": true\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"“f O o D” already exists (names ignore capital letters and spaces).\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"name\",\n        \"message\": \"“f O o D” already exists (names ignore capital letters and spaces).\"\n      }\n    ],\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Edit Deduction Type",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/{{deductionTypeId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "deduction-types",
+                "{{deductionTypeId}}"
+              ]
+            },
+            "description": "**Permission:** `payroll.deduction_type_manage`; **Super Admin** to switch `needsApproval` from `true` to `false`.\n\nSame body and rules as **Add Deduction Type**. Deductions already made keep the approval they started with. 404 `Deduction type not found`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Meals\",\n  \"payslipName\": \"Meals\",\n  \"needsApproval\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Saved",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/{{deductionTypeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types",
+                    "{{deductionTypeId}}"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Meals\",\n  \"payslipName\": \"Meals\",\n  \"needsApproval\": false\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"deductionType\": {\n      \"id\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n      \"name\": \"Meals\",\n      \"payslipName\": \"Meals\",\n      \"needsApproval\": false,\n      \"displayOrder\": 1,\n      \"status\": \"ACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T10:05:00Z\"\n    },\n    \"message\": \"Saved Meals. Deductions already made keep the approval they started with.\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "403 - Switching approval off by a non-Super-Admin",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/fd976b3f-41ee-4239-b3f5-cbc898c125e6",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types",
+                    "fd976b3f-41ee-4239-b3f5-cbc898c125e6"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Custom\",\n  \"payslipName\": \"Other deduction\",\n  \"needsApproval\": false\n}"
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"ACCESS_DENIED\",\n    \"message\": \"You do not have permission to perform this action\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Set Deduction Type Status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/{{deductionTypeId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "deduction-types",
+                "{{deductionTypeId}}",
+                "status"
+              ]
+            },
+            "description": "**Permission:** `payroll.deduction_type_manage`.\n\n`{status: ACTIVE | INACTIVE}` — an explicit target, never a toggle. Setting the status it already has succeeds and says so.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Inactive",
+              "originalRequest": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/{{deductionTypeId}}/status",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "deduction-types",
+                    "{{deductionTypeId}}",
                     "status"
                   ]
                 },
-                "description": "**Permission:** `payroll_setting.toggle_status`.\n\nExplicit target status, never a blind toggle. The only retraction mechanism - no delete endpoint exists.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown payroll setting id | `RESOURCE_NOT_FOUND` | 404 |\n| `status` missing/invalid | `VALIDATION_ERROR` | 400 |\n| Reactivation collides with another `ACTIVE` row for the same (`settingKey`, `effectiveFrom`) | `CONFLICT` | 409 |\n",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"status\": \"INACTIVE\"\n}"
                 }
               },
-              "event": [
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
                 {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
+                  "key": "Content-Type",
+                  "value": "application/json"
                 }
               ],
-              "response": [
-                {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/{{payrollSettingId}}/status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "{{payrollSettingId}}",
-                        "status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\",\n    \"settingKey\": \"GROSS_PAY_CAP_ENFORCEMENT\",\n    \"settingValue\": \"WARN\",\n    \"effectiveFrom\": \"2026-01-01\",\n    \"status\": \"INACTIVE\"\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "404 - Unknown payroll setting id",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/00000000-0000-4000-8000-000000000000/status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "00000000-0000-4000-8000-000000000000",
-                        "status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "Not Found",
-                  "code": 404,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Payroll setting not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
-                }
-              ]
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"deductionType\": {\n      \"id\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n      \"name\": \"Food\",\n      \"payslipName\": \"Food\",\n      \"needsApproval\": false,\n      \"displayOrder\": 1,\n      \"status\": \"INACTIVE\",\n      \"createdAt\": \"2026-12-21T04:30:00Z\",\n      \"updatedAt\": \"2026-12-21T10:10:00Z\"\n    },\n    \"message\": \"Food is now Inactive: new deductions can't use it; existing ones keep applying.\"\n  },\n  \"error\": null\n}"
             },
             {
-              "name": "Bulk Set Payroll Setting Status",
-              "request": {
-                "method": "POST",
+              "name": "404 - Unknown id",
+              "originalRequest": {
+                "method": "PATCH",
                 "header": [
                   {
                     "key": "Content-Type",
@@ -1618,7 +1290,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/bulk-status",
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/deduction-types/{{deductionTypeId}}/status",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -1626,113 +1298,401 @@
                     "api",
                     "v1",
                     "admin",
-                    "payroll-settings",
-                    "bulk-status"
+                    "payroll",
+                    "deduction-types",
+                    "{{deductionTypeId}}",
+                    "status"
                   ]
                 },
-                "description": "**Permission:** `payroll_setting.toggle_status`.\n\nSame single-transaction/per-id-loop shape as **Bulk Set Payroll Rate Status** - only an unknown id is tolerated\ninto `data.failures`; any other mid-batch failure rolls back the whole call.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `ids` empty or `status` missing | `VALIDATION_ERROR` | 400 |\n| An unknown id | reported in `data.failures`, not an HTTP error | 200 |\n",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"ids\": [\n    \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\"\n  ],\n  \"status\": \"INACTIVE\"\n}"
+                  "raw": "{\n  \"status\": \"INACTIVE\"\n}"
                 }
               },
-              "event": [
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
                 {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Status code is 2xx', function () {",
-                      "  pm.response.to.be.success;",
-                      "});",
-                      "pm.test('Envelope has success:true', function () {",
-                      "  const res = pm.response.json();",
-                      "  pm.expect(res.success).to.eql(true);",
-                      "});"
-                    ]
-                  }
+                  "key": "Content-Type",
+                  "value": "application/json"
                 }
               ],
-              "response": [
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Deduction type not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Designation Statutory Switches",
+      "description": "**Payroll Setup → designation statutory switches** (payroll redesign step 1c, `V72`; `docs/payroll-api.md` §6.11). A statutory category (EPF, ESIC, Gratuity, or one added later) can be switched **Off for one designation from a date**. No change = On. The vacancy cost at publish and today's credit engine read the switches in force on their date.\n\nReplaces masterdata's `PUT /designations/{id}/statutory-settings` and the designation's `pfEnabled` / `esicEnabled` / `gratuityEnabled` (`V72` copied the Off switches as rows from 01-Jan-2026, then dropped the columns). The daily gross pay cap stays on the designation (`ATW-Masterdata` → **Update Designation Gross Pay Cap**). Reading needs `payroll.setup_view`; changes need a **Super Admin**. Uses `{{designationId}}` from `ATW-Masterdata`.",
+      "item": [
+        {
+          "name": "Get Designation Statutory Switches",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory?asOf=2026-12-21",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "designations",
+                "{{designationId}}",
+                "statutory"
+              ],
+              "query": [
                 {
-                  "name": "200 - OK",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/bulk-status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "bulk-status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"ids\": [\n    \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\"\n  ],\n  \"status\": \"INACTIVE\"\n}"
-                    }
-                  },
-                  "status": "OK",
-                  "code": 200,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": []\n  },\n  \"error\": null\n}"
-                },
-                {
-                  "name": "400 - status missing",
-                  "originalRequest": {
-                    "method": "POST",
-                    "header": [
-                      {
-                        "key": "Content-Type",
-                        "value": "application/json"
-                      }
-                    ],
-                    "url": {
-                      "raw": "{{baseUrl}}/api/v1/admin/payroll-settings/bulk-status",
-                      "host": [
-                        "{{baseUrl}}"
-                      ],
-                      "path": [
-                        "api",
-                        "v1",
-                        "admin",
-                        "payroll-settings",
-                        "bulk-status"
-                      ]
-                    },
-                    "body": {
-                      "mode": "raw",
-                      "raw": "{\n  \"ids\": [\n    \"da0d7c1e-3cd2-5a0b-8424-213d7e649128\"\n  ]\n}"
-                    }
-                  },
-                  "status": "Bad Request",
-                  "code": 400,
-                  "_postman_previewlanguage": "json",
-                  "header": [
-                    {
-                      "key": "Content-Type",
-                      "value": "application/json"
-                    }
-                  ],
-                  "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"status\",\n        \"message\": \"must not be null\"\n      }\n    ],\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+                  "key": "asOf",
+                  "value": "2026-12-21"
                 }
               ]
+            },
+            "description": "**Permission:** `payroll.setup_view`.\n\nEach category in tab order: `enabled` on `asOf` (default today), `current` (the row in force; `null` = On by default) and `upcoming` (scheduled rows). 404 `Designation not found`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory?asOf=2026-12-21",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory"
+                  ],
+                  "query": [
+                    {
+                      "key": "asOf",
+                      "value": "2026-12-21"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"designationId\": \"{{designationId}}\",\n    \"designationName\": \"Apprentice\",\n    \"asOf\": \"2026-12-21\",\n    \"categories\": [\n      {\n        \"statutoryCategoryId\": \"93faff61-604d-42d8-b4ed-355d77241c28\",\n        \"code\": \"EPF\",\n        \"name\": \"EPF\",\n        \"enabled\": false,\n        \"current\": {\n          \"id\": \"2d7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c\",\n          \"enabled\": false,\n          \"effectiveFrom\": \"2026-01-01\",\n          \"reason\": \"Copied from the designation's PF/ESIC/Gratuity switch (V72)\",\n          \"status\": \"ACTIVE\",\n          \"createdBy\": {\n            \"id\": null,\n            \"name\": \"System\",\n            \"userType\": \"SYSTEM\"\n          },\n          \"createdAt\": \"2026-12-21T04:30:00Z\"\n        },\n        \"upcoming\": []\n      },\n      {\n        \"statutoryCategoryId\": \"b301e52a-d6dd-408a-86a4-49f5a9eec365\",\n        \"code\": \"ESIC\",\n        \"name\": \"ESIC\",\n        \"enabled\": true,\n        \"current\": null,\n        \"upcoming\": []\n      },\n      {\n        \"statutoryCategoryId\": \"b37a39f1-b92f-4461-ad5c-039963fd0100\",\n        \"code\": \"GRATUITY\",\n        \"name\": \"Gratuity\",\n        \"enabled\": true,\n        \"current\": null,\n        \"upcoming\": []\n      }\n    ]\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown designation",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory?asOf=2026-12-21",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory"
+                  ],
+                  "query": [
+                    {
+                      "key": "asOf",
+                      "value": "2026-12-21"
+                    }
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Designation not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Schedule a Designation Switch Change",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "designations",
+                "{{designationId}}",
+                "statutory"
+              ]
+            },
+            "description": "**Super Admin only.**\n\nBody `{effectiveFrom, reason, switches: [{statutoryCategoryId, enabled}]}` — one or more categories from one future date. **Rules** (422, one `fieldErrors` entry per problem): reason required; a future date; at least one switch; known categories, each listed once, each with On or Off; no change for that category already scheduled on that date; not the switch already in force then.\n\nReturns `{designation, message, warnings}`. Saves the new row's id as `{{designationSwitchId}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"effectiveFrom\": \"2027-01-01\",\n  \"reason\": \"Apprentices are exempt from ESIC\",\n  \"switches\": [\n    {\n      \"statutoryCategoryId\": \"b301e52a-d6dd-408a-86a4-49f5a9eec365\",\n      \"enabled\": false\n    }\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data;",
+                  "if (d) { d.designation.categories.forEach(function (c) { if (c.upcoming.length) { pm.environment.set('designationSwitchId', c.upcoming[c.upcoming.length - 1].id); } }); }"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Scheduled",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"effectiveFrom\": \"2027-01-01\",\n  \"reason\": \"Apprentices are exempt from ESIC\",\n  \"switches\": [\n    {\n      \"statutoryCategoryId\": \"b301e52a-d6dd-408a-86a4-49f5a9eec365\",\n      \"enabled\": false\n    }\n  ]\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"designation\": {\n      \"designationId\": \"{{designationId}}\",\n      \"designationName\": \"Apprentice\",\n      \"asOf\": \"2026-12-21\",\n      \"categories\": [\n        {\n          \"statutoryCategoryId\": \"93faff61-604d-42d8-b4ed-355d77241c28\",\n          \"code\": \"EPF\",\n          \"name\": \"EPF\",\n          \"enabled\": false,\n          \"current\": {\n            \"id\": \"2d7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c\",\n            \"enabled\": false,\n            \"effectiveFrom\": \"2026-01-01\",\n            \"reason\": \"Copied from the designation's PF/ESIC/Gratuity switch (V72)\",\n            \"status\": \"ACTIVE\",\n            \"createdBy\": {\n              \"id\": null,\n              \"name\": \"System\",\n              \"userType\": \"SYSTEM\"\n            },\n            \"createdAt\": \"2026-12-21T04:30:00Z\"\n          },\n          \"upcoming\": []\n        },\n        {\n          \"statutoryCategoryId\": \"b301e52a-d6dd-408a-86a4-49f5a9eec365\",\n          \"code\": \"ESIC\",\n          \"name\": \"ESIC\",\n          \"enabled\": true,\n          \"current\": null,\n          \"upcoming\": [\n            {\n              \"id\": \"{{designationSwitchId}}\",\n              \"enabled\": false,\n              \"effectiveFrom\": \"2027-01-01\",\n              \"reason\": \"Apprentices are exempt from ESIC\",\n              \"status\": \"ACTIVE\",\n              \"createdBy\": {\n                \"id\": \"5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\n                \"name\": \"Super Admin\",\n                \"userType\": \"ADMIN\"\n              },\n              \"createdAt\": \"2026-12-21T10:00:00Z\"\n            }\n          ]\n        },\n        {\n          \"statutoryCategoryId\": \"b37a39f1-b92f-4461-ad5c-039963fd0100\",\n          \"code\": \"GRATUITY\",\n          \"name\": \"Gratuity\",\n          \"enabled\": true,\n          \"current\": null,\n          \"upcoming\": []\n        }\n      ]\n    },\n    \"message\": \"From 01-Jan-2027, Apprentice: ESIC Off. Until then the current switches stay.\",\n    \"warnings\": []\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Already Off",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"effectiveFrom\": \"2027-01-01\",\n  \"reason\": \"Apprentices are exempt from PF\",\n  \"switches\": [\n    {\n      \"statutoryCategoryId\": \"93faff61-604d-42d8-b4ed-355d77241c28\",\n      \"enabled\": false\n    }\n  ]\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"EPF is already Off on 01-Jan-2027.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"switches[0].enabled\",\n        \"message\": \"EPF is already Off on 01-Jan-2027.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cancel a Scheduled Designation Switch",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory/{{designationSwitchId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "designations",
+                "{{designationId}}",
+                "statutory",
+                "{{designationSwitchId}}"
+              ]
+            },
+            "description": "**Super Admin only.**\n\nCancels a scheduled change (the row stays, `status: CANCELLED`). A switch already in force can't be cancelled: schedule a new change. 404 `Designation switch change not found` (also when the row belongs to another designation)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Cancelled",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory/{{designationSwitchId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory",
+                    "{{designationSwitchId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"designation\": {\n      \"designationId\": \"{{designationId}}\",\n      \"designationName\": \"Apprentice\",\n      \"asOf\": \"2026-12-21\",\n      \"categories\": [\n        {\n          \"statutoryCategoryId\": \"93faff61-604d-42d8-b4ed-355d77241c28\",\n          \"code\": \"EPF\",\n          \"name\": \"EPF\",\n          \"enabled\": false,\n          \"current\": {\n            \"id\": \"2d7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c\",\n            \"enabled\": false,\n            \"effectiveFrom\": \"2026-01-01\",\n            \"reason\": \"Copied from the designation's PF/ESIC/Gratuity switch (V72)\",\n            \"status\": \"ACTIVE\",\n            \"createdBy\": {\n              \"id\": null,\n              \"name\": \"System\",\n              \"userType\": \"SYSTEM\"\n            },\n            \"createdAt\": \"2026-12-21T04:30:00Z\"\n          },\n          \"upcoming\": []\n        },\n        {\n          \"statutoryCategoryId\": \"b301e52a-d6dd-408a-86a4-49f5a9eec365\",\n          \"code\": \"ESIC\",\n          \"name\": \"ESIC\",\n          \"enabled\": true,\n          \"current\": null,\n          \"upcoming\": []\n        },\n        {\n          \"statutoryCategoryId\": \"b37a39f1-b92f-4461-ad5c-039963fd0100\",\n          \"code\": \"GRATUITY\",\n          \"name\": \"Gratuity\",\n          \"enabled\": true,\n          \"current\": null,\n          \"upcoming\": []\n        }\n      ]\n    },\n    \"message\": \"Scheduled change cancelled.\",\n    \"warnings\": []\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Unknown switch change",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/designations/{{designationId}}/statutory/{{designationSwitchId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "designations",
+                    "{{designationId}}",
+                    "statutory",
+                    "{{designationSwitchId}}"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Designation switch change not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
             }
           ]
         }
@@ -1740,7 +1700,7 @@
     },
     {
       "name": "Deductions",
-      "description": "Company-side worker deductions (`AdminDeductionController`, governing spec Sec 5.6): `FOOD`/`ACCOMMODATION`/`TRAVEL` (usable immediately) and `CUSTOM` (the only type requiring a different admin's maker-checker approval). No statutory value lives here at all - PF/ESIC/gratuity are computed entirely separately inside the payroll-credit engine from **Payroll Configuration**'s own rates, never represented as a deduction row. No edit/cancel endpoint exists for an existing deduction - only create (single/bulk), decide, get, and list.",
+      "description": "Company-side worker deductions (`AdminDeductionController`, governing spec Sec 5.6), each of one **deduction type** from **Deduction Types** (seeded Food, Accommodation, Travel - usable immediately - and Custom, which needs a different admin's maker-checker approval). Requests send `deductionTypeId` (run **List Deduction Types** first; it saves `{{deductionTypeId}}`); responses return `deductionTypeId` + `deductionTypeName`. No statutory value lives here at all - PF/ESIC/gratuity are computed entirely separately inside the payroll-credit engine from the Statutory screen, never represented as a deduction row. No edit/cancel endpoint exists for an existing deduction - only create (single/bulk), decide, get, and list.",
       "item": [
         {
           "name": "Create Deduction",
@@ -1764,10 +1724,10 @@
                 "deductions"
               ]
             },
-            "description": "**Permission:** `deduction.create`.\n\nCreates one `WorkerDeduction` for one worker (governing spec Sec 5.6). `FOOD`/`ACCOMMODATION`/`TRAVEL` start\n`approvalStatus: NOT_REQUIRED` and are usable immediately - no worker-consent step exists for any type. Only\n`CUSTOM` starts `PENDING_APPROVAL` and needs a DIFFERENT admin's decision (**Decide Deduction**) before it is\never applied against pay. `requestedByAdminId` is never a request field - it is always filled server-side\nfrom the caller's own bearer token.\n\n`vacancyApplicationId` is optional and audit/display-only - never validated against `workerId`/`companyId`\nownership (there is also no check anywhere that `workerId` is actually assigned to/employed by `companyId`\nat all - confirm this is intended for your use case).\n\n**Validation:** `companyId`/`workerId`/`deductionType` required; `amount` required, `> 0`, up to 8 integer and\n2 fraction digits; `reason` optional, max 500 chars; `recurring` is a plain boolean (defaults `false` if\nomitted, unlike the boxed-and-required fields elsewhere in this module).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/invalid field | `VALIDATION_ERROR` | 400 |\n| Unknown `companyId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `workerId` | `RESOURCE_NOT_FOUND` | 404 |\n",
+            "description": "**Permission:** `deduction.create`.\n\nCreates one `WorkerDeduction` for one worker (governing spec Sec 5.6). A type with\n`needsApproval: false` (seeded Food, Accommodation, Travel) starts `approvalStatus: NOT_REQUIRED` and is usable\nimmediately - no worker-consent step exists for any type. A type with `needsApproval: true` (seeded Custom)\nstarts `PENDING_APPROVAL` and needs a DIFFERENT admin's decision (**Decide Deduction**) before it is ever applied\nagainst pay. The approval need is fixed when the deduction is made; later changes to the type never change it. `requestedByAdminId` is never a request field - it is always filled server-side\nfrom the caller's own bearer token.\n\n`vacancyApplicationId` is optional and audit/display-only - never validated against `workerId`/`companyId`\nownership (there is also no check anywhere that `workerId` is actually assigned to/employed by `companyId`\nat all - confirm this is intended for your use case).\n\n**Validation:** `companyId`/`workerId`/`deductionTypeId` required (an **Active** type); `amount` required, `> 0`, up to 8 integer and\n2 fraction digits; `reason` optional, max 500 chars; `recurring` is a plain boolean (defaults `false` if\nomitted, unlike the boxed-and-required fields elsewhere in this module).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/invalid field | `VALIDATION_ERROR` | 400 |\n| Unknown `companyId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `workerId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `deductionTypeId` (\"Deduction type not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| Inactive type (\"“Travel” is Inactive. Pick an active deduction type.\", field `deductionTypeId`) | `BUSINESS_RULE_VIOLATION` | 422 |\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionType\": \"FOOD\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
             }
           },
           "event": [
@@ -1812,7 +1772,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionType\": \"FOOD\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
                 }
               },
               "status": "OK",
@@ -1824,7 +1784,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionType\": \"FOOD\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
             },
             {
               "name": "404 - Unknown worker",
@@ -1850,7 +1810,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"00000000-0000-4000-8000-000000000000\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionType\": \"FOOD\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"00000000-0000-4000-8000-000000000000\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
                 }
               },
               "status": "Not Found",
@@ -1889,10 +1849,10 @@
                 "bulk"
               ]
             },
-            "description": "**Permission:** `deduction.create`.\n\nOne shared `companyId`/`deductionType`/`amount`/`recurring`/`reason` fanned out to every worker in `targets` -\none `WorkerDeduction` row created per target. For a \"whole vacancy\" selection, first resolve that vacancy's\ncurrently-assigned workers yourself (e.g. via the vacancy module's own applicants/assignments screen - this\nservice deliberately has no dependency on the vacancy module, to avoid a Spring Modulith cycle) and stamp each\none's own `vacancyApplicationId` here for audit.\n\nEach target runs in its OWN `REQUIRES_NEW` transaction (not one shared transaction for the whole loop) -\ndeliberately, so a cross-module lookup failure on one target can never silently roll back every OTHER target\ntoo. Any `ApplicationException` from one target (unknown company/worker, a conflict, a business-rule\nviolation) is caught per-target and reported in `data.failures` keyed by that target's own `workerId` - this\nis broader than the plain \"unknown id only\" tolerance the bulk-status endpoints elsewhere in this collection\nuse.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `companyId`/`deductionType`/`amount` missing, `targets` empty, or a target missing its own `workerId` (request-level Bean Validation) | `VALIDATION_ERROR` | 400 |\n| An individual target's company/worker doesn't exist, or any other per-target failure | reported in `data.failures`, not an HTTP error | 200 |\n",
+            "description": "**Permission:** `deduction.create`.\n\nOne shared `companyId`/`deductionTypeId`/`amount`/`recurring`/`reason` fanned out to every worker in `targets` -\none `WorkerDeduction` row created per target. For a \"whole vacancy\" selection, first resolve that vacancy's\ncurrently-assigned workers yourself (e.g. via the vacancy module's own applicants/assignments screen - this\nservice deliberately has no dependency on the vacancy module, to avoid a Spring Modulith cycle) and stamp each\none's own `vacancyApplicationId` here for audit.\n\nThe type is checked ONCE for the whole request, before any row is made: an unknown (404) or Inactive\n(422) type fails the whole request.\n\nEach target runs in its OWN `REQUIRES_NEW` transaction (not one shared transaction for the whole loop) -\ndeliberately, so a cross-module lookup failure on one target can never silently roll back every OTHER target\ntoo. Any `ApplicationException` from one target (unknown company/worker, a conflict, a business-rule\nviolation) is caught per-target and reported in `data.failures` keyed by that target's own `workerId` - this\nis a genuine partial-success endpoint.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `companyId`/`deductionTypeId`/`amount` missing, `targets` empty, or a target missing its own `workerId` (request-level Bean Validation) | `VALIDATION_ERROR` | 400 |\n| Unknown type / Inactive type (whole request) | `RESOURCE_NOT_FOUND` / `BUSINESS_RULE_VIOLATION` | 404 / 422 |\n| An individual target's company/worker doesn't exist, or any other per-target failure | reported in `data.failures`, not an HTTP error | 200 |\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionType\": \"ACCOMMODATION\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
             }
           },
           "event": [
@@ -1938,7 +1898,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionType\": \"ACCOMMODATION\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
                 }
               },
               "status": "OK",
@@ -1977,7 +1937,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [],\n  \"deductionType\": \"ACCOMMODATION\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
                 }
               },
               "status": "Bad Request",
@@ -2017,7 +1977,7 @@
                 "decide"
               ]
             },
-            "description": "**Permission:** `deduction.approve`.\n\nApproves (`approved: true`) or rejects (`approved: false`) a `PENDING_APPROVAL` `CUSTOM` deduction - the\nspec's own maker-checker step. `approved` is a boxed `Boolean` (unlike `recurring` elsewhere in this module),\nso an omitted/null value is itself rejected as a validation failure, not defaulted.\n\n**Business rule, checked in this order:** the deduction's own type must be `CUSTOM` (any other type is\nrejected - it is never anything but `NOT_REQUIRED`, so there is nothing to decide); it must currently be\n`PENDING_APPROVAL`; the deciding admin (from the caller's own bearer token) must be a DIFFERENT admin than\nwhoever originally requested it. The row is pessimistic-write-locked for the duration, serializing two\nconcurrent decide calls on the same deduction.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown deduction id | `RESOURCE_NOT_FOUND` | 404 |\n| `approved` missing/null | `VALIDATION_ERROR` | 400 |\n| This deduction's type is not `CUSTOM` | `BUSINESS_RULE_VIOLATION` | 422 |\n| This deduction is not currently `PENDING_APPROVAL` | `BUSINESS_RULE_VIOLATION` | 422 |\n| The deciding admin is the SAME admin who requested it | `BUSINESS_RULE_VIOLATION` | 422 |\n",
+            "description": "**Permission:** `deduction.approve`.\n\nApproves (`approved: true`) or rejects (`approved: false`) a `PENDING_APPROVAL` deduction - the spec's own\nmaker-checker step. `approved` is a boxed `Boolean` (unlike `recurring` elsewhere in this module),\nso an omitted/null value is itself rejected as a validation failure, not defaulted.\n\n**Business rule, checked in this order:** only the deduction's OWN `approvalStatus` counts, never its type's\ncurrent \"needs approval\" - a `NOT_REQUIRED` deduction is refused (\"This deduction needs no approval: its type\nneeded none when it was made.\"); it must currently be `PENDING_APPROVAL`; the deciding admin (from the caller's own bearer token) must be a DIFFERENT admin than\nwhoever originally requested it. The row is pessimistic-write-locked for the duration, serializing two\nconcurrent decide calls on the same deduction.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown deduction id | `RESOURCE_NOT_FOUND` | 404 |\n| `approved` missing/null | `VALIDATION_ERROR` | 400 |\n| This deduction needs no approval (`NOT_REQUIRED`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| This deduction is not currently `PENDING_APPROVAL` | `BUSINESS_RULE_VIOLATION` | 422 |\n| The deciding admin is the SAME admin who requested it | `BUSINESS_RULE_VIOLATION` | 422 |\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"approved\": true\n}"
@@ -2079,7 +2039,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionType\": \"CUSTOM\",\n    \"amount\": 1500.00,\n    \"recurring\": false,\n    \"approvalStatus\": \"APPROVED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": \"123be3d3-5648-59f6-933a-0f325757e6b0\",\n    \"decidedAt\": \"2026-11-05T11:30:00Z\",\n    \"appliedAt\": null,\n    \"reason\": \"Replacement cost for damaged safety equipment\",\n    \"createdAt\": \"2026-11-04T15:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"fd976b3f-41ee-4239-b3f5-cbc898c125e6\",\n    \"deductionTypeName\": \"Custom\",\n    \"amount\": 1500.00,\n    \"recurring\": false,\n    \"approvalStatus\": \"APPROVED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": \"123be3d3-5648-59f6-933a-0f325757e6b0\",\n    \"decidedAt\": \"2026-11-05T11:30:00Z\",\n    \"appliedAt\": null,\n    \"reason\": \"Replacement cost for damaged safety equipment\",\n    \"createdAt\": \"2026-11-04T15:00:00Z\"\n  },\n  \"error\": null\n}"
             },
             {
               "name": "422 - Same admin cannot decide their own request",
@@ -2189,7 +2149,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionType\": \"FOOD\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
             },
             {
               "name": "404 - Unknown deduction id",
@@ -2229,7 +2189,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/deductions?companyId={{companyId}}&workerId={{workerId}}&types=FOOD&approvalStatuses=NOT_REQUIRED&createdFrom=2026-11-01&createdTo=2026-11-30&sort=createdAt,desc",
+              "raw": "{{baseUrl}}/api/v1/admin/deductions?companyId={{companyId}}&workerId={{workerId}}&deductionTypeIds={{deductionTypeId}}&approvalStatuses=NOT_REQUIRED&createdFrom=2026-11-01&createdTo=2026-11-30&sort=createdAt,desc",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2249,8 +2209,8 @@
                   "value": "{{workerId}}"
                 },
                 {
-                  "key": "types",
-                  "value": "FOOD"
+                  "key": "deductionTypeIds",
+                  "value": "{{deductionTypeId}}"
                 },
                 {
                   "key": "approvalStatuses",
@@ -2270,7 +2230,7 @@
                 }
               ]
             },
-            "description": "**Permission:** `deduction.view`.\n\nThe \"monthly list for admin\" screen the spec requires for `CUSTOM` deductions, usable for every type in\npractice. Allowed `sort` values: amount, approvalStatus, createdAt, deductionType, recurring. `createdFrom`/`createdTo` filter\nagainst `createdAt` (row-creation time, not any business-effective date).\n\n**Confirmed from the controller source, worth flagging explicitly:** unlike every other list endpoint in this\ncollection, this one's `Pageable` parameter carries no `@PageableDefault` annotation at all, and the service\npasses it straight through with no fallback. Its own `@Operation` doc claims \"Default sort is `createdAt,\ndesc`\", but that default is not actually wired up in code - calling this endpoint with no `sort` query\nparameter returns database-decided (effectively unordered) results, not `createdAt,desc`. Pass `sort=\ncreatedAt,desc` explicitly if you want that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| A query param fails to bind to its type (bad UUID, unrecognized enum token, non-ISO-8601 date) | `VALIDATION_ERROR` | 400 |\n"
+            "description": "**Permission:** `deduction.view`.\n\nThe \"monthly list for admin\" screen the spec requires for approval deductions, usable for every type in\npractice. Filter by type with `deductionTypeIds` (repeat for several; step 1c replaced `types`). Allowed `sort`\nvalues: amount, approvalStatus, createdAt, recurring (`deductionType` is no longer sortable). `createdFrom`/`createdTo` filter\nagainst `createdAt` (row-creation time, not any business-effective date).\n\n**Confirmed from the controller source, worth flagging explicitly:** unlike every other list endpoint in this\ncollection, this one's `Pageable` parameter carries no `@PageableDefault` annotation at all, and the service\npasses it straight through with no fallback. Its own `@Operation` doc claims \"Default sort is `createdAt,\ndesc`\", but that default is not actually wired up in code - calling this endpoint with no `sort` query\nparameter returns database-decided (effectively unordered) results, not `createdAt,desc`. Pass `sort=\ncreatedAt,desc` explicitly if you want that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| A query param fails to bind to its type (bad UUID, unrecognized enum token, non-ISO-8601 date) | `VALIDATION_ERROR` | 400 |\n"
           },
           "event": [
             {
@@ -2327,7 +2287,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionType\": \"FOOD\",\n        \"amount\": 50.00,\n        \"recurring\": true,\n        \"approvalStatus\": \"NOT_REQUIRED\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Daily canteen charge\",\n        \"createdAt\": \"2026-11-01T09:00:00Z\"\n      },\n      {\n        \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionType\": \"CUSTOM\",\n        \"amount\": 1500.00,\n        \"recurring\": false,\n        \"approvalStatus\": \"PENDING_APPROVAL\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Replacement cost for damaged safety equipment\",\n        \"createdAt\": \"2026-11-04T15:00:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n        \"deductionTypeName\": \"Food\",\n        \"amount\": 50.00,\n        \"recurring\": true,\n        \"approvalStatus\": \"NOT_REQUIRED\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Daily canteen charge\",\n        \"createdAt\": \"2026-11-01T09:00:00Z\"\n      },\n      {\n        \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionTypeId\": \"fd976b3f-41ee-4239-b3f5-cbc898c125e6\",\n        \"deductionTypeName\": \"Custom\",\n        \"amount\": 1500.00,\n        \"recurring\": false,\n        \"approvalStatus\": \"PENDING_APPROVAL\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Replacement cost for damaged safety equipment\",\n        \"createdAt\": \"2026-11-04T15:00:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
             },
             {
               "name": "400 - Unsupported sort property",
@@ -2362,7 +2322,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'workerId'. Allowed fields: amount, approvalStatus, createdAt, deductionType, recurring\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'workerId'. Allowed fields: amount, approvalStatus, createdAt, recurring\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         }
@@ -3328,7 +3288,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"creditDate\": \"2026-11-02\",\n      \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyName\": \"Acme Builders Pvt Ltd\",\n      \"jobType\": \"DAY\",\n      \"gross\": 700.000000,\n      \"employeePf\": 42.000000,\n      \"employeeEsic\": 2.625000,\n      \"deductions\": [\n        {\n          \"deductionId\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n          \"type\": \"FOOD\",\n          \"amount\": 50.00,\n          \"recurring\": true,\n          \"reason\": \"Daily canteen charge\"\n        }\n      ],\n      \"totalDeductionsApplied\": 50.000000,\n      \"net\": 605.375000\n    },\n    {\n      \"creditDate\": \"2026-11-02\",\n      \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyName\": \"Acme Builders Pvt Ltd\",\n      \"jobType\": \"OVERTIME\",\n      \"gross\": 131.250000,\n      \"employeePf\": null,\n      \"employeeEsic\": null,\n      \"deductions\": [\n        {\n          \"deductionId\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n          \"type\": \"FOOD\",\n          \"amount\": 50.00,\n          \"recurring\": true,\n          \"reason\": \"Daily canteen charge\"\n        }\n      ],\n      \"totalDeductionsApplied\": 0.000000,\n      \"net\": 131.250000\n    }\n  ],\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"creditDate\": \"2026-11-02\",\n      \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyName\": \"Acme Builders Pvt Ltd\",\n      \"jobType\": \"DAY\",\n      \"gross\": 700.000000,\n      \"employeePf\": 42.000000,\n      \"employeeEsic\": 2.625000,\n      \"deductions\": [\n        {\n          \"deductionId\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n          \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n          \"deductionTypeName\": \"Food\",\n          \"amount\": 50.00,\n          \"recurring\": true,\n          \"reason\": \"Daily canteen charge\"\n        }\n      ],\n      \"totalDeductionsApplied\": 50.000000,\n      \"net\": 605.375000\n    },\n    {\n      \"creditDate\": \"2026-11-02\",\n      \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n      \"companyName\": \"Acme Builders Pvt Ltd\",\n      \"jobType\": \"OVERTIME\",\n      \"gross\": 131.250000,\n      \"employeePf\": null,\n      \"employeeEsic\": null,\n      \"deductions\": [\n        {\n          \"deductionId\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n          \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n          \"deductionTypeName\": \"Food\",\n          \"amount\": 50.00,\n          \"recurring\": true,\n          \"reason\": \"Daily canteen charge\"\n        }\n      ],\n      \"totalDeductionsApplied\": 0.000000,\n      \"net\": 131.250000\n    }\n  ],\n  \"error\": null\n}"
             },
             {
               "name": "400 - Malformed month",

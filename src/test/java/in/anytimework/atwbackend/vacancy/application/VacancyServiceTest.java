@@ -7,11 +7,15 @@ import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookup
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutoryLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutorySwitches;
 import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.LegacyStatutoryRate;
+import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
@@ -29,6 +33,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -78,6 +83,8 @@ class VacancyServiceTest {
     private final DesignationLookupService designationLookup = mock(DesignationLookupService.class);
     private final MinimumWageRateLookupService minimumWageRateLookup = mock(MinimumWageRateLookupService.class);
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
+    private final DesignationStatutoryLookup designationStatutoryLookup = mock(DesignationStatutoryLookup.class);
     private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
@@ -93,7 +100,9 @@ class VacancyServiceTest {
 
     private VacancyService service() {
         return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, assignmentLookup,
+                minimumWageRateLookup, payrollSettingLookup, payrollRateLookup, designationStatutoryLookup, payComponentLookup,
+                adminActorLookup,
+                assignmentLookup,
                 assignmentEndingService, currentAdmin, clock);
     }
 
@@ -184,13 +193,31 @@ class VacancyServiceTest {
         when(designationLookup.getExisting(any())).thenReturn(Map.of(designationId, designation));
     }
 
-    private void stubPayrollRate(PayrollRateType type, String value) {
-        when(payrollRateLookup.getRateValue(eq(type), any())).thenReturn(new BigDecimal(value));
+    private void stubPayrollRate(LegacyStatutoryRate rate, String value) {
+        when(payrollRateLookup.getRateValue(eq(rate), any())).thenReturn(new BigDecimal(value));
+    }
+
+    private void stubSetting(PayrollSettingKey key, String value) {
+        when(payrollSettingLookup.getNumber(eq(key), any())).thenReturn(new BigDecimal(value));
+    }
+
+    /** The night shift window's starting value (V70): every publish reads it once its earlier checks pass. */
+    @BeforeEach
+    void stubNightShiftWindowAndSwitches() {
+        when(payrollSettingLookup.getNightShiftWindow(any()))
+                .thenReturn(new NightShiftWindow(LocalTime.of(22, 0), LocalTime.of(6, 0)));
+        // Every designation statutory switch On unless a test says otherwise ("no row = On").
+        when(designationStatutoryLookup.switchesOn(any(), any())).thenReturn(DesignationStatutorySwitches.allOn());
+    }
+
+    private void stubSwitchOff(String categoryCode) {
+        when(designationStatutoryLookup.switchesOn(eq(designationId), any()))
+                .thenReturn(new DesignationStatutorySwitches(Set.of(categoryCode)));
     }
 
     private void stubMonthDaysAndHours() {
-        stubPayrollRate(PayrollRateType.STANDARD_MONTH_DAYS, "26");
-        stubPayrollRate(PayrollRateType.NORMAL_WORKING_DAY_HOURS, "8");
+        stubSetting(PayrollSettingKey.SALARY_MIN_WAGE_CHECK_DAYS, "26");
+        stubSetting(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, "8");
     }
 
     /** Minimum wage resolves to a 500.00/day floor; also stubs the two payroll constants (month-days/day-hours) every hourly-equivalent conversion needs, and the real V49-seeded excluded-component set (BONUS, EL). */
@@ -205,14 +232,14 @@ class VacancyServiceTest {
 
     /** Every payroll rate publish/costPreview might resolve beyond the minimum-wage ones above - the real V49-seeded values. */
     private void stubAllPayrollRatesPresent() {
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPF_PERCENT, "3.67");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EDLI_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT, "3.25");
-        stubPayrollRate(PayrollRateType.GRATUITY_PERCENT, "4.81");
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+        stubSetting(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, "8.33");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT, "3.67");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, "8.33");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, "0.5");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, "3.25");
+        stubPayrollRate(LegacyStatutoryRate.GRATUITY_PERCENT, "4.81");
+        stubPayrollRate(LegacyStatutoryRate.PF_WAGE_CEILING, "15000.00");
     }
 
     /** A full-replace update command that matches every one of {@code v}'s current persisted values exactly - applying it is always a no-op. */
@@ -452,7 +479,7 @@ class VacancyServiceTest {
         when(companyLookup.isActive(companyId)).thenReturn(true);
         when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
         when(designationLookup.exists(designationId)).thenReturn(true);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2.0");
 
         assertThatThrownBy(() -> service().create(createCommand(VacancyType.SALARY, 3, null)))
                 .isInstanceOf(BusinessRuleException.class)
@@ -468,7 +495,7 @@ class VacancyServiceTest {
         when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
         when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2.0");
 
         assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, 2, null)))
                 .doesNotThrowAnyException();
@@ -479,7 +506,7 @@ class VacancyServiceTest {
         when(companyLookup.isActive(companyId)).thenReturn(true);
         when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
         when(designationLookup.exists(designationId)).thenReturn(true);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatThrownBy(() -> service().create(createCommand(VacancyType.DAILY, null, 5)))
                 .isInstanceOf(BusinessRuleException.class)
@@ -495,7 +522,7 @@ class VacancyServiceTest {
         when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
         when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatCode(() -> service().create(createCommand(VacancyType.DAILY, null, 4)))
                 .doesNotThrowAnyException();
@@ -751,7 +778,7 @@ class VacancyServiceTest {
         Vacancy vacancy = draftVacancy(); // DAILY, trialPeriodHours = null, firstApplicantAt stays null
         publishFixture(vacancy);
         stubForUpdate(vacancy);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 5)))
                 .isInstanceOf(BusinessRuleException.class)
@@ -764,7 +791,7 @@ class VacancyServiceTest {
         publishFixture(vacancy);
         stubForUpdate(vacancy);
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatCode(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 4)))
                 .doesNotThrowAnyException();
@@ -1275,20 +1302,20 @@ class VacancyServiceTest {
         Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
         stubForUpdate(vacancy);
         stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPF_PERCENT, "3.67");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EDLI_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT, "3.25");
-        stubPayrollRate(PayrollRateType.GRATUITY_PERCENT, "4.81");
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT, "3.67");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, "8.33");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, "0.5");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
+        stubPayrollRate(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, "3.25");
+        stubPayrollRate(LegacyStatutoryRate.GRATUITY_PERCENT, "4.81");
+        stubPayrollRate(LegacyStatutoryRate.PF_WAGE_CEILING, "15000.00");
         stubNamesHappyPath();
         // STATUTORY_MIN_BONUS_PERCENT is deliberately left unstubbed - the verify(never()) below proves
         // the check is truly skipped, not merely coincidentally tolerant.
 
         assertThatCode(() -> service().publish(UUID.randomUUID())).doesNotThrowAnyException();
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT), any());
+        verify(payrollSettingLookup, never()).getNumber(eq(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT), any());
     }
 
     @Test
@@ -1298,7 +1325,7 @@ class VacancyServiceTest {
         Vacancy vacancy = draftVacancy(); // bonusPercent = 8.33 (set)
         stubForUpdate(vacancy);
         stubMinimumWagePasses();
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT), any()))
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT), any()))
                 .thenThrow(new PayrollRateNotConfiguredException("not configured"));
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
@@ -1310,7 +1337,7 @@ class VacancyServiceTest {
         Vacancy vacancy = lowBonusVacancy(); // bonus 5.00% < 8.33% floor
         stubForUpdate(vacancy);
         stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
+        stubSetting(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, "8.33");
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
@@ -1325,7 +1352,7 @@ class VacancyServiceTest {
         Vacancy vacancy = vacancyWithBonusPercent(BigDecimal.ZERO);
         stubForUpdate(vacancy);
         stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
+        stubSetting(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, "8.33");
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
@@ -1342,16 +1369,16 @@ class VacancyServiceTest {
         stubMinimumWagePasses();
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, false, true, true, null));
+        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
+        stubSwitchOff(DesignationStatutorySwitches.EPF);
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(view.costPfPercentUsed()).isEqualByComparingTo("0.00");
         assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("3.25");
         assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("4.81");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_EPF_PERCENT), any());
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_EPS_PERCENT), any());
+        verify(payrollRateLookup, never()).getRateValue(eq(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT), any());
+        verify(payrollRateLookup, never()).getRateValue(eq(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT), any());
     }
 
     @Test
@@ -1361,15 +1388,15 @@ class VacancyServiceTest {
         stubMinimumWagePasses();
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, false, true, null));
+        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
+        stubSwitchOff(DesignationStatutorySwitches.ESIC);
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(view.costPfPercentUsed()).isEqualByComparingTo("13.00");
         assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("0.00");
         assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("4.81");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_ESIC_PERCENT), any());
+        verify(payrollRateLookup, never()).getRateValue(eq(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT), any());
     }
 
     @Test
@@ -1379,15 +1406,15 @@ class VacancyServiceTest {
         stubMinimumWagePasses();
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, false, null));
+        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
+        stubSwitchOff(DesignationStatutorySwitches.GRATUITY);
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(view.costPfPercentUsed()).isEqualByComparingTo("13.00");
         assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("3.25");
         assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("0.00");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.GRATUITY_PERCENT), any());
+        verify(payrollRateLookup, never()).getRateValue(eq(LegacyStatutoryRate.GRATUITY_PERCENT), any());
     }
 
     @Test
@@ -1395,9 +1422,9 @@ class VacancyServiceTest {
         Vacancy vacancy = draftVacancy();
         stubForUpdate(vacancy);
         stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
+        stubSetting(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, "8.33");
         // EMPLOYER_EPF_PERCENT (the first of the four PF sub-rates) deliberately left unstubbed.
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.EMPLOYER_EPF_PERCENT), any()))
+        when(payrollRateLookup.getRateValue(eq(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT), any()))
                 .thenThrow(new PayrollRateNotConfiguredException("not configured"));
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
@@ -1436,8 +1463,8 @@ class VacancyServiceTest {
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
         when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("700.00")));
-        when(payrollRateLookup.getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("WARN");
+                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, new BigDecimal("700.00")));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("WARN");
 
         VacancyView view = service().publish(UUID.randomUUID());
 
@@ -1454,8 +1481,8 @@ class VacancyServiceTest {
         stubMinimumWagePasses();
         stubAllPayrollRatesPresent();
         when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("700.00")));
-        when(payrollRateLookup.getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("BLOCK");
+                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, new BigDecimal("700.00")));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("BLOCK");
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
@@ -1473,12 +1500,12 @@ class VacancyServiceTest {
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
         when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("2000.00")));
+                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, new BigDecimal("2000.00")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
     }
 
     @Test
@@ -1490,13 +1517,13 @@ class VacancyServiceTest {
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
         when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("1.00")));
+                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, new BigDecimal("1.00")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
         assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
     }
 
     @Test
@@ -1507,13 +1534,13 @@ class VacancyServiceTest {
         stubAllPayrollRatesPresent();
         stubNamesHappyPath();
         when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("1.00")));
+                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, new BigDecimal("1.00")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
         assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
     }
 
     // ---- publish(): night-shift / transport-safety gate -----------------------------------------------
@@ -1593,7 +1620,7 @@ class VacancyServiceTest {
         publishFixture(vacancy); // stamps pf=13.00, esi=3.25, gratuity=4.81 (see publishFixture)
         when(vacancies.findById(any())).thenReturn(Optional.of(vacancy));
         stubMonthDaysAndHours();
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+        stubPayrollRate(LegacyStatutoryRate.PF_WAGE_CEILING, "15000.00");
         // Deliberately do NOT stub designationLookup.get at all - if costPreview tried to re-resolve the
         // designation for a PUBLISHED vacancy, this test would fail with a NullPointerException/unstubbed
         // call, proving the stamped percentages are reused verbatim instead.
@@ -1611,7 +1638,7 @@ class VacancyServiceTest {
         ReflectionTestUtils.setField(vacancy, "headcountRequired", 10); // increased since publish, directional-only field
         when(vacancies.findById(any())).thenReturn(Optional.of(vacancy));
         stubMonthDaysAndHours();
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+        stubPayrollRate(LegacyStatutoryRate.PF_WAGE_CEILING, "15000.00");
 
         VacancyCostPreviewView preview = service().costPreview(UUID.randomUUID());
 

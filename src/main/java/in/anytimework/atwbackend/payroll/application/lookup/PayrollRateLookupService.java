@@ -1,38 +1,25 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
-
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
 /**
- * Public, read-only API for resolving a currently-effective payroll statutory rate or policy setting.
- * Other modules depend on this narrow type, never on {@code payroll.application.PayrollRateService}/
- * {@code PayrollSettingService} or {@code payroll.domain}'s repositories directly - same boundary
- * {@code masterdata.application.lookup.MinimumWageRateLookupService} establishes for its module.
+ * The old statutory-rate lookup, kept as a thin adapter so today's engine and vacancy cost preview keep working
+ * until steps 1e/1f replace them (plan §13). Since step 1c it reads the Statutory screen's tables (step 1a), not the
+ * dropped {@code payroll_rate} table; every other setting moved to {@link PayrollSettingLookup}.
  *
- * <p>Unlike {@code MinimumWageRateLookupService.resolve} (which returns {@code Optional}, leaving "missing"
- * to the caller's judgment), both methods here THROW {@link PayrollRateNotConfiguredException} when
- * nothing is configured as of the given date, and never return {@code null} or a silent zero - a missing
- * statutory payroll rate is always a configuration bug, never a valid business outcome a caller should be
- * left to interpret for itself (see that exception's own Javadoc).</p>
+ * <p><b>On/off follows the Statutory screen</b> (user decision 2026-12-21): when the category or the row is switched
+ * off in the version in force on the date, or the row isn't in that version, the rate is 0 from that date. When no
+ * version is in force at all, it THROWS {@link PayrollRateNotConfiguredException}, as a missing rate did before.</p>
  */
 public interface PayrollRateLookupService {
 
     /**
-     * The value of {@code type} currently in force as of {@code asOf} (defaults to today when
-     * {@code null}).
+     * The rate % (or, for {@link LegacyStatutoryRate#PF_WAGE_CEILING}, the ₹ ceiling) in force on {@code asOf}
+     * (today when {@code null}).
      *
-     * @throws PayrollRateNotConfiguredException if no {@code ACTIVE} row's {@code effectiveFrom} is on or before {@code asOf}
+     * @throws PayrollRateNotConfiguredException when no version of the category is in force on that date, or the
+     *                                           wage ceiling is asked for and the row has none
      */
-    BigDecimal getRateValue(PayrollRateType type, LocalDate asOf);
-
-    /**
-     * The value of {@code key} currently in force as of {@code asOf} (defaults to today when
-     * {@code null}).
-     *
-     * @throws PayrollRateNotConfiguredException if no {@code ACTIVE} row's {@code effectiveFrom} is on or before {@code asOf}
-     */
-    String getSettingValue(PayrollSettingKey key, LocalDate asOf);
+    BigDecimal getRateValue(LegacyStatutoryRate rate, LocalDate asOf);
 }

@@ -2,9 +2,6 @@ package in.anytimework.atwbackend.payroll.paystructure.application;
 
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
-import in.anytimework.atwbackend.payroll.application.PayrollRateService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.AdminPayStructureController;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.dto.PayStructureActivateRequest;
@@ -25,12 +22,15 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureReposit
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersionState;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSetting;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingRepository;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingStatus;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
-import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorType;
 import org.junit.jupiter.api.BeforeEach;
@@ -110,9 +110,7 @@ class PayStructureDraftIntegrationTest {
     @Autowired
     private PayStructureVersionWriter writer;
     @Autowired
-    private PayrollRateRepository rates;
-    @Autowired
-    private PayrollRateService rateService;
+    private PayrollSettingRepository settingRows;
     @Autowired
     private AdminUserRepository adminUsers;
     @Autowired
@@ -243,9 +241,12 @@ class PayStructureDraftIntegrationTest {
                 .collect(Collectors.toSet());
     }
 
-    private UUID activeRateId(PayrollRateType type) {
-        return rates.findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(type,
-                ActiveStatus.ACTIVE, today()).orElseThrow().getId();
+    /** Takes away the value in force today (only a test can: the API cancels future changes only). */
+    private void retract(PayrollSettingKey key) {
+        PayrollSetting row = settingRows.findFirstBySettingKeyAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
+                key, PayrollSettingStatus.ACTIVE, today()).orElseThrow();
+        row.cancel();
+        settingRows.saveAndFlush(row);
     }
 
     /** The A1 list of a fresh draft (rules §5, mockup): 11 lines with the Overtime warning, 10 on Piece Rate. */
@@ -542,7 +543,7 @@ class PayStructureDraftIntegrationTest {
 
     @Test
     void aRetractedElFloor_isALegalLimitMissingBlock_200OnTheCheck_422OnActivate() {
-        rateService.updateStatus(activeRateId(PayrollRateType.STATUTORY_MIN_EL_DAYS_SALARY), ActiveStatus.INACTIVE);
+        retract(PayrollSettingKey.STATUTORY_MIN_EL_DAYS_SALARY);
         UUID salaryId = structure(SALARY).id();
         start(salaryId);
         LocalDate tomorrow = today().plusDays(1);
@@ -571,7 +572,7 @@ class PayStructureDraftIntegrationTest {
 
     @Test
     void retractedNormalWorkingDayHours_isASettingMissingBlock_200OnTheCheck_422OnActivate() {
-        rateService.updateStatus(activeRateId(PayrollRateType.NORMAL_WORKING_DAY_HOURS), ActiveStatus.INACTIVE);
+        retract(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS);
         UUID dailyId = structure(DAILY).id();
         start(dailyId);
         LocalDate tomorrow = today().plusDays(1);

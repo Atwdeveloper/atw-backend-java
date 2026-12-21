@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.vacancy.application;
 
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
@@ -69,14 +69,14 @@ public class VacancyRefillSignalService {
 
     private final VacancyRefillSignalRepository signals;
     private final VacancyRepository vacancies;
-    private final PayrollRateLookupService payrollRateLookup;
+    private final PayrollSettingLookup payrollSettingLookup;
     private final Clock clock;
 
     public VacancyRefillSignalService(VacancyRefillSignalRepository signals, VacancyRepository vacancies,
-                                      PayrollRateLookupService payrollRateLookup, Clock clock) {
+                                      PayrollSettingLookup payrollSettingLookup, Clock clock) {
         this.signals = signals;
         this.vacancies = vacancies;
-        this.payrollRateLookup = payrollRateLookup;
+        this.payrollSettingLookup = payrollSettingLookup;
         this.clock = clock;
     }
 
@@ -90,7 +90,7 @@ public class VacancyRefillSignalService {
         }
         LocalDate today = LocalDate.now(clock);
         long daysRemaining = ChronoUnit.DAYS.between(today, vacancy.getEndDate());
-        BigDecimal minDaysRemaining = payrollRateLookup.getRateValue(PayrollRateType.AUTO_REFILL_MIN_DAYS_REMAINING, today);
+        BigDecimal minDaysRemaining = payrollSettingLookup.getNumber(PayrollSettingKey.AUTO_REFILL_MIN_DAYS_REMAINING, today);
         if (BigDecimal.valueOf(daysRemaining).compareTo(minDaysRemaining) < 0) {
             return;
         }

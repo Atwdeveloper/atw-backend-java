@@ -3978,6 +3978,139 @@
           ]
         },
         {
+          "name": "Update Designation Gross Pay Cap",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/masterdata/designations/{{designationId}}/gross-pay-cap",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "masterdata",
+                "designations",
+                "{{designationId}}",
+                "gross-pay-cap"
+              ]
+            },
+            "description": "**Super Admin only** - holding every `designation.*` permission, including `designation.edit`, is NOT enough.\n\nThe whole new state every time: `maxDailyGrossPayCap` caps the total DAILY gross pay a vacancy posted under this designation may offer (the Payroll Setting \"Gross pay cap enforcement\" decides warn or block at publish; SALARY/DAILY vacancies only). Send `null` (or omit it) to remove the cap; when present it must be at least 0.01, up to 8 integer and 2 fraction digits.\n\nReplaces `PUT /{id}/statutory-settings` (payroll redesign step 1c, `V72`): the PF/ESIC/Gratuity switches are now dated payroll switches - `ATW-Payroll` → **Designation Statutory Switches**. `DesignationResponse` no longer has `pfEnabled` / `esicEnabled` / `gratuityEnabled`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Cap zero, negative or too many digits | `VALIDATION_ERROR` | 400 |\n| Caller is not a Super Admin | `ACCESS_DENIED` | 403 |\n| Unknown designation id | `RESOURCE_NOT_FOUND` | 404 |",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"maxDailyGrossPayCap\": 2500.0\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/masterdata/designations/{{designationId}}/gross-pay-cap",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "masterdata",
+                    "designations",
+                    "{{designationId}}",
+                    "gross-pay-cap"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"maxDailyGrossPayCap\": 2500.0\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b\",\n    \"name\": \"Mason\",\n    \"status\": \"ACTIVE\",\n    \"imageUrl\": null,\n    \"industries\": [\n      {\n        \"id\": \"6f5e4d3c-2b1a-4f8e-9d7c-6b5a4f3e2d1c\",\n        \"name\": \"Construction & Real Estate\",\n        \"code\": \"IND0000001\",\n        \"primary\": true\n      }\n    ],\n    \"skillCategoryId\": \"8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a\",\n    \"skillCategoryName\": \"Skilled\",\n    \"maxDailyGrossPayCap\": 2500.0\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "400 - Cap not above zero",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/masterdata/designations/{{designationId}}/gross-pay-cap",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "masterdata",
+                    "designations",
+                    "{{designationId}}",
+                    "gross-pay-cap"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"maxDailyGrossPayCap\": 0\n}"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"maxDailyGrossPayCap\",\n        \"message\": \"must be greater than or equal to 0.01\"\n      }\n    ],\n    \"timestamp\": \"2026-12-01T10:10:00Z\",\n    \"traceId\": \"7f3a9c1e2b4d6f80\"\n  }\n}"
+            }
+          ]
+        },
+        {
           "name": "Upload Designation Image",
           "request": {
             "method": "PUT",

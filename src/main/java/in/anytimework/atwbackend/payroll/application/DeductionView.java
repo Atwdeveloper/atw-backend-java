@@ -1,7 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -12,7 +11,8 @@ public record DeductionView(
         UUID companyId,
         UUID workerId,
         UUID vacancyApplicationId,
-        DeductionType deductionType,
+        UUID deductionTypeId,
+        String deductionTypeName,
         BigDecimal amount,
         boolean recurring,
         DeductionApprovalStatus approvalStatus,

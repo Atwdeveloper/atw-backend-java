@@ -187,7 +187,6 @@ public class SkillCategoryService {
 
     private static DesignationSummary toSummary(Designation designation) {
         return new DesignationSummary(designation.getId(), designation.getName(), designation.getSkillCategoryId(),
-                designation.isPfEnabled(), designation.isEsicEnabled(), designation.isGratuityEnabled(),
                 designation.getMaxDailyGrossPayCap());
     }
 }

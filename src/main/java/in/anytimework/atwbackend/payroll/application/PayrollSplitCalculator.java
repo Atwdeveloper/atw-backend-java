@@ -97,7 +97,7 @@ final class PayrollSplitCalculator {
      * {@link #splitCarveOut}). {@code monthlyElAmount} is already a flat MONTHLY rupee figure (the
      * company's own chosen quantum, {@code Vacancy.elAmount} - confirmed against the real
      * {@code VacancyService}/{@code CreateVacancyRequest} code before writing this, see
-     * {@code PayrollRateType.DEFAULT_EL_PERCENT}'s own Javadoc), never a percentage - unlike
+     * {@code PayrollSettingKey.DEFAULT_EL_PERCENT}'s own Javadoc), never a percentage - unlike
      * {@link #splitCarveOut}'s {@code elPercent}.
      *
      * <p>Sec 9.1 computes "per credit" (per day), but THIS formula's own worked example is unmistakably
@@ -131,7 +131,7 @@ final class PayrollSplitCalculator {
     /**
      * Sec 3.5's government-ceiling method: the MONTHLY base bonus is computed against, capped at
      * {@code max(bonusBaseCeilingConstant, dailyMinimumWage * daysInMonth)}. Applies uniformly to every
-     * vacancy type (only the PERCENTAGE source differs by type - see {@code PayrollRateType.DEFAULT_BONUS_PERCENT}'s
+     * vacancy type (only the PERCENTAGE source differs by type - see {@code PayrollSettingKey.DEFAULT_BONUS_PERCENT}'s
      * own Javadoc); the ceiling itself is the same formula either way.
      */
     static BigDecimal monthlyBonusBaseCeiling(BigDecimal bonusBaseCeilingConstant, BigDecimal dailyMinimumWage, int daysInMonth) {

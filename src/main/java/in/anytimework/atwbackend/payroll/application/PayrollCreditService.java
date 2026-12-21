@@ -7,11 +7,15 @@ import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLo
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
 import in.anytimework.atwbackend.payroll.application.PayrollSplitCalculator.ComponentSplit;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutoryLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutorySwitches;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.LegacyStatutoryRate;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.domain.CreditType;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
@@ -21,7 +25,7 @@ import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -58,9 +62,9 @@ import java.util.UUID;
  * <p><strong>Implements {@link PayrollCreditIngestionService} - this module's one cross-module entry
  * point, deliberately NEVER a direct dependency on {@code vacancy.application.lookup}/{@code
  * attendance.application.lookup} itself.</strong> {@code vacancy.application.VacancyService} already
- * depends on THIS module ({@link PayrollRateLookupService}/{@link PayComponentLookupService}), and {@code
+ * depends on THIS module ({@link PayrollSettingLookup}/{@link PayrollRateLookupService}/{@link PayComponentLookupService}), and {@code
  * attendance.application.AttendanceService}/{@code AttendanceSettingService} already depend on it too (for
- * {@link PayrollRateLookupService}) - a reverse edge either way would form a forbidden Spring Modulith
+ * {@link PayrollSettingLookup}) - a reverse edge either way would form a forbidden Spring Modulith
  * CYCLE, confirmed by actually trying it and watching {@code ModularityTests} fail with exactly that cycle
  * (payroll -&gt; vacancy -&gt; payroll, AND payroll -&gt; attendance -&gt; payroll), not guessed. This is
  * the SAME boundary {@code DeductionService}'s own Javadoc documents hitting for the vacancy module - this
@@ -124,7 +128,6 @@ import java.util.UUID;
 public class PayrollCreditService implements PayrollCreditIngestionService {
 
     private static final BigDecimal ZERO = BigDecimal.ZERO;
-    private static final BigDecimal FIFTY = BigDecimal.valueOf(50);
     private static final BigDecimal SIXTY = BigDecimal.valueOf(60);
     private static final Set<String> ALLOWED_SORT = Set.of("creditDate", "creditType", "status", "netAmount", "createdAt");
 
@@ -140,6 +143,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private final CompanyLookupService companyLookup;
     private final MinimumWageRateLookupService minimumWageRateLookup;
     private final PayrollRateLookupService payrollRateLookup;
+    private final PayrollSettingLookup payrollSettingLookup;
+    private final DesignationStatutoryLookup designationStatutoryLookup;
     private final PayComponentLookupService payComponentLookup;
     private final WorkerLookupService workerLookup;
     private final Clock clock;
@@ -147,7 +152,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     public PayrollCreditService(PayrollCreditRepository payrollCredits, PayrollAnomalyRepository anomalies,
                                 DeductionLookupService deductionLookup, DesignationLookupService designationLookup,
                                 CompanyLookupService companyLookup, MinimumWageRateLookupService minimumWageRateLookup,
-                                PayrollRateLookupService payrollRateLookup, PayComponentLookupService payComponentLookup,
+                                PayrollRateLookupService payrollRateLookup, PayrollSettingLookup payrollSettingLookup,
+                                DesignationStatutoryLookup designationStatutoryLookup,
+                                PayComponentLookupService payComponentLookup,
                                 WorkerLookupService workerLookup, Clock clock, PayrollCreditDeductionRepository creditDeductions,
                                 DeductionBreakdownResolver deductionBreakdown) {
         this.payrollCredits = payrollCredits;
@@ -157,6 +164,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.companyLookup = companyLookup;
         this.minimumWageRateLookup = minimumWageRateLookup;
         this.payrollRateLookup = payrollRateLookup;
+        this.payrollSettingLookup = payrollSettingLookup;
+        this.designationStatutoryLookup = designationStatutoryLookup;
         this.payComponentLookup = payComponentLookup;
         this.workerLookup = workerLookup;
         this.clock = clock;
@@ -269,9 +278,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         LocalDate creditDate = request.creditDate();
         YearMonth yearMonth = YearMonth.from(creditDate);
         int daysInMonth = yearMonth.lengthOfMonth();
-        BigDecimal normalWorkingDayHours = payrollRateLookup.getRateValue(PayrollRateType.NORMAL_WORKING_DAY_HOURS, creditDate);
+        BigDecimal normalWorkingDayHours = payrollSettingLookup.getNumber(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, creditDate);
         MinimumWageRateSummary minimumWage = resolveMinimumWage(request, designation, creditDate);
-        BigDecimal bonusBaseCeilingConstant = payrollRateLookup.getRateValue(PayrollRateType.BONUS_BASE_CEILING, creditDate);
+        BigDecimal bonusBaseCeilingConstant = payrollSettingLookup.getNumber(PayrollSettingKey.BONUS_BASE_CEILING, creditDate);
 
         ComponentSplit split;
         BigDecimal grossEarning;
@@ -283,8 +292,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             split = PayrollSplitCalculator.perDayShare(monthly, daysInMonth);
             grossEarning = split.totalRemuneration();
         } else {
-            BigDecimal bonusPercent = payrollRateLookup.getRateValue(PayrollRateType.DEFAULT_BONUS_PERCENT, creditDate);
-            BigDecimal elPercent = payrollRateLookup.getRateValue(PayrollRateType.DEFAULT_EL_PERCENT, creditDate);
+            BigDecimal bonusPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_BONUS_PERCENT, creditDate);
+            BigDecimal elPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_EL_PERCENT, creditDate);
             BigDecimal dailyCeiling = PayrollSplitCalculator.dailyBonusBaseCeiling(
                     bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
             long regularMinutes = regularWorkedMinutes(request, vacancyType);
@@ -316,10 +325,18 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                 : resolveNonSalaryMinimumWageFloor(vacancyType, minimumWage, normalWorkingDayHours, regularWorkedMinutes(request, vacancyType));
         List<DeductionAmount> deductions = deductionLookup.activeDeductionsFor(request.workerId(), request.companyId(), creditDate);
         BigDecimal requestedDeductions = deductions.stream().map(DeductionAmount::amount).reduce(ZERO, BigDecimal::add);
-        BigDecimal maxByMinimumWageWall = grossEarning.subtract(minimumWageFloorForWall).max(ZERO);
-        BigDecimal maxBy50PercentWall = percentOf(grossEarning, FIFTY);
-        BigDecimal maxAllowedDeduction = maxByMinimumWageWall.min(maxBy50PercentWall).max(ZERO);
-        BigDecimal appliedDeduction = requestedDeductions.min(maxAllowedDeduction);
+        DeductionWalls walls = deductions.isEmpty() ? null : deductionWalls(creditDate);
+        BigDecimal appliedDeduction = ZERO;
+        if (walls != null) {
+            // Sec 9.1 step 3's two walls, both now Payroll Settings (step 1c): the deductions may never take
+            // more than MAX_TOTAL_DEDUCTION_PERCENT of the wages, nor (while MIN_WAGE_WALL is On) bring the day
+            // below the minimum wage. Read only when there is something to deduct.
+            BigDecimal maxByPercentWall = percentOf(grossEarning, walls.maxPercent());
+            BigDecimal maxAllowedDeduction = walls.minimumWageWallOn()
+                    ? grossEarning.subtract(minimumWageFloorForWall).max(ZERO).min(maxByPercentWall)
+                    : maxByPercentWall;
+            appliedDeduction = requestedDeductions.min(maxAllowedDeduction.max(ZERO));
+        }
 
         BigDecimal netAmount = grossEarning.subtract(appliedDeduction).subtract(employeePf).subtract(employeeEsic);
 
@@ -345,7 +362,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         if (requestedDeductions.compareTo(appliedDeduction) > 0) {
             raiseCreditAnomaly(request.workerId(), request.companyId(), credit.getId(), PayrollAnomalyType.DEDUCTION_CAPPED,
                     "Requested deductions of " + requestedDeductions + " capped to " + appliedDeduction
-                            + " by the minimum-wage/50%-of-wages wall.");
+                            + " by the " + walls.text() + ".");
         }
         if (netAmount.signum() < 0) {
             raiseCreditAnomaly(request.workerId(), request.companyId(), credit.getId(), PayrollAnomalyType.NEGATIVE_NET,
@@ -400,7 +417,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         YearMonth yearMonth = YearMonth.from(creditDate);
         int daysInMonth = yearMonth.lengthOfMonth();
         MinimumWageRateSummary minimumWage = resolveMinimumWage(request, designation, creditDate);
-        BigDecimal bonusBaseCeilingConstant = payrollRateLookup.getRateValue(PayrollRateType.BONUS_BASE_CEILING, creditDate);
+        BigDecimal bonusBaseCeilingConstant = payrollSettingLookup.getNumber(PayrollSettingKey.BONUS_BASE_CEILING, creditDate);
         if (vacancyType == RequestVacancyType.SALARY) {
             BigDecimal monthlyCeiling = PayrollSplitCalculator.monthlyBonusBaseCeiling(
                     bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
@@ -408,9 +425,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                     daysInMonth, request.bonusPercent(), request.elAmount(), monthlyCeiling);
             return PayrollSplitCalculator.perDayShare(monthly, daysInMonth);
         }
-        BigDecimal normalWorkingDayHours = payrollRateLookup.getRateValue(PayrollRateType.NORMAL_WORKING_DAY_HOURS, creditDate);
-        BigDecimal bonusPercent = payrollRateLookup.getRateValue(PayrollRateType.DEFAULT_BONUS_PERCENT, creditDate);
-        BigDecimal elPercent = payrollRateLookup.getRateValue(PayrollRateType.DEFAULT_EL_PERCENT, creditDate);
+        BigDecimal normalWorkingDayHours = payrollSettingLookup.getNumber(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, creditDate);
+        BigDecimal bonusPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_BONUS_PERCENT, creditDate);
+        BigDecimal elPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_EL_PERCENT, creditDate);
         BigDecimal dailyCeiling = PayrollSplitCalculator.dailyBonusBaseCeiling(
                 bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
         long regularMinutes = regularWorkedMinutes(request, vacancyType);
@@ -581,21 +598,42 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         return CreditType.DAY;
     }
 
-    /** Employer PF/ESIC/gratuity percentages, each zero (and never resolved at all) when this designation has that statutory switch disabled - mirrors {@code VacancyService.resolveCostPercentages}'s identical reasoning (a separate, small copy - that method is private to a different module's class, not reachable from here). */
+    /**
+     * Employee and employer PF/ESIC/gratuity percentages, each zero (and never resolved at all) when the designation's
+     * statutory switch for that category is Off on the credit date (V72: dated switches, "no row = On") - mirrors
+     * {@code VacancyService.resolveCostPercentages}'s identical reasoning (a separate, small copy - that method is
+     * private to a different module's class, not reachable from here).
+     */
     private CostPercentages resolveCostPercentages(DesignationSummary designation, LocalDate asOf) {
-        BigDecimal employeePf = designation.pfEnabled() ? payrollRateLookup.getRateValue(PayrollRateType.EMPLOYEE_PF_PERCENT, asOf) : ZERO;
-        BigDecimal employeeEsic = designation.esicEnabled() ? payrollRateLookup.getRateValue(PayrollRateType.EMPLOYEE_ESIC_PERCENT, asOf) : ZERO;
-        BigDecimal employerPfTotal = designation.pfEnabled() ? resolveEmployerPfPercent(asOf) : ZERO;
-        BigDecimal employerEsic = designation.esicEnabled() ? payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_ESIC_PERCENT, asOf) : ZERO;
-        BigDecimal gratuity = designation.gratuityEnabled() ? payrollRateLookup.getRateValue(PayrollRateType.GRATUITY_PERCENT, asOf) : ZERO;
+        DesignationStatutorySwitches switches = designationStatutoryLookup.switchesOn(designation.id(), asOf);
+        BigDecimal employeePf = switches.epfOn() ? payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYEE_PF_PERCENT, asOf) : ZERO;
+        BigDecimal employeeEsic = switches.esicOn() ? payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYEE_ESIC_PERCENT, asOf) : ZERO;
+        BigDecimal employerPfTotal = switches.epfOn() ? resolveEmployerPfPercent(asOf) : ZERO;
+        BigDecimal employerEsic = switches.esicOn() ? payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, asOf) : ZERO;
+        BigDecimal gratuity = switches.gratuityOn() ? payrollRateLookup.getRateValue(LegacyStatutoryRate.GRATUITY_PERCENT, asOf) : ZERO;
         return new CostPercentages(employeePf, employeeEsic, employerPfTotal, employerEsic, gratuity);
     }
 
     private BigDecimal resolveEmployerPfPercent(LocalDate asOf) {
-        return payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EPF_PERCENT, asOf)
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EPS_PERCENT, asOf))
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EDLI_PERCENT, asOf))
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, asOf));
+        return payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT, asOf)
+                .add(payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, asOf))
+                .add(payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, asOf))
+                .add(payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT, asOf));
+    }
+
+    /** The two deduction walls in force on a credit's date (Payroll Settings, step 1c). */
+    private record DeductionWalls(BigDecimal maxPercent, boolean minimumWageWallOn) {
+
+        /** {@code minimum-wage/50%-of-wages wall}, or {@code 50%-of-wages wall} while the minimum-wage wall is Off. */
+        String text() {
+            String percent = maxPercent.stripTrailingZeros().toPlainString() + "%-of-wages wall";
+            return minimumWageWallOn ? "minimum-wage/" + percent : percent;
+        }
+    }
+
+    private DeductionWalls deductionWalls(LocalDate creditDate) {
+        return new DeductionWalls(payrollSettingLookup.getNumber(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT, creditDate),
+                "ON".equals(payrollSettingLookup.getChoice(PayrollSettingKey.MIN_WAGE_WALL, creditDate)));
     }
 
     private record CostPercentages(BigDecimal employeePf, BigDecimal employeeEsic, BigDecimal employerPfTotal,
@@ -618,8 +656,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             return ZERO;
         }
         payrollCredits.acquireEmployeePfCapLock(pfCapLockKey(workerId, yearMonth));
-        BigDecimal pfWageCeiling = payrollRateLookup.getRateValue(PayrollRateType.PF_WAGE_CEILING, creditDate);
-        BigDecimal employeePfPercent = payrollRateLookup.getRateValue(PayrollRateType.EMPLOYEE_PF_PERCENT, creditDate);
+        BigDecimal pfWageCeiling = payrollRateLookup.getRateValue(LegacyStatutoryRate.PF_WAGE_CEILING, creditDate);
+        BigDecimal employeePfPercent = payrollRateLookup.getRateValue(LegacyStatutoryRate.EMPLOYEE_PF_PERCENT, creditDate);
         BigDecimal monthlyCap = percentOf(pfWageCeiling, employeePfPercent);
         BigDecimal alreadyAppliedThisMonth = payrollCredits.sumEmployeePf(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
         BigDecimal headroom = monthlyCap.subtract(alreadyAppliedThisMonth).max(ZERO);

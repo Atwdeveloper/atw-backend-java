@@ -155,7 +155,7 @@ public class PayStructureTryService {
                 sample.workerAge(), sample.esicEligible(), sample.nightShift(), sample.employeePfAlreadyThisMonth(),
                 used);
         return new PayStructureTryView(structure.getId(), type, version.getId(), version.getVersionNo(),
-                version.getState(), asOf, inputsUsed, settings.assumptions(fee), fee,
+                version.getState(), asOf, inputsUsed, settings.assumptions(asOf, fee), fee,
                 engineSettings.settings().gstPercent(), versionsUsed(spec, categories), result);
     }
 

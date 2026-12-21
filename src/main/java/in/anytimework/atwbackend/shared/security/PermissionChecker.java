@@ -33,9 +33,9 @@ public class PermissionChecker {
     /**
      * True only for a super-admin - unlike {@link #has}, holding a specific permission code is never
      * enough to pass this one. For an endpoint that must stay restricted to super-admins specifically
-     * regardless of what any staff role is granted (e.g. {@code AdminDesignationController}'s
-     * {@code statutory-settings} update, which turns off a designation's employer PF/ESIC/Gratuity
-     * contribution platform-wide - more sensitive than anything a regular {@code designation.*}
+     * regardless of what any staff role is granted (e.g. payroll's designation statutory switches, which
+     * turn a designation's PF/ESIC/Gratuity off platform-wide, or {@code AdminDesignationController}'s
+     * {@code gross-pay-cap} update - more sensitive than anything a regular {@code designation.*}
      * permission is meant to allow).
      */
     public boolean isSuperAdmin() {

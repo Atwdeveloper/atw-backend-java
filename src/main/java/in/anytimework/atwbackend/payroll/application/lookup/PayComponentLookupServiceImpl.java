@@ -36,7 +36,7 @@ class PayComponentLookupServiceImpl implements PayComponentLookupService {
 
         // Resolve the single CURRENT row for every (component, head) pair first - "excluded" belongs to
         // whichever row is current for that pair, so it cannot be pushed into the id-resolution query
-        // itself (same two-step pattern as PayrollRateService.listCurrent/MinimumWageRateRepository's
+        // itself (same two-step pattern as MinimumWageRateRepository's
         // own two-dimension precedent - see LegacyPayComponentStatutoryMappingRepository's own Javadoc).
         List<UUID> currentIds = mappings.findCurrentMappingIds(effectiveAsOf);
         if (currentIds.isEmpty()) {

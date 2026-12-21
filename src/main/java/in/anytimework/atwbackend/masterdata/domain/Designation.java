@@ -43,22 +43,6 @@ public class Designation extends BaseEntity {
     private UUID skillCategoryId;
 
     /**
-     * Employer statutory-contribution opt-outs for this designation - Super-Admin-only (see
-     * {@code AdminDesignationController}'s {@code statutory-settings} endpoint), since turning these
-     * off changes the employer cost every vacancy posted under this designation computes at publish
-     * time, not just this one row. All three default {@code true} (every contribution applies, same as
-     * today's behavior) - see V50's migration for the backfill of pre-existing rows.
-     */
-    @Column(name = "pf_enabled", nullable = false)
-    private boolean pfEnabled;
-
-    @Column(name = "esic_enabled", nullable = false)
-    private boolean esicEnabled;
-
-    @Column(name = "gratuity_enabled", nullable = false)
-    private boolean gratuityEnabled;
-
-    /**
      * Optional ceiling on the total DAILY gross pay a vacancy posted under this designation may offer -
      * {@code null} means no cap. "Daily" is explicit in the name for the same reason as
      * {@code MinimumWageRateSummary.minDailyRate} - a floor and a ceiling, both daily, both money. Same
@@ -75,12 +59,6 @@ public class Designation extends BaseEntity {
     public Designation(String name) {
         this.name = name;
         this.status = ActiveStatus.ACTIVE;
-        // Matches the DB column defaults (V50) - Hibernate always inserts the Java field's current
-        // value (it never relies on the DB DEFAULT firing on its own), so this has to be set here
-        // explicitly or a newly-created designation would persist every contribution as OFF.
-        this.pfEnabled = true;
-        this.esicEnabled = true;
-        this.gratuityEnabled = true;
     }
 
     public void rename(String name) {
@@ -105,17 +83,11 @@ public class Designation extends BaseEntity {
     }
 
     /**
-     * Full replace of the four statutory-settings fields - same "caller supplies the whole new state"
-     * shape as {@link #rename}/the general update, not an individual per-field setter. Validation
-     * (rejecting a non-positive {@code maxDailyGrossPayCap}) is the caller's job - see
-     * {@code DesignationService.updateStatutorySettings}, same division of responsibility as
+     * Sets or clears ({@code null}) the daily gross-pay cap. Validation (rejecting a non-positive cap) is the
+     * caller's job - see {@code DesignationService.updateGrossPayCap}, same division of responsibility as
      * {@link #assignSkillCategory} and {@code DesignationService.requireSkillCategoryExistsIfPresent}.
      */
-    public void updateStatutorySettings(boolean pfEnabled, boolean esicEnabled, boolean gratuityEnabled,
-                                         BigDecimal maxDailyGrossPayCap) {
-        this.pfEnabled = pfEnabled;
-        this.esicEnabled = esicEnabled;
-        this.gratuityEnabled = gratuityEnabled;
+    public void updateGrossPayCap(BigDecimal maxDailyGrossPayCap) {
         this.maxDailyGrossPayCap = maxDailyGrossPayCap;
     }
 }

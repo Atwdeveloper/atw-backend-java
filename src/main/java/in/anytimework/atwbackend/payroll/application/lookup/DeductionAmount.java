@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -20,6 +19,10 @@ import java.util.UUID;
  * see that method's own Javadoc), so a caller needs this flag to know which is which without re-deriving
  * it from {@code appliedAt}'s own nullability (a RECURRING row's {@code appliedAt} is always null too,
  * so nullability alone can't tell the two apart).</p>
+ *
+ * <p>{@code deductionTypeName} is the type's CURRENT name (V71): a renamed type shows its new name on old credits
+ * too, because nothing copies the name onto them.</p>
  */
-public record DeductionAmount(UUID deductionId, DeductionType type, BigDecimal amount, boolean recurring, String reason) {
+public record DeductionAmount(UUID deductionId, UUID deductionTypeId, String deductionTypeName, BigDecimal amount,
+                              boolean recurring, String reason) {
 }

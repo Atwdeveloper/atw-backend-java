@@ -6,12 +6,15 @@ import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummar
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutoryLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutorySwitches;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.LegacyStatutoryRate;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.domain.CreditType;
-import in.anytimework.atwbackend.payroll.domain.DeductionType;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
@@ -20,7 +23,7 @@ import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerStatutorySummary;
@@ -61,6 +64,11 @@ import static org.mockito.Mockito.when;
  */
 class PayrollCreditServiceTest {
 
+    // Deduction type ids (random per database, like the V71 seeds).
+    private static final UUID FOOD_TYPE = UUID.randomUUID();
+    private static final UUID TRAVEL_TYPE = UUID.randomUUID();
+    private static final UUID CUSTOM_TYPE = UUID.randomUUID();
+
     private final PayrollCreditRepository payrollCredits = mock(PayrollCreditRepository.class);
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
     private final DeductionLookupService deductionLookup = mock(DeductionLookupService.class);
@@ -68,6 +76,8 @@ class PayrollCreditServiceTest {
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final MinimumWageRateLookupService minimumWageRateLookup = mock(MinimumWageRateLookupService.class);
     private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
+    private final DesignationStatutoryLookup designationStatutoryLookup = mock(DesignationStatutoryLookup.class);
     private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final PayrollCreditDeductionRepository creditDeductions = mock(PayrollCreditDeductionRepository.class);
@@ -84,16 +94,29 @@ class PayrollCreditServiceTest {
 
     private PayrollCreditService service() {
         return new PayrollCreditService(payrollCredits, anomalies, deductionLookup, designationLookup, companyLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, workerLookup, clock, creditDeductions, deductionBreakdown);
+                minimumWageRateLookup, payrollRateLookup, payrollSettingLookup, designationStatutoryLookup, payComponentLookup,
+                workerLookup, clock,
+                creditDeductions, deductionBreakdown);
     }
 
     // =================================================================================================
     // Common stubbing - every test wires these unless a specific test overrides one deliberately.
     // =================================================================================================
 
+    /** The designation, and its statutory switches on any date (payroll's dated switches since V72). */
     private void stubDesignation(boolean pfEnabled, boolean esicEnabled, boolean gratuityEnabled) {
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Guard", skillCategoryId, pfEnabled, esicEnabled, gratuityEnabled, null));
+        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Guard", skillCategoryId));
+        Set<String> off = new java.util.HashSet<>();
+        if (!pfEnabled) {
+            off.add(DesignationStatutorySwitches.EPF);
+        }
+        if (!esicEnabled) {
+            off.add(DesignationStatutorySwitches.ESIC);
+        }
+        if (!gratuityEnabled) {
+            off.add(DesignationStatutorySwitches.GRATUITY);
+        }
+        when(designationStatutoryLookup.switchesOn(eq(designationId), any())).thenReturn(new DesignationStatutorySwitches(off));
     }
 
     private void stubMinimumWage(BigDecimal minDailyRate) {
@@ -104,23 +127,29 @@ class PayrollCreditServiceTest {
 
     /** Real governing-spec constants (Sec 3.2/3.5) unless a test overrides one specific value afterward. */
     private void stubRealRates() {
-        rate(PayrollRateType.NORMAL_WORKING_DAY_HOURS, new BigDecimal("8"));
-        rate(PayrollRateType.BONUS_BASE_CEILING, new BigDecimal("7000"));
-        rate(PayrollRateType.DEFAULT_BONUS_PERCENT, new BigDecimal("8.33"));
-        rate(PayrollRateType.DEFAULT_EL_PERCENT, new BigDecimal("5"));
-        rate(PayrollRateType.EMPLOYEE_PF_PERCENT, new BigDecimal("12"));
-        rate(PayrollRateType.EMPLOYEE_ESIC_PERCENT, new BigDecimal("0.75"));
-        rate(PayrollRateType.EMPLOYER_EPF_PERCENT, new BigDecimal("3.67"));
-        rate(PayrollRateType.EMPLOYER_EPS_PERCENT, new BigDecimal("8.33"));
-        rate(PayrollRateType.EMPLOYER_EDLI_PERCENT, new BigDecimal("0.50"));
-        rate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, new BigDecimal("0.50"));
-        rate(PayrollRateType.EMPLOYER_ESIC_PERCENT, new BigDecimal("3.25"));
-        rate(PayrollRateType.GRATUITY_PERCENT, new BigDecimal("4.81"));
-        rate(PayrollRateType.PF_WAGE_CEILING, new BigDecimal("15000"));
+        setting(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, new BigDecimal("8"));
+        setting(PayrollSettingKey.BONUS_BASE_CEILING, new BigDecimal("7000"));
+        setting(PayrollSettingKey.DEFAULT_BONUS_PERCENT, new BigDecimal("8.33"));
+        setting(PayrollSettingKey.DEFAULT_EL_PERCENT, new BigDecimal("5"));
+        setting(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT, new BigDecimal("50"));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.MIN_WAGE_WALL), any())).thenReturn("ON");
+        rate(LegacyStatutoryRate.EMPLOYEE_PF_PERCENT, new BigDecimal("12"));
+        rate(LegacyStatutoryRate.EMPLOYEE_ESIC_PERCENT, new BigDecimal("0.75"));
+        rate(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT, new BigDecimal("3.67"));
+        rate(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, new BigDecimal("8.33"));
+        rate(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, new BigDecimal("0.50"));
+        rate(LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT, new BigDecimal("0.50"));
+        rate(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, new BigDecimal("3.25"));
+        rate(LegacyStatutoryRate.GRATUITY_PERCENT, new BigDecimal("4.81"));
+        rate(LegacyStatutoryRate.PF_WAGE_CEILING, new BigDecimal("15000"));
     }
 
-    private void rate(PayrollRateType type, BigDecimal value) {
-        when(payrollRateLookup.getRateValue(eq(type), any())).thenReturn(value);
+    private void rate(LegacyStatutoryRate rate, BigDecimal value) {
+        when(payrollRateLookup.getRateValue(eq(rate), any())).thenReturn(value);
+    }
+
+    private void setting(PayrollSettingKey key, BigDecimal value) {
+        when(payrollSettingLookup.getNumber(eq(key), any())).thenReturn(value);
     }
 
     private void stubNoExcludedComponents() {
@@ -246,7 +275,7 @@ class PayrollCreditServiceTest {
         // splitSalaryMonthly_capsBonusBaseAtTheCeiling in PayrollSplitCalculatorTest). Overriding the shared
         // 7000 default here to a non-binding value keeps this test a faithful reproduction of the spec's own
         // stated 833 figure, rather than silently exercising a different, already-separately-tested behavior.
-        rate(PayrollRateType.BONUS_BASE_CEILING, new BigDecimal("100000"));
+        setting(PayrollSettingKey.BONUS_BASE_CEILING, new BigDecimal("100000"));
         Req req = new Req();
         req.creditDate = LocalDate.of(2026, 4, 15); // April has exactly 30 days, matching the spec's own example.
         req.vacancyType = "SALARY";
@@ -284,8 +313,8 @@ class PayrollCreditServiceTest {
     @Test
     void ingestWorkingDay_pieceRate_grossEarningIsUnitsCompletedTimesPayRate_whenAboveTheFloor() {
         stubHappyPathDefaults(BigDecimal.ZERO); // floor=0, never binds.
-        rate(PayrollRateType.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
-        rate(PayrollRateType.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
+        setting(PayrollSettingKey.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
+        setting(PayrollSettingKey.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
         Req req = new Req();
         req.vacancyType = "PIECE_RATE";
         req.payRate = new BigDecimal("50"); // rupees per unit.
@@ -304,8 +333,8 @@ class PayrollCreditServiceTest {
     @Test
     void ingestWorkingDay_pieceRate_grossEarningIsToppedUpToTheMinimumWageFloor_whenUnitsAreLow() {
         stubHappyPathDefaults(new BigDecimal("500")); // minDailyRate=500; NORMAL_WORKING_DAY_HOURS=8 via stubRealRates().
-        rate(PayrollRateType.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
-        rate(PayrollRateType.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
+        setting(PayrollSettingKey.DEFAULT_BONUS_PERCENT, BigDecimal.ZERO);
+        setting(PayrollSettingKey.DEFAULT_EL_PERCENT, BigDecimal.ZERO);
         Req req = new Req();
         req.vacancyType = "PIECE_RATE";
         req.payRate = new BigDecimal("10");
@@ -423,7 +452,7 @@ class PayrollCreditServiceTest {
     void ingestWorkingDay_minimumWageWall_capsTheDeduction_whenItWouldFallBelowTheFloor() {
         stubHappyPathDefaults(new BigDecimal("70")); // floor=70 raises Basic (50%*100=50 < 70).
         when(deductionLookup.activeDeductionsFor(any(), any(), any()))
-                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), DeductionType.FOOD, new BigDecimal("45"), true, "food")));
+                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), FOOD_TYPE, "Food", new BigDecimal("45"), true, "food")));
         Req req = new Req();
         req.overtimeMinutes = null;
 
@@ -439,7 +468,7 @@ class PayrollCreditServiceTest {
     void ingestWorkingDay_fiftyPercentWall_capsTheDeduction_whenItExceedsHalfOfGrossEarning() {
         stubHappyPathDefaults(new BigDecimal("10")); // floor low, never binds (50%*1000=500 > 10).
         when(deductionLookup.activeDeductionsFor(any(), any(), any()))
-                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), DeductionType.CUSTOM, new BigDecimal("800"), true, "big one")));
+                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), CUSTOM_TYPE, "Custom", new BigDecimal("800"), true, "big one")));
         Req req = new Req();
         req.payRate = new BigDecimal("1000");
         req.overtimeMinutes = null;
@@ -453,10 +482,57 @@ class PayrollCreditServiceTest {
     }
 
     @Test
+    void ingestWorkingDay_theMaximumTotalDeductionPercent_isReadFromPayrollSettings() {
+        stubHappyPathDefaults(new BigDecimal("10"));
+        setting(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT, new BigDecimal("40"));
+        when(deductionLookup.activeDeductionsFor(any(), any(), any()))
+                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), CUSTOM_TYPE, "Custom", new BigDecimal("800"), true, "big one")));
+        Req req = new Req();
+        req.payRate = new BigDecimal("1000");
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        // 40% of 1000 = 400 (tighter than 1000 - 10) -> requested 800 capped to 400, and the anomaly names the 40%.
+        assertThat(capturedDayCredit().getTotalDeductionsApplied()).isEqualByComparingTo("400.000000");
+        verify(anomalies).save(org.mockito.ArgumentMatchers.<PayrollAnomaly>argThat(a -> a != null
+                && a.getAnomalyType() == PayrollAnomalyType.DEDUCTION_CAPPED
+                && a.getDetails().endsWith("by the minimum-wage/40%-of-wages wall.")));
+    }
+
+    @Test
+    void ingestWorkingDay_withTheMinimumWageWallOff_onlyThePercentWallCaps() {
+        stubHappyPathDefaults(new BigDecimal("70"));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.MIN_WAGE_WALL), any())).thenReturn("OFF");
+        when(deductionLookup.activeDeductionsFor(any(), any(), any()))
+                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), FOOD_TYPE, "Food", new BigDecimal("45"), true, "food")));
+        Req req = new Req();
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        // The same day the minimum-wage wall caps to 30 above: with the wall Off only 50% of 100 = 50 applies.
+        assertThat(capturedDayCredit().getTotalDeductionsApplied()).isEqualByComparingTo("45.000000");
+        verify(anomalies, never()).save(argThatRaisesType(PayrollAnomalyType.DEDUCTION_CAPPED));
+    }
+
+    @Test
+    void ingestWorkingDay_withNoDeductions_neverReadsTheDeductionWalls() {
+        stubHappyPathDefaults(new BigDecimal("70"));
+        Req req = new Req();
+        req.overtimeMinutes = null;
+
+        service().ingestWorkingDay(req.build());
+
+        verify(payrollSettingLookup, never()).getNumber(eq(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT), any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.MIN_WAGE_WALL), any());
+    }
+
+    @Test
     void ingestWorkingDay_deductionWithinBothWalls_isAppliedInFull_noAnomalyRaised() {
         stubHappyPathDefaults(BigDecimal.ZERO);
         when(deductionLookup.activeDeductionsFor(any(), any(), any()))
-                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), DeductionType.FOOD, new BigDecimal("10"), true, "food")));
+                .thenReturn(List.of(new DeductionAmount(UUID.randomUUID(), FOOD_TYPE, "Food", new BigDecimal("10"), true, "food")));
         Req req = new Req();
         req.overtimeMinutes = null;
 
@@ -473,8 +549,8 @@ class PayrollCreditServiceTest {
         UUID oneTimeId = UUID.randomUUID();
         UUID recurringId = UUID.randomUUID();
         when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of(
-                new DeductionAmount(oneTimeId, DeductionType.TRAVEL, new BigDecimal("5"), false, "one-off"),
-                new DeductionAmount(recurringId, DeductionType.FOOD, new BigDecimal("5"), true, "monthly food")));
+                new DeductionAmount(oneTimeId, TRAVEL_TYPE, "Travel", new BigDecimal("5"), false, "one-off"),
+                new DeductionAmount(recurringId, FOOD_TYPE, "Food", new BigDecimal("5"), true, "monthly food")));
         Req req = new Req();
         req.overtimeMinutes = null;
 
@@ -506,8 +582,8 @@ class PayrollCreditServiceTest {
         UUID foodId = UUID.randomUUID();
         UUID travelId = UUID.randomUUID();
         when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of(
-                new DeductionAmount(foodId, DeductionType.FOOD, new BigDecimal("10"), true, "food"),
-                new DeductionAmount(travelId, DeductionType.TRAVEL, new BigDecimal("15"), false, "travel")));
+                new DeductionAmount(foodId, FOOD_TYPE, "Food", new BigDecimal("10"), true, "food"),
+                new DeductionAmount(travelId, TRAVEL_TYPE, "Travel", new BigDecimal("15"), false, "travel")));
         Req req = new Req();
         req.overtimeMinutes = null;
 
@@ -527,8 +603,8 @@ class PayrollCreditServiceTest {
         UUID foodId = UUID.randomUUID();
         UUID customId = UUID.randomUUID();
         when(deductionLookup.activeDeductionsFor(any(), any(), any())).thenReturn(List.of(
-                new DeductionAmount(foodId, DeductionType.FOOD, new BigDecimal("30"), true, "food"),
-                new DeductionAmount(customId, DeductionType.CUSTOM, new BigDecimal("50"), true, "loan recovery")));
+                new DeductionAmount(foodId, FOOD_TYPE, "Food", new BigDecimal("30"), true, "food"),
+                new DeductionAmount(customId, CUSTOM_TYPE, "Custom", new BigDecimal("50"), true, "loan recovery")));
         Req req = new Req();
         req.overtimeMinutes = null;
 
@@ -548,7 +624,7 @@ class PayrollCreditServiceTest {
     }
 
     // =================================================================================================
-    // Designation pf/esic/gratuity toggles - each independently zeroes ONLY its own head.
+    // Designation EPF/ESIC/Gratuity switches (dated, payroll's since V72) - each independently zeroes ONLY its own head.
     // =================================================================================================
 
     @Test

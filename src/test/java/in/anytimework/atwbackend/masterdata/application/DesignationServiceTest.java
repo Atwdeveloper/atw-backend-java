@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.masterdata.application;
 
 import in.anytimework.atwbackend.masterdata.api.admin.dto.DesignationResponse;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationStatutorySettingsRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationGrossPayCapRequest;
 import in.anytimework.atwbackend.masterdata.domain.Designation;
 import in.anytimework.atwbackend.masterdata.domain.DesignationIndustryRepository;
 import in.anytimework.atwbackend.masterdata.domain.DesignationRepository;
@@ -25,7 +25,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Pure unit tests (no Spring context, no DB) for {@link DesignationService#updateStatutorySettings} -
+ * Pure unit tests (no Spring context, no DB) for {@link DesignationService#updateGrossPayCap} -
  * mirrors {@code MinimumWageRateServiceTest}'s style/structure for a service rule that doesn't need a real
  * database to verify. Lives in this exact package (not a sub-package) because both
  * {@code DesignationService}'s constructor and {@code MasterDataImageSupport} are package-private -
@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>Authorization (Super-Admin only, not {@code designation.edit}) is deliberately NOT covered here -
  * {@code @PreAuthorize} is controller-level method security that a plain unit test of the service
- * bypasses entirely; see {@code DesignationStatutorySettingsAuthorizationIntegrationTest} for that.</p>
+ * bypasses entirely; see {@code DesignationGrossPayCapAuthorizationIntegrationTest} for that.</p>
  */
 class DesignationServiceTest {
 
@@ -56,43 +56,36 @@ class DesignationServiceTest {
         return id;
     }
 
-    // ---- success: full replace of all four fields, including turning contributions off -----------
+    // ---- success: set a cap, then remove it -----------------------------------------------------------
 
     @Test
-    void updateStatutorySettings_success_turnsContributionsOffAndSetsACap() {
+    void updateGrossPayCap_success_setsACap() {
         UUID id = givenAnExistingDesignation();
 
-        DesignationResponse response = service().updateStatutorySettings(id,
-                new UpdateDesignationStatutorySettingsRequest(false, false, false, new BigDecimal("25000.00")));
+        DesignationResponse response = service().updateGrossPayCap(id,
+                new UpdateDesignationGrossPayCapRequest(new BigDecimal("25000.00")));
 
-        assertThat(response.pfEnabled()).isFalse();
-        assertThat(response.esicEnabled()).isFalse();
-        assertThat(response.gratuityEnabled()).isFalse();
         assertThat(response.maxDailyGrossPayCap()).isEqualByComparingTo("25000.00");
         verify(designations).save(any());
     }
 
     @Test
-    void updateStatutorySettings_success_defaultsRemainTrueAndCapNull_whenExplicitlySentThatWay() {
+    void updateGrossPayCap_null_removesTheCap() {
         UUID id = givenAnExistingDesignation();
+        service().updateGrossPayCap(id, new UpdateDesignationGrossPayCapRequest(new BigDecimal("25000.00")));
 
-        DesignationResponse response = service().updateStatutorySettings(id,
-                new UpdateDesignationStatutorySettingsRequest(true, true, true, null));
+        DesignationResponse response = service().updateGrossPayCap(id, new UpdateDesignationGrossPayCapRequest(null));
 
-        assertThat(response.pfEnabled()).isTrue();
-        assertThat(response.esicEnabled()).isTrue();
-        assertThat(response.gratuityEnabled()).isTrue();
         assertThat(response.maxDailyGrossPayCap()).isNull();
     }
 
     // ---- rejects a non-positive maxDailyGrossPayCap, before ever saving ----------------------------
 
     @Test
-    void updateStatutorySettings_rejectsAZeroMaxDailyGrossPayCap() {
+    void updateGrossPayCap_rejectsAZeroMaxDailyGrossPayCap() {
         UUID id = givenAnExistingDesignation();
 
-        assertThatThrownBy(() -> service().updateStatutorySettings(id,
-                new UpdateDesignationStatutorySettingsRequest(true, true, true, BigDecimal.ZERO)))
+        assertThatThrownBy(() -> service().updateGrossPayCap(id, new UpdateDesignationGrossPayCapRequest(BigDecimal.ZERO)))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageContaining("greater than zero");
 
@@ -100,11 +93,11 @@ class DesignationServiceTest {
     }
 
     @Test
-    void updateStatutorySettings_rejectsANegativeMaxDailyGrossPayCap() {
+    void updateGrossPayCap_rejectsANegativeMaxDailyGrossPayCap() {
         UUID id = givenAnExistingDesignation();
 
-        assertThatThrownBy(() -> service().updateStatutorySettings(id,
-                new UpdateDesignationStatutorySettingsRequest(true, true, true, new BigDecimal("-100.00"))))
+        assertThatThrownBy(() -> service().updateGrossPayCap(id,
+                new UpdateDesignationGrossPayCapRequest(new BigDecimal("-100.00"))))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageContaining("greater than zero");
 
@@ -114,11 +107,10 @@ class DesignationServiceTest {
     // ---- unknown id ---------------------------------------------------------------------------------
 
     @Test
-    void updateStatutorySettings_unknownId_throwsResourceNotFound() {
+    void updateGrossPayCap_unknownId_throwsResourceNotFound() {
         when(designations.findById(any())).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service().updateStatutorySettings(UUID.randomUUID(),
-                new UpdateDesignationStatutorySettingsRequest(true, true, true, null)))
+        assertThatThrownBy(() -> service().updateGrossPayCap(UUID.randomUUID(), new UpdateDesignationGrossPayCapRequest(null)))
                 .isInstanceOf(ResourceNotFoundException.class);
 
         verify(designations, never()).save(any());

@@ -58,8 +58,8 @@ No request body. This is a **fail-closed gate** — checks run in a fixed order 
 2. Resolves minimum wage from the designation's skill category + company address's state — missing either rejects (`422`).
 3. **Minimum-wage check, now for all four `VacancyType` values** (closing what used to be a documented gap): converts `payRate` to an hourly equivalent and compares it to minimum wage. Hard-blocks `SALARY`/`DAILY`/`HOURLY`; for `PIECE_RATE` this is informational only (surfaced as `hourlyEquivalentWageBase`) — never a hard block, since a per-piece rate has no clean time basis.
 4. If `bonusPercent` is set at all (zero counts as set), it must clear the statutory minimum bonus rate.
-5. If the shift overlaps the hardcoded 22:00–06:00 window, `transportSafetyConfirmed` must already be `true`.
-6. Resolves employer PF/ESIC/gratuity percentages (each zero if the designation's own switch is off).
+5. If the shift overlaps the night window (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from 01-Jan-2026 — no longer hardcoded), `transportSafetyConfirmed` must already be `true`.
+6. Resolves employer PF/ESIC/gratuity percentages from the Statutory screen (each zero if the designation's statutory switch for that category is Off today — [docs/payroll-api.md](docs/payroll-api.md) §6.11).
 7. Gross-pay cap, **SALARY/DAILY only**: exceeding the designation's cap either warns (appended to the response's `warnings`) or blocks, depending on an admin-configured setting (`WARN` is the seeded default).
 8. On success: freezes `minimumWageRateSnapshot`, `costPfPercentUsed`, `costEsiPercentUsed`, `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`, and `publishedAt` onto the vacancy row forever, and records a `VacancyStatusHistory` row.
 
@@ -253,15 +253,15 @@ There is also no notification, email, or in-app alert wired to a `HELD → OPEN`
 
 ### 4. Deductions: how they attach to a credit
 
-A company-side deduction (`FOOD`, `ACCOMMODATION`, `TRAVEL`, or an admin-defined `CUSTOM`) is **never permanently linked to a specific credit** — there is no foreign key or join table from a payroll credit back to the deduction row(s) that affected it. Instead, every single time a day's credit is computed, the engine freshly re-resolves which deductions currently apply to that worker at that company, as of that exact credit date — a live lookup, not a stored association.
+A company-side deduction (of any deduction type: seeded Food, Accommodation, Travel and Custom, plus any an admin adds — [docs/payroll-api.md](docs/payroll-api.md) §6.7) is **never permanently linked to a specific credit** — there is no foreign key or join table from a payroll credit back to the deduction row(s) that affected it. Instead, every single time a day's credit is computed, the engine freshly re-resolves which deductions currently apply to that worker at that company, as of that exact credit date — a live lookup, not a stored association.
 
 Two practical consequences worth knowing:
 - A **recurring** deduction applies to every future eligible day indefinitely. There is deliberately no "still active" flag on it — it naturally stops mattering the moment the worker's assignment ends and no more credits are ever generated for that worker+company pair. This is a stated design choice, not a gap.
 - A **one-time** deduction is consumed — marked "applied" — the very first time it's counted into a credit's deduction pool at all, even if the wall below (DEDUCTION_CAPPED) reduced how much of it was actually deducted that day. There is no partial-consumption or roll-forward-to-next-day concept; once counted, it's done.
 
-Only `CUSTOM` deductions require maker-checker approval (a *different* admin than whoever requested it must approve it) before they count toward anything; `FOOD`/`ACCOMMODATION`/`TRAVEL` are usable the instant they're created. A deduction still `PENDING_APPROVAL` or `REJECTED` is simply never counted — it can never silently reduce a worker's pay.
+Only deductions whose type needs approval (seeded: Custom) require maker-checker approval (a *different* admin than whoever requested it must approve it) before they count toward anything; the others (seeded: Food, Accommodation, Travel) are usable the instant they're created. The need is fixed when the deduction is made. A deduction still `PENDING_APPROVAL` or `REJECTED` is simply never counted — it can never silently reduce a worker's pay.
 
-The amount actually deducted from one credit is capped at the **lower** of two walls: (gross earning minus that day's minimum-wage floor) and (50% of gross earning), each floored at zero — so a worker's take-home can never be pushed below minimum wage, and no more than half of one day's gross can ever be deducted this way. Only the single, already-capped total is stored on the credit itself (`totalDeductionsApplied`) — **not** a breakdown of which deductions contributed. For the actual day-by-day, deduction-by-deduction breakdown (type, amount, whether recurring, and the admin's stated reason) alongside that day's gross/PF/ESIC/net, use the earning-calendar report (`GET /api/v1/admin/payroll/reports/earning-calendar`) — that is the one place the live per-deduction list is actually rendered, not the raw credit row.
+The amount actually deducted from one credit is capped at the **lower** of two walls: (gross earning minus that day's minimum-wage floor, while the Payroll Setting `MIN_WAGE_WALL` is On) and (`MAX_TOTAL_DEDUCTION_PERCENT` of gross earning, seeded 50%), each floored at zero — so with the seeded settings a worker's take-home can never be pushed below minimum wage, and no more than half of one day's gross can ever be deducted this way. Only the single, already-capped total is stored on the credit itself (`totalDeductionsApplied`) — **not** a breakdown of which deductions contributed. For the actual day-by-day, deduction-by-deduction breakdown (type, amount, whether recurring, and the admin's stated reason) alongside that day's gross/PF/ESIC/net, use the earning-calendar report (`GET /api/v1/admin/payroll/reports/earning-calendar`) — that is the one place the live per-deduction list is actually rendered, not the raw credit row.
 
 ### 5. Anomalies: build this as a prominent "needs attention" widget
 
@@ -449,25 +449,18 @@ A signal is append-only history (never deleted, only closed) per its own Javadoc
 
 #### 3.8 Worker deductions
 
-**`payroll.domain.DeductionType`** — category tag, `neutral` for all four; vary only the icon.
-
-| Value | Icon | Note |
-|---|---|---|
-| `FOOD` | `Utensils` | Available even when the vacancy posting says "food provided" — canteen use is a separate concept |
-| `ACCOMMODATION` | `Home` | |
-| `TRAVEL` | `Bus` | |
-| `CUSTOM` | `Tag` | The only type requiring maker-checker approval — see below |
+**Deduction type** — no longer an enum (step 1c): a list admins grow at `GET /api/v1/admin/payroll/deduction-types` ([docs/payroll-api.md](docs/payroll-api.md) §6.7). Show `deductionTypeName` as a `neutral` category tag. Pick icons by the seeded names if you like (Food `Utensils`, Accommodation `Home`, Travel `Bus`, Custom `Tag`) with `Tag` for any other type; never key logic off the name — use `needsApproval` and the deduction's own `approvalStatus`. Food is available even when the vacancy posting says "food provided" — canteen use is a separate concept.
 
 **`payroll.domain.DeductionApprovalStatus`**
 
 | Value | Token | Icon | Why |
 |---|---|---|---|
-| `NOT_REQUIRED` | `neutral` | `MinusCircle` | Permanent, terminal state for `FOOD`/`ACCOMMODATION`/`TRAVEL` — usable the instant they're created, per the spec's "no worker consent step" rule, backed by a DB check constraint restricting any other status to `CUSTOM` rows only |
-| `PENDING_APPROVAL` | `warning` | `Clock` | `CUSTOM` only — awaiting a different admin's maker-checker decision |
-| `APPROVED` | `success` | `CheckCircle2` | `CUSTOM` only |
-| `REJECTED` | `danger` | `XCircle` | `CUSTOM` only |
+| `NOT_REQUIRED` | `neutral` | `MinusCircle` | Permanent, terminal state for a deduction whose type needed no approval when it was made — usable the instant it's created, per the spec's "no worker consent step" rule |
+| `PENDING_APPROVAL` | `warning` | `Clock` | Its type needed approval when it was made — awaiting a different admin's maker-checker decision |
+| `APPROVED` | `success` | `CheckCircle2` | Approval types only |
+| `REJECTED` | `danger` | `XCircle` | Approval types only |
 
-Practical layout tip grounded in the above: since `FOOD`/`ACCOMMODATION`/`TRAVEL` rows are *permanently* `NOT_REQUIRED`, don't render an always-visible "Approval status" column that just shows a muted "Not Required" badge on every single one of those rows forever — that's noise, not signal. Either omit the column for non-`CUSTOM` rows, or only surface it when the value isn't `NOT_REQUIRED`.
+Practical layout tip grounded in the above: most rows (seeded Food/Accommodation/Travel) are *permanently* `NOT_REQUIRED`, so don't render an always-visible "Approval status" column that just shows a muted "Not Required" badge on every single one of those rows forever — that's noise, not signal. Only surface it when the value isn't `NOT_REQUIRED`.
 
 #### 3.9 Payroll anomalies — `payroll.domain.PayrollAnomalyType` (two-axis badge)
 
@@ -516,7 +509,7 @@ Not everything in the inventory is a "status" a human scans for sentiment — fo
 - **`attendance.domain.ApprovalMode`** (`AUTO`/`MANUAL`) — a per-company settings toggle (late-arrival/overtime/week-off-work approval routing), not a row-level status. Render as a segmented control/switch in a settings screen, not a badge.
 - **`vacancy.domain.VacancyType`, `PayoutFrequency`, `WageBase`** — fixed, Tier-1-locked structural configuration of a vacancy (how it pays, how often, what overtime is measured against). Render as plain labeled fields in the vacancy detail card, not status badges.
 - **`vacancy.domain.VacancyTypeFieldKey`** — purely drives which form fields your own create/edit form shows or defaults for a given vacancy type; it has no per-record "value" to badge at all.
-- **`payroll.domain.PayrollRateType`, `PayrollSettingKey`** — admin-editable, effective-dated reference/catalog rows (25 and 1 values respectively), shown as a plain data table (type, value, effective-from). If these rows carry an active/inactive toggle in their own screen, a simple green-dot/gray-dot is enough — there's no inherent "good/bad" meaning to any individual constant. (The old pay-component catalog and its statutory mappings, with `StatutoryHead`, no longer have an admin screen: payroll redesign step 1b deleted that API. Build Payroll Setup → Pay Structures from [docs/payroll-api.md](docs/payroll-api.md) §6.10 instead.)
+- **Payroll Settings (`PayrollSettingKey`, 26 keys)** — admin-editable, dated values in groups (Month & time, Legal limits, Deductions, …), shown as a grouped table (label, current `displayValue`, from date, upcoming change) with a Super Admin "Schedule a change" form per key — [docs/payroll-api.md](docs/payroll-api.md) §6.6. There's no inherent "good/bad" meaning to any individual value. (`PayrollRateType` and the old rates/settings screens were deleted in step 1c.) (The old pay-component catalog and its statutory mappings, with `StatutoryHead`, no longer have an admin screen: payroll redesign step 1b deleted that API. Build Payroll Setup → Pay Structures from [docs/payroll-api.md](docs/payroll-api.md) §6.10 instead.)
 - **`vacancy.domain.VacancyCancellationEventType`** (`CANCELLATION`/`SHORTENING`) — defined in code but **not wired to any database column** (confirmed: `vacancy_cancellation`'s own migration has no `event_type` column, and its own comment says the real cancellation/tiering design is still unspecified). Don't build UI for this enum yet.
 
 ### 4. Layout & readability guidance

@@ -1,12 +1,13 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
-import in.anytimework.atwbackend.payroll.domain.PayrollRate;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.payroll.engine.BenefitPayout;
 import in.anytimework.atwbackend.payroll.engine.PaySettings;
 import in.anytimework.atwbackend.payroll.engine.PayText;
-import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
+import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
+import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingValues;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSetting;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.settings.domain.SettingValue;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -20,14 +21,15 @@ import java.util.Optional;
  * The ONE place the Pay Structure code reads settings (design D3): the legal limits the rule checker compares with,
  * and the engine settings the Activate sample and Try it run with, each as of a date.
  *
- * <p><b>Why it reads the repository and never {@code PayrollRateLookupService.getRateValue}:</b> that service throws
- * when a value is missing, and an exception that crosses a {@code @Transactional} proxy marks the caller's whole
- * transaction rollback-only, so catching it still ends in a 500 at commit (the bug fixed in commit 0309b4b). This
- * class asks {@link PayrollRateRepository} for an {@code Optional} instead and reports a missing value by its label
- * ({@code Normal working-day hours}, …). The callers turn that into an Activate block or a 422, never a 500.</p>
+ * <p><b>Why it uses {@link PayrollSettingReader} and never {@code PayrollSettingLookup}:</b> the lookup throws when a
+ * value is missing, and an exception that crosses a {@code @Transactional} proxy marks the caller's whole transaction
+ * rollback-only, so catching it still ends in a 500 at commit (the bug fixed in commit 0309b4b). The reader answers
+ * with an {@code Optional} instead, and this class reports a missing value by its label ({@code Normal working-day
+ * hours}, …). The callers turn that into an Activate block or a 422, never a 500.</p>
  *
- * <p>Settings that only arrive with step 1c (the Piece Rate minimum-wage top-up and the two Bonus &amp; EL payout
- * choices) are private starting values here, so the request can't override them and 1c has one place to replace.</p>
+ * <p>Since step 1c every value comes from Payroll Settings, including the Piece Rate minimum-wage top-up and the two
+ * Bonus &amp; EL payout choices that were fixed starting values in 1b. The request still can't override them; Try it
+ * lists them as assumptions with the date they were read for.</p>
  */
 @Component
 public class PayStructureSettingsReader {
@@ -35,25 +37,19 @@ public class PayStructureSettingsReader {
     /** Design D4: the example service-fee slab Try it uses when the request sends none. Never stored. */
     public static final BigDecimal DEFAULT_SERVICE_FEE_PERCENT = new BigDecimal("8");
 
-    /** The note on every step-1c starting value (design D3). */
-    public static final String STEP_1C_NOTE = "Payroll Settings arrive in step 1c: starting value used";
+    /** The Payroll Settings Try it assumes and the request can't change, in the order they are listed. */
+    private static final List<PayrollSettingKey> ASSUMED = List.of(PayrollSettingKey.PIECE_RATE_MIN_WAGE_TOP_UP,
+            PayrollSettingKey.BONUS_EL_PAYOUT_OTHER, PayrollSettingKey.BONUS_EL_PAYOUT_SALARY);
 
-    // TODO(1c): plan §4.4 L527-531 - "Minimum-wage top-up for Piece Rate" starts Off. Read it from Payroll Settings
-    //  once step 1c creates them.
-    private static final boolean PIECE_RATE_TOP_UP = false;
-    // TODO(1c): plan §4.4 L527-531 - "Bonus & EL payout, Salary" starts "Into the fund".
-    private static final BenefitPayout SALARY_PAYOUT = BenefitPayout.INTO_FUND;
-    // TODO(1c): plan §4.4 L527-531 - "Bonus & EL payout, Daily / Hourly / Piece" starts "With each credit".
-    private static final BenefitPayout OTHER_PAYOUT = BenefitPayout.WITH_EACH_CREDIT;
+    private final PayrollSettingReader settings;
 
-    private static final String PIECE_RATE_TOP_UP_LABEL = "Minimum-wage top-up for Piece Rate";
-    private static final String OTHER_PAYOUT_LABEL = "Bonus & EL payout, Daily / Hourly / Piece";
-    private static final String SALARY_PAYOUT_LABEL = "Bonus & EL payout, Salary";
+    public PayStructureSettingsReader(PayrollSettingReader settings) {
+        this.settings = settings;
+    }
 
-    private final PayrollRateRepository rates;
-
-    public PayStructureSettingsReader(PayrollRateRepository rates) {
-        this.rates = rates;
+    /** The note on each Payroll Settings assumption: {@code Payroll Settings on 21-Dec-2026}. */
+    public static String settingsNote(LocalDate date) {
+        return "Payroll Settings on " + PayText.date(date);
     }
 
     /**
@@ -64,10 +60,10 @@ public class PayStructureSettingsReader {
     public LegalLimits legalLimits(LocalDate date) {
         Objects.requireNonNull(date, "date");
         return new LegalLimits(
-                value(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, date).orElse(null),
-                value(PayrollRateType.BONUS_BASE_CEILING, date).orElse(null),
-                value(PayrollRateType.STATUTORY_MIN_OVERTIME_MULTIPLIER, date).orElse(null),
-                value(PayrollRateType.STATUTORY_MIN_EL_DAYS_SALARY, date).orElse(null));
+                value(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, date).orElse(null),
+                value(PayrollSettingKey.BONUS_BASE_CEILING, date).orElse(null),
+                value(PayrollSettingKey.STATUTORY_MIN_OVERTIME_MULTIPLIER, date).orElse(null),
+                value(PayrollSettingKey.STATUTORY_MIN_EL_DAYS_SALARY, date).orElse(null));
     }
 
     /**
@@ -78,25 +74,26 @@ public class PayStructureSettingsReader {
     public List<LegalLimitDetail> legalLimitDetails(LocalDate date) {
         Objects.requireNonNull(date, "date");
         List<LegalLimitDetail> details = new ArrayList<>();
-        details.add(detail(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, PayStructureTexts.BONUS_LEGAL_MINIMUM, "%", date));
-        details.add(detail(PayrollRateType.BONUS_BASE_CEILING, PayStructureTexts.BONUS_BASE_CEILING, "₹", date));
-        details.add(detail(PayrollRateType.STATUTORY_MIN_OVERTIME_MULTIPLIER,
+        details.add(detail(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT, PayStructureTexts.BONUS_LEGAL_MINIMUM, "%", date));
+        details.add(detail(PayrollSettingKey.BONUS_BASE_CEILING, PayStructureTexts.BONUS_BASE_CEILING, "₹", date));
+        details.add(detail(PayrollSettingKey.STATUTORY_MIN_OVERTIME_MULTIPLIER,
                 PayStructureTexts.OVERTIME_LEGAL_MINIMUM_MULTIPLIER, "×", date));
-        details.add(detail(PayrollRateType.STATUTORY_MIN_EL_DAYS_SALARY, PayStructureTexts.EL_FLOOR_SALARY,
+        details.add(detail(PayrollSettingKey.STATUTORY_MIN_EL_DAYS_SALARY, PayStructureTexts.EL_FLOOR_SALARY,
                 "days a month", date));
         return List.copyOf(details);
     }
 
     /** The Bonus base ceiling on {@code date}, for the texts that print it (design D22); empty when not set. */
     public Optional<BigDecimal> bonusBaseCeiling(LocalDate date) {
-        return value(PayrollRateType.BONUS_BASE_CEILING, Objects.requireNonNull(date, "date"));
+        return value(PayrollSettingKey.BONUS_BASE_CEILING, Objects.requireNonNull(date, "date"));
     }
 
     /**
-     * The engine settings as of {@code date} (design D3): {@code NORMAL_WORKING_DAY_HOURS}, {@code BONUS_BASE_CEILING}
-     * and {@code GST_PERCENT} from {@code payroll_rate}, plus the step-1c starting values and the service fee.
+     * The engine settings as of {@code date} (design D3), all from Payroll Settings: {@code NORMAL_WORKING_DAY_HOURS},
+     * {@code BONUS_BASE_CEILING}, {@code GST_PERCENT}, the Piece Rate minimum-wage top-up and the two Bonus &amp; EL
+     * payout choices; plus the service fee.
      *
-     * <p>When any of the three has no value on the date, {@link EngineSettings#settings()} is {@code null} and
+     * <p>When any of the six has no value on the date, {@link EngineSettings#settings()} is {@code null} and
      * {@link EngineSettings#missingLabels()} lists them in that order, so the caller can block or answer 422 with
      * {@code No value for “{label}” on {date}.}. A working-day length of 0 or less counts as missing too: the engine
      * divides by it, and such a value can't be used for anything.</p>
@@ -105,10 +102,13 @@ public class PayStructureSettingsReader {
      */
     public EngineSettings engineSettings(LocalDate date, BigDecimal serviceFeePercent) {
         Objects.requireNonNull(date, "date");
-        Optional<BigDecimal> hours = value(PayrollRateType.NORMAL_WORKING_DAY_HOURS, date)
+        Optional<BigDecimal> hours = value(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, date)
                 .filter(h -> h.signum() > 0);
-        Optional<BigDecimal> ceiling = value(PayrollRateType.BONUS_BASE_CEILING, date);
-        Optional<BigDecimal> gst = value(PayrollRateType.GST_PERCENT, date);
+        Optional<BigDecimal> ceiling = value(PayrollSettingKey.BONUS_BASE_CEILING, date);
+        Optional<BigDecimal> gst = value(PayrollSettingKey.GST_PERCENT, date);
+        Optional<String> topUp = settings.choice(PayrollSettingKey.PIECE_RATE_MIN_WAGE_TOP_UP, date);
+        Optional<BenefitPayout> otherPayout = payout(PayrollSettingKey.BONUS_EL_PAYOUT_OTHER, date);
+        Optional<BenefitPayout> salaryPayout = payout(PayrollSettingKey.BONUS_EL_PAYOUT_SALARY, date);
         List<String> missing = new ArrayList<>();
         if (hours.isEmpty()) {
             missing.add(PayStructureTexts.NORMAL_WORKING_DAY_HOURS);
@@ -119,45 +119,62 @@ public class PayStructureSettingsReader {
         if (gst.isEmpty()) {
             missing.add(PayStructureTexts.GST);
         }
+        if (topUp.isEmpty()) {
+            missing.add(PayrollSettingKey.PIECE_RATE_MIN_WAGE_TOP_UP.label());
+        }
+        if (otherPayout.isEmpty()) {
+            missing.add(PayrollSettingKey.BONUS_EL_PAYOUT_OTHER.label());
+        }
+        if (salaryPayout.isEmpty()) {
+            missing.add(PayrollSettingKey.BONUS_EL_PAYOUT_SALARY.label());
+        }
         if (!missing.isEmpty()) {
             return new EngineSettings(null, missing);
         }
         BigDecimal fee = serviceFeePercent != null ? serviceFeePercent : DEFAULT_SERVICE_FEE_PERCENT;
-        return new EngineSettings(new PaySettings(hours.get(), ceiling.get(), PIECE_RATE_TOP_UP, SALARY_PAYOUT,
-                OTHER_PAYOUT, gst.get(), fee), List.of());
+        return new EngineSettings(new PaySettings(hours.get(), ceiling.get(), "ON".equals(topUp.get()),
+                salaryPayout.get(), otherPayout.get(), gst.get(), fee), List.of());
     }
 
     /**
-     * The values Try it assumes and the request can't change (design D3, D4): the three step-1c starting values, then
-     * the service fee as {@code Service fee {fee}% (billing, example slab)}.
+     * The values Try it assumes and the request can't change (design D3, D4): the Piece Rate minimum-wage top-up and
+     * the two Bonus &amp; EL payout choices as Payroll Settings has them on {@code date} (note
+     * {@link #settingsNote}; {@code Not set} when there is no value), then the service fee as
+     * {@code Service fee {fee}% (billing, example slab)}.
      *
+     * @param date              the date the settings are read for (Try it's date, or today for the form rules)
      * @param serviceFeePercent the fee used, or {@code null} for {@link #DEFAULT_SERVICE_FEE_PERCENT}
      */
-    public List<Assumption> assumptions(BigDecimal serviceFeePercent) {
+    public List<Assumption> assumptions(LocalDate date, BigDecimal serviceFeePercent) {
+        Objects.requireNonNull(date, "date");
         BigDecimal fee = serviceFeePercent != null ? serviceFeePercent : DEFAULT_SERVICE_FEE_PERCENT;
-        return List.of(
-                new Assumption(PIECE_RATE_TOP_UP_LABEL, PIECE_RATE_TOP_UP ? "On" : "Off", STEP_1C_NOTE),
-                new Assumption(OTHER_PAYOUT_LABEL, OTHER_PAYOUT.label(), STEP_1C_NOTE),
-                new Assumption(SALARY_PAYOUT_LABEL, SALARY_PAYOUT.label(), STEP_1C_NOTE),
-                new Assumption("Service fee " + PayText.fmtv(fee) + "% (billing, example slab)",
-                        PayText.fmtv(fee) + "%", null));
+        List<Assumption> assumptions = new ArrayList<>();
+        for (PayrollSettingKey key : ASSUMED) {
+            Optional<SettingValue> value = settings.valueOn(key, date);
+            assumptions.add(new Assumption(key.label(),
+                    value.map(v -> PayrollSettingValues.display(key, v)).orElse("Not set"), settingsNote(date)));
+        }
+        assumptions.add(new Assumption("Service fee " + PayText.fmtv(fee) + "% (billing, example slab)",
+                PayText.fmtv(fee) + "%", null));
+        return List.copyOf(assumptions);
     }
 
-    private Optional<BigDecimal> value(PayrollRateType type, LocalDate date) {
-        return rates.findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
-                type, ActiveStatus.ACTIVE, date).map(PayrollRate::getRateValue);
+    private Optional<BigDecimal> value(PayrollSettingKey key, LocalDate date) {
+        return settings.number(key, date);
     }
 
-    private LegalLimitDetail detail(PayrollRateType type, String label, String unit, LocalDate date) {
-        Optional<PayrollRate> current = rates.findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
-                type, ActiveStatus.ACTIVE, date);
-        Optional<PayrollRate> next = rates.findFirstByRateTypeAndStatusAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(
-                type, ActiveStatus.ACTIVE, date);
-        return new LegalLimitDetail(type.name(), label, unit,
-                current.map(PayrollRate::getRateValue).orElse(null),
-                current.map(PayrollRate::getEffectiveFrom).orElse(null),
-                next.map(PayrollRate::getRateValue).orElse(null),
-                next.map(PayrollRate::getEffectiveFrom).orElse(null));
+    private Optional<BenefitPayout> payout(PayrollSettingKey key, LocalDate date) {
+        return settings.choice(key, date).map(BenefitPayout::valueOf);
+    }
+
+    private LegalLimitDetail detail(PayrollSettingKey key, String label, String unit, LocalDate date) {
+        Optional<PayrollSetting> current = settings.rowOn(key, date);
+        Optional<PayrollSetting> next = settings.nextAfter(key, date);
+        return new LegalLimitDetail(key.name(), label, unit,
+                current.map(PayrollSetting::getValueNumber).orElse(null),
+                current.map(PayrollSetting::getEffectiveFrom).orElse(null),
+                next.map(PayrollSetting::getValueNumber).orElse(null),
+                next.map(PayrollSetting::getEffectiveFrom).orElse(null));
     }
 
     /**
@@ -184,7 +201,7 @@ public class PayStructureSettingsReader {
     /**
      * One legal limit for the form rules.
      *
-     * @param key               the {@code payroll_rate} type, e.g. {@code STATUTORY_MIN_BONUS_PERCENT}
+     * @param key               the Payroll Settings key, e.g. {@code STATUTORY_MIN_BONUS_PERCENT}
      * @param label             plan §4.4's label, e.g. {@code Bonus legal minimum}
      * @param unit              {@code %}, {@code ₹}, {@code ×} or {@code days a month}
      * @param value             the value on the date, or {@code null} when none
@@ -199,9 +216,9 @@ public class PayStructureSettingsReader {
     /**
      * A value Try it uses that the request can't change.
      *
-     * @param label e.g. {@code Bonus & EL payout, Salary}
+     * @param label e.g. {@code Bonus & EL payout: Salary}
      * @param value e.g. {@code Into the fund}
-     * @param note  {@link #STEP_1C_NOTE} for the step-1c starting values; {@code null} for the service fee
+     * @param note  {@link #settingsNote} for a Payroll Settings value; {@code null} for the service fee
      */
     public record Assumption(String label, String value, String note) {
     }

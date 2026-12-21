@@ -136,7 +136,7 @@ public class AdminAttendanceController {
 
     @Operation(summary = "Update a company's attendance setting", description = """
             **Super-Admin only** - no `attendance.*` permission grants this (same reasoning as \
-            `AdminDesignationController`'s statutory-settings update: this changes approval-routing/pay- \
+            `AdminDesignationController`'s gross-pay-cap update: this changes approval-routing/pay- \
             adjacent behavior platform-wide for one company, not a routine `attendance.*`-scoped action).
 
             Always takes effect from the NEXT day only - never today, never a caller-chosen date (there is \

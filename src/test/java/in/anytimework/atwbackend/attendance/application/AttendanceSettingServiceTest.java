@@ -4,8 +4,8 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
 import in.anytimework.atwbackend.attendance.domain.AttendanceSetting;
 import in.anytimework.atwbackend.attendance.domain.AttendanceSettingRepository;
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import org.junit.jupiter.api.Test;
 
@@ -31,23 +31,23 @@ class AttendanceSettingServiceTest {
 
     private final AttendanceSettingRepository settings = mock(AttendanceSettingRepository.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
-    private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID companyId = UUID.randomUUID();
 
     private AttendanceSettingService service() {
-        return new AttendanceSettingService(settings, companyLookup, payrollRateLookup, clock);
+        return new AttendanceSettingService(settings, companyLookup, payrollSettingLookup, clock);
     }
 
     private void stubDefaultGrace(int minutes) {
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.GRACE_PERIOD_DEFAULT_MINUTES), any()))
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES), any()))
                 .thenReturn(BigDecimal.valueOf(minutes));
     }
 
     private void stubAllowedRange(int min, int max) {
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.GRACE_PERIOD_MIN_MINUTES), any())).thenReturn(BigDecimal.valueOf(min));
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.GRACE_PERIOD_MAX_MINUTES), any())).thenReturn(BigDecimal.valueOf(max));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES), any())).thenReturn(BigDecimal.valueOf(min));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES), any())).thenReturn(BigDecimal.valueOf(max));
     }
 
     @Test

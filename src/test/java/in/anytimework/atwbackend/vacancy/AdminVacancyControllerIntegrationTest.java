@@ -14,14 +14,18 @@ import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationReque
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateDesignationStatutorySettingsRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
 import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.LegacyStatutoryRate;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.statutory.domain.DesignationStatutorySetting;
+import in.anytimework.atwbackend.payroll.statutory.domain.DesignationStatutorySettingRepository;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryRepository;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -103,6 +107,8 @@ class AdminVacancyControllerIntegrationTest {
     @Autowired
     private PayrollRateLookupService payrollRateLookup;
     @Autowired
+    private PayrollSettingLookup payrollSettingLookup;
+    @Autowired
     private GeographyLookupService geography;
     @Autowired
     private AdminUserRepository adminUsers;
@@ -112,6 +118,10 @@ class AdminVacancyControllerIntegrationTest {
     private JwtAuthenticationConverter jwtAuthenticationConverter;
     @Autowired
     private Clock clock;
+    @Autowired
+    private DesignationStatutorySettingRepository designationSwitches;
+    @Autowired
+    private StatutoryCategoryRepository statutoryCategories;
 
     private static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -231,15 +241,19 @@ class AdminVacancyControllerIntegrationTest {
         return controller.publish(draft.id()).data();
     }
 
-    private BigDecimal currentPayrollRate(PayrollRateType type) {
-        return payrollRateLookup.getRateValue(type, LocalDate.now(clock));
+    private BigDecimal currentPayrollRate(LegacyStatutoryRate rate) {
+        return payrollRateLookup.getRateValue(rate, LocalDate.now(clock));
+    }
+
+    private BigDecimal currentSetting(PayrollSettingKey key) {
+        return payrollSettingLookup.getNumber(key, LocalDate.now(clock));
     }
 
     private BigDecimal currentEmployerPfPercent() {
-        return currentPayrollRate(PayrollRateType.EMPLOYER_EPF_PERCENT)
-                .add(currentPayrollRate(PayrollRateType.EMPLOYER_EPS_PERCENT))
-                .add(currentPayrollRate(PayrollRateType.EMPLOYER_EDLI_PERCENT))
-                .add(currentPayrollRate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT));
+        return currentPayrollRate(LegacyStatutoryRate.EMPLOYER_EPF_PERCENT)
+                .add(currentPayrollRate(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT))
+                .add(currentPayrollRate(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT))
+                .add(currentPayrollRate(LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT));
     }
 
     /** Replicates VacancyCostCalculator's cascading-rounding arithmetic (package-private, unreachable from this test's package) so the publish response's snapshot can be independently verified - DAILY only (the one type this suite's publish tests use), ceiling applied via the real seeded PF_WAGE_CEILING converted into DAILY's own period. */
@@ -247,8 +261,8 @@ class AdminVacancyControllerIntegrationTest {
                                                         BigDecimal esiPercent, BigDecimal gratuityPercent) {
         BigDecimal rate = round(payRate);
         BigDecimal bonus = bonusPercent != null ? round(percentOf(rate, bonusPercent)) : BigDecimal.ZERO;
-        BigDecimal standardMonthDays = currentPayrollRate(PayrollRateType.STANDARD_MONTH_DAYS);
-        BigDecimal pfWageCeiling = currentPayrollRate(PayrollRateType.PF_WAGE_CEILING);
+        BigDecimal standardMonthDays = currentSetting(PayrollSettingKey.SALARY_MIN_WAGE_CHECK_DAYS);
+        BigDecimal pfWageCeiling = currentPayrollRate(LegacyStatutoryRate.PF_WAGE_CEILING);
         BigDecimal ceilingInDailyPeriod = pfWageCeiling.divide(standardMonthDays, 10, RoundingMode.HALF_UP);
         BigDecimal pfBase = rate.compareTo(ceilingInDailyPeriod) > 0 ? ceilingInDailyPeriod : rate;
         BigDecimal employerPf = round(percentOf(pfBase, pfPercent));
@@ -373,7 +387,7 @@ class AdminVacancyControllerIntegrationTest {
         UUID designationId = createDesignation(skillCategoryId);
         BigDecimal minDailyRate = new BigDecimal("650.00");
         createMinimumWageRate(company.stateId(), skillCategoryId, minDailyRate);
-        BigDecimal bonusFloor = currentPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT);
+        BigDecimal bonusFloor = currentSetting(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT);
         BigDecimal bonusPercent = bonusFloor.add(BigDecimal.ONE);
         // A generous margin over the floor (not just +50.00 like the PF-disabled test below) - this
         // vacancy ALSO carries a bonusPercent, which the minimum-wage check now subtracts (as its
@@ -391,8 +405,8 @@ class AdminVacancyControllerIntegrationTest {
         assertThat(published.publishedAt()).isNotNull();
         assertThat(published.minimumWageRateSnapshot()).isEqualByComparingTo(minDailyRate);
         BigDecimal pfPercent = currentEmployerPfPercent();
-        BigDecimal esiPercent = currentPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT);
-        BigDecimal gratuityPercent = currentPayrollRate(PayrollRateType.GRATUITY_PERCENT);
+        BigDecimal esiPercent = currentPayrollRate(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT);
+        BigDecimal gratuityPercent = currentPayrollRate(LegacyStatutoryRate.GRATUITY_PERCENT);
         assertThat(published.costPfPercentUsed()).isEqualByComparingTo(pfPercent);
         assertThat(published.costEsiPercentUsed()).isEqualByComparingTo(esiPercent);
         assertThat(published.costGratuityPercentUsed()).isEqualByComparingTo(gratuityPercent);
@@ -427,8 +441,11 @@ class AdminVacancyControllerIntegrationTest {
         UUID designationId = createDesignation(skillCategoryId);
         BigDecimal minDailyRate = new BigDecimal("650.00");
         createMinimumWageRate(company.stateId(), skillCategoryId, minDailyRate);
-        designationController.updateStatutorySettings(designationId,
-                new UpdateDesignationStatutorySettingsRequest(false, true, true, null));
+        // EPF Off in force today. The API only schedules future dates, so the row is saved directly.
+        UUID epf = statutoryCategories.findAll().stream().filter(c -> c.getCode().equals("EPF")).findFirst()
+                .orElseThrow().getId();
+        designationSwitches.save(new DesignationStatutorySetting(designationId, epf, false, LocalDate.now(clock),
+                "Vacancy integration test"));
         BigDecimal payRate = minDailyRate.add(new BigDecimal("50.00"));
         CreateVacancyRequest createRequest = draftRequest(company.companyId(), company.addressId(), designationId,
                 VacancyType.DAILY, payRate, null);
@@ -437,11 +454,11 @@ class AdminVacancyControllerIntegrationTest {
         VacancyResponse published = controller.publish(draft.id()).data();
 
         assertThat(published.costPfPercentUsed()).isEqualByComparingTo("0.00");
-        BigDecimal esiPercent = currentPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT);
+        BigDecimal esiPercent = currentPayrollRate(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT);
         assertThat(published.costEsiPercentUsed()).isEqualByComparingTo(esiPercent);
         assertThat(published.costBeforeFeePerWorkerSnapshot())
                 .isEqualByComparingTo(expectedDailyCostBeforeFeeTotal(payRate, null, BigDecimal.ZERO, esiPercent,
-                        currentPayrollRate(PayrollRateType.GRATUITY_PERCENT)));
+                        currentPayrollRate(LegacyStatutoryRate.GRATUITY_PERCENT)));
     }
 
     // ---- update after publish: field locking + directional payRate -------------------------------
