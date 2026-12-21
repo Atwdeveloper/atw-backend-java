@@ -77,8 +77,10 @@ public class WorkerDeduction extends BaseEntity {
 
     /**
      * Only ever meaningful for a ONE-TIME ({@link #recurring} {@code == false}) deduction - set the moment
-     * the payroll engine's sweep consumes it against one specific day's credit, so it is never applied a
-     * second time. Always {@code null} for a RECURRING deduction (it has no "already used" concept - see
+     * a payroll credit takes it, so it is never applied a second time. It is set only by
+     * {@link WorkerDeductionRepository#claimOneTime}, one conditional UPDATE ({@code applied_at IS NULL}), so two
+     * credits made at the same moment can never both take it; this entity has no setter for it. Always
+     * {@code null} for a RECURRING deduction (it has no "already used" concept - see
      * {@code chk_worker_deduction_applied_at_only_one_time}, V55).
      */
     @Column(name = "applied_at")
@@ -126,10 +128,5 @@ public class WorkerDeduction extends BaseEntity {
         this.approvalStatus = DeductionApprovalStatus.REJECTED;
         this.decidedByAdminId = decidedByAdminId;
         this.decidedAt = decidedAt;
-    }
-
-    /** Marks a ONE-TIME deduction as consumed by one specific payroll credit - see {@link #appliedAt}'s own Javadoc. Never called for a RECURRING row. */
-    public void markApplied(Instant appliedAt) {
-        this.appliedAt = appliedAt;
     }
 }

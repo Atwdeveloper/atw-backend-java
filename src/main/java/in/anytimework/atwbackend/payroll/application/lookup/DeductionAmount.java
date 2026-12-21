@@ -14,9 +14,8 @@ import java.util.UUID;
  *
  * <p>{@code recurring} was ADDED this phase (the payroll-credit engine's own addition - the deductions
  * feature itself did not need it, since {@code activeDeductionsFor} already filters correctly without
- * exposing it): the engine must call {@link DeductionLookupService#markApplied} exactly once per
- * ONE_TIME deduction consumed, and NEVER for a RECURRING one (that throws {@code IllegalStateException} -
- * see that method's own Javadoc), so a caller needs this flag to know which is which without re-deriving
+ * exposing it): the engine must claim each ONE_TIME deduction it uses with
+ * {@link DeductionLookupService#claimOneTime}, and never a RECURRING one, so a caller needs this flag to know which is which without re-deriving
  * it from {@code appliedAt}'s own nullability (a RECURRING row's {@code appliedAt} is always null too,
  * so nullability alone can't tell the two apart).</p>
  *

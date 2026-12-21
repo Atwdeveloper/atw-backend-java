@@ -4,8 +4,8 @@ import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import org.springframework.http.HttpStatus;
 
 /**
- * Thrown by {@link PayrollSettingLookup} and {@link PayrollRateLookupService} when a Payroll Setting or statutory
- * rate has no value on the asked date - a configuration gap on ATW's side.
+ * Thrown by {@link PayrollSettingLookup} when a Payroll Setting has no value on the asked date - a configuration gap
+ * on ATW's side. (Until step 1f the old engine's statutory-rate lookup threw it too; that lookup is deleted.)
  *
  * <p>Deliberately NOT a {@code BusinessRuleException}/{@code ResourceNotFoundException}: those model an END USER
  * doing something the system correctly rejects. A missing payroll value is never a valid zero and never something

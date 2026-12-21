@@ -3,9 +3,11 @@ package in.anytimework.atwbackend.vacancy.domain;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -71,8 +73,9 @@ public interface VacancyApplicationRepository extends JpaRepository<VacancyAppli
 
     /**
      * Every currently-active assignment's id, across every vacancy - backs the attendance module's
-     * on-demand "close out missed days" batch job and the payroll engine's own per-credit sweep (both need
-     * to enumerate every assignment that might have unprocessed facts). Deliberately unbounded/unpaginated:
+     * on-demand "close out missed days" batch job (it needs to enumerate every assignment that might have
+     * unprocessed facts; the payroll sweep used it too until payroll redesign step 1f, which gave it its own
+     * work list, {@link #findIdsToSweep}). Deliberately unbounded/unpaginated:
      * a background/system job, not an end-user-facing listing - revisit with pagination if the
      * active-assignment count ever grows large enough to matter. Merged in from the former, separate
      * {@code VacancyAttendanceAssignmentRepository} (a second repository interface over this same entity,
@@ -81,4 +84,56 @@ public interface VacancyApplicationRepository extends JpaRepository<VacancyAppli
      */
     @Query("select a.id from VacancyApplication a where a.status = :status and a.assignmentEndedAt is null")
     List<UUID> findIdsByStatusAndAssignmentEndedAtIsNull(@Param("status") VacancyApplicationStatus status);
+
+    /**
+     * The payroll sweep's work list (payroll redesign step 1f): the id of every {@code ACCEPTED} assignment whose
+     * payroll is not settled yet ({@code payroll_settled_at IS NULL}), in id order. Backs
+     * {@code VacancyAssignmentLookupService#findAssignmentIdsToSweep}.
+     *
+     * <p>Native SQL on purpose: its WHERE is, word for word, the predicate of the V75 partial index
+     * {@code idx_vacancy_application_to_sweep (id) WHERE status = 'ACCEPTED' AND payroll_settled_at IS NULL}, so
+     * Postgres can always answer it from that small index, already in id order. (With the status passed as a bound
+     * parameter instead, a cached "generic" query plan cannot prove the index applies.) Same "the literal mirrors the
+     * partial index" approach as {@code MinimumWageRateRepository#findCurrentRateIds}. Unpaged: a background job's
+     * list, not a screen.</p>
+     */
+    @Query(value = """
+            SELECT id
+            FROM vacancy_application
+            WHERE status = 'ACCEPTED' AND payroll_settled_at IS NULL
+            ORDER BY id
+            """, nativeQuery = true)
+    List<UUID> findIdsToSweep();
+
+    /**
+     * The vacancy one application belongs to, read as a plain value WITHOUT loading the application entity. Lets
+     * {@code VacancyAssignmentLookupServiceImpl#markPayrollSettled} lock the parent vacancy row first and only then
+     * load the application, so it never works on a copy read before the lock (see that method's Javadoc).
+     */
+    @Query("select a.vacancyId from VacancyApplication a where a.id = :id")
+    Optional<UUID> findVacancyIdById(@Param("id") UUID id);
+
+    /**
+     * Reopens payroll on one vacancy's running assignments (payroll redesign step 1f): clears
+     * {@code payroll_settled_at} on every {@code ACCEPTED} assignment of the vacancy that has not ended, in ONE
+     * UPDATE. Called by {@code VacancyService.update} when the vacancy's end date moves later, so the payroll sweep
+     * comes back and credits the added days. Returns how many rows changed.
+     *
+     * <p>A bulk JPQL update skips Hibernate's automatic version and audit stamps, so this bumps {@code version} and
+     * sets {@code updatedAt} itself (same approach as {@code PayStructureRepository#bumpRevision}): a copy of one of
+     * these rows loaded before this ran can then not be saved over it (its optimistic-lock check fails loudly instead
+     * of quietly writing the old marker back). Only rows that are actually settled are touched.</p>
+     *
+     * <p>{@code flushAutomatically}: the caller's pending changes (the vacancy's new end date, and any worker the same
+     * update just ended for {@code EXTENSION_CONFLICT}) reach the database first, so the WHERE sees them. Not
+     * {@code clearAutomatically}: that would detach the vacancy entity the caller still uses to build its response,
+     * and the caller never writes one of these application rows again in the same transaction.</p>
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("update VacancyApplication a set a.payrollSettledAt = null, a.version = a.version + 1, a.updatedAt = :now "
+            + "where a.vacancyId = :vacancyId and a.status = :status and a.assignmentEndedAt is null "
+            + "and a.payrollSettledAt is not null")
+    int clearPayrollSettledOfRunningAssignments(@Param("vacancyId") UUID vacancyId,
+                                                @Param("status") VacancyApplicationStatus status,
+                                                @Param("now") Instant now);
 }

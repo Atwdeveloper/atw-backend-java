@@ -8,6 +8,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
@@ -69,6 +70,7 @@ class AttendanceServiceTest {
     private final LeaveLookup leaveLookup = mock(LeaveLookup.class);
     private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
     private final VacancyPayTermsService vacancyPayTerms = mock(VacancyPayTermsService.class);
+    private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
@@ -81,7 +83,7 @@ class AttendanceServiceTest {
         // harmless for every other test here, which never reaches that code path.
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         return new AttendanceService(attendances, scheduleLookup, assignmentEnding, settingService, faceAuthService,
-                leaveLookup, payrollSettingLookup, vacancyPayTerms, clock, transactionManager);
+                leaveLookup, payrollSettingLookup, vacancyPayTerms, payroll, clock, transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -110,13 +112,15 @@ class AttendanceServiceTest {
         Integer trialPeriodHours;
         VacancyType vacancyType = VacancyType.DAILY;
         Instant assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
+        LocalDate vacancyStartDate = LocalDate.of(2026, 11, 1);
         LocalDate vacancyEndDate = LocalDate.of(2027, 12, 31);
 
         VacancyAssignmentSummary build() {
             return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
                     assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"),
                     overtimeAllowed, PayoutFrequency.DAILY,
-                    trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null);
+                    trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null,
+                    vacancyStartDate, null, null, 60, false);
         }
 
         void stub() {
@@ -572,6 +576,11 @@ class AttendanceServiceTest {
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.empty());
     }
 
+    /** Payroll has credited the assignment through {@code date}: the close-out scan starts the day after. */
+    private void stubCreditedThrough(LocalDate date) {
+        when(payroll.latestCreditDate(vacancyApplicationId)).thenReturn(Optional.of(date));
+    }
+
     @Test
     void closeOutMissedDays_skipsAssignmentNoLongerActive() {
         AssignmentFixture fixture = dayShiftAssignment();
@@ -593,6 +602,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Already has a row for 2026-12-01 (day 1) - only 2026-12-02 is missing, and it is not a Sunday.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
@@ -628,6 +638,7 @@ class AttendanceServiceTest {
         fixture.assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
@@ -643,12 +654,103 @@ class AttendanceServiceTest {
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
     }
 
+    /** Since step 1f the close-out is a sweep's first step: any error in one assignment is logged, the rest go on. */
+    @Test
+    void closeOutMissedDays_oneAssignmentFailsWithAnyError_stillProcessesTheOthers() {
+        UUID failingAssignmentId = UUID.randomUUID();
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(failingAssignmentId, vacancyApplicationId));
+        when(scheduleLookup.get(failingAssignmentId)).thenThrow(new IllegalStateException("setting missing"));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(dayShiftAssignment().build());
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(mock(Attendance.class)));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+    }
+
+    /**
+     * Step 1f review: a working day missed BEFORE a later check-in still gets its absence. The scan starts after
+     * payroll's latest credit (Mon 30 Nov), not after the newest row (Wed 2 Dec), so Tue 1 Dec is closed out - before
+     * the fix it was skipped for ever and the payroll walk waited at it. The later PRESENT row means no auto-exit.
+     */
+    @Test
+    void closeOutMissedDays_aMissedDayBehindALaterCheckIn_isStillClosedOut() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubCreditedThrough(LocalDate.of(2026, 11, 30));
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 2)));
+        when(attendances.findAttendanceDatesBetween(vacancyApplicationId, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(LocalDate.of(2026, 12, 2)));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 1)))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 1))).thenReturn(false);
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        Attendance wednesday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.PRESENT);
+        Attendance tuesday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED);
+        Attendance monday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), AttendanceStatus.PRESENT);
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(wednesday, tuesday, monday));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances, times(1)).save(any());
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+    }
+
+    /**
+     * Step 1f review: a missed first day is a day-1 no-show only while the worker has no row at all. Here the worker
+     * first came on day 2, so day 1 is an ordinary absence and the assignment goes on.
+     */
+    @Test
+    void closeOutMissedDays_aMissedFirstDayWithALaterRow_isAnOrdinaryAbsence_notADay1NoShow() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-12-01T00:00:00Z"); // Tue 1 Dec
+        fixture.vacancyStartDate = LocalDate.of(2026, 12, 1);
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        // Nothing credited yet; the worker's only row is Wed 2 Dec.
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 2)));
+        when(attendances.findAttendanceDatesBetween(vacancyApplicationId, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(LocalDate.of(2026, 12, 2)));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 1)))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 1))).thenReturn(false);
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.PRESENT),
+                        new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED)));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+    }
+
     @Test
     void closeOutMissedDays_createsAbsentExcused_whenLeaveCovers() {
         AssignmentFixture fixture = dayShiftAssignment();
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(true);
@@ -667,6 +769,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Last row 2026-12-05 (Saturday); 2026-12-06 is a Sunday (week-off, skip); boundary = 2026-12-06.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 5)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 5));
         stubSaveEchoesArgument();
 
         int created = service(clockAt(LocalDate.of(2026, 12, 7), LocalTime.of(0, 0))).closeOutMissedDays();
@@ -693,6 +796,59 @@ class AttendanceServiceTest {
         verify(assignmentEnding, never()).endAssignment(any(), any(), eq(AssignmentEndedReason.AUTO_EXIT_ABSENCE));
     }
 
+    /**
+     * Payroll redesign step 1f: a worker assigned before the vacancy starts is not absent before it starts. The walk
+     * begins on the vacancy's start date, and day 1 (the day-1 no-show check) is the vacancy's first working day.
+     */
+    @Test
+    void closeOutMissedDays_workerAssignedBeforeTheVacancyStarts_beginsOnTheVacancyStartDate() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-11-25T00:00:00Z"); // assigned Wed 25 Nov
+        fixture.vacancyStartDate = LocalDate.of(2026, 12, 1);                // the vacancy starts Tue 1 Dec
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(eq(vacancyApplicationId), any()))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances, times(1)).save(any());
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
+    }
+
+    /** Rows recorded before the vacancy starts (an early check-in) never pull the walk back before its start date. */
+    @Test
+    void closeOutMissedDays_rowBeforeTheVacancyStarts_stillResumesNoEarlierThanTheVacancyStartDate() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-11-25T00:00:00Z");
+        fixture.vacancyStartDate = LocalDate.of(2026, 12, 1);
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        // The worker checked in on Fri 27 Nov; Sat 28th and Mon 30th are before the vacancy starts.
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 11, 27)));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(eq(vacancyApplicationId), any()))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(mock(Attendance.class))); // not 3 rows -> no auto-exit
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances, times(1)).save(any());
+        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+    }
+
     @Test
     void closeOutMissedDays_thirdConsecutiveAbsentUnexcused_triggersAutoExit() {
         AssignmentFixture fixture = dayShiftAssignment();
@@ -701,6 +857,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Day 1 (2026-12-01) was already recorded present/absent previously - resume from 2026-12-02 only.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
@@ -726,6 +883,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);

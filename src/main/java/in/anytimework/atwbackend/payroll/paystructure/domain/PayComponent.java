@@ -21,8 +21,9 @@ import java.util.UUID;
  * (database CHECK {@code chk_pay_component_kind_section}), and there is at most one identity per built-in kind per
  * structure (unique index {@code uq_pay_component_structure_built_in_kind}).</p>
  *
- * <p>Not to be confused with the old {@code payroll.domain.LegacyPayComponent}, the pre-redesign catalog that V69
- * moved to {@code legacy_pay_component}.</p>
+ * <p>Payroll credits point here too: each earning line of a credit ({@code payroll_credit_earning}, step 1f) names
+ * the component it paid. The pre-redesign component catalog that V69 moved aside to {@code legacy_pay_component} was
+ * dropped with the old engine in step 1f (V74), so this is the only pay component left.</p>
  */
 @Getter
 @Entity

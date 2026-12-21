@@ -4,7 +4,8 @@ Reference for the admin frontend. Covers the Attendance module in full: online c
 company grace-window/approval-mode setting, manual attendance entry, the forgotten-checkout flow, the two
 independent approval tracks (day-level and PIECE_RATE units — **read §2.2 before building any approval
 UI**), the daily/monthly attendance reports, leave applications, the interim EL-balance tool, and the
-on-demand payroll-credit sweep trigger that consumes everything this module records.
+on-demand payroll-credit sweep trigger that consumes everything this module records (since payroll step 1f it
+also records missed days as absences first and returns a result object — §4.6).
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/{id}/approve`).
@@ -102,7 +103,7 @@ single easiest thing to get wrong when building an attendance approval screen.
 | Re-recording behavior | `POST /manual-entry` again resets approval back to `PENDING_APPROVAL` (or a fresh `SELF_APPROVED`) | `POST /{id}/units` again **unconditionally** overwrites the figure and resets status to `PENDING_APPROVAL` — even if it was already `(SELF_)APPROVED`. This track can cycle repeatedly; the day-level track cannot. |
 | Reject/decline action | **None exists.** `ApprovalStatus` has no `REJECTED` value for attendance rows — only an accept (`/approve`). Contrast with leave applications (§4.5), which do have an explicit reject. | Same — no reject action, and (unlike `/approve`) no editable-amount parameter either; a correction is a fresh `POST /{id}/units` call. |
 | Who resolved it, visible via the API? | Yes — `ManualAttendanceResponse.approvedBy` (resolved display name) | **No.** `unitsRecordedByAdminId`/`unitsApprovedByAdminId`/`unitsApprovedAt` exist on the underlying entity but are not exposed by any response DTO — see §7. |
-| Gates the payroll sweep (§4.6)? | Yes — a `PENDING_APPROVAL` day blocks the sweep (and every later day on that same assignment, since the walk never skips ahead) | Yes, but **only** for a `PRESENT` `PIECE_RATE` day — `null` or `PENDING_APPROVAL` units also blocks that day and everything after it |
+| Gates the payroll sweep (§4.6)? | Yes — a `PENDING_APPROVAL` day stops the sweep for that assignment (and every later day on it, Salary week-offs included, since the walk never skips ahead). The sweep lists it in `waiting[]` with reason `APPROVAL_PENDING` | Yes, but **only** for a `PRESENT` `PIECE_RATE` day — `null` or `PENDING_APPROVAL` units also stop that day and everything after it; listed in `waiting[]` with reason `UNITS_PENDING` |
 
 Both tracks independently resolve to `SELF_APPROVED` (never plain `APPROVED`) at the moment of recording,
 under the identical rule — see §2.3. `SELF_APPROVED` and `APPROVED` are kept as distinct, permanent values
@@ -767,39 +768,142 @@ Business rules:
 though this endpoint is hosted inside the attendance module's admin API (an acyclic-dependency placement
 decision in the backend's architecture, not a documentation error).
 
-No request body, no path or query parameters at all. **Response:** `ApiResponse<Integer>` — the number of
-working days ingested (payroll credits computed) across every active assignment processed this run. `0` is
-a normal, successful result (e.g. nothing new to process), not an error. **Status: 200 OK.**
+> **Changed in payroll redesign step 1f (21 Dec 2026) — breaking:** the response is now an **object**
+> (`PayrollSweepResponse`), not a bare integer; the sweep runs the attendance close-out first; it credits up
+> to **yesterday**; it now reports failures and waiting days instead of hiding them; and it keeps visiting an
+> assignment until it is **settled** (also after the assignment ended). Credits are worked out by the new
+> payroll engine (`docs/payroll-api.md` §5, plan `docs/payroll-redesign-plan.md` §18 AI-19).
+
+No request body, no path or query parameters at all. **Response:** `ApiResponse<PayrollSweepResponse>`.
+**Status: 200 OK** — also when some assignments failed or are waiting (they are listed in the body).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `absencesRecorded` | int | absence rows the attendance close-out recorded first (past working days nobody checked in for, see "Step 1" below) |
+| `assignmentsVisited` | int | assignments looked at: every accepted assignment whose payroll isn't settled yet |
+| `daysProcessed` | int | employed days handed to payroll: worked days, and Salary week-offs paid as days off |
+| `creditsCreated` | int | payroll credits saved (one day can make several: the day itself, week-off work, overtime) |
+| `assignmentsSettled` | int | assignments settled in this run: finished (ended, or the vacancy's end date has passed), every employed day credited and no `HELD` trial credit left. The sweep stops visiting them |
+| `problemCount` | int | assignments that failed in this run (all of them) |
+| `problems[]` | `{vacancyApplicationId, message}` | the **first 100** failures, each with a reason the admin can act on |
+| `waitingCount` | int | assignments whose walk stopped at a day that isn't final yet (all of them) |
+| `waiting[]` | `{vacancyApplicationId, date, reason}` | the **first 100** of those: the first day that isn't final and what it is waiting for |
+
+`waiting[].reason` values:
+
+| Reason | The day... | What the admin does |
+|---|---|---|
+| `ATTENDANCE_MISSING` | is a working day of an **active** assignment with no attendance row at all (the close-out records absences up to yesterday, also a day missed before a later check-in, so this is rare: e.g. today's close-out failed for that assignment) | record the day (manual entry, §4.2) |
+| `APPROVAL_PENDING` | waits for an admin's day-level approval (late arrival, manual entry, overtime, week-off work, forgotten check-out) | approve it (§4.2) |
+| `CHECKOUT_MISSING` | is `PRESENT` but has no check-out yet | use the forgotten check-out flow (§4.2) |
+| `UNITS_PENDING` | is a `PRESENT` Piece Rate day whose units are not recorded and approved yet | record / approve the units (§4.3) |
+| `FIRST_DAY_PENDING` | is a Salary week-off before the worker's first attendance (e.g. the vacancy starts on a Sunday). It is paid once the worker has attended; a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
+
+Example (fictional ids):
+
+```json
+{
+  "success": true,
+  "data": {
+    "absencesRecorded": 3,
+    "assignmentsVisited": 42,
+    "daysProcessed": 118,
+    "creditsCreated": 131,
+    "assignmentsSettled": 2,
+    "problemCount": 1,
+    "problems": [
+      {
+        "vacancyApplicationId": "a1111111-1111-4111-8111-111111111111",
+        "message": "Payroll Settings are incomplete on 05-Oct-2026: set Normal working-day hours."
+      }
+    ],
+    "waitingCount": 2,
+    "waiting": [
+      {"vacancyApplicationId": "a2222222-2222-4222-8222-222222222222", "date": "2026-10-05", "reason": "APPROVAL_PENDING"},
+      {"vacancyApplicationId": "a3333333-3333-4333-8333-333333333333", "date": "2026-10-06", "reason": "CHECKOUT_MISSING"}
+    ]
+  }
+}
+```
 
 > This is the **only** place attendance facts described in this document — check-ins, manual entries,
 > units, and both approval tracks — actually become payroll credits. Nothing runs automatically yet; this
 > endpoint must be called (no scheduler exists this round).
 
+**Step 1 — attendance close-out first.** The run starts with the absence close-out
+(`AttendanceService.closeOutMissedDays`): for every **active** assignment it records a `SYSTEM_DERIVED` row for
+each past working day (not a week-off) with no punch, up to yesterday — `ABSENT_EXCUSED` when an approved
+leave covers the day, otherwise `ABSENT_UNEXCUSED`. It starts the day after the assignment's **latest payroll
+credit** — not after its newest attendance row, so a working day missed before a later check-in still gets its
+absence — and never before the **first employed day**: the later of the day the worker was assigned and the
+vacancy's start date (since step 1f — a worker assigned before the vacancy starts is not absent before it starts).
+It can also **end** an assignment: a **day-1 no-show** (only while the worker has no attendance row at all — with a
+later row a missed first day is an ordinary absence), or the auto-exit after `AUTO_EXIT_ABSENCE_DAYS` unexcused
+absences in a row (seeded 3, counted on the newest rows). One assignment's close-out failing is logged and skipped;
+the rest go on. `absencesRecorded` counts these rows.
+
+**Step 2 — credits, assignment by assignment.** For every accepted assignment whose payroll isn't settled
+(all dates in IST):
+
+1. **Employed window.** From the first employed day to the vacancy's end date, or earlier to the **leaving day**
+   of an ended assignment: a day-1 no-show has no employed day at all (no credits); an auto-exit ends on the
+   absence that triggered it; any other ending (e.g. removed by the company) ends on the day it happened when
+   the worker has an attendance row that day, else on the day before. The leaving day never depends on when
+   the sweep happened to run.
+2. **Days walked.** From the day after the latest credit (or the first employed day) up to **yesterday** or
+   the end of the window, whichever comes first — today may still be going on, so it is never credited.
+3. **Each day:**
+   - `PRESENT`, checked out, day-level approval settled (and, for Piece Rate, units approved) → handed to
+     payroll as a worked day. Payroll saves the day credit (`DAY`, or `SALARY_DAY` on a Salary vacancy), plus
+     `WEEK_OFF_WORK` when the day is one of the vacancy's week-offs, plus `OVERTIME` when the vacancy allows
+     overtime and overtime was recorded.
+   - **Paid overtime** = the overtime minutes recorded at check-out, but never more than the time from the
+     **scheduled shift end** to the check-out, and nothing when that time doesn't pass the check-out rule (more
+     than the grace, at least Overtime Pay's "starts after" hours). A later manual edit of the check-out does not
+     recompute the recorded overtime, so the sweep re-checks it against the check-out on file.
+   - No row on a **week-off** → a paid day off (`SALARY_DAY`) on a **Salary** vacancy, so a full month pays the
+     whole salary; nothing on other vacancy types. Exception: while the worker has **no attendance row at all**, a
+     Salary week-off waits for day 1 (`FIRST_DAY_PENDING`) — day 1 may still be a no-show, which gets nothing.
+   - `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `ON_LEAVE_PAID` → no credit (an EL leave day is paid later from the
+     EL fund, Phase 2).
+   - No row on a working day → on an **active** assignment the walk stops (`ATTENDANCE_MISSING`); on an
+     **ended** assignment it counts as an unpaid absence and the walk goes on (the close-out never visits
+     ended assignments).
+   - A day that isn't final yet (see the `waiting[].reason` table) **stops the walk** for that assignment:
+     nothing after it is credited until it is sorted out, and the next run picks up from there.
+4. **Unpaid trial.** While an unpaid trial is not passed, payroll saves the credits as `HELD`. Once it is
+   passed, the held credits are released (→ `OPEN`) before the walk.
+5. **Finished and settled.** An assignment is finished once its window has ended (before today) and every day
+   of it was walked — it ended, or its vacancy's end date passed. Then the trial is checked one last time:
+   passed → release; not passed → the `HELD` credits are **forfeited** (also when the vacancy simply reached
+   its end date). With no `HELD` credit left, the assignment is marked **settled** (`assignmentsSettled`) and
+   later runs skip it. **Extending the vacancy's end date reopens** its not-ended assignments for payroll
+   (forfeited credits stay forfeited). A vacancy reaching its end date does **not** end the assignment itself
+   (no headcount or refill side effects).
+
 Business rules:
 - Platform-wide only — never scoped to one assignment or company; there is no identifier of any kind to
   pass in.
-- Fully synchronous — the HTTP call blocks until every active assignment has been walked; no job id, no
+- Fully synchronous — the HTTP call blocks until every assignment has been visited; no job id, no
   202/polling pattern.
-- Idempotent/resumable by design: for each assignment, the walk **stops** at the first day that is not yet
-  recorded, still `PENDING_APPROVAL` at the day level, `PRESENT` with no check-out yet, or — PIECE_RATE
-  only — `PRESENT` with `unitsApprovalStatus` still `null`/`PENDING_APPROVAL` (§2.2/§4.3). Re-calling later
-  simply resumes from the same point.
-- Each assignment runs in its own transaction, so one assignment's failure never rolls back another's
-  already-computed credits.
-- **A per-assignment business-rule failure (e.g. a missing statutory-rate configuration) is silently
-  skipped and never surfaces in the response at all** — the admin only ever sees a bare count, with no
-  indication of which assignment (if any) was skipped or why. A genuinely unexpected error, or a database
-  conflict from two overlapping sweep calls racing on the same assignment/day (nothing prevents calling this
-  endpoint twice at once), is **not** swallowed and aborts the whole run instead — though whatever already
-  committed earlier in that same run stays committed.
-- Also evaluates a trial hold/release/forfeit decision once per assignment before anything else,
-  independent of whether any day is actually ingested that run — so a `0` response can still mean a credit
-  was released or forfeited behind the scenes; the response gives no visibility into that either.
+- **Safe to run again at any time:** a day is never credited twice (payroll's unique key per assignment, date
+  and credit type). Each payroll call (one day's credits, a release, a forfeit) and the settle mark is its own
+  transaction, so a failing day keeps the days before it.
+- **Failures are reported, not hidden:** an assignment that fails is listed in `problems` and the run goes on
+  with the others. A business reason keeps its own message — e.g. `No locked pay terms for this vacancy on
+  05-Oct-2026: its pay terms start on the day it was published.`, `Payroll Settings are incomplete on
+  05-Oct-2026: set {labels}.`, `The night shift window isn't set in Payroll Settings on 05-Oct-2026.`, a
+  missing minimum wage, `The units for 05-Oct-2026 aren't approved yet.`, `The vacancy's shift has no paid
+  hours (its lunch break is as long as the shift).`, `No time was worked on 05-Oct-2026: the check-out is not
+  after the check-in.`, or `Can't work out the day credit for 05-Oct-2026: …`. Anything unexpected reads
+  `Unexpected error; see the server logs.` — database or constraint details never reach the response.
+- `problems` and `waiting` list at most **100** entries each (the first ones met), so the response stays small
+  even with thousands of assignments; `problemCount` and `waitingCount` always give the full numbers.
+- A `0` in every count is a normal, successful result (nothing new to process).
 
 | Code | HTTP | Why |
 |---|---|---|
-| `CONFLICT` | 409 | Plausible, not directly observed in a test: a database conflict from two overlapping `/sweep` calls racing on the same assignment/day — not swallowed by the per-assignment safety net (only the module's own business-rule exceptions are), so it aborts the whole run. |
-| `INTERNAL_ERROR` | 500 | Any unexpected, non-business-rule failure (including a genuine bug, or the very first active-assignment lookup itself failing). |
+| `INTERNAL_ERROR` | 500 | Only when the run itself can't start or finish — e.g. the close-out step or the very first lookup of assignments fails. A failure inside one assignment is **not** an error response: it is listed in `problems`. |
 
 ---
 
@@ -807,8 +911,8 @@ Business rules:
 
 | Enum | Values | Where it's used |
 |---|---|---|
-| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED` | `status` on every attendance row. Only `PRESENT` is ever produced by anything in this document (check-in, manual entry). The other three values are written only by an on-demand absence-derivation sweep with no HTTP endpoint and no scheduler yet (§7). |
-| `EntryMethod` | `ONLINE_PUNCH`, `MANUAL`, `SYSTEM_DERIVED` | `entryMethod`. `ONLINE_PUNCH` is "never overwrite" (preserved even by forgotten-checkout, §4.2); `MANUAL` is unconditionally re-stamped on every manual correction; `SYSTEM_DERIVED` is never written by anything in this document. |
+| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED` | `status` on every attendance row. Check-in and manual entry produce `PRESENT`. `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` are written by the absence close-out, which (since payroll step 1f) runs as the first step of the payroll sweep (§4.6). `ON_LEAVE_PAID` is never written by anything today. Only `PRESENT` rows earn payroll credits (a Salary week-off with no row is paid too, §4.6). |
+| `EntryMethod` | `ONLINE_PUNCH`, `MANUAL`, `SYSTEM_DERIVED` | `entryMethod`. `ONLINE_PUNCH` is "never overwrite" (preserved even by forgotten-checkout, §4.2); `MANUAL` is unconditionally re-stamped on every manual correction; `SYSTEM_DERIVED` marks the absence rows the close-out writes (first step of the payroll sweep, §4.6). |
 | `ApprovalStatus` (day-level) | `NOT_REQUIRED`, `PENDING_APPROVAL`, `APPROVED`, `SELF_APPROVED` | `approvalStatus`. See §2.2 — do not conflate with the units track below. |
 | `ApprovalReason` | `MANUAL_ENTRY`, `FORGOTTEN_CHECKOUT`, `LATE_ARRIVAL_MANUAL_MODE`, `OVERTIME_MANUAL_MODE`, `WEEK_OFF_WORK_MANUAL_MODE` | `approvalReason` — only ever non-null once `approvalStatus` has moved off `NOT_REQUIRED`. A single column, so only one reason is ever recorded even when more than one condition applies the same day (§4.1 check-in). |
 | `ApprovalStatus` (units, same Java enum reused) | `null` (never recorded yet), `PENDING_APPROVAL`, `APPROVED`, `SELF_APPROVED` (`NOT_REQUIRED` never produced here) | `unitsApprovalStatus`. Same Java type as the day-level track, but a fully independent column — see §2.2. |
@@ -869,12 +973,15 @@ different places — reported exactly as found, not assumed either way:
    `POST /leave-applications` maps an unknown `vacancyApplicationId` to `404 RESOURCE_NOT_FOUND`, which is
    how most other "unknown FK id" checks elsewhere in this codebase behave. Confirm which is "correct"
    before a frontend writes generic error-code handling that assumes one or the other.
-5. **No scheduled trigger exists yet for three on-demand processes** this module's own data depends on
-   being run regularly: the absence-derivation sweep that produces `ABSENT_EXCUSED`/`ABSENT_UNEXCUSED`
-   rows, the leave "silent approval" resolver that produces `SILENTLY_APPROVED`, and the payroll-credit
-   sweep itself (§4.6). None has an HTTP endpoint or a scheduled job in this codebase today (the payroll
-   sweep at least has a manual trigger; the other two currently have neither). Confirm the intended
-   production trigger for each before relying on any of their effects appearing automatically.
+5. **No scheduled trigger exists yet for the on-demand processes** this module's own data depends on
+   being run regularly. Since payroll step 1f the absence close-out (which produces
+   `ABSENT_EXCUSED`/`ABSENT_UNEXCUSED` rows and can end an assignment as a day-1 no-show or auto-exit) runs
+   as the **first step of the payroll sweep** (`POST /api/v1/admin/payroll/credits/sweep`, §4.6), so both run
+   whenever an admin calls the sweep; neither has a scheduled job. The sweep credits days up to yesterday and
+   reports what failed (`problems[]`) and what is waiting (`waiting[]`), but a day still waits until someone
+   calls it. The leave "silent approval" resolver that produces `SILENTLY_APPROVED` still has neither an HTTP
+   endpoint nor a scheduled job. Confirm the intended production trigger (e.g. a nightly sweep after
+   midnight IST) before relying on any of their effects appearing automatically.
 6. **`DecideLeaveRequest.approved` has no validation and isn't `@Valid`-checked** — omitting the field from
    the request JSON entirely silently deserializes to `false` (a rejection), rather than any kind of error.
    Confirm this silent default is intended before a frontend treats "I didn't send a value" as safe.

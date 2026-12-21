@@ -1,210 +1,437 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.Problem;
+import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.Waiting;
+import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Shift;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Trial;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * The attendance-to-payroll-credit SWEEP ORCHESTRATOR - lives HERE, in the attendance module, rather than
- * in {@code payroll.application} where the actual credit computation lives
- * ({@code payroll.application.PayrollCreditService}). This placement is a deliberate, load-bearing
- * architectural decision, not an arbitrary one:
+ * The payroll sweep (plan §8.2 flow 3, step 1f): turns attendance into payroll credits, one assignment and one day at
+ * a time, and settles the assignments whose payroll is finished.
  *
- * <p><strong>Why this class is not in the payroll module.</strong> {@code vacancy.application.VacancyService}
- * and this module's own {@code AttendanceService}/{@code AttendanceSettingService} already depend on the
- * payroll module (for {@code PayrollRateLookupService}/{@code PayComponentLookupService} - admin-configurable
- * rate lookups). If the payroll module's own code depended back on {@code vacancy.application.lookup}/
- * {@code attendance.application.lookup} to resolve "which assignment, what did it earn today", Spring
- * Modulith would detect a forbidden CYCLE both ways - confirmed by actually trying it during this phase's
- * own development and watching {@code ModularityTests} fail with exactly that cycle, not guessed. THIS
- * module, uniquely, already legally depends on BOTH the vacancy module (assignment schedule/pay-structure,
- * via {@link VacancyAssignmentLookupService}) AND the payroll module (via the new, narrow
- * {@link PayrollCreditIngestionService} this phase adds) - so it is the one acyclic place in this codebase
- * that can orchestrate "for every active assignment, feed its settled attendance days to the payroll
- * engine" at all. All of the actual MONEY computation (the Sec 2 split, statutory caps, deduction walls,
- * anomaly detection) still lives entirely in {@code PayrollCreditService} - this class only resolves WHICH
- * day to process and WHAT its raw facts are, then hands both across via a plain {@link
- * PayrollIngestionRequest} (see that record's own Javadoc for why it duplicates rather than reuses {@link
- * VacancyAssignmentSummary}/this module's own {@link Attendance} fields).</p>
+ * <p><b>Why it lives in attendance, not payroll.</b> Vacancy and attendance call payroll, never the other way round
+ * (Spring Modulith's {@code ModularityTests} fail on a cycle). This module may read both the vacancy module (through
+ * {@link VacancyAssignmentLookupService}) and payroll's public API, so it is the one place that can walk an
+ * assignment's attendance and hand each day to payroll. All the money is worked out in payroll
+ * ({@link PayrollCreditIngestionService}); this class only decides which days are final and what their facts are.</p>
  *
- * <p>Walks forward day-by-day from the day after the assignment's latest recorded payroll credit (or its
- * own start date, if none yet) through yesterday (today may still be ongoing) or the vacancy's own end
- * date, whichever is earlier - mirrors {@link AttendanceService#closeOutMissedDays}'s identical resume-
- * from-the-gap walk. A day in {@code assignment.weekOffDays()} with no attendance fact at all is a
- * genuine, expected day off (mirrors {@code AttendanceService#closeOutMissedDaysForAssignment}'s identical
- * week-off skip) - settled, no credit due, the walk advances straight past it without stopping; a fact
- * recorded on a week-off day (the worker actually worked it) falls through to the normal checks below
- * instead, and is classified {@code CreditType.WEEK_OFF_WORK} by {@code PayrollCreditService} itself from
- * the same {@code weekOffDays} field. For every OTHER day, the walk STOPS (never advances past, so the
- * next run retries from the same point) the moment it meets a day with no attendance fact recorded at
- * all, a fact still {@link ApprovalStatus#PENDING_APPROVAL}, or a {@code PRESENT} day whose check-out time
- * is not yet known - all three mean "not final yet". An
- * {@code ABSENT_EXCUSED}/{@code ABSENT_UNEXCUSED} day earns nothing (never calls the payroll engine at
- * all) but IS a settled, terminal fact, so the walk advances past it. {@code ON_LEAVE_PAID} needs no
- * check-out at all (see {@link PayrollIngestionRequest#onLeavePaid}'s own Javadoc).</p>
+ * <p><b>A run</b> ({@link #runSweep}) first runs the attendance close-out (an absence row for every past working day
+ * nobody checked in for; it can also end assignments: day-1 no-show, auto-exit), then sweeps every accepted assignment
+ * whose payroll isn't settled yet. One assignment failing never stops the others; it is reported as a problem.</p>
  *
- * <p>Each assignment is processed in its own {@code REQUIRES_NEW} transaction (mirrors {@code
- * payroll.application.DeductionService.createBulk}'s identical per-item isolation reasoning) so one
- * assignment's failure never rolls back another's already-computed credits - a financial sweep across many
- * independent assignments, partial progress must survive.</p>
+ * <p><b>One assignment</b> ({@link #sweepOne}), all dates in the clock's zone (IST):</p>
+ * <ol>
+ *   <li><b>Employed window.</b> It starts on the first employed day: the later of the day the worker was assigned and
+ *       the vacancy's start date. It ends on the vacancy's end date, or earlier on the leaving day of an ended
+ *       assignment: a day-1 no-show has no employed day at all; an auto-exit ends on the absence that triggered it
+ *       (the latest attendance row on or before the ending); any other ending ends on the day it happened when the
+ *       worker has an attendance row that day, else on the day before. The leaving day never depends on when a
+ *       background job happened to run (plan §18 AI-4).</li>
+ *   <li><b>Days walked.</b> From the day after the latest credit (or the first employed day) to yesterday or the end of
+ *       the window, whichever comes first: today may still be going on. The days' attendance rows are read with one
+ *       query.</li>
+ *   <li><b>Each day.</b> A worked day (present, approved, checked out, Piece Rate units approved) is handed to payroll
+ *       with its facts. A week-off without a row is a paid day off on a Salary vacancy (so a full month pays the whole
+ *       salary) and nothing otherwise. Absences and leave earn no credit (an EL leave day is paid later from the EL
+ *       fund, Phase 2). A day that isn't final yet stops the walk and is reported as {@link Waiting}: the next run
+ *       picks up from there. A working day with no row at all stops an active assignment's walk (the close-out
+ *       records absences up to yesterday, so the row is genuinely missing) but is an unpaid absence on an ended one
+ *       (the close-out never visits ended assignments).</li>
+ *   <li><b>Trial.</b> An unpaid trial that isn't passed yet makes payroll save the credits HELD. Passed: the held
+ *       credits are released before the walk. Not passed when the assignment finishes: they are forfeited (the
+ *       approved rule, also applied to a vacancy that simply reached its end date). The trial rule itself is
+ *       {@link AttendanceService#isTrialPassed}.</li>
+ *   <li><b>Settling.</b> An assignment is finished once its window has ended (before today) and every day of it was
+ *       walked; with no HELD credit left it is marked settled, and the sweep stops visiting it.</li>
+ * </ol>
  *
- * <p><strong>{@link VacancyType#PIECE_RATE} days</strong> additionally gate on their own units-completed
- * approval (see {@link ApprovalStatus}) before being ingested - a {@code PRESENT} PIECE_RATE day with no
- * approved units figure yet is treated the same as "not final yet" (the walk stops there, retried on the
- * next run), exactly like a still-{@code PENDING_APPROVAL} day-level fact or a missing check-out.</p>
- *
- * <p><strong>Trial hold/release/forfeit</strong> - before anything else, every assignment with a trial
- * configured at all is checked against {@link AttendanceService#isTrialPassed}: if passed, any credit
- * currently {@code HELD} for it is released; if not passed AND the assignment has ended, every held credit
- * is forfeited instead (see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc for the full
- * state machine). This is evaluated ONCE per {@link #sweepAssignment} call and reused for every day's own
- * {@link PayrollIngestionRequest#trialPassed}, including days about to be ingested in the SAME call - safe,
- * since {@code isTrialPassed} already reflects every attendance fact on file up to today, including the
- * very days this call is about to sweep.</p>
+ * <p><b>Transactions.</b> This class has no transaction of its own: each payroll call (a day's credits, a release, a
+ * forfeit) and the settle mark is its own transaction in the module that owns the data. A failing day keeps the days
+ * before it, and calling the sweep again is always safe: payroll never credits a day twice.</p>
  */
 @Service
 public class PayrollCreditSweepService {
 
+    private static final Logger log = LoggerFactory.getLogger(PayrollCreditSweepService.class);
+
+    /** The problem text for a failure this class didn't expect; the details go to the server log only. */
+    static final String UNEXPECTED_ERROR = "Unexpected error; see the server logs.";
+
     private final AttendanceRepository attendances;
     private final AttendanceService attendanceService;
     private final VacancyAssignmentLookupService assignmentLookup;
-    private final PayrollCreditIngestionService payrollCreditIngestion;
+    private final VacancyAssignmentEndingService assignmentEnding;
+    private final PayrollCreditIngestionService payroll;
     private final Clock clock;
-    private final TransactionTemplate requiresNewTransaction;
 
     public PayrollCreditSweepService(AttendanceRepository attendances, AttendanceService attendanceService,
                                      VacancyAssignmentLookupService assignmentLookup,
-                                     PayrollCreditIngestionService payrollCreditIngestion, Clock clock,
-                                     PlatformTransactionManager transactionManager) {
+                                     VacancyAssignmentEndingService assignmentEnding,
+                                     PayrollCreditIngestionService payroll, Clock clock) {
         this.attendances = attendances;
         this.attendanceService = attendanceService;
         this.assignmentLookup = assignmentLookup;
-        this.payrollCreditIngestion = payrollCreditIngestion;
+        this.assignmentEnding = assignmentEnding;
+        this.payroll = payroll;
         this.clock = clock;
-        this.requiresNewTransaction = new TransactionTemplate(transactionManager);
-        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /**
-     * Runs the sweep across every active assignment platform-wide - callable on demand (no
-     * {@code @Scheduled} trigger this round, same "a developer/ops decision" precedent as
-     * {@link AttendanceService#closeOutMissedDays}). See class Javadoc for the full walk/stop/resume
-     * semantics and the per-assignment transaction isolation.
+     * One full run: the attendance close-out first ({@link AttendanceService#closeOutMissedDays}), then
+     * {@link #sweepOne} for every accepted assignment whose payroll isn't settled. Callable on demand (no scheduled
+     * trigger exists yet).
      *
-     * @return how many working days were ingested (payroll credits computed for) across every assignment processed
+     * <p>An assignment that fails is reported in {@link PayrollSweepResult#problems} and the run goes on with the
+     * others. A business failure (for example a missing Payroll Setting or minimum wage) keeps its own message, which
+     * tells the admin what to set up; anything else is logged with its stack trace and reported as "Unexpected error;
+     * see the server logs.", so database or constraint details never reach the response. The credits an assignment
+     * got before it failed are still counted.</p>
      */
-    public int runSweep() {
-        int totalProcessed = 0;
-        for (UUID vacancyApplicationId : assignmentLookup.findActiveAssignmentIds()) {
+    public PayrollSweepResult runSweep() {
+        int absencesRecorded = attendanceService.closeOutMissedDays();
+        int visited = 0;
+        int daysProcessed = 0;
+        int creditsCreated = 0;
+        int settled = 0;
+        int problemCount = 0;
+        int waitingCount = 0;
+        List<Problem> problems = new ArrayList<>();
+        List<Waiting> waiting = new ArrayList<>();
+        for (UUID vacancyApplicationId : assignmentLookup.findAssignmentIdsToSweep()) {
+            visited++;
+            Progress progress = new Progress();
             try {
-                Integer processed = requiresNewTransaction.execute(status -> sweepAssignment(vacancyApplicationId));
-                totalProcessed += processed != null ? processed : 0;
+                SweepOutcome outcome = sweep(vacancyApplicationId, progress);
+                if (outcome.settled()) {
+                    settled++;
+                }
+                if (outcome.waiting() != null) {
+                    waitingCount++;
+                    if (waiting.size() < PayrollSweepResult.MAX_LISTED) {
+                        waiting.add(outcome.waiting());
+                    }
+                }
             } catch (ApplicationException e) {
-                // The active-id snapshot and this per-id processing are not transactionally consistent with
-                // each other (same tolerant-of-a-stale-id/unresolvable-config reasoning as this codebase's
-                // other batch loops, e.g. AttendanceService.closeOutMissedDays) - skip and continue.
+                log.warn("Payroll sweep stopped for assignment {}: {}", vacancyApplicationId, e.getMessage());
+                problemCount++;
+                if (problems.size() < PayrollSweepResult.MAX_LISTED) {
+                    problems.add(new Problem(vacancyApplicationId,
+                            e.getMessage() != null ? e.getMessage() : UNEXPECTED_ERROR));
+                }
+            } catch (RuntimeException e) {
+                log.error("Payroll sweep failed for assignment {}", vacancyApplicationId, e);
+                problemCount++;
+                if (problems.size() < PayrollSweepResult.MAX_LISTED) {
+                    problems.add(new Problem(vacancyApplicationId, UNEXPECTED_ERROR));
+                }
             }
+            daysProcessed += progress.daysProcessed;
+            creditsCreated += progress.creditsCreated;
         }
-        return totalProcessed;
+        return new PayrollSweepResult(absencesRecorded, visited, daysProcessed, creditsCreated, settled, problemCount,
+                problems, waitingCount, waiting);
     }
 
-    private int sweepAssignment(UUID vacancyApplicationId) {
+    /**
+     * Sweeps one assignment (see the class Javadoc for the rules): credits its final employed days up to yesterday,
+     * releases or forfeits its held trial credits, and settles it when it is finished. Public so integration tests can
+     * sweep just their own assignment.
+     *
+     * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException when the application doesn't exist
+     * @throws BusinessRuleException when it was never accepted, or payroll can't credit a day as set up (the days
+     *                               before that day stay credited)
+     */
+    public SweepOutcome sweepOne(UUID vacancyApplicationId) {
+        return sweep(vacancyApplicationId, new Progress());
+    }
+
+    private SweepOutcome sweep(UUID vacancyApplicationId, Progress progress) {
         VacancyAssignmentSummary assignment = assignmentLookup.get(vacancyApplicationId);
-
-        boolean hasTrialConfigured = assignment.trialPeriodDays() != null || assignment.trialPeriodHours() != null;
-        boolean trialPassed = !hasTrialConfigured || attendanceService.isTrialPassed(vacancyApplicationId);
-        if (hasTrialConfigured) {
-            if (trialPassed) {
-                payrollCreditIngestion.releaseHeldCredits(vacancyApplicationId);
-            } else if (!assignment.active()) {
-                payrollCreditIngestion.forfeitHeldCredits(vacancyApplicationId);
-            }
+        boolean ended = assignment.assignmentEndedAt() != null;
+        if (!assignment.active() && !ended) {
+            throw new BusinessRuleException("This application was never accepted, so it has no payroll to sweep.");
         }
-
-        if (!assignment.active()) {
-            return 0;
-        }
-
+        ZoneId zone = clock.getZone();
         LocalDate today = LocalDate.now(clock);
-        LocalDate assignmentStartDate = assignment.assignmentStartedAt().atZone(clock.getZone()).toLocalDate();
-        LocalDate resumeFrom = payrollCreditIngestion.latestCreditDate(vacancyApplicationId)
-                .map(d -> d.plusDays(1)).orElse(assignmentStartDate);
-        LocalDate boundary = today.minusDays(1);
-        if (assignment.vacancyEndDate() != null && assignment.vacancyEndDate().isBefore(boundary)) {
-            boundary = assignment.vacancyEndDate();
-        }
-        if (resumeFrom.isAfter(boundary)) {
-            return 0;
+        LocalDate yesterday = today.minusDays(1);
+        LocalDate start = AttendanceService.firstEmployedDay(assignment, zone);
+        LocalDate employedEnd = lastEmployedDay(vacancyApplicationId, assignment, start, zone);
+        LocalDate walkEnd = employedEnd != null && employedEnd.isBefore(yesterday) ? employedEnd : yesterday;
+
+        boolean trialOn = trialOn(assignment);
+        boolean trialPassed = !trialOn || attendanceService.isTrialPassed(vacancyApplicationId);
+        if (trialOn && trialPassed && payroll.hasHeldCredits(vacancyApplicationId)) {
+            payroll.releaseHeldCredits(vacancyApplicationId);
         }
 
-        List<Attendance> facts = attendances.findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
-                List.of(vacancyApplicationId), resumeFrom, boundary);
-        Map<LocalDate, Attendance> factsByDate = facts.stream()
-                .collect(Collectors.toMap(Attendance::getAttendanceDate, Function.identity()));
-
-        int processed = 0;
-        LocalDate cursor = resumeFrom;
-        while (!cursor.isAfter(boundary)) {
-            Attendance fact = factsByDate.get(cursor);
-            if (fact == null && assignment.weekOffDays().contains(cursor.getDayOfWeek())) {
-                // A genuine scheduled day off: no attendance row is ever expected here (mirrors
-                // AttendanceService#closeOutMissedDaysForAssignment's identical week-off skip) - settled,
-                // terminal, no credit due, advance past it. A fact DOES exist here if the worker actually
-                // worked their nominal day off - that falls through to the normal checks below, and
-                // PayrollCreditService itself classifies it as CreditType.WEEK_OFF_WORK from weekOffDays().
-                cursor = cursor.plusDays(1);
-                continue;
-            }
-            if (fact == null || fact.getApprovalStatus() == ApprovalStatus.PENDING_APPROVAL) {
-                break; // not recorded yet / not final yet - retry this same day on the next sweep run.
-            }
-            boolean present = fact.getStatus() == AttendanceStatus.PRESENT;
-            boolean onLeavePaid = fact.getStatus() == AttendanceStatus.ON_LEAVE_PAID;
-            if (present && fact.getCheckOutAt() == null) {
-                break; // shift not yet completed (or a forgotten checkout not yet resolved) - retry later.
-            }
-            if (present && assignment.vacancyType() == VacancyType.PIECE_RATE
-                    && (fact.getUnitsApprovalStatus() == null || fact.getUnitsApprovalStatus() == ApprovalStatus.PENDING_APPROVAL)) {
-                break; // units not yet recorded/approved for this day - retry on the next sweep run.
-            }
-            if (present || onLeavePaid) {
-                payrollCreditIngestion.ingestWorkingDay(toRequest(assignment, fact, cursor, onLeavePaid, trialPassed));
-                processed++;
-            }
-            // ABSENT_EXCUSED/ABSENT_UNEXCUSED: never calls the payroll engine, but a settled, terminal fact - advance past it.
-            cursor = cursor.plusDays(1);
+        LocalDate from = payroll.latestCreditDate(vacancyApplicationId).map(d -> d.plusDays(1))
+                .filter(d -> d.isAfter(start)).orElse(start);
+        Waiting waiting = null;
+        if (!from.isAfter(walkEnd)) {
+            PayStructureType type = PayStructureType.valueOf(assignment.vacancyType().name());
+            Shift shift = new Shift(assignment.shiftStartTime(), assignment.shiftEndTime(),
+                    assignment.lunchDurationMinutes(), assignment.lunchPaid());
+            // A day-1 no-show gets nothing at all (AI-4; once ended, leavingDay walks nothing), so a Salary week-off
+            // before the worker's first attendance waits for day 1 instead of being paid now: day 1 may still turn out
+            // a no-show (step 1f review). Today's check-in counts as attendance.
+            boolean beforeDayOne = type == PayStructureType.SALARY && !ended
+                    && hasWorkingDay(assignment, start, employedEnd)
+                    && attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
+            Walk walk = new Walk(vacancyApplicationId, assignment, type, shift, ended, trialOn, trialPassed,
+                    trialOn ? trialWindowEnd(assignment, start) : null, beforeDayOne);
+            waiting = walkDays(walk, from, walkEnd, progress);
         }
-        return processed;
+
+        boolean finished = waiting == null && employedEnd != null && employedEnd.isBefore(today);
+        boolean settled = finished && settle(vacancyApplicationId, trialOn, assignment.vacancyEndDate());
+        return new SweepOutcome(vacancyApplicationId, progress.daysProcessed, progress.creditsCreated, settled,
+                waiting);
     }
 
-    private static PayrollIngestionRequest toRequest(VacancyAssignmentSummary assignment, Attendance fact, LocalDate creditDate,
-                                                     boolean onLeavePaid, boolean trialPassed) {
-        return new PayrollIngestionRequest(
-                assignment.vacancyApplicationId(), assignment.vacancyId(), assignment.workerId(), assignment.companyId(),
-                assignment.designationId(), assignment.companyAddressId(), fact.getId(), creditDate,
-                assignment.vacancyType().name(), assignment.shiftStartTime(), assignment.shiftEndTime(),
-                assignment.weekOffDays(), assignment.payRate(), assignment.overtimeAllowed(),
-                assignment.trialPeriodDays(), assignment.trialPeriodHours(), assignment.trialPeriodPaid(), trialPassed,
-                assignment.assignmentStartedAt(), onLeavePaid,
-                fact.getCheckInAt(), fact.getCheckOutAt(), fact.getOvertimeMinutes(), fact.getUnitsCompleted());
+    /**
+     * Walks {@code from..to}, handing each final employed day to payroll.
+     *
+     * @return the first day that isn't final, or {@code null} when every day was walked
+     */
+    private Waiting walkDays(Walk walk, LocalDate from, LocalDate to, Progress progress) {
+        UUID id = walk.vacancyApplicationId();
+        Map<LocalDate, Attendance> rows = attendances
+                .findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(List.of(id), from, to)
+                .stream()
+                .collect(Collectors.toMap(Attendance::getAttendanceDate, Function.identity()));
+        for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+            Attendance row = rows.get(date);
+            boolean weekOff = walk.assignment().weekOffDays().contains(date.getDayOfWeek());
+            if (row == null) {
+                if (weekOff) {
+                    if (walk.type() == PayStructureType.SALARY) {
+                        if (walk.beforeDayOne()) {
+                            return new Waiting(id, date, WaitingReason.FIRST_DAY_PENDING);
+                        }
+                        ingest(walk, Day.paidDayOff(date), progress); // Salary pays every employed day (AI-3)
+                    }
+                    continue;
+                }
+                if (walk.ended()) {
+                    continue; // an ended assignment's missing working day is an unpaid absence (AI-19)
+                }
+                return new Waiting(id, date, WaitingReason.ATTENDANCE_MISSING);
+            }
+            if (row.getApprovalStatus() == ApprovalStatus.PENDING_APPROVAL) {
+                return new Waiting(id, date, WaitingReason.APPROVAL_PENDING);
+            }
+            if (row.getStatus() != AttendanceStatus.PRESENT) {
+                continue; // ABSENT_EXCUSED / ABSENT_UNEXCUSED / ON_LEAVE_PAID: no credit (EL: the fund pays, Phase 2)
+            }
+            if (row.getCheckOutAt() == null) {
+                return new Waiting(id, date, WaitingReason.CHECKOUT_MISSING);
+            }
+            boolean pieceRate = walk.type() == PayStructureType.PIECE_RATE;
+            if (pieceRate && !unitsApproved(row)) {
+                return new Waiting(id, date, WaitingReason.UNITS_PENDING);
+            }
+            Day worked = new Day(date, DayKind.WORKED, weekOff, row.getId(), row.getCheckInAt(), row.getCheckOutAt(),
+                    paidOvertimeMinutes(walk.assignment(), row), pieceRate ? row.getUnitsCompleted() : null);
+            ingest(walk, worked, progress);
+        }
+        return null;
+    }
+
+    private void ingest(Walk walk, Day day, Progress progress) {
+        int created = payroll.ingestDay(walk.request(day));
+        progress.daysProcessed++;
+        progress.creditsCreated += created;
+    }
+
+    /**
+     * The overtime minutes payroll pays for a worked day: the recorded minutes, but never more than the time from the
+     * scheduled shift end (on the next day for a shift that crosses midnight) to the check-out, and nothing when that
+     * time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours). Plan §18 AI-29: a
+     * manual edit of the check-out doesn't recompute the recorded minutes, so the sweep re-checks them against the
+     * check-out on file. {@code null} when the vacancy doesn't allow overtime or nothing is left to pay.
+     */
+    Integer paidOvertimeMinutes(VacancyAssignmentSummary assignment, Attendance row) {
+        Integer recorded = row.getOvertimeMinutes();
+        if (!assignment.overtimeAllowed() || recorded == null || recorded <= 0) {
+            return null;
+        }
+        Instant scheduledEnd = AttendanceService.scheduledEndDateTime(row.getAttendanceDate(),
+                assignment.shiftStartTime(), assignment.shiftEndTime()).atZone(clock.getZone()).toInstant();
+        long afterShiftEnd = Math.max(0, Duration.between(scheduledEnd, row.getCheckOutAt()).toMinutes());
+        OptionalInt minimum = attendanceService.minimumOvertimeMinutes(assignment, row.getAttendanceDate());
+        if (minimum.isEmpty() || afterShiftEnd < minimum.getAsInt()) {
+            return null; // e.g. the check-out was edited back inside the grace or below the "starts after" hours
+        }
+        long paid = Math.min(recorded, afterShiftEnd);
+        return paid > 0 ? Integer.valueOf((int) paid) : null;
+    }
+
+    /**
+     * Whether the employed window from {@code start} to {@code end} ({@code null} = open) has a working day (not a
+     * week-off). Looks at most one week ahead, so a week of nothing but week-offs can't loop.
+     */
+    private static boolean hasWorkingDay(VacancyAssignmentSummary assignment, LocalDate start, LocalDate end) {
+        LocalDate last = start.plusDays(6);
+        if (end != null && end.isBefore(last)) {
+            last = end;
+        }
+        for (LocalDate date = start; !date.isAfter(last); date = date.plusDays(1)) {
+            if (!assignment.weekOffDays().contains(date.getDayOfWeek())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The last employed day, or {@code null} while there is none yet (not ended and no vacancy end date): the vacancy's
+     * end date, or the leaving day of an ended assignment when that comes first.
+     */
+    private LocalDate lastEmployedDay(UUID vacancyApplicationId, VacancyAssignmentSummary assignment, LocalDate start,
+                                      ZoneId zone) {
+        LocalDate end = assignment.vacancyEndDate();
+        if (assignment.assignmentEndedAt() != null) {
+            LocalDate leavingDay = leavingDay(vacancyApplicationId, assignment, start, zone);
+            if (end == null || leavingDay.isBefore(end)) {
+                end = leavingDay;
+            }
+        }
+        return end;
+    }
+
+    /**
+     * An ended assignment's last employed day (plan §18 AI-4). A day-1 no-show has none: the day before the first
+     * employed day, so nothing is credited (a build choice for the PO to confirm). An auto-exit ends on the absence
+     * that triggered it, the latest attendance row on or before the ending. Any other ending (company removal, ...)
+     * ends on the day it happened when the worker has an attendance row that day (removed after the shift), else on
+     * the day before.
+     */
+    private LocalDate leavingDay(UUID vacancyApplicationId, VacancyAssignmentSummary assignment, LocalDate start,
+                                 ZoneId zone) {
+        LocalDate endedOn = assignment.assignmentEndedAt().atZone(zone).toLocalDate();
+        AssignmentEndedReason reason = assignment.assignmentEndedReason();
+        if (reason == AssignmentEndedReason.DAY1_NO_SHOW) {
+            return start.minusDays(1);
+        }
+        Optional<LocalDate> latestRowByThen =
+                attendances.findLatestAttendanceDateOnOrBefore(vacancyApplicationId, endedOn);
+        if (reason == AssignmentEndedReason.AUTO_EXIT_ABSENCE) {
+            return latestRowByThen.orElse(start.minusDays(1));
+        }
+        return latestRowByThen.filter(endedOn::equals).isPresent() ? endedOn : endedOn.minusDays(1);
+    }
+
+    /**
+     * Finishes a finished assignment: its trial is checked again (fresh attendance may have passed it) and the held
+     * credits released or forfeited, then it is marked settled when no HELD credit is left. The vacancy end date the
+     * walk used goes along: if an admin changed it meanwhile, nothing is settled and the next sweep walks again.
+     *
+     * @return whether it was settled
+     */
+    private boolean settle(UUID vacancyApplicationId, boolean trialOn, LocalDate walkedThroughVacancyEndDate) {
+        if (trialOn) {
+            if (attendanceService.isTrialPassed(vacancyApplicationId)) {
+                payroll.releaseHeldCredits(vacancyApplicationId);
+            } else {
+                payroll.forfeitHeldCredits(vacancyApplicationId);
+            }
+        }
+        if (payroll.hasHeldCredits(vacancyApplicationId)) {
+            return false;
+        }
+        return assignmentEnding.markPayrollSettled(vacancyApplicationId, walkedThroughVacancyEndDate);
+    }
+
+    /** Whether the vacancy has a trial: a Salary trial is set in days, every other type's in hours. */
+    private static boolean trialOn(VacancyAssignmentSummary assignment) {
+        Integer length = assignment.vacancyType() == VacancyType.SALARY
+                ? assignment.trialPeriodDays() : assignment.trialPeriodHours();
+        return length != null && length > 0;
+    }
+
+    /**
+     * The last day of the trial window, a label payroll saves on each credit ({@code trial}). Salary: the trial's days
+     * counted from the first employed day. Other types: as many days as it takes the scheduled shift (start to end) to
+     * cover the trial's hours, rounded up. Only called when the vacancy has a trial.
+     */
+    private static LocalDate trialWindowEnd(VacancyAssignmentSummary assignment, LocalDate start) {
+        long days;
+        if (assignment.vacancyType() == VacancyType.SALARY) {
+            days = assignment.trialPeriodDays();
+        } else {
+            long shiftMinutes = AttendanceService.shiftDurationMinutes(assignment.shiftStartTime(),
+                    assignment.shiftEndTime());
+            days = (assignment.trialPeriodHours() * 60L + shiftMinutes - 1) / shiftMinutes;
+        }
+        return start.plusDays(days - 1);
+    }
+
+    private static boolean unitsApproved(Attendance row) {
+        return row.getUnitsApprovalStatus() == ApprovalStatus.APPROVED
+                || row.getUnitsApprovalStatus() == ApprovalStatus.SELF_APPROVED;
+    }
+
+    /**
+     * What the walk needs about one assignment, worked out once before it starts.
+     *
+     * @param trialWindowEnd the last day of the trial window; {@code null} without a trial
+     */
+    /**
+     * One assignment's walk. {@code beforeDayOne}: a Salary assignment whose worker has no attendance row yet, so its
+     * week-offs wait for day 1 (a day-1 no-show gets nothing).
+     */
+    private record Walk(UUID vacancyApplicationId, VacancyAssignmentSummary assignment, PayStructureType type,
+                        Shift shift, boolean ended, boolean trialOn, boolean trialPassed, LocalDate trialWindowEnd,
+                        boolean beforeDayOne) {
+
+        /** The request handing one day to payroll. */
+        PayrollIngestionRequest request(Day day) {
+            Trial trial = trialOn
+                    ? new Trial(!day.date().isAfter(trialWindowEnd), assignment.trialPeriodPaid(), trialPassed)
+                    : Trial.NONE;
+            return new PayrollIngestionRequest(vacancyApplicationId, assignment.vacancyId(), assignment.workerId(),
+                    assignment.companyId(), assignment.designationId(), assignment.companyAddressId(), type,
+                    assignment.payRate(), shift, assignment.overtimeAllowed(), trial, day);
+        }
+    }
+
+    /** What one assignment's sweep did so far; the run keeps the counts even when the assignment fails midway. */
+    private static final class Progress {
+        private int daysProcessed;
+        private int creditsCreated;
     }
 }

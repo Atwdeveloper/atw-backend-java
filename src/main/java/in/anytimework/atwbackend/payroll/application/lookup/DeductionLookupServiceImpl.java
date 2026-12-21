@@ -4,7 +4,6 @@ import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeName
 import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
-import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -56,14 +55,7 @@ class DeductionLookupServiceImpl implements DeductionLookupService {
 
     @Override
     @Transactional
-    public void markApplied(UUID deductionId) {
-        WorkerDeduction deduction = deductions.findByIdForUpdate(deductionId)
-                .orElseThrow(() -> new ResourceNotFoundException("Worker deduction not found"));
-        if (deduction.isRecurring()) {
-            throw new IllegalStateException(
-                    "markApplied must never be called for a RECURRING deduction (" + deductionId + ") - it has no \"already used\" concept.");
-        }
-        deduction.markApplied(clock.instant());
-        deductions.save(deduction);
+    public boolean claimOneTime(UUID deductionId) {
+        return deductions.claimOneTime(deductionId, clock.instant()) == 1;
     }
 }

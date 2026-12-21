@@ -187,7 +187,7 @@ class PayrollSettingValuesTest {
                 new MonthDaysValue(MonthDays.CALENDAR), new MonthDaysValue(new MonthDays(MonthDaysMode.FIXED, 26)),
                 new TimeWindowValue(new NightShiftWindow(LocalTime.of(22, 0), LocalTime.of(6, 0))),
                 new CancellationWindowsValue(windows("-:0", "24:25", "3:100")));
-        List<PayrollSettingKey> keys = List.of(PayrollSettingKey.DEFAULT_BONUS_PERCENT,
+        List<PayrollSettingKey> keys = List.of(PayrollSettingKey.STATUTORY_MIN_BONUS_PERCENT,
                 PayrollSettingKey.BONUS_EL_PAYOUT_SALARY, PayrollSettingKey.MONTH_DAYS, PayrollSettingKey.MONTH_DAYS,
                 PayrollSettingKey.NIGHT_SHIFT_WINDOW, PayrollSettingKey.CANCELLATION_WINDOWS);
 

@@ -1,24 +1,50 @@
 package in.anytimework.atwbackend.payroll.api.admin.dto;
 
+import in.anytimework.atwbackend.payroll.application.EarningAmountView;
 import in.anytimework.atwbackend.payroll.application.PayslipView;
+import in.anytimework.atwbackend.payroll.application.StatutoryAmountView;
+import in.anytimework.atwbackend.payroll.credit.api.admin.dto.PayrollCreditResponse;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.UUID;
 
-/** Sec 9.4 pay slip - see {@link PayslipView}'s own Javadoc for why this is per worker, never per company. */
+/**
+ * Spec §9.4 pay slip, from the credit lines (see {@link PayslipView}): one worker's month across every company, payable
+ * credits only. The list entries are flat, API-safe records shared with the application layer (no entity inside).
+ */
 public record PayslipResponse(
-        UUID workerId, String workerCode, String workerName, YearMonth yearMonth, BigDecimal totalGrossEarning,
-        BigDecimal totalBasic, BigDecimal totalHra, BigDecimal totalConveyance, BigDecimal totalBonus, BigDecimal totalEl,
-        BigDecimal totalEmployeePf, BigDecimal totalEmployeeEsic, BigDecimal totalEmployerPf, BigDecimal totalEmployerEsic,
-        BigDecimal totalGratuity, BigDecimal totalDeductions, BigDecimal totalOvertimeGross, BigDecimal totalNet,
+        UUID workerId,
+        String workerCode,
+        String workerName,
+        YearMonth yearMonth,
+        @Schema(description = "One per (component, destination), labelled with the payslip name of the newest Pay "
+                + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND.")
+        List<EarningAmountView> earnings,
+        @Schema(description = "The worker's statutory rows (e.g. Employee PF, Employee ESIC), one per statutory row.")
+        List<StatutoryAmountView> workerStatutory,
+        @Schema(description = "The company's statutory rows (e.g. Employer EPF, EPS, Employer ESIC, Gratuity).")
+        List<StatutoryAmountView> companyStatutory,
+        @Schema(description = "One per worker deduction applied this month: its type's payslip name, its reason and "
+                + "what it took in total.")
+        List<PayslipView.Deduction> deductions,
+        BigDecimal totalGross,
+        BigDecimal totalWorkerStatutory,
+        BigDecimal totalCompanyStatutory,
+        BigDecimal totalDeductions,
+        @Schema(description = "The part of the gross paid into the funds (e.g. Salary Bonus and EL), not the wallet.")
+        BigDecimal totalToFunds,
+        @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
+        BigDecimal totalNet,
+        @Schema(description = "The payable credits of the month, oldest first, unrounded (6 decimals).")
         List<PayrollCreditResponse> lineItems
 ) {
     public static PayslipResponse from(PayslipView v) {
-        return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.totalGrossEarning(),
-                v.totalBasic(), v.totalHra(), v.totalConveyance(), v.totalBonus(), v.totalEl(), v.totalEmployeePf(),
-                v.totalEmployeeEsic(), v.totalEmployerPf(), v.totalEmployerEsic(), v.totalGratuity(), v.totalDeductions(),
-                v.totalOvertimeGross(), v.totalNet(), v.lineItems().stream().map(PayrollCreditResponse::from).toList());
+        return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.earnings(),
+                v.workerStatutory(), v.companyStatutory(), v.deductions(), v.totalGross(), v.totalWorkerStatutory(),
+                v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(),
+                v.lineItems().stream().map(PayrollCreditResponse::from).toList());
     }
 }

@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.payroll.paystructure;
 
-import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.paystructure.domain.CalculationMethod;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
@@ -85,9 +84,9 @@ import static org.assertj.core.api.Assertions.entry;
 
 /**
  * V69 against the real {@code atw_test} database: the seeded Pay Structures (every field of every row, compared
- * with plan §4.1 / rules §2.1-§2.4), the database CHECKs, the legacy renames, the deleted permission codes and the
- * two new legal limits. It also runs the 1b repository queries once each (compare-and-bump, name history, bulk
- * deletes), so a typo in their JPQL can't wait for the services to find it.
+ * with plan §4.1 / rules §2.1-§2.4), the database CHECKs, the old pay component tables gone (V74), the deleted
+ * permission codes and the two new legal limits. It also runs the 1b repository queries once each
+ * (compare-and-bump, name history, bulk deletes), so a typo in their JPQL can't wait for the services to find it.
  *
  * <p>How the "bad row" tests stay isolated. A statement PostgreSQL refuses aborts the WHOLE transaction around it,
  * so each attempt runs in its own transaction that is always rolled back ({@link #inRolledBackTransaction}), and
@@ -130,8 +129,6 @@ class PayStructureSeedIntegrationTest {
     private PayStructureStatutoryCategoryRepository switches;
     @Autowired
     private PayrollSettingLookup settings;
-    @Autowired
-    private PayComponentLookupService legacyLookup;
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
@@ -271,42 +268,26 @@ class PayStructureSeedIntegrationTest {
     }
 
     // =============================================================================================================
-    // The old design: renamed tables, deleted permissions and API; the two new legal limits
+    // The old design: dropped tables, deleted permissions and API; the two new legal limits
     // =============================================================================================================
 
+    /** V69 moved the old catalog aside to {@code legacy_*}; V74 (step 1f) dropped it with the old engine. */
     @Test
-    void oldPayComponentTables_areRenamedLegacy_withTheirConstraintsAndIndex_andKeepTheirRows() {
-        assertThat(relationExists("legacy_pay_component")).isTrue();
-        assertThat(relationExists("legacy_pay_component_statutory_mapping")).isTrue();
+    void oldPayComponentTables_areDroppedByV74_andPayComponentIsTheNewIdentityTable() {
+        assertThat(relationExists("legacy_pay_component")).isFalse();
+        assertThat(relationExists("legacy_pay_component_statutory_mapping")).isFalse();
         assertThat(relationExists("pay_component_statutory_mapping")).isFalse();
-        // pay_component is now the new identity table, not the old catalog.
+        // pay_component is the new identity table, not the old catalog.
         assertThat(columns("pay_component")).contains("pay_structure_id", "component_kind", "built_in").doesNotContain("code");
-        assertThat(columns("legacy_pay_component")).contains("code", "name", "display_order", "status");
-
-        assertThat(constraints("legacy_pay_component")).containsKeys("legacy_pay_component_pkey", "uq_legacy_pay_component_code");
-        Map<String, String> mapping = constraints("legacy_pay_component_statutory_mapping");
-        assertThat(mapping).containsKeys("legacy_pay_component_statutory_mapping_pkey",
-                "legacy_pay_component_statutory_mapping_pay_component_id_fkey");
-        assertThat(mapping.get("legacy_pay_component_statutory_mapping_pay_component_id_fkey"))
-                .contains("REFERENCES legacy_pay_component(id)");
         assertThat(constraints("pay_component")).containsKey("pay_component_pkey");
-        assertThat(indexes("legacy_pay_component_statutory_mapping"))
-                .contains("uq_legacy_pay_comp_stat_map_component_head_effective_active");
 
         List<String> oldNames = jdbc.queryForList("SELECT conname FROM pg_constraint WHERE conname IN "
                 + "('uq_pay_component_code', 'pay_component_statutory_mapping_pkey', "
-                + "'pay_component_statutory_mapping_pay_component_id_fkey')", String.class);
+                + "'pay_component_statutory_mapping_pay_component_id_fkey', 'uq_legacy_pay_component_code', "
+                + "'legacy_pay_component_statutory_mapping_pay_component_id_fkey')", String.class);
         assertThat(oldNames).isEmpty();
         assertThat(relationExists("uq_pay_comp_statutory_mapping_component_head_effective_active")).isFalse();
-
-        assertThat(jdbc.queryForList("SELECT code FROM legacy_pay_component", String.class))
-                .contains("BONUS", "EL", "NIGHT_ALLOWANCE", "HRA", "CONVEYANCE", "OVERTIME");
-    }
-
-    @Test
-    void oldLookup_stillReadsTheRenamedTables_throughItsNativeQuery() {
-        assertThat(legacyLookup.wageBaseExcludedComponentCodes(SEED_DATE))
-                .containsExactlyInAnyOrder("BONUS", "EL", "HRA", "CONVEYANCE", "OVERTIME");
+        assertThat(relationExists("uq_legacy_pay_comp_stat_map_component_head_effective_active")).isFalse();
     }
 
     @Test
@@ -666,11 +647,6 @@ class PayStructureSeedIntegrationTest {
             found.put(rs.getString("conname"), rs.getString("def"));
         }, table);
         return found;
-    }
-
-    private List<String> indexes(String table) {
-        return jdbc.queryForList("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = ?",
-                String.class, table);
     }
 
     // =============================================================================================================

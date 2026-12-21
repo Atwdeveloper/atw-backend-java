@@ -9,6 +9,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -81,6 +82,18 @@ public class VacancyApplication extends BaseEntity {
 
     @Column(name = "company_caused", nullable = false)
     private boolean companyCaused;
+
+    /**
+     * When payroll finished with this assignment (column {@code payroll_settled_at}, V75); null while the payroll
+     * sweep still has work to do here. The sweep sets it, through
+     * {@code VacancyAssignmentEndingService#markPayrollSettled}, once a FINISHED assignment (ended, or its vacancy's
+     * end date has passed) has every employed day credited and no held unpaid-trial credit left; from then on the
+     * sweep stops visiting it. {@code VacancyService.update} clears it again when the vacancy's end date moves later
+     * and this assignment has not ended, so the added days get credited too. A payroll bookkeeping marker only: it
+     * never changes {@code status} or whether the assignment is active (see this class's Javadoc).
+     */
+    @Column(name = "payroll_settled_at")
+    private Instant payrollSettledAt;
 
     protected VacancyApplication() {
         // required by JPA
@@ -155,5 +168,23 @@ public class VacancyApplication extends BaseEntity {
     public void recordAttendanceDrivenEnd(Instant endedAt, AssignmentEndedReason reason) {
         this.assignmentEndedAt = endedAt;
         this.assignmentEndedReason = reason;
+    }
+
+    /**
+     * Records that payroll has finished with this assignment (see the {@code payrollSettledAt} field's Javadoc).
+     * A "dumb setter" like the rest of this entity: whether the assignment is really finished is checked by the
+     * caller ({@code VacancyAssignmentLookupServiceImpl#markPayrollSettled}), which knows the vacancy's end date.
+     */
+    public void markPayrollSettled(Instant at) {
+        this.payrollSettledAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Reopens this assignment for the payroll sweep (the marker goes back to null). The single-row form of
+     * {@code VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}, which {@code VacancyService.update}
+     * uses to reopen every running assignment of a vacancy in one statement when its end date moves later.
+     */
+    public void clearPayrollSettled() {
+        this.payrollSettledAt = null;
     }
 }

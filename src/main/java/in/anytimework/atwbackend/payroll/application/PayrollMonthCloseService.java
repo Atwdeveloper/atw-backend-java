@@ -1,9 +1,9 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -57,7 +57,8 @@ public class PayrollMonthCloseService {
     /**
      * Sec 9.2 stage 1: "Earnings close - no new attendance for the month. Salary workers' approved pending
      * earnings become withdrawable." Every still-{@code OPEN} credit for this company+month moves to
-     * {@link PayrollCreditStatus#EARNINGS_CLOSED}.
+     * {@link PayrollCreditStatus#EARNINGS_CLOSED}. A HELD credit (an unpaid trial not decided yet) is not touched:
+     * it stays HELD until the sweep releases or forfeits it.
      */
     @Transactional
     public PayrollMonthCloseView closeEarnings(UUID companyId, YearMonth yearMonth) {
@@ -127,9 +128,10 @@ public class PayrollMonthCloseService {
     }
 
     /**
-     * Combines the company's UUID with the calendar month into one lock key - bitwise-complemented so this
-     * method's key space can never collide with {@code PayrollCreditService}'s own, unrelated per-(worker,
-     * month) PF-cap lock keys.
+     * Combines the company's UUID with the calendar month into one lock key - bitwise-complemented to keep it
+     * apart from the credit writer's per-assignment advisory locks ({@code PayrollCreditRepository#lockAssignment},
+     * keyed on the assignment id's bits). Advisory lock keys are one shared space, so a rare collision is
+     * possible; it only makes one transaction wait for the other, never a wrong result.
      */
     private static long monthCloseLockKey(UUID companyId, YearMonth yearMonth) {
         long monthOrdinal = yearMonth.getYear() * 12L + yearMonth.getMonthValue();

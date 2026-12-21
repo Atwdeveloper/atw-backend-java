@@ -60,6 +60,9 @@ public class PayrollSettingService {
     static final String PICK_A_FUTURE_DATE = "Pick a future date.";
     static final String FIRST_OF_MONTH = "This setting can change only from the 1st of a month.";
     static final String CANCELLED_MESSAGE = "Scheduled change cancelled.";
+    /** Added to the Month days preview when the new value is Fixed (see {@link #fixedMonthDaysNote}). */
+    static final String FIXED_MONTH_DAYS_NOTE =
+            "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2).";
 
     private static final Set<PayrollSettingKey> GRACE = EnumSet.of(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES,
             PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES, PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES);
@@ -278,7 +281,7 @@ public class PayrollSettingService {
         return switch (key) {
             case MONTH_DAYS -> " Example (salary ₹20,000, 31-day month, 2 unpaid absences): "
                     + PayText.inr(monthExample(evaluation.before())) + " now → "
-                    + PayText.inr(monthExample(evaluation.value())) + ".";
+                    + PayText.inr(monthExample(evaluation.value())) + "." + fixedMonthDaysNote(evaluation.value());
             case CANCELLATION_WINDOWS -> " Example (Daily ₹1,000, 5 booked workers, cancelled 10 h before the shift): "
                     + PayText.inr(cancelExample(evaluation.before(), new BigDecimal("1000"), 5, BigDecimal.TEN)) + " now → "
                     + PayText.inr(cancelExample(evaluation.value(), new BigDecimal("1000"), 5, BigDecimal.TEN))
@@ -309,6 +312,16 @@ public class PayrollSettingService {
         int days = 31;
         int m = monthDays.mode() == MonthDaysMode.FIXED ? monthDays.days() : days;
         return SalaryMonth.calculate(new BigDecimal("20000"), days, days, 2, m).monthTotal();
+    }
+
+    /**
+     * Fixed Month days is saved and shown, but payroll credits always use the calendar days for now: the month-end
+     * adjustment that applies Fixed comes in Phase 2 (plan §16; step 1f choice AI-8). So when the new value is Fixed,
+     * the preview says so instead of refusing it. Empty for Calendar.
+     */
+    private static String fixedMonthDaysNote(SettingValue value) {
+        boolean fixed = value instanceof MonthDaysValue(MonthDays monthDays) && monthDays.mode() == MonthDaysMode.FIXED;
+        return fixed ? " " + FIXED_MONTH_DAYS_NOTE : "";
     }
 
     /**

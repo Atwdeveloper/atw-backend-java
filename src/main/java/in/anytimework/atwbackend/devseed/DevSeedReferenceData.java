@@ -233,8 +233,9 @@ public class DevSeedReferenceData {
 
     /**
      * Placeholder statutory figures for UI testing ONLY - not vetted real minimum-wage notifications.
-     * effectiveFrom 2026-01-01 matches payroll_rate's own seeded anchor date and predates every
-     * attendance/payroll date this seeder ever creates (earliest is 2026-09-15).
+     * effectiveFrom 2026-01-01 matches the date every payroll seed (Payroll Settings, statutory law, Pay
+     * Structures) starts from and predates every attendance/payroll date this seeder ever creates
+     * (earliest is 2026-09-15). Payroll credits need the minimum wage in force on each credit date.
      */
     private void seedMinimumWageRates(SeedContext ctx) {
         LocalDate effectiveFrom = LocalDate.of(2026, 1, 1);

@@ -34,8 +34,9 @@ import java.util.UUID;
  * resolves, it never creates or deletes one. A single permission ({@code payroll.manage_anomalies}) gates
  * both actions - its own V58 migration label already reads "View and resolve", not two separate concerns.
  */
-@Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, negative net, "
-        + "deduction-wall capping) - inline fixes and ageing, never a reason payroll itself stops.")
+@Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, missing date of "
+        + "birth, negative net, deduction-wall capping) - inline fixes and ageing, never a reason payroll itself "
+        + "stops.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/anomalies")
 public class AdminPayrollAnomalyController {

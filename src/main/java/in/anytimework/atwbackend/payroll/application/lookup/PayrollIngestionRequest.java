@@ -1,81 +1,115 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+
 import java.math.BigDecimal;
-import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.util.Set;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Everything {@link PayrollCreditIngestionService#ingestWorkingDay} needs for ONE assignment's ONE
- * working calendar day - deliberately built from ONLY plain types ({@code java.*}/{@code BigDecimal}/
- * {@code UUID}), never {@code vacancy.application.lookup.VacancyAssignmentSummary} or {@code
- * attendance.application.lookup.AttendanceFactSummary} directly, even though those two records carry
- * almost the same information.
+ * One employed day of one assignment, as the payroll sweep hands it to
+ * {@link PayrollCreditIngestionService#ingestDay} (plan §8.2 flow 3). Built by the attendance module's sweep
+ * ({@code attendance.application.PayrollCreditSweepService}), the one place that may read both the vacancy and the
+ * attendance modules; payroll never depends on either (they depend on payroll), so this record uses only payroll's
+ * own and plain Java types.
  *
- * <p><strong>Why this duplication exists - read before "simplifying" it away.</strong> {@code
- * vacancy.application.VacancyService} already depends on this module (for
- * {@link PayrollRateLookupService}/{@link PayComponentLookupService}), and {@code
- * attendance.application.AttendanceService}/{@code AttendanceSettingService} already depend on it too (for
- * {@link PayrollRateLookupService}). If THIS module's own code referenced either module's lookup types in
- * return position, Spring Modulith would detect a forbidden CYCLE (payroll -&gt; vacancy -&gt; payroll,
- * and payroll -&gt; attendance -&gt; payroll) - confirmed by actually introducing both and watching
- * {@code ModularityTests} fail with exactly that cycle, not guessed. Mirrors {@code
- * payroll.application.DeductionService}'s own, identical-reasoning refusal to depend on {@code
- * vacancy.application.lookup.VacancyAssignmentLookupService} for its "whole vacancy" bulk-selection need
- * (see that class's own Javadoc) - this is the SAME boundary, hit a second time by a second module.</p>
+ * <p>The sweep sends a day only once it is final: attendance approved, checked out, Piece Rate units approved. Payroll
+ * trusts that and decides the rest (which credits, the pay rules in force, the money).</p>
  *
- * <p>The only module allowed to construct and pass this record is the attendance module's own sweep
- * orchestrator ({@code attendance.application.PayrollCreditSweepService}) - it is the one place in this
- * codebase that already legally depends on BOTH {@code vacancy.application.lookup} (for the assignment
- * schedule/pay-structure) AND this module (for rate lookups), so it is the correct, acyclic place to
- * translate those two modules' own rich types into this plain shape before calling across the boundary.
- * {@code vacancyType} is passed as the enum's own {@code name()} string rather than
- * {@code vacancy.domain.VacancyType} itself, for the identical cycle-avoidance reason.</p>
- *
- * <p><strong>Payroll redesign step 1e</strong> removed the old per-vacancy {@code bonusPercent}, {@code elAmount},
- * {@code overtimeRateMultiplier} and {@code overtimeBase} (the vacancy's locked pay terms replace them) and added
- * {@code vacancyId}, the key of those terms (plan §12). Until step 1f moves crediting to the new engine, the old
- * flow credits Salary with no bonus or EL and creates no overtime credits.</p>
+ * @param vacancyId        the vacancy: the key of its locked pay terms ({@code vacancy_pay_structure})
+ * @param designationId    decides the minimum wage (skill category) and the statutory switches
+ * @param companyAddressId the work site: its state decides the minimum wage
+ * @param payRate          the vacancy's pay rate (per month, day, hour or unit, by type)
+ * @param overtimeAllowed  whether the vacancy allows overtime; without it, overtime minutes are not paid
  */
-public record PayrollIngestionRequest(
-        UUID vacancyApplicationId,
-        /** The vacancy: the key of its locked pay terms in payroll ({@code vacancy_pay_structure}). */
-        UUID vacancyId,
-        UUID workerId,
-        UUID companyId,
-        UUID designationId,
-        UUID companyAddressId,
-        UUID attendanceId,
-        LocalDate creditDate,
-        /** {@code "SALARY"}, {@code "DAILY"}, {@code "HOURLY"} or {@code "PIECE_RATE"}. */
-        String vacancyType,
-        LocalTime shiftStartTime,
-        LocalTime shiftEndTime,
-        Set<DayOfWeek> weekOffDays,
-        BigDecimal payRate,
-        boolean overtimeAllowed,
-        Integer trialPeriodDays,
-        Integer trialPeriodHours,
-        /** The vacancy's own configured flag - whether its trial window pays the worker regardless of pass/fail outcome. Drives the hold/release/forfeit rule together with {@link #trialPassed} - see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc. */
-        boolean trialPeriodPaid,
-        /** Whether {@code attendance.application.AttendanceService#isTrialPassed} currently reports this assignment's trial as passed - re-evaluated fresh by the sweep orchestrator every call, never cached. Meaningless (ignored) when {@link #trialPeriodPaid} is {@code true}, since nothing is ever held in that case. */
-        boolean trialPassed,
-        Instant assignmentStartedAt,
-        /**
-         * {@code true} for an {@code ON_LEAVE_PAID} day - no real check-in/check-out exists for one (the
-         * worker did not come in at all), so {@link #checkInAt}/{@link #checkOutAt} are both {@code null}
-         * and an HOURLY credit's regular minutes default to the FULL scheduled shift instead of a measured
-         * duration. {@code false} for an ordinary {@code PRESENT} day.
-         */
-        boolean onLeavePaid,
-        Instant checkInAt,
-        Instant checkOutAt,
-        /** Copied verbatim from the source attendance row - see {@code Attendance#overtimeMinutes}'s own Javadoc. Null/zero means no overtime credit this day. */
-        Integer overtimeMinutes,
-        /** PIECE_RATE-only input: the admin-recorded, approved units-completed count for this day (see {@code attendance.application.ManualAttendanceService#recordUnitsCompleted}) - null and never read for any other vacancy type. */
-        BigDecimal unitsCompleted
-) {
+public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId, UUID workerId, UUID companyId,
+                                      UUID designationId, UUID companyAddressId, PayStructureType vacancyType,
+                                      BigDecimal payRate, Shift shift, boolean overtimeAllowed, Trial trial, Day day) {
+
+    public PayrollIngestionRequest {
+        Objects.requireNonNull(vacancyApplicationId, "vacancyApplicationId");
+        Objects.requireNonNull(vacancyId, "vacancyId");
+        Objects.requireNonNull(workerId, "workerId");
+        Objects.requireNonNull(companyId, "companyId");
+        Objects.requireNonNull(designationId, "designationId");
+        Objects.requireNonNull(companyAddressId, "companyAddressId");
+        Objects.requireNonNull(vacancyType, "vacancyType");
+        Objects.requireNonNull(payRate, "payRate");
+        Objects.requireNonNull(shift, "shift");
+        Objects.requireNonNull(trial, "trial");
+        Objects.requireNonNull(day, "day");
+    }
+
+    /**
+     * The vacancy's shift. Paid hours = the shift less the lunch break when lunch is unpaid (spec §7.9: no half-day).
+     *
+     * @param lunchMinutes the lunch break in minutes (0 for none)
+     */
+    public record Shift(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
+
+        public Shift {
+            Objects.requireNonNull(start, "start");
+            Objects.requireNonNull(end, "end");
+            if (lunchMinutes < 0) {
+                throw new IllegalArgumentException("lunchMinutes must not be negative");
+            }
+        }
+    }
+
+    /**
+     * The trial on this day.
+     *
+     * @param inTrialWindow whether the day falls in the vacancy's trial window (a label on the credit)
+     * @param paid          whether the vacancy pays the trial whatever its outcome
+     * @param passed        whether the worker has passed the trial by now (worked time over the trial length)
+     */
+    public record Trial(boolean inTrialWindow, boolean paid, boolean passed) {
+
+        /** A vacancy without a trial. */
+        public static final Trial NONE = new Trial(false, true, true);
+
+        /** An unpaid trial whose outcome is not known yet: the day's credits are saved HELD (spec §5.5). */
+        public boolean holdCredits() {
+            return !paid && !passed;
+        }
+    }
+
+    /**
+     * The day itself.
+     *
+     * @param kind            a worked day, or a Salary week-off with no attendance (paid, plan §5 Salary month)
+     * @param weekOff         whether the date is one of the vacancy's week-off days
+     * @param attendanceId    the attendance row (empty for a paid day off)
+     * @param checkInAt       worked days only
+     * @param checkOutAt      worked days only
+     * @param overtimeMinutes approved overtime minutes (empty or 0 for none)
+     * @param unitsCompleted  Piece Rate: the approved units for the day
+     */
+    public record Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
+                      Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted) {
+
+        public Day {
+            Objects.requireNonNull(date, "date");
+            Objects.requireNonNull(kind, "kind");
+            if (kind == DayKind.WORKED && (attendanceId == null || checkInAt == null || checkOutAt == null)) {
+                throw new IllegalArgumentException("A worked day needs its attendance row, check-in and check-out");
+            }
+        }
+
+        /** A Salary week-off with no attendance row. */
+        public static Day paidDayOff(LocalDate date) {
+            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null);
+        }
+    }
+
+    /** What kind of employed day it is. */
+    public enum DayKind {
+        /** The worker came (an approved, checked-out attendance row). */
+        WORKED,
+        /** A Salary week-off the worker didn't work: still paid, so the month pays the whole salary. */
+        PAID_DAY_OFF
+    }
 }

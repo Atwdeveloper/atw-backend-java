@@ -3,10 +3,12 @@ package in.anytimework.atwbackend.payroll.domain;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -34,4 +36,13 @@ public interface WorkerDeductionRepository extends JpaRepository<WorkerDeduction
             """)
     List<WorkerDeduction> findActiveForCredit(@Param("workerId") UUID workerId, @Param("companyId") UUID companyId,
                                               @Param("approvalStatuses") Collection<DeductionApprovalStatus> approvalStatuses);
+
+    /**
+     * Uses up a ONE_TIME deduction if nothing has yet: 1 when this call took it, 0 when it was already used (or is
+     * recurring). A plain conditional UPDATE, so a second transaction waits on the row and then finds it used.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE worker_deduction SET applied_at = :at, updated_at = :at, version = version + 1 "
+            + "WHERE id = :id AND recurring = FALSE AND applied_at IS NULL", nativeQuery = true)
+    int claimOneTime(@Param("id") UUID id, @Param("at") Instant at);
 }

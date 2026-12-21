@@ -5,49 +5,39 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * The payroll-credit engine's own cross-module entry point - the narrow seam the attendance module's
- * sweep orchestrator ({@code attendance.application.PayrollCreditSweepService}) calls into, one working
- * day at a time, instead of this module ever reaching INTO vacancy/attendance itself (see
- * {@link PayrollIngestionRequest}'s own Javadoc for the full cycle-avoidance reasoning this interface
- * exists to satisfy).
+ * Payroll's entry point for the sweep (plan §8.2 flow 3): the attendance module's
+ * {@code attendance.application.PayrollCreditSweepService} walks each assignment's employed days and calls these, one
+ * day at a time. Payroll never reaches into vacancy or attendance itself (they depend on payroll, not the reverse).
+ *
+ * <p>Each method runs in its own transaction, so a day that fails rolls back alone and the days before it stay
+ * credited.</p>
  */
 public interface PayrollCreditIngestionService {
 
-    /**
-     * The latest {@code creditDate} already on file for this assignment (any credit type) - lets the
-     * orchestrator resume its day-by-day walk from the gap instead of re-scanning the whole assignment
-     * history every sweep run (mirrors {@code AttendanceRepository#findLatestAttendanceDate}'s identical
-     * "resume from the gap" reasoning). Empty for an assignment with no credits recorded at all yet.
-     */
+    /** The last credit date of an assignment (any type), where the sweep resumes; empty before its first credit. */
     Optional<LocalDate> latestCreditDate(UUID vacancyApplicationId);
 
     /**
-     * Computes and persists the payroll credit(s) - the ordinary day/week-off/trial credit, plus a
-     * separate overtime credit if {@code request} carries overtime minutes - for ONE assignment's ONE
-     * working day. Idempotent: a credit already on file for this exact (assignment, date, credit type) is
-     * left untouched, never recreated or overwritten - safe to call again for a day the orchestrator has
-     * already processed.
+     * Works out and saves the credits of one employed day with the engine: the day's own credit (DAY, or SALARY_DAY on
+     * a Salary assignment) and, for a worked day, the Extra Pay credits (WEEK_OFF_WORK on a week-off, OVERTIME for
+     * approved overtime when the vacancy allows it). Idempotent: a credit type the day already has is skipped, so
+     * calling again for the same day does nothing.
      *
-     * <p>The caller (the attendance module's own sweep orchestrator) is responsible for calling this ONLY
-     * for a day it has already determined is "final" - not still pending approval, and (for an ordinary
-     * {@code PRESENT} day) only once a check-out time is known. This method itself has no opinion on
-     * attendance-approval workflow at all; it trusts {@code request} represents a settled fact.</p>
+     * @return how many credits were created
+     * @throws in.anytimework.atwbackend.shared.exception.BusinessRuleException when the day can't be paid as set up
+     *         (no locked pay terms, a missing setting or minimum wage, no worked time); nothing is saved then
      */
-    void ingestWorkingDay(PayrollIngestionRequest request);
+    int ingestDay(PayrollIngestionRequest request);
 
     /**
-     * Releases every currently-{@code HELD} credit for this assignment back to {@code OPEN} - called by the
-     * sweep orchestrator once {@code attendance.application.AttendanceService#isTrialPassed} reports the
-     * trial has passed (see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc). A no-op (and
-     * cheap) when no credit is currently held for this assignment - safe to call every sweep run.
+     * Releases the assignment's HELD credits (its unpaid trial passed): they become OPEN and are added to the worker's
+     * running totals, month by month (plan §18 N). Does nothing when none is held.
      */
     void releaseHeldCredits(UUID vacancyApplicationId);
 
-    /**
-     * Forfeits every currently-{@code HELD} credit for this assignment - called by the sweep orchestrator
-     * when the assignment has ended WITHOUT the trial ever passing (see {@code
-     * payroll.domain.PayrollCreditStatus#FORFEITED}'s own Javadoc). A no-op (and cheap) when no credit is
-     * currently held for this assignment - safe to call every sweep run.
-     */
+    /** Forfeits the assignment's HELD credits (it ended before its unpaid trial passed). Does nothing when none is held. */
     void forfeitHeldCredits(UUID vacancyApplicationId);
+
+    /** Whether the assignment still has HELD credits (the sweep settles an ended assignment only when none is left). */
+    boolean hasHeldCredits(UUID vacancyApplicationId);
 }

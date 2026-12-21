@@ -4,7 +4,9 @@ Reference for the admin frontend. Covers the Payroll module: the per-credit comp
 deductions, the anomaly worklist, two-step month close, the four Sec 9.4 reports, and the payroll redesign's
 Payroll Setup screens: Statutory Components (§6.9), Pay Structures (§6.10), Payroll Settings (§6.6), Deduction
 Types (§6.7) and Designation statutory switches (§6.11). The old payroll rates / payroll settings screens were
-deleted in step 1c.
+deleted in step 1c. Since **step 1f (21 Dec 2026)** every credit is worked out by the new engine and saved as
+**lines** (one earning line per Pay Structure component, one statutory line per statutory row); the old fixed
+split is gone. Read the "Breaking changes in step 1f" box below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -15,11 +17,52 @@ deleted in step 1c.
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
 
+> ## Breaking changes in step 1f (21 Dec 2026)
+>
+> Credits now come from the new engine (plan `docs/payroll-redesign-plan.md` §5, §18 AI). If your screen used
+> the old credit or report fields, change it as follows:
+>
+> 1. **Credit types:** `TRIAL` and `FESTIVAL` are gone. A trial day is now a normal credit with **`trial: true`**
+>    (new list filter `?trial=true`); `FESTIVAL` is renamed **`FESTIVAL_WORK`** (not produced until the festival
+>    calendar exists, Phase 2). New: **`SALARY_DAY`**, one credit for every employed day of a Salary month,
+>    week-offs included. `creditTypes=TRIAL` or `creditTypes=FESTIVAL` is now a 400 `VALIDATION_ERROR`. (§5)
+> 2. **Fixed pay and statutory fields are gone → lines.** `basic`, `hra`, `conveyance`, `bonus`, `el`,
+>    `employeePf`, `employeeEsic`, `employerPfTotal`, `employerEsic` and `gratuity` no longer exist. The credit
+>    detail has **`earnings[]`** (one line per Pay Structure component paid) and **`statutory[]`** (one line per
+>    statutory row: Employee PF, Employer EPF, EPS, EDLI, Admin Charges, Employee/Employer ESIC, Gratuity, or any
+>    row added later). (§6.1)
+> 3. **`grossEarning` → `grossAmount`.** New on every credit: `workerStatutoryTotal`, `companyStatutoryTotal`,
+>    **`fundTotal`** (the part of the gross paid into a fund instead of the wallet, e.g. Salary Bonus and EL),
+>    `minWageTopUp`, `belowMinimumWage`, `trial` and `correctsCreditId` (Phase 2). The detail also has
+>    `versions` and `snapshot`.
+> 4. **`netAmount` = `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied`**, exactly (a
+>    database rule checks it). It used to be gross − PF − ESIC − deductions.
+> 5. **`OVERTIME` credits are no longer "all nulls":** like every credit they have totals and earning lines;
+>    `overtimeMinutes` is the minutes actually paid.
+> 6. **Reports are rebuilt from the lines** (§6.5). Payslip: the 14 fixed totals → `earnings[]`,
+>    `workerStatutory[]`, `companyStatutory[]`, `deductions[]` and `totalGross`, `totalWorkerStatutory`,
+>    `totalCompanyStatutory`, `totalDeductions`, `totalToFunds`, `totalNet` (`totalOvertimeGross` is gone:
+>    overtime is an `earnings[]` line). Earning calendar: **`employeePf` / `employeeEsic` → `workerStatutory[]`**
+>    lines + `workerStatutoryTotal`; new `creditId`, `trial`, `status`, `fundTotal`. Salary sheet: the fixed
+>    totals → `earnings[]`, `statutory[]`, `totalGross`, `totalToFunds`, `totalWorkerStatutory`,
+>    `totalCompanyStatutory`; `creditDaysCount` now counts **distinct dates**. ECR/ESIC: the four fixed PF/ESIC
+>    totals → `fields[]` (one per report field and payer, EPF and ESIC only).
+> 7. **Payslip, salary sheet and ECR/ESIC leave out `HELD` and `FORFEITED` credits** (they used to sum every
+>    status). The earning calendar still lists every credit, now with its `status`.
+> 8. **The sweep returns an object, not an integer.** `POST /api/v1/admin/payroll/credits/sweep` answers
+>    `{absencesRecorded, assignmentsVisited, daysProcessed, creditsCreated, assignmentsSettled, problemCount,
+>    problems[], waitingCount, waiting[]}` — see `docs/attendance-api.md` §4.6.
+> 9. **Payroll Settings:** `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (read only by the old engine) are
+>    deleted; 24 keys remain (§7). **Anomalies:** new type `MISSING_DOB` (§6.3).
+> 10. **Clean start:** `V74` deleted every old credit, credit deduction line, anomaly and month close (dev and
+>     test data only). The next sweep credits the past days again on the new engine, at each vacancy's current
+>     pay rate.
+
 > ## NEVER recompute a payroll amount on the frontend
 >
-> Every monetary field in every response below (`grossEarning`, `basic`, `hra`, `conveyance`, `bonus`, `el`,
-> `employeePf`, `employeeEsic`, `employerPfTotal`, `employerEsic`, `gratuity`, `netAmount`, every `totalXxx`
-> field on a report row, every deduction `amount`, every `rateValue`) **must be rendered exactly as the
+> Every monetary field in every response below (`grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`,
+> `fundTotal`, `totalDeductionsApplied`, `netAmount`, `minWageTopUp`, every earning/statutory line `amount` and
+> `baseAmount`, every `totalXxx` field on a report, every deduction `amount`) **must be rendered exactly as the
 > backend returns it** — never added, subtracted, re-split, re-rounded, or re-derived in JavaScript. The
 > backend's rounding rules are deliberately inconsistent across endpoints (see §3 below): a credit row is
 > 6-decimal-place raw arithmetic, a report total is independently CEILING-rounded to 2dp, and the two will
@@ -124,15 +167,15 @@ deliberately departs from that in several places, confirmed directly in the enti
 
 | Data | Column precision | Rounding | Why |
 |---|---|---|---|
-| `PayrollCreditResponse` — every money field (`grossEarning`, `basic`, `hra`, `conveyance`, `bonus`, `el`, `employeePf`, `employeeEsic`, `employerPfTotal`, `employerEsic`, `gratuity`, `totalDeductionsApplied`, `netAmount`) | `NUMERIC(14,6)` — 6dp | `HALF_UP` at every intermediate step; **never** collapsed to 2dp per credit | Sec 9.1: "Daily figures are kept to the paisa and rounded once at month end, per worker, upward." Collapsing per-credit would reintroduce drift the spec forbids. |
-| `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row | Same 6dp, unrounded | Same as above | A single day is never "month end" — confirmed by a dedicated unit test asserting 6dp precision survives into both. |
-| `PayslipResponse` top-level `totalXxx` fields, every `SalarySheetRowResponse.totalXxx`, every `EcrEsicRowResponse.totalXxx` | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field** | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
+| `PayrollCreditResponse` — every money field (`grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal`, `totalDeductionsApplied`, `netAmount`, `minWageTopUp`), and every credit line (`earnings[].amount`, `statutory[].baseAmount` / `.amount`, `deductions[].amount` on the detail) | `NUMERIC(14,6)` — 6dp | Each line is kept to 6dp; each credit total is the **sum of its saved 6dp lines** (step 1f, plan §18 AI-26), so `netAmount = grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` holds exactly on every credit (a database CHECK). **Never** collapsed to 2dp per credit | Sec 9.1: "Daily figures are kept to the paisa and rounded once at month end, per worker, upward." Collapsing per-credit would reintroduce drift the spec forbids. |
+| `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row | Same 6dp, unrounded | Same as above | A single day is never "month end". |
+| `PayslipResponse` top-level `totalXxx` fields, every `SalarySheetRowResponse` month total, every `EcrEsicRowResponse` field amount | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field**, after first rounding the month figure to 3dp (`HALF_UP`) so the tiny leftovers of the 6dp day lines never round a whole paisa up (a ₹15,000 Salary over 31 days sums to 15000.000008 and shows `15000.00`; step 1f). Per-line month-end rounding is Phase 2, plan §18 P | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
 | `DeductionResponse.amount` | `NUMERIC(10,2)` — this codebase's ordinary 2dp money convention | Admin-entered directly, not computed | A deduction is a flat, admin-entered rupee figure, not a derived payroll output. |
 | A Payroll Setting's number (`value` of a `NUMBER` key, §6.6) | `NUMERIC(14,4)` — 4dp, **not** 2dp | Admin-entered directly | One column serves percentages (e.g. `8.3300`), rupee amounts (e.g. `7000.0000`), and plain counts (e.g. `26.0000`) — see §7. `displayValue` prints it without trailing zeros. |
 
 Because each report total is rounded **independently**, they will not always cross-foot exactly — e.g.
-`totalGrossEarning − totalDeductions − totalEmployeePf − totalEmployeeEsic` can differ from the separately-
-rounded `totalNet` by a paisa or two. This is accepted practice in real payroll systems and is not
+`totalGross − totalWorkerStatutory − totalToFunds − totalDeductions` can differ from the separately-rounded
+`totalNet` by a paisa or two. This is accepted practice in real payroll systems and is not
 reconciled further by this backend — do not "fix" it in the UI by recomputing one field from the others.
 
 ---
@@ -140,8 +183,9 @@ reconciled further by this backend — do not "fix" it in the UI by recomputing 
 ## 4. The payroll credit lifecycle — `PayrollCreditStatus`
 
 Every `PayrollCreditResponse.status` value is one of five states. This status underlies almost every other
-endpoint in this document (it decides what a credit list shows, what a report sums, and what the PF cap and
-month-close actions touch), so it is worth understanding fully before reading the endpoint tables below.
+endpoint in this document (it decides what a credit list shows, what a report sums, and what the running
+totals and month-close actions touch), so it is worth understanding fully before reading the endpoint tables
+below.
 
 ```
                  ┌────────────────────────────────────────────┐
@@ -156,58 +200,67 @@ month-close actions touch), so it is worth understanding fully before reading th
                                  │          (trial passed)
                                  ▼
                             FORFEITED
-                       (assignment ended
+                       (assignment finished
                         before trial passed)
 ```
 
 | Status | Meaning | Entered from | Advanced by |
 |---|---|---|---|
-| **`HELD`** | Computed and saved with its real, final amount, but **not yet payable**. Only ever applies to a credit that belongs to an **unpaid** trial window (`Vacancy.trialPeriodPaid == false`) whose pass/fail outcome is not yet known. | Set at construction, before the first save, whenever `!trialPeriodPaid && !trialPassed` at computation time — applied uniformly to every credit type a day produces (`DAY`/`WEEK_OFF_WORK`/`TRIAL`/`OVERTIME`), never to just one. | `release()` → `OPEN`, or `forfeit()` → `FORFEITED` |
+| **`HELD`** | Computed and saved with its real, final amount, but **not yet payable**. Only ever applies to a credit that belongs to an **unpaid** trial (`Vacancy.trialPeriodPaid == false`) the worker has not passed yet. | Set when the credit is saved, whenever `!trialPeriodPaid && !trialPassed` on that sweep — applied uniformly to every credit the day produces (`DAY`/`SALARY_DAY`/`WEEK_OFF_WORK`/`OVERTIME`), never to just one. The credit's `trial` flag is a separate label (the day is inside the trial window). | The sweep: `release()` → `OPEN` once the trial is passed, or `forfeit()` → `FORFEITED` when the assignment finishes first |
 | **`OPEN`** | Just computed (paid-trial or passed-trial credits start here directly), or just released from `HELD`. This credit's company+month is still open. | Construction default, or `release()` from `HELD` | `markEarningsClosed()` → `EARNINGS_CLOSED`, or `markFullyClosed()` → `PENDING_WALLET_CREDIT` directly |
 | **`EARNINGS_CLOSED`** | This credit's company+month reached the Sec 9.2 **first** close ("earnings close" — salary workers' approved pending earnings become withdrawable). Stamped with `payrollMonthCloseId`. | `markEarningsClosed()`, called in bulk by `POST .../month-close/.../close-earnings` for every then-`OPEN` credit in that company+month | `markFullyClosed()` → `PENDING_WALLET_CREDIT` |
 | **`PENDING_WALLET_CREDIT`** | This credit's company+month reached the Sec 9.2 **second** close ("full close" / billing). Named for what *should* happen next — no wallet module exists yet in this codebase to actually move money, so this is the credit's **final, stable state for now**. | `markFullyClosed()`, called in bulk by `POST .../month-close/.../close-fully` for every credit **not already** `PENDING_WALLET_CREDIT` (i.e. both still-`OPEN` and `EARNINGS_CLOSED`) | Terminal — nothing in this codebase advances it further |
-| **`FORFEITED`** | This credit's unpaid trial **failed** (the assignment ended before the trial passed). The worker never receives this amount. Kept only for audit/traceability. | `forfeit()` | Terminal |
+| **`FORFEITED`** | This credit's unpaid trial **failed**: the assignment finished (it ended, or its vacancy's end date passed) before the trial was passed. The worker never receives this amount. Kept only for audit/traceability. | `forfeit()`, called by the sweep when it settles a finished assignment (`docs/attendance-api.md` §4.6) | Terminal |
 
 **Where this matters elsewhere in this document:**
 - `GET /payroll/credits` and `GET /payroll/credits/{id}` return every status unfiltered unless you pass the
   `statuses` query filter yourself — including `HELD` and `FORFEITED` rows.
-- `PayrollCreditRepository#sumEmployeePf` (the running monthly employee-PF cap, §6.1) **excludes** `HELD` and
-  `FORFEITED` credits — nothing has actually been deducted from anyone for either.
+- **Running totals** (`payroll_running_total`: what a worker already paid this month on a statutory row with a
+  wage ceiling, Employee PF today, across all companies — it caps that row at ₹1,800 a month): a `HELD` credit
+  is worked out against the totals as they stand but is **not added** to them until it is released; a
+  `FORFEITED` credit is never added (plan §18 N, AI-14). Known limit: a release can push a month over the cap if
+  other credits used the headroom in the meantime (Phase 2 corrections can fix it).
 - `POST .../close-earnings` only ever touches `OPEN` credits; `POST .../close-fully` only ever touches
   `OPEN`+`EARNINGS_CLOSED` credits. **`HELD` credits are silently skipped by both** — a month can be fully
   closed while credits for that same company+month are still sitting `HELD`, pending a trial outcome (see
   Open Questions).
-- All four report endpoints (payslip, earning calendar, salary sheet, ECR/ESIC file) are **status-blind** —
-  they sum every `PayrollCredit` row in the date range regardless of status, including `HELD` and
-  `FORFEITED` ones. A `FORFEITED` credit (money the worker will never be paid) is summed into a payslip
-  total exactly like an `OPEN` one. See Open Questions.
+- **Reports (changed in step 1f):** payslip, salary sheet and ECR/ESIC sum **payable** credits only (`OPEN`,
+  `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`) — `HELD` and `FORFEITED` are left out. The earning calendar
+  still lists every credit, each with its `status`, so a screen can show "pending trial" and "forfeited" days.
 
 ---
 
 ## 5. `CreditType` — what kind of earning a credit represents
 
-`PayrollCreditResponse.creditType` (and `EarningCalendarRowResponse.jobType`, the same enum under a
-different field name) is one of:
+*(Reworked in step 1f, plan §18 AI-1 to AI-3.)* `PayrollCreditResponse.creditType` (and
+`EarningCalendarRowResponse.jobType`, the same values under a different field name) is one of:
 
 | Value | Meaning | Produced today? |
 |---|---|---|
-| `DAY` | An ordinary worked day. | Yes |
-| `OVERTIME` | A **separate** lump-sum credit alongside a day's ordinary credit, only when overtime minutes exist and the vacancy allows overtime. No component split, no PF/ESIC/employer-cost step at all — see the null-field note below. | Yes |
-| `WEEK_OFF_WORK` | A working day that falls on one of the assignment's configured week-off days. Takes precedence over `TRIAL` when both could apply to the same day. | Yes |
-| `TRIAL` | A **label only** this phase — split and taxed identically to `DAY`. Its only real effect is making the credit eligible for the `HELD`/`release`/`forfeit` gate in §4 when the trial is unpaid and not yet passed. | Yes |
-| `FESTIVAL` | Seeded for a future company holiday/festival-calendar concept that does not exist yet. | **No** — never produced by any code path today |
-| `CORRECTION` | Seeded for the Sec 9.5 "post-close corrections become new rows next month" rule, not implemented this phase. | **No** — never produced by any code path today |
+| `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Hours paid: Daily = the shift's paid hours (no half-day); Hourly and Piece Rate = the actual check-in → check-out time, never more than the shift's paid hours (the shift minus an unpaid lunch). | Yes |
+| `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in). | Yes |
+| `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid: the overtime attendance recorded, but never more than the time from the scheduled shift end to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). | Yes |
+| `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). | Yes |
+| `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
+| `CORRECTION` | A later fix of an earlier credit (`correctsCreditId` points at it). | **No** — Phase 2 |
 
-**OVERTIME's null-field shape** — a DB check constraint (`chk_payroll_credit_overtime_shape`) enforces this
-exactly: for an `OVERTIME` credit, `basic`/`hra`/`conveyance`/`bonus`/`el`/`employeePf`/`employeeEsic`/
-`employerPfTotal`/`employerEsic`/`gratuity` are **all `null`** (genuinely not applicable, not zero) and
-`overtimeMinutes` is populated; `netAmount` equals `grossEarning` exactly, and `totalDeductionsApplied` is
-always `0` (never `null`) because deductions are never looked up for an overtime credit at all. For every
-**other** credit type, `basic` is guaranteed non-null and `overtimeMinutes` is always `null`.
+**Rules that hold for every credit type:**
+- **One day can make up to three credits:** the day's own (`DAY` or `SALARY_DAY`), `WEEK_OFF_WORK` on a worked
+  week-off, and `OVERTIME`. An Extra Pay credit whose total comes to ₹0 is not saved.
+- **`trial` is a label, not a type.** `trial: true` means the day falls inside the vacancy's trial window.
+  Whether the money is payable is the `status` (§4): `HELD` while an unpaid trial is not yet passed.
+- **Deductions only on the day credit of a worked day** — never on an Extra Pay credit and never on a Salary
+  week-off (plan §18 AI-9). So an `OVERTIME` or `WEEK_OFF_WORK` credit always has `totalDeductionsApplied: 0`.
+- **Extra Pay credits are never split** into Basic/HRA/...: their earning lines are the event's own Extra Pay
+  items, plus the Extra Pay part of any Included benefit whose base holds that Extra Pay. An overtime credit gets
+  no 50% add-back (plan §18 N, AG).
+- **`overtimeMinutes`** is set on every `OVERTIME` credit and on no other (a database CHECK; null fields are left
+  out of the JSON).
+- **No new credit types are invented by the frontend:** filter and badge only the values above.
 
 `vacancyApplicationId` + `creditDate` + `creditType` together form this row's idempotency/uniqueness key (DB
-unique index `uq_payroll_credit_app_date_type`) — an ordinary day credit and its `OVERTIME` sibling for the
-same date are two separate rows, independently unique.
+unique index `uq_payroll_credit_app_date_type`) — a day credit, its `WEEK_OFF_WORK` and its `OVERTIME` sibling
+for the same date are separate rows, each unique, so running the sweep again never pays a day twice.
 
 ---
 
@@ -221,9 +274,10 @@ here. A credit is only ever produced by the attendance module's sweep (a differe
 audit trail behind every report in §6.5 — this table "grows without bound over time (one row per worked day
 per assignment)", per the service's own comment, so pagination here is a genuine scalability control.
 
-**List and get share one DTO** (`PayrollCreditResponse`) — justified because the mapping from entity to DTO
-is a flat 1:1 column copy with zero extra per-row lookups, so there is no heavier list-time cost a split
-Summary/full-Response pair would need to economize on.
+**List and detail use two DTOs** (changed in step 1f): the list returns `PayrollCreditResponse` — the credit's
+header only, no extra query per row (the table grows by several rows per worker per day). `GET /{id}` returns
+`PayrollCreditDetailResponse` — the same header plus the lines that explain it, read with one query per line
+table. Never call the detail once per list row; open it when the admin clicks a credit.
 
 #### `GET /`
 **Permission:** `payroll.view_credits`
@@ -235,54 +289,77 @@ Request — all query params optional except pagination:
 | `companyId` | UUID | |
 | `workerId` | UUID | |
 | `vacancyApplicationId` | UUID | |
-| `creditTypes` | `Set<CreditType>` | repeatable, multiselect |
-| `statuses` | `Set<PayrollCreditStatus>` | repeatable, multiselect |
-| `creditDateFrom` | ISO-8601 date | see note below |
-| `creditDateTo` | ISO-8601 date | see note below |
+| `creditTypes` | `Set<CreditType>` | repeatable, multiselect (§5). `TRIAL` / `FESTIVAL` no longer exist → 400 `VALIDATION_ERROR` |
+| `statuses` | `Set<PayrollCreditStatus>` | repeatable, multiselect (§4) |
+| `trial` | boolean | **New in step 1f.** `true` = only credits inside a trial window, `false` = only the others, absent = both. (Replaces filtering on the old `TRIAL` type.) |
+| `creditDateFrom` | ISO-8601 date | first date to include |
+| `creditDateTo` | ISO-8601 date | last date to include |
 | `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `creditType`, `status`, `netAmount`, `createdAt`. Global ceiling: default page size 100, max 500. |
 
 Every filter is independently optional and AND-combined — an absent filter is simply never applied (not
 "match nothing"); with every filter absent, the query is genuinely unfiltered.
 
-> **Date-range gotcha, confirmed in code:** `creditDateFrom`/`creditDateTo` are only applied as a predicate
-> when **both** are supplied together. Passing only one of the two silently filters nothing by date at all —
-> no validation error, and no open-ended range either. See Open Questions.
+> **Date range (fixed in step 1f):** `creditDateFrom` and `creditDateTo` now work on their own too — only
+> `creditDateFrom` = from that date on, only `creditDateTo` = up to that date, both = between them (inclusive).
+> Before step 1f a lone date was silently ignored.
 
-Response: `ApiResponse<PageResponse<PayrollCreditResponse>>`
+Response: `ApiResponse<PageResponse<PayrollCreditResponse>>`. Each row (`PayrollCreditResponse`, also used for
+the payslip's `lineItems`):
 
-```jsonc
-// illustrative shape only — not a verified real-world calculation
+| Field | Type | Notes |
+|---|---|---|
+| `id`, `vacancyApplicationId`, `workerId`, `companyId` | UUID | |
+| `attendanceId` | UUID, omitted when empty | the attendance row the credit came from; **left out for a Salary week-off** (nobody checked in) |
+| `creditDate` | date | |
+| `creditType` | `CreditType` | §5 |
+| `trial` | boolean | the day is inside the vacancy's trial window (a label — payability is `status`) |
+| `status` | `PayrollCreditStatus` | §4 |
+| `grossAmount` | decimal, 6dp | every earning line added up (was `grossEarning`) |
+| `workerStatutoryTotal` | decimal, 6dp | the worker's statutory lines (Employee PF, Employee ESIC) |
+| `companyStatutoryTotal` | decimal, 6dp | the company's statutory lines (Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity) — billed on top of the wage, never taken from the worker |
+| `fundTotal` | decimal, 6dp | the part of the gross paid into a fund instead of the wallet (a Benefit set to "Into the fund": by default Salary Bonus and EL; Daily/Hourly/Piece Rate Bonus and EL are paid with each credit, so `0` there) |
+| `totalDeductionsApplied` | decimal, 6dp | what the deduction walls let through (§6.2); `0` on every credit except the day credit of a worked day |
+| `netAmount` | decimal, 6dp | to the wallet: `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` (exact; can be negative → `NEGATIVE_NET` anomaly) |
+| `minWageTopUp` | decimal, 6dp | what the engine added to reach the minimum wage — **already inside the earning lines**, never add it again |
+| `belowMinimumWage` | boolean | the day earned less than the minimum wage before the top-up |
+| `overtimeMinutes` | int, omitted when empty | only on `OVERTIME` credits: the minutes paid |
+| `payrollMonthCloseId` | UUID, omitted when empty | set by the month close (§6.4) |
+| `correctsCreditId` | UUID, omitted when empty | Phase 2 (`CORRECTION` credits) |
+| `createdAt` | timestamp | |
+
+Example list row — plan Example 1, a Daily ₹1,000 vacancy (8 paid hours), one worked day with a ₹50 Food
+deduction. Empty fields are left out of the JSON (the API omits nulls everywhere):
+
+```json
 {
-  "id": "9b1e2c3d-4f5a-4b6c-8d7e-1a2b3c4d5e6f",
-  "vacancyApplicationId": "a1b2c3d4-...",
-  "workerId": "c3d4e5f6-...",
-  "companyId": "e5f6a7b8-...",
-  "attendanceId": "f7a8b9c0-...",
-  "creditDate": "2026-12-01",
+  "id": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd",
+  "vacancyApplicationId": "a1111111-1111-4111-8111-111111111111",
+  "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+  "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "attendanceId": "b2222222-2222-4222-8222-222222222222",
+  "creditDate": "2026-10-05",
   "creditType": "DAY",
-  "grossEarning": 807.692300,
-  "basic": 403.846200,
-  "hra": 201.923100,
-  "conveyance": 168.653500,
-  "bonus": 33.653800,
-  "el": 20.192300,
-  "employeePf": 48.461500,
-  "employeeEsic": 3.028800,
-  "employerPfTotal": 59.365100,
-  "employerEsic": 13.125000,
-  "gratuity": 19.425000,
-  "totalDeductionsApplied": 0.000000,
-  "netAmount": 756.201800,
-  "overtimeMinutes": null,
+  "trial": false,
   "status": "OPEN",
-  "payrollMonthCloseId": null,
-  "createdAt": "2026-12-02T04:30:00Z"
+  "grossAmount": 1000.000000,
+  "workerStatutoryTotal": 63.750000,
+  "companyStatutoryTotal": 105.300000,
+  "fundTotal": 0.000000,
+  "totalDeductionsApplied": 50.000000,
+  "netAmount": 886.250000,
+  "minWageTopUp": 0.000000,
+  "belowMinimumWage": false,
+  "createdAt": "2026-10-06T04:30:00Z"
 }
 ```
 
+The same day's approved overtime hour is a second row: `"creditType": "OVERTIME"`, `"overtimeMinutes": 60`,
+`"grossAmount": 125.000000` (Basic ₹500 ÷ 8 h × 2), every statutory total `0.000000` (overtime is outside the
+statutory base), `"totalDeductionsApplied": 0.000000`, `"netAmount": 125.000000`.
+
 Errors (beyond the cross-cutting set in §1): none beyond `VALIDATION_ERROR` (bad sort field, or a query
 param that fails type conversion — a malformed UUID, an unrecognized `CreditType`/`PayrollCreditStatus`
-token, or a non-ISO-8601 date).
+token such as the removed `TRIAL`, a `trial` value that is not `true`/`false`, or a non-ISO-8601 date).
 
 #### `GET /{id}`
 **Permission:** `payroll.view_credits` — the **identical** code as list; there is no separate, finer-grained
@@ -290,15 +367,72 @@ permission for "get one" vs "list".
 
 Request: path variable `id` (UUID).
 
-Response: `ApiResponse<PayrollCreditDetailResponse>` — one list row's fields plus `deductions: [{deductionId,
-deductionTypeId, deductionTypeName, amount, recurring, reason}]`, what each deduction actually took from this
-credit (step 1c: `type` became `deductionTypeId` + `deductionTypeName`, the type's current name).
+Response: `ApiResponse<PayrollCreditDetailResponse>` — every list-row field above, plus:
 
-**No ownership check of any kind** — `PayrollCreditService.get()` is a plain `findById`; any admin holding
-`payroll.view_credits` (or super-admin) can fetch any credit, for any company or worker, by id.
+| Field | Shape | Notes |
+|---|---|---|
+| `versions` | `{vacancyPayStructureId, payStructureVersionId, payStructureVersionNo, minimumWageRateId}` | the rule versions this credit used (spec §0.2: every amount can be explained later) |
+| `earnings[]` | `{payComponentId, name, payslipName, kind, section, lineKind, insidePayRate, extraPayPart, goesTo, amount}` | one line per Pay Structure component paid, in screen order (section, then the version's order). Names are the credit's own Pay Structure version's. `section` = `PAY_RATE_BREAKUP` / `BENEFITS` / `EXTRA_PAY`; `lineKind` = `COMPONENT` (step 1f writes only these; `MONTH_END_ADJUSTMENT` and `ARREARS` are Phase 2); `insidePayRate` = part of the pay rate (e.g. Included Bonus) vs paid on top; `extraPayPart` = the Extra Pay part of a component, on an Extra Pay credit; `goesTo` = `WALLET`, or `FUND` for a Benefit paid into its fund (which fund = the component `kind`) |
+| `statutory[]` | `{statutoryComponentId, statutoryComponentRateId, categoryCode, name, paidBy, reportField, ratePercent, baseAmount, amount, note}` | one line per statutory row worked out, sorted by category, worker before company, then name. `name`, `reportField` and `ratePercent` come from the rate row used (it never changes once in force). `baseAmount` = the wages the rate was applied to. A ₹0 line is kept when its `note` explains it (e.g. "capped: ₹1,800 already this month (all companies), max ₹1,800 a month", "worker is 58+: moved to Employer EPF"); rows with no base, no amount and no note are not saved. `note` is left out when empty |
+| `deductions[]` | `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}` | what each worker deduction actually took from this credit after the walls (stored per credit since `V66`); `reason` is left out when empty |
+| `snapshot` | JSON object | the settings and facts the engine used, saved with the credit: `settings`, `monthDays`, `facts` (pay rate, hours, units, days in month, night shift, minimum daily wage, worker age, date of birth missing, overtime hours, already this month, trial flags), `statutoryVersions`, `eligibility`, `structureNotes`. For support/audit screens; show it as read-only JSON, don't build business logic on its inner keys |
 
-Errors: `RESOURCE_NOT_FOUND` (no credit with this id — `PayrollCreditService.get()` throws explicitly, and a
-dedicated integration test confirms it), `VALIDATION_ERROR` (id not a parseable UUID).
+Example `GET /{id}` for the Example 1 day credit above (the list-row fields are shortened to `...`;
+fictional ids):
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd",
+    "...": "every list-row field, as in the example above",
+    "versions": {
+      "vacancyPayStructureId": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "payStructureVersionId": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "payStructureVersionNo": 1,
+      "minimumWageRateId": "7c8d9e0f-3a4b-4c5d-9e6f-7a8b9c0d1e2f"
+    },
+    "earnings": [
+      {"payComponentId": "c0000001-0000-4000-8000-000000000001", "name": "Basic Pay", "payslipName": "Basic", "kind": "BASIC_PAY", "section": "PAY_RATE_BREAKUP", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 500.000000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000002", "name": "House Rent Allowance", "payslipName": "HRA", "kind": "ALLOWANCE", "section": "PAY_RATE_BREAKUP", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 250.000000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000003", "name": "Conveyance Allowance", "payslipName": "Conveyance", "kind": "BALANCE_OF_PAY_RATE", "section": "PAY_RATE_BREAKUP", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 183.350000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000004", "name": "Bonus", "payslipName": "Advance bonus", "kind": "STATUTORY_BONUS", "section": "BENEFITS", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 41.650000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000005", "name": "Earned Leave", "payslipName": "EL", "kind": "EARNED_LEAVE", "section": "BENEFITS", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 25.000000}
+    ],
+    "statutory": [
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "paidBy": "WORKER", "reportField": "ECR: employee share", "ratePercent": 12.0000, "baseAmount": 500.000000, "amount": 60.000000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000005", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000005", "categoryCode": "EPF", "name": "Admin Charges", "paidBy": "COMPANY", "reportField": "ECR: admin charges", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000004", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000004", "categoryCode": "EPF", "name": "EDLI", "paidBy": "COMPANY", "reportField": "ECR: EDLI", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000002", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000002", "categoryCode": "EPF", "name": "Employer EPF", "paidBy": "COMPANY", "reportField": "ECR: employer EPF", "ratePercent": 3.6700, "baseAmount": 500.000000, "amount": 18.350000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000003", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000003", "categoryCode": "EPF", "name": "Employer EPS", "paidBy": "COMPANY", "reportField": "ECR: EPS", "ratePercent": 8.3300, "baseAmount": 500.000000, "amount": 41.650000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000006", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000006", "categoryCode": "ESIC", "name": "Employee ESIC", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "ratePercent": 0.7500, "baseAmount": 500.000000, "amount": 3.750000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000007", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000007", "categoryCode": "ESIC", "name": "Employer ESIC", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "ratePercent": 3.2500, "baseAmount": 500.000000, "amount": 16.250000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000008", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000008", "categoryCode": "GRATUITY", "name": "Gratuity", "paidBy": "COMPANY", "reportField": "Gratuity pool", "ratePercent": 4.8100, "baseAmount": 500.000000, "amount": 24.050000}
+    ],
+    "deductions": [
+      {"deductionId": "91be1373-7e04-5446-9763-40bb55a8e2d3", "deductionTypeId": "83126812-9aa0-4c77-b80e-9551e49cd45f", "deductionTypeName": "Food", "amount": 50.000000, "recurring": true, "reason": "Site canteen"}
+    ],
+    "snapshot": {
+      "settings": {"salaryPayout": "INTO_FUND", "otherPayout": "WITH_EACH_CREDIT", "...": "..."},
+      "monthDays": {"mode": "CALENDAR"},
+      "facts": {"daysInMonth": 31, "workedShifts": 1, "nightShift": false, "dateOfBirthMissing": false, "inTrialWindow": false, "...": "..."},
+      "statutoryVersions": ["..."],
+      "eligibility": ["..."],
+      "structureNotes": []
+    }
+  }
+}
+```
+
+Reading it: worker statutory `60.00 + 3.75 = 63.75`, company statutory `105.30`, wallet `1,000 − 63.75 = 936.25`,
+minus the ₹50 Food deduction = net `886.25` — the backend sends all of these; the frontend only displays them.
+The `snapshot` contents above are abbreviated (`"..."`); the real object holds every value listed in the table.
+
+**No ownership check of any kind** — `PayrollCreditQueryService.get()` is a plain lookup by id; any admin
+holding `payroll.view_credits` (or super-admin) can fetch any credit, for any company or worker, by id.
+
+Errors: `RESOURCE_NOT_FOUND` ("Payroll credit not found" — no credit with this id), `VALIDATION_ERROR` (id
+not a parseable UUID).
 
 ---
 
@@ -350,6 +484,23 @@ Business rules:
 - An Inactive type can't be used for new deductions (existing ones keep applying).
 - Both `companyId` and `workerId` must resolve to real rows, but there is **no check that the worker is
   actually assigned to/employed by that company** — flagged in Open Questions.
+
+**How payroll takes a deduction (step 1f, plan §18 AI-9, AI-15, AI-32):**
+- Only a `NOT_REQUIRED` or `APPROVED` deduction is taken (never `PENDING_APPROVAL` / `REJECTED`), for the same
+  worker **and** company, and only from credits dated on or after the day the deduction was made.
+- It is taken **only from the day credit of a worked day** (`DAY`, or `SALARY_DAY` on a worked day) — never from
+  an Extra Pay credit (`OVERTIME`, `WEEK_OFF_WORK`) and never from a Salary week-off.
+- A **one-time** deduction is taken once, by the first worked day that can take it; `appliedAt` is set then. The
+  claim is atomic, so two sweeps running together can't both take it. A **recurring** deduction is taken on
+  every worked day, at most once per date.
+- **Two walls** cap the total taken from one credit, both measured on the pay that goes to the wallet (gross
+  minus the part sent to funds): at most `MAX_TOTAL_DEDUCTION_PERCENT` (seeded 50%) of it, and, while
+  `MIN_WAGE_WALL` is On, never so much that it falls below the day's minimum-wage floor. When a wall bites, each
+  deduction is scaled down (the last one takes the rounding remainder) and a `DEDUCTION_CAPPED` anomaly is
+  raised (§6.3).
+- What each deduction actually took is stored per credit and shown in the credit detail (§6.1), the payslip
+  and the earning calendar (§6.5).
+- A forfeited trial credit leaves its one-time deductions used up (today's behaviour, AI-15).
 
 Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `RESOURCE_NOT_FOUND` ("Deduction
 type not found", "Company not found" or "Worker not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is
@@ -435,8 +586,9 @@ inline fixes and ageing; payroll never stops."* Every row here is raised **autom
 engine (§6.1) at the moment it computes a credit — this controller only **lists** and **resolves**; it never
 creates or deletes a row. A single permission, `payroll.manage_anomalies`, gates both actions.
 
-**An anomaly never blocks, delays, or rolls back anything.** Confirmed by reading `PayrollCreditService` in
-full: the credit is always built and saved *before* any anomaly check runs. Confirmed again by reading
+**An anomaly never blocks, delays, or rolls back anything.** The credit engine
+(`payroll/credit/application/PayrollCreditService`, step 1f) saves the credit and raises its anomalies in the
+same step; an anomaly is a note for the admin, never a reason to stop. Confirmed by reading
 `PayrollMonthCloseService` in full: neither `closeEarnings` nor `closeFully` reference `PayrollAnomaly` at
 all — an unresolved anomaly can never block a month from closing.
 
@@ -484,15 +636,18 @@ parseable UUID).
 
 | Value | Meaning | Tied to one credit? |
 |---|---|---|
-| `MISSING_UAN` | The worker has no UAN number on file at the moment a credit was computed for them. | No — worker-level fact; `payrollCreditId` is `null` (DB-enforced) |
-| `MISSING_ESIC` | The worker has no ESIC number on file. A stand-in for the spec's "ESIC breach" example — a real breach/ceiling isn't modeled this phase since ESIC itself has no cap in this codebase. | No — worker-level fact |
-| `NEGATIVE_NET` | One specific credit's own `netAmount` computed below zero. | Yes — always set |
-| `DEDUCTION_CAPPED` | This credit's requested active-deduction total exceeded the minimum-wage/50%-of-wages wall (§6.5's deduction-wall note), so less than the full requested amount was actually applied. | Yes — always set |
+| `MISSING_UAN` | The worker has no UAN number on file. Since step 1f raised only when the credit actually has EPF lines. `details`: "No UAN number on file for this worker." | No — worker-level fact; `payrollCreditId` is left out (DB-enforced) |
+| `MISSING_ESIC` | The worker has no ESIC number on file. Since step 1f raised only when the credit actually has ESIC lines. A stand-in for the spec's "ESIC breach" example. `details`: "No ESIC number on file for this worker." | No — worker-level fact |
+| `MISSING_DOB` | **New in step 1f.** The worker has no date of birth on file, so the statutory age rules (e.g. Employer EPS stops at 58) used age 0. `details`: "No date of birth on file for this worker, so the statutory age rules (e.g. EPS stops at 58) used age 0." | No — worker-level fact |
+| `NEGATIVE_NET` | One specific credit's own `netAmount` computed below zero. `details`: "Net amount for this credit is negative: ₹…". | Yes — always set |
+| `DEDUCTION_CAPPED` | This credit's requested deduction total was more than a deduction wall lets through (§6.2), so less than the full amount was taken. `details`: "Requested deductions of ₹X capped to ₹Y by the minimum-wage/50%-of-wages wall." (only "the 50%-of-wages wall" while `MIN_WAGE_WALL` is Off). | Yes — always set |
 
-`MISSING_UAN`/`MISSING_ESIC` are de-duplicated — a new row is only raised if no unresolved row of that exact
-type already exists for that worker (checked via a plain `exists` query, **not** lock-protected — see Open
-Questions). `NEGATIVE_NET`/`DEDUCTION_CAPPED` are never de-duplicated; every qualifying credit raises its own
-row.
+`MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB` are raised **once while unresolved** — a new row is only raised if no
+unresolved row of that exact type exists for that worker. Since step 1f this is race-safe: a unique partial
+index (`uq_payroll_anomaly_open_worker_level`) makes two sweeps running together raise it only once. Resolve
+it after fixing the worker's profile; the next credit raises it again if the gap is still there.
+`NEGATIVE_NET`/`DEDUCTION_CAPPED` are never de-duplicated; every qualifying credit raises its own row.
+An anomaly's credit can't be deleted while the anomaly exists (the link is `RESTRICT` since `V74`).
 
 ---
 
@@ -506,6 +661,12 @@ separate reporting concern (that is §6.5's `payroll.view_reports`).
 
 There is no list endpoint on this controller at all — every action reads or mutates exactly one
 `(companyId, yearMonth)` row, so the list-vs-get DTO question does not arise here.
+
+> **Late credits (unchanged in step 1f, plan §18 AI-24):** the sweep still creates a credit dated in an
+> already-closed month as `OPEN` (e.g. a day whose approval came after the close). If the month is only
+> earnings-closed, the later `close-fully` still moves it; if the month is already fully closed, it stays
+> `OPEN`. Proper late items ("corrections in the next month") are Phase 2. Watch for `OPEN` credits in a
+> closed month when reconciling.
 
 #### `GET /{companyId}/{yearMonth}`
 **Permission:** `payroll.close_month`
@@ -627,8 +788,15 @@ Errors: `VALIDATION_ERROR` (all three body fields null, or `trrn`/`challanNumber
 The four Sec 9.4 outputs — read-only, one calendar month at a time, all gated by the single permission
 `payroll.view_reports`. None of the four paginate: each returns either a single object (payslip) or a plain
 JSON array (the other three) — this is safe only because each query is naturally bounded to one worker's or
-one company's one month of credits. **None of the four filter by `PayrollCreditStatus`** — they sum every
-credit in the date range regardless of status, including `HELD` and `FORFEITED` (see §4 and Open Questions).
+one company's one month of credits.
+
+> **Rebuilt in step 1f (plan §18 AI-18).** The reports are now built from each credit's saved **lines**, so
+> they show whatever components and statutory rows the Pay Structures and the Statutory screen define — no
+> more fixed Basic/HRA/PF/ESIC columns. **Which credits count:** payslip, salary sheet and ECR/ESIC sum
+> **payable** credits only (`OPEN`, `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`); `HELD` (trial not passed yet)
+> and `FORFEITED` credits are left out. The earning calendar lists **every** credit with its `status`.
+> **Rounding:** month figures are CEILING-rounded to 2dp, each one on its own (§3), so a group list need not
+> add up to its total to the paisa; the earning calendar and `lineItems` keep the credits' 6dp values.
 
 > **Missing or malformed parameters, common to all four:** `workerId`/`month`/`companyId` are all
 > **required** query params with no `required = false`. Omitting one gives `VALIDATION_ERROR` (400)
@@ -644,24 +812,81 @@ Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required).
 
 Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 
-```
-{workerId, workerCode, workerName, yearMonth,
- totalGrossEarning, totalBasic, totalHra, totalConveyance, totalBonus, totalEl,
- totalEmployeePf, totalEmployeeEsic, totalEmployerPf, totalEmployerEsic, totalGratuity,
- totalDeductions, totalOvertimeGross, totalNet,
- lineItems: PayrollCreditResponse[]}
+| Field | Shape | Notes |
+|---|---|---|
+| `workerId`, `workerCode`, `workerName`, `yearMonth` | | header |
+| `earnings[]` | `{payComponentId, name, kind, section, goesTo, amount}` | the month's earning lines summed per component and destination (`goesTo` = `WALLET` / `FUND`), sorted by section, then the component's place in the Pay Structure, then wallet before fund. `name` is the **payslip name** (the component's name when the payslip name is blank) and `kind` the component kind, both from the newest Pay Structure version the month's credits used. Overtime, night allowance and week-off work are lines here too (`section: EXTRA_PAY`) |
+| `workerStatutory[]` | `{statutoryComponentId, categoryCode, name, amount}` | the worker's statutory rows summed per row (e.g. Employee PF, Employee ESIC), sorted by category, then name |
+| `companyStatutory[]` | same shape | the company's statutory rows (Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity) — shown for information, never taken from the worker |
+| `deductions[]` | `{deductionId, deductionTypeId, payslipName, reason, amount}` | one per worker deduction that took money this month (its total for the month); `payslipName` is the deduction type's payslip name (its name when blank); `reason` is left out when empty |
+| `totalGross` | 2dp | was `totalGrossEarning` |
+| `totalWorkerStatutory` | 2dp | was `totalEmployeePf + totalEmployeeEsic` |
+| `totalCompanyStatutory` | 2dp | was `totalEmployerPf + totalEmployerEsic + totalGratuity` |
+| `totalDeductions` | 2dp | |
+| `totalToFunds` | 2dp | **new**: the part of the gross paid into funds (e.g. Salary Bonus and EL), not to the wallet |
+| `totalNet` | 2dp | to the wallet |
+| `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest first, 6dp, unrounded |
+
+Removed in step 1f: `totalGrossEarning`, `totalBasic`, `totalHra`, `totalConveyance`, `totalBonus`, `totalEl`,
+`totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`,
+`totalOvertimeGross` (overtime is now an `earnings[]` line).
+
+Example — the Example 1 worker's month with one worked day (₹50 Food deduction) and one approved overtime
+hour (fictional ids; amounts are illustrative of the shape):
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+    "workerCode": "WRK0001234",
+    "workerName": "Suresh Kumar",
+    "yearMonth": "2026-10",
+    "earnings": [
+      {"payComponentId": "c0000001-0000-4000-8000-000000000001", "name": "Basic", "kind": "BASIC_PAY", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": 500.00},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000002", "name": "HRA", "kind": "ALLOWANCE", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": 250.00},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000003", "name": "Conveyance", "kind": "BALANCE_OF_PAY_RATE", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": 183.35},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000004", "name": "Advance bonus", "kind": "STATUTORY_BONUS", "section": "BENEFITS", "goesTo": "WALLET", "amount": 41.65},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000005", "name": "EL", "kind": "EARNED_LEAVE", "section": "BENEFITS", "goesTo": "WALLET", "amount": 25.00},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000006", "name": "Overtime", "kind": "OVERTIME_PAY", "section": "EXTRA_PAY", "goesTo": "WALLET", "amount": 125.00}
+    ],
+    "workerStatutory": [
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "amount": 60.00},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000006", "categoryCode": "ESIC", "name": "Employee ESIC", "amount": 3.75}
+    ],
+    "companyStatutory": [
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000005", "categoryCode": "EPF", "name": "Admin Charges", "amount": 2.50},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000004", "categoryCode": "EPF", "name": "EDLI", "amount": 2.50},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000002", "categoryCode": "EPF", "name": "Employer EPF", "amount": 18.35},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000003", "categoryCode": "EPF", "name": "Employer EPS", "amount": 41.65},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000007", "categoryCode": "ESIC", "name": "Employer ESIC", "amount": 16.25},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000008", "categoryCode": "GRATUITY", "name": "Gratuity", "amount": 24.05}
+    ],
+    "deductions": [
+      {"deductionId": "91be1373-7e04-5446-9763-40bb55a8e2d3", "deductionTypeId": "83126812-9aa0-4c77-b80e-9551e49cd45f", "payslipName": "Food", "reason": "Site canteen", "amount": 50.00}
+    ],
+    "totalGross": 1125.00,
+    "totalWorkerStatutory": 63.75,
+    "totalCompanyStatutory": 105.30,
+    "totalDeductions": 50.00,
+    "totalToFunds": 0.00,
+    "totalNet": 1011.25,
+    "lineItems": [
+      // the DAY credit and the OVERTIME credit, each a PayrollCreditResponse exactly as in §6.1
+    ]
+  }
+}
 ```
 
 Business rules:
 - **One ATW slip per worker per month, aggregated across every company/assignment** that worker had a
   credit under that month — never scoped to one company.
-- Every `totalXxx` field is CEILING-rounded to 2dp independently (§3); `lineItems` stays at full 6dp
-  precision, unrounded.
-- `totalOvertimeGross` is the subset of `totalGrossEarning` coming from `OVERTIME` credits only.
-- `workerId` existence **is** checked (`WorkerLookupService.get`, uncaught) — an unknown or soft-deleted
-  worker fails the whole request with a 404, rather than returning an empty payslip.
-- No credits for this worker+month is **not** an error — `200` with every total `"0.00"` and an empty
-  `lineItems`.
+- Payable credits only (see the box above): a day still `HELD` in an unpaid trial appears once it is released.
+- Every month figure is CEILING-rounded to 2dp on its own (§3); `lineItems` stays at full 6dp precision.
+- `workerId` existence **is** checked — an unknown or soft-deleted worker fails the whole request with a 404,
+  rather than returning an empty payslip.
+- No payable credits for this worker+month is **not** an error — `200` with every total `0.00` and empty
+  lists.
 
 Errors: `RESOURCE_NOT_FOUND` (unknown/soft-deleted `workerId`), `VALIDATION_ERROR` (malformed or
 missing `workerId`/`month`, see the note above).
@@ -672,12 +897,44 @@ missing `workerId`/`month`, see the note above).
 Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required).
 
 Response: `ApiResponse<List<EarningCalendarRowResponse>>` — one row per credit (**not** deduplicated per
-calendar date — a day with both a `DAY` and an `OVERTIME` credit produces two rows for that date):
+calendar date — a day with a `DAY` and an `OVERTIME` credit produces two rows for that date), **every status**,
+sorted by date, then credit type:
 
-```
-{creditDate, companyId, companyName, jobType, gross, employeePf, employeeEsic,
- deductions: [{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}],
- totalDeductionsApplied, net}
+| Field | Notes |
+|---|---|
+| `creditId` | **new**: the credit's id (open its detail with `GET /payroll/credits/{id}`) |
+| `creditDate` | name kept on purpose |
+| `companyId`, `companyName` | |
+| `jobType` | the credit's `creditType` (name kept on purpose) |
+| `trial` | **new** |
+| `status` | **new**: show `HELD` as "pending trial" and `FORFEITED` as "not paid (trial failed)" |
+| `gross` | the credit's `grossAmount`, 6dp |
+| `workerStatutory[]` | **new**: `{statutoryComponentId, categoryCode, name, amount}`, the worker's statutory lines of this credit (replaces `employeePf` / `employeeEsic`) |
+| `workerStatutoryTotal` | **new**, 6dp |
+| `fundTotal` | **new**, 6dp |
+| `deductions[]` | `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}` — what each deduction actually took from this credit |
+| `totalDeductionsApplied` | 6dp |
+| `net` | the credit's `netAmount`, 6dp |
+
+Example row (the overtime hour of the Example 1 day):
+
+```json
+{
+  "creditId": "9e4d6ccb-eec7-559f-841e-dfefab25faa3",
+  "creditDate": "2026-10-05",
+  "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "companyName": "Acme Builders Pvt Ltd",
+  "jobType": "OVERTIME",
+  "trial": false,
+  "status": "OPEN",
+  "gross": 125.000000,
+  "workerStatutory": [],
+  "workerStatutoryTotal": 0.000000,
+  "fundTotal": 0.000000,
+  "deductions": [],
+  "totalDeductionsApplied": 0.000000,
+  "net": 125.000000
+}
 ```
 
 Business rules:
@@ -687,14 +944,10 @@ Business rules:
   `GET /api/v1/admin/attendance/reports/monthly` by date for the full in/out picture.
 - `companyName` is batch-resolved once per distinct `companyId` across the whole result set, falling back to
   `"Unknown company"` if that lookup fails.
-- `deductions` is, by contrast, recomputed via a **separate call per row** (not batched even when several
-  rows share the same worker+company) — bounded to roughly a month's credits per call so not severe, but
-  worth flagging against this codebase's own stated "prevent N+1 queries" standard.
-- A deduction only appears in `deductions[]` if its `approvalStatus` is `NOT_REQUIRED` or `APPROVED` (never
-  `PENDING_APPROVAL`/`REJECTED`), and it was created on or before this row's own `creditDate`.
-- **Unlike payslip, there is no `workerId` existence check at all** on this identical parameter — an
-  unknown/mistyped worker simply yields an empty array, `200`, never a 404. This is a confirmed asymmetry
-  with the payslip endpoint on the same parameter.
+- The statutory lines and the deductions are read from each credit's saved lines in batched queries over the
+  month's credits (no query per row, no recomputing).
+- **Unlike payslip, there is no `workerId` existence check** on this identical parameter — an unknown/mistyped
+  worker simply yields an empty array, `200`, never a 404.
 
 Errors: `VALIDATION_ERROR` (malformed or missing `workerId`/`month`, see the note above). No `RESOURCE_NOT_FOUND` case exists on this endpoint.
 
@@ -703,41 +956,95 @@ Errors: `VALIDATION_ERROR` (malformed or missing `workerId`/`month`, see the not
 
 Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required).
 
-Response: `ApiResponse<List<SalarySheetRowResponse>>` — one row per worker who had ≥1 credit at this company
-this month:
+Response: `ApiResponse<List<SalarySheetRowResponse>>` — one row per worker who had ≥1 payable credit at this
+company this month:
 
-```
-{workerId, workerCode, workerName, creditDaysCount,
- totalGrossEarning, totalEmployeePf, totalEmployeeEsic, totalEmployerPf, totalEmployerEsic,
- totalGratuity, totalDeductions, totalNet}
+| Field | Notes |
+|---|---|
+| `workerId`, `workerCode`, `workerName` | |
+| `creditDaysCount` | **distinct dates** with a payable credit (changed in step 1f: a day with a `DAY` and an `OVERTIME` credit now counts once) |
+| `totalGross` | was `totalGrossEarning` |
+| `earnings[]` | **new**: `{payComponentId, name, kind, section, goesTo, amount}` — the earnings breakdown per component and destination (e.g. Bonus and EL, and whether they went to the wallet or a fund), in the payslip's order. Here `name` is the component's **name** (e.g. "Basic Pay"), not its payslip name |
+| `totalToFunds` | **new** |
+| `totalWorkerStatutory` | replaces `totalEmployeePf` + `totalEmployeeEsic` |
+| `totalCompanyStatutory` | replaces `totalEmployerPf` + `totalEmployerEsic` + `totalGratuity` |
+| `statutory[]` | **new**: `{statutoryComponentId, categoryCode, name, paidBy, amount}` — every statutory row, worker (`paidBy: WORKER`) and company (`paidBy: COMPANY`), sorted by category, worker before company, then name |
+| `totalDeductions`, `totalNet` | |
+
+Example row (same worker and month as the payslip example; lists shortened):
+
+```jsonc
+{
+  "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+  "workerCode": "WRK0001234",
+  "workerName": "Suresh Kumar",
+  "creditDaysCount": 1,
+  "totalGross": 1125.00,
+  "earnings": [
+    {"payComponentId": "c0000001-0000-4000-8000-000000000001", "name": "Basic Pay", "kind": "BASIC_PAY", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": 500.00}
+    // ... one entry per component and destination, as on the payslip (but with the component names)
+  ],
+  "totalToFunds": 0.00,
+  "totalWorkerStatutory": 63.75,
+  "totalCompanyStatutory": 105.30,
+  "statutory": [
+    {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "paidBy": "WORKER", "amount": 60.00}
+    // ... one entry per statutory row, worker and company
+  ],
+  "totalDeductions": 50.00,
+  "totalNet": 1011.25
+}
 ```
 
 Business rules:
 - **Per-company, that company's days only** — totaled across only that worker's credits for this one
   company+month. A worker who also worked for a second company that month gets an entirely separate row,
   visible only by calling this report again with that other `companyId`.
-- `creditDaysCount` counts credit **rows/events**, not strictly unique calendar days — a day with both a
-  `DAY` and an `OVERTIME` credit counts as 2.
+- Payable credits only. Built with SQL aggregates (no per-worker loops), so it stays fast for large companies.
+- Every money figure is a month figure, CEILING-rounded to 2dp on its own (§3).
 - `companyId` must exist (`CompanyLookupService.exists`) — checked unconditionally; 404 if not.
-- Rows are explicitly sorted ascending by `workerCode` — `GET /ecr-esic-file` applies the identical re-sort;
-  payslip and earning-calendar are the only two of the four that keep the database's own `creditDate` order
-  instead.
+- Rows are sorted ascending by `workerCode` — `GET /ecr-esic-file` applies the identical sort.
 - A worker who no longer resolves (soft-deleted/deleted) does **not** fail the request — falls back to
   `workerCode: "Unknown"`, `workerName: "Unknown worker"`.
 
 Errors: `RESOURCE_NOT_FOUND` (`companyId` doesn't exist), `VALIDATION_ERROR` (malformed or
-missing params). Zero credits this month is `200` with an empty array, not an error.
+missing params). Zero payable credits this month is `200` with an empty array, not an error.
 
 #### `GET /ecr-esic-file`
 **Permission:** `payroll.view_reports`
 
 Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required).
 
-Response: `ApiResponse<List<EcrEsicRowResponse>>` — one row per worker for this company+month:
+Response: `ApiResponse<List<EcrEsicRowResponse>>` — one row per worker with EPF or ESIC lines on this
+company's payable credits of the month:
 
-```
-{workerId, workerCode, workerName, uanNumber, esicNumber,
- totalEmployeePf, totalEmployerPf, totalEmployeeEsic, totalEmployerEsic}
+| Field | Notes |
+|---|---|
+| `workerId`, `workerCode`, `workerName` | |
+| `uanNumber`, `esicNumber` | left out when missing on file (see below) |
+| `fields[]` | **new**: `{reportField, categoryCode, paidBy, wages, amount}` — one entry per report field and payer, **EPF and ESIC categories only** (Gratuity is not filed here); EPF first, then ESIC, the worker's entry before the company's, then by report field. `reportField` is the statutory row's "report field" (e.g. `ECR: employee share`, `ECR: EPS`, `ESIC file: IP share`); `wages` = the sum of the base amounts the rate was applied to; `amount` = the sum of the amounts; both month totals rounded up to the paisa (CEILING, 2dp) |
+
+Removed in step 1f: `totalEmployeePf`, `totalEmployerPf`, `totalEmployeeEsic`, `totalEmployerEsic`.
+
+Example row (the payslip example's month; fictional UAN/ESIC numbers):
+
+```json
+{
+  "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+  "workerCode": "WRK0001234",
+  "workerName": "Suresh Kumar",
+  "uanNumber": "100234567890",
+  "esicNumber": "3412345678000111",
+  "fields": [
+    {"reportField": "ECR: employee share", "categoryCode": "EPF", "paidBy": "WORKER", "wages": 500.00, "amount": 60.00},
+    {"reportField": "ECR: EDLI", "categoryCode": "EPF", "paidBy": "COMPANY", "wages": 500.00, "amount": 2.50},
+    {"reportField": "ECR: EPS", "categoryCode": "EPF", "paidBy": "COMPANY", "wages": 500.00, "amount": 41.65},
+    {"reportField": "ECR: admin charges", "categoryCode": "EPF", "paidBy": "COMPANY", "wages": 500.00, "amount": 2.50},
+    {"reportField": "ECR: employer EPF", "categoryCode": "EPF", "paidBy": "COMPANY", "wages": 500.00, "amount": 18.35},
+    {"reportField": "ESIC file: IP share", "categoryCode": "ESIC", "paidBy": "WORKER", "wages": 500.00, "amount": 3.75},
+    {"reportField": "ESIC file: employer share", "categoryCode": "ESIC", "paidBy": "COMPANY", "wages": 500.00, "amount": 16.25}
+  ]
+}
 ```
 
 Business rules:
@@ -752,11 +1059,11 @@ Business rules:
   permissioned (`payroll.view_reports`). Treat this field as sensitive personal data in the frontend
   regardless (avoid logging it, avoid showing it outside an authorized screen) — see Open Questions on
   whether this should instead respect `workers.kyc.view_sensitive`.
-- A `null` `uanNumber`/`esicNumber` means that number is missing on file — already separately surfaced as a
+- A missing `uanNumber`/`esicNumber` means that number is missing on file — already separately surfaced as a
   `payroll.manage_anomalies` worklist entry (`MISSING_UAN`/`MISSING_ESIC`, §6.3) by the credit engine itself,
   not generated by this endpoint.
-- Same `companyId`-must-exist precondition, same ascending-`workerCode` sort, same `"Unknown"` fallback, same
-  status-blind aggregation as salary-sheet.
+- Same `companyId`-must-exist precondition, same ascending-`workerCode` sort, same `"Unknown"` fallback and the
+  same payable-credits-only rule as salary-sheet.
 
 Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` doesn't exist),
 `VALIDATION_ERROR` (malformed or missing params).
@@ -769,12 +1076,16 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 > permission codes (`payroll_rate.view` / `.create` / `.toggle_status`, `payroll_setting.view` / `.create` /
 > `.toggle_status`), deleted in step 1c. `V70` copied every non-statutory rate into Payroll Settings, then
 > **dropped the `payroll_rate` table**; role grants of the old codes went with them (not remapped). Statutory
-> rates (PF, ESIC, Gratuity) now come only from the Statutory screen (§6.9), which today's engine reads too.
+> rates (PF, ESIC, Gratuity) now come only from the Statutory screen (§6.9), which the credit engine reads too.
 > Plan: `docs/payroll-redesign-plan.md` §4.4, §10, §11.
+>
+> **Step 1f:** the two keys only the old engine read, `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (group
+> "Today's engine (until step 1f)"), are deleted together with their rows (`V74`): **24 keys** remain (§7).
+> Bonus and EL now come from each Pay Structure.
 
 **One list of dated settings** for everything that isn't statutory law: month & time, legal limits,
-deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged),
-billing, and two keys today's engine reads until step 1f (§7). A key's value is in force from its
+deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged) and
+billing (§7). A key's value is in force from its
 `effectiveFrom` until the next one. Changing one is **"Schedule a change"**: a new value from a **future**
 date, with a reason. It applies to all companies from that date; earlier dates keep the old value, and closed
 months never change. A scheduled change can be cancelled before its date; a value in force can't (schedule a
@@ -830,13 +1141,18 @@ scheduled while this one was, so check that it still makes sense.`).
 date): earlier dates keep the old value, and closed months never change.`, plus a worked example for Month days
 (salary ₹20,000, 31-day month, 2 unpaid absences), the cancellation windows (Daily ₹1,000, 5 booked workers,
 cancelled 10 h before the shift) and the Piece Rate one-day wage (4 booked workers, cancelled within 3 h).
+**Month days set to Fixed (step 1f, plan §18 AI-8):** saved and shown, never refused, but credits still use
+the calendar days for now; the preview text then ends with `Payroll pays calendar days until the Fixed
+month-end adjustment arrives (Phase 2).`
 
 Who reads them: attendance (grace period, auto-exit), vacancy (auto-refill, trial caps, salary minimum-wage
 check days, normal hours, bonus legal minimum, gross pay cap enforcement, **night shift window** — no longer
-hardcoded), today's engine (normal hours, bonus base ceiling, Bonus %/EL %, **maximum total deductions** and
-the **minimum-wage wall**: the deduction cap now reads both), and Pay Structures (legal limits, Try it
-assumptions). A missing value for a key a caller needs is an error (`PayrollRateNotConfiguredException`), never
-a silent default.
+hardcoded), the **credit engine** since step 1f (normal working-day hours, bonus base ceiling, GST, the Piece
+Rate minimum-wage top-up, the two Bonus/EL payout choices — "with each credit" or "into the fund" — the night
+shift window, Month days (saved in each credit's snapshot), **maximum total deductions** and the
+**minimum-wage wall**), and Pay Structures (legal limits, Try it assumptions). A missing value for a key a
+caller needs is an error, never a silent default: for the credit engine the day stops and the sweep reports
+`Payroll Settings are incomplete on {date}: set {labels}.` (`docs/attendance-api.md` §4.6).
 
 ---
 
@@ -877,20 +1193,20 @@ permission codes (`pay_component.view` / `.create` / `.toggle_status` and
 `pay_component_statutory_mapping.view` / `.create` / `.toggle_status`) were deleted in step 1b (`V69`); any
 role grants went with them. **Pay Structures (§6.10) replace them.**
 
-The old rows stay, read-only and with no API, in `legacy_pay_component` and
-`legacy_pay_component_statutory_mapping`, because two old calculations still read their wage-base exclusions
-(`BONUS`, `EL`, `HRA`, `CONVEYANCE` and `OVERTIME` excluded; `NIGHT_ALLOWANCE` not): the credit engine's 50%
-add-back (Open Question 12) and the vacancy publish minimum-wage check, where only `BONUS` and `EL` change
-the figure. Steps 1e and 1f move both onto the new engine; step 1f drops the legacy tables.
+The old rows were kept read-only (no API) in `legacy_pay_component` and
+`legacy_pay_component_statutory_mapping` while two old calculations still read them. Steps 1e and 1f moved
+both onto the new engine, and **step 1f dropped both legacy tables (`V74`)**. Which components count for the
+statutory base and the 50% add-back is now each Pay Structure's own setting.
 
 ---
 
 ### 6.9 Statutory components (payroll redesign, step 1a) — `/api/v1/admin/payroll/statutory-categories`
 
-> **Read by today's engine since step 1c.** The old payroll rates are gone (`V70`); today's credit engine and the
-> vacancy cost read their nine statutory numbers from these tables, version in force on the date (a category or
-> row Inactive on the date counts as 0; no version in force is an error). Step 1f moves the engine itself onto
-> the new lines. Plan: `docs/payroll-redesign-plan.md` §4.2, §9.1, §10, §11.
+> **Read by the credit engine.** The old payroll rates are gone (`V70`). Since step 1f every credit saves one
+> statutory line per row worked out, with the rate row it used (`statutoryComponentRateId`, §6.1), version in
+> force on the credit date (a category or row Inactive on the date counts as 0; no version in force is an
+> error). A row added here later shows up on new credits without a code change. Plan:
+> `docs/payroll-redesign-plan.md` §4.2, §9.1, §10, §11.
 
 **ONE global copy of the statutory law**, one tab per **category**: EPF, ESIC and Gratuity (seeded, in force
 from 01-Jan-2026, the same values as the old rates), plus any category a Super Admin adds. Every change is a
@@ -1004,10 +1320,11 @@ two Super Admins saving at once are checked one after the other; `CONFLICT` is o
 
 ### 6.10 Pay Structures (payroll redesign, step 1b) — `/api/v1/admin/payroll/pay-structures`
 
-> **New, and no pay uses it yet.** No vacancy and no payroll credit reads a Pay Structure until redesign step 1e
-> (vacancy pay options, cost preview, lock at publish) and step 1f (credits on the new engine). Today only Try it
-> (#16) and Activate's sample run (#13, #14) calculate with it, so activating a version changes nobody's pay.
-> Plan: `docs/payroll-redesign-plan.md` §4.1, §6, §9.2, §10, §11.
+> **Now used for real pay.** Since redesign step 1e a vacancy locks its Pay Structure version and values at
+> publish (§6.12), and since **step 1f every payroll credit is worked out from those locked terms** (one earning
+> line per component, §6.1). Activating a new version changes the pay of vacancies published after it; a
+> published vacancy keeps its locked version (moves are Phase 2). Try it (#16) and Activate's sample run (#13,
+> #14) run the same engine. Plan: `docs/payroll-redesign-plan.md` §4.1, §6, §9.2, §10, §11.
 
 **ONE global Pay Structure per vacancy type** (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`). It splits the pay
 rate into the **Pay Rate Breakup** (Basic Pay, allowances, and the Balance of Pay Rate, which takes whatever is
@@ -1733,22 +2050,24 @@ published, or it doesn't exist.`
 
 **What reads the lock:** attendance check-out takes Overtime Pay's "starts after" hours from the period in force on
 the attendance date (no period = no overtime). The vacancy cost preview of a published vacancy uses the locked
-version and values with today's law, settings and minimum wage, and the current pay rate. *(Until step 1f the old
-credit flow makes no overtime credits and Salary day credits carry no Bonus or EL.)*
+version and values with today's law, settings and minimum wage, and the current pay rate. **Payroll credits
+(step 1f)** read the period in force on each credit date: no period on that date stops the day with `No locked
+pay terms for this vacancy on {date}: its pay terms start on the day it was published.` The credit saves the
+period it used (`versions.vacancyPayStructureId`, §6.1).
 
 ---
 
 ## 7. Configuration reference
 
-### Statutory rates read by today's engine
+### Statutory rates read by the credit engine
 
-The old `PayrollRateType` enum and the `payroll_rate` table are gone (step 1c, `V70`). Today's engine and the
-vacancy cost read the nine statutory numbers from the **Statutory screen** (§6.9), version in force on the
-date: Employee PF, Employer EPF, EPS, EDLI, Admin Charges, the PF wage ceiling, Employee ESIC, Employer ESIC and
-Gratuity (decision U3). A category or row that is Inactive on the date counts as 0; no version in force on the
+The old `PayrollRateType` enum and the `payroll_rate` table are gone (step 1c, `V70`). The credit engine and the
+vacancy cost read the statutory rows from the **Statutory screen** (§6.9), version in force on the date: seeded
+Employee PF, Employer EPF, EPS, EDLI, Admin Charges (with the PF wage ceiling), Employee ESIC, Employer ESIC and
+Gratuity (decision U3), plus any row a Super Admin adds (step 1f saves one line per row, §6.1). A category or row that is Inactive on the date counts as 0; no version in force on the
 date is an error, never a silent default. A designation's switch Off (§6.11) makes that category 0 too.
 
-### `PayrollSettingKey` (26 keys, §6.6)
+### `PayrollSettingKey` (24 keys, §6.6)
 
 | Group | Key | Label | Type, unit | Value from 01-Jan-2026 (`V70`) |
 |---|---|---|---|---|
@@ -1774,8 +2093,9 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 | | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | NUMBER, days | 2 |
 | | `TRIAL_MAX_HOURS_OTHER` | Trial max hours (others) | NUMBER, hours | 4 |
 | Billing | `GST_PERCENT` | GST | NUMBER, % | 18 |
-| Today's engine (until step 1f) | `DEFAULT_BONUS_PERCENT` | Bonus % (Daily / Hourly / Piece) | NUMBER, % | 8.33 |
-| | `DEFAULT_EL_PERCENT` | EL % (Daily / Hourly / Piece) | NUMBER, % | 5 |
+
+`DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (group "Today's engine (until step 1f)") were deleted in step 1f
+(`V74` also deleted their rows); Bonus and EL come from each Pay Structure.
 
 ### Deduction types / `DeductionApprovalStatus`
 
@@ -1841,15 +2161,13 @@ because it may not be what the business actually wants.
    trial-outcome logic (which never checks `PayrollMonthCloseState`), it becomes a plain `OPEN` credit dated
    inside an already-`FULLY_CLOSED` (terminal) month, with no further close action able to ever sweep it
    forward. Nothing in the code says whether this is an accepted, low-probability edge case (trials assumed
-   to resolve well before full-close in practice) or a genuine gap. (§4, §6.4)
+   to resolve well before full-close in practice) or a genuine gap. Step 1f keeps this behaviour and treats a
+   credit created late for a closed month the same way (created `OPEN`, plan §18 AI-24; late items become
+   Phase 2 corrections). (§4, §6.4)
 
-3. **All four report endpoints (payslip, earning calendar, salary sheet, ECR/ESIC file) are status-blind** —
-   none of the underlying queries filter by `PayrollCreditStatus`. A `FORFEITED` credit (money the worker
-   will never be paid) and a `HELD` credit (not yet payable, outcome still unknown) are both summed into
-   report totals exactly like an ordinary `OPEN` credit. Confirmed deliberate per the service's own
-   documented intent ("historical/current-period reports, not a month-close gate"), but worth an explicit
-   product decision given these reports are presented as a worker's payslip / a company's salary register.
-   (§4, §6.5)
+3. **Resolved in step 1f: reports are no longer status-blind.** Payslip, salary sheet and ECR/ESIC sum only
+   payable credits (`OPEN`, `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`); `HELD` and `FORFEITED` are left out. The
+   earning calendar still lists every credit, now with its `status` and `trial` flag (plan §18 AI-18). (§4, §6.5)
 
 4. **No row-level or company-level scoping exists anywhere in this module.** Any admin holding only
    `payroll.view_credits` (or `.view_reports`, or `.close_month`) can read or act on **any** company's or
@@ -1857,9 +2175,8 @@ because it may not be what the business actually wants.
    no company-portal/worker-portal auth exists yet this may be acceptable for the current phase, but is
    worth an explicit confirmation given this is financial data. (§2, §6.1, §6.4, §6.5)
 
-5. **`GET /payroll/credits`'s `creditDateFrom`/`creditDateTo` filter is all-or-nothing.** Supplying only one
-   of the two bounds silently applies no date filter at all — no validation error, and no open-ended range
-   either. Confirm whether a single bound should instead produce an open-ended filter. (§6.1)
+5. **Resolved in step 1f: `GET /payroll/credits`'s date filters work on their own.** Only `creditDateFrom` = from
+   that date on; only `creditDateTo` = up to that date; both = between them. (§6.1)
 
 6. **`GET /admin/deductions`'s own description claims a default sort of `createdAt,desc`, but the code has no
    `@PageableDefault` on this one endpoint** (every sibling list endpoint in this module does). Calling it
@@ -1887,12 +2204,9 @@ because it may not be what the business actually wants.
    optimistic-lock conflict) would silently roll back every id's update in that call, not just the offending
    one — only partially matching each endpoint's own "partial success is normal" description.
 
-10. **`PayrollSplitCalculator.splitLowEarning`'s own code comment says it is "NOT wired into the live sweep
-    (PIECE_RATE credit generation is deferred)"** — this is stale. `PayrollCreditService` demonstrably calls
-    it directly for every `PIECE_RATE` day, and that class's own class-level documentation independently
-    confirms PIECE_RATE credit generation is wired end-to-end. The actual code is authoritative here, not
-    the one stale method comment — flagged so nobody relies on the comment instead of the verified behavior.
-    (§5)
+10. **Resolved in step 1f: `PayrollSplitCalculator` is deleted** with the rest of the old credit engine (the old
+    `payroll/application/PayrollCreditService`, the legacy rate lookups). Every credit type, Piece Rate included,
+    now goes through the new engine (`payroll/credit/application/PayrollCreditService`). (§5)
 
 11. **Resolved in step 1b: missing required query parameters now give `VALIDATION_ERROR` (400)**
     `Missing parameter '{name}'`, not `INTERNAL_ERROR` (500). `GlobalExceptionHandler` now handles Spring's
@@ -1901,29 +2215,29 @@ because it may not be what the business actually wants.
     missing **multipart part** (attendance check-in/check-out's `file`) is still a 500; see
     attendance-api.md §7. (§6.5)
 
-12. **The statutory base used for every PF/ESIC/gratuity calculation is "Basic only" (plus the Sec 2.4
-    50%-wage-test add-back)** — the credit engine's own code comment states this reading was hardcoded
-    because the governing spec's own checkbox matrix for this rule is "corrupted/illegible in the source
-    document", and includes its own hedge: *"CA to confirm: ESIC on basic assumes HRA and conveyance are
-    excluded components."* This has not been confirmed by a chartered accountant per the code's own comment.
-    This underlies every `employeePf`/`employeeEsic`/`employerPfTotal`/`employerEsic`/`gratuity` figure
-    returned by this entire module — flagging rather than asserting it as settled, per this backend's own
-    rule against inventing statutory/compliance figures. (§6.1)
+12. **The statutory base still awaits a chartered accountant's sign-off.** Since step 1f the base is no longer
+    hardcoded: it is each Pay Structure's own setting (seeded as Basic Pay, plus the Sec 2.4 50% add-back), and
+    every statutory line shows the `baseAmount` it used (§6.1). The seeded choice comes from the spec, whose
+    own matrix for this rule was illegible in the source document, so it stays **"CA to confirm"** (plan §17
+    items 1, 2 and 8: HRA and Conveyance excluded from ESIC, ESIC on Basic only, the 50% rule). Changing it is a
+    data change on the Pay Structure screen, not a code change. Flagged rather than asserted, per this
+    backend's rule against inventing statutory/compliance figures. (§6.1, §6.10)
 
-13. **`DesignationSummary.maxDailyGrossPayCap()` is fetched by the credit engine but never actually checked**
-    against a computed day's `grossEarning` — grep-confirmed zero references to it anywhere in the credit
-    computation path. The cap is enforced only once, at vacancy-publish time, by a different module. Whether
-    re-checking this cap at actual per-day credit-computation time is intentionally out of scope, or a
-    latent gap (e.g. a `PIECE_RATE` day's `unitsCompleted` could push a real day's earning above a cap only
-    checked once at publish time), was not resolved in the source and needs developer confirmation. (§6.1)
+13. **A designation's daily gross pay cap is not re-checked on each credit.** The cap is enforced once, at
+    vacancy publish (`GROSS_PAY_CAP_ENFORCEMENT`), by the vacancy module; the step-1f credit engine does not
+    compare a day's `grossAmount` with it (e.g. a `PIECE_RATE` day with many units can earn more than the cap).
+    Still open: it is PO question 2 in `docs/payroll-redesign-plan.md` §18 AI ("Should a single credit's gross
+    pay have a cap?"). Until it is answered, today's behaviour stays. (§6.1)
 
-14. **`MISSING_UAN`/`MISSING_ESIC` de-duplication has no lock or unique constraint behind it, confirmed in
-    code.** `PayrollCreditService.raiseWorkerAnomalyIfNotAlreadyOpen` only runs a plain
-    `existsByWorkerIdAndAnomalyTypeAndResolvedFalse` check before `save`-ing a new anomaly, with no
-    transaction-level lock around the check-then-save pair. The one supporting index
-    (`idx_payroll_anomaly_worker_type_unresolved`) is a non-unique partial index — it speeds up the check but
-    cannot prevent a race. Two concurrent credit computations for the same worker (e.g. two different
-    assignments swept in parallel) could each pass the `exists` check before either commits, producing two
-    open, duplicate worklist rows for the same worker+anomaly type. Whether this is an accepted,
-    low-probability risk or needs a fix (e.g. a unique partial index, or a pessimistic lock around the
-    check) was not resolved anywhere in the source. (§6.3)
+14. **Resolved in step 1f: worker-level anomalies are raised once, safely.** A unique partial index
+    (`uq_payroll_anomaly_open_worker_level`, `V74`) allows only one unresolved `MISSING_UAN` / `MISSING_ESIC` /
+    `MISSING_DOB` row per worker and type, so two sweeps running together can no longer create duplicates.
+    (§6.3)
+
+15. **Open product questions from step 1f.** The step-1f build choices (plan §18 AI-1 to AI-32) and eight open
+    questions for the PO are listed in `docs/payroll-redesign-plan.md` §18 AI. Those that change what these
+    endpoints return: a day waiting for approval holds back every later day's credits for that assignment
+    (question 1); no gross pay cap per credit (question 2, see 13 above); week-offs inside a run of absences are
+    paid (no "sandwich" rule, question 6); a vacancy shorter than its unpaid trial forfeits all trial pay at the
+    end (question 7); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which wage counts
+    (question 8). (§4, §5, §6.5)

@@ -4,8 +4,8 @@ import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
 import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
-import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.jpa.repository.Query;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -14,11 +14,9 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
@@ -33,7 +31,8 @@ import static org.mockito.Mockito.when;
  * Javadoc promises: NOT_REQUIRED/APPROVED included, PENDING_APPROVAL/REJECTED excluded (the repository query
  * itself is trusted to do this restriction - these tests prove the service passes the right status set and
  * applies the creation-date ceiling correctly), a ONE_TIME row already consumed (non-null {@code appliedAt})
- * never returned, and {@link #markApplied} refusing a RECURRING row.
+ * never returned, and {@link DeductionLookupService#claimOneTime} taking a ONE_TIME deduction only when its one
+ * conditional UPDATE changed the row (never a RECURRING one).
  */
 class DeductionLookupServiceImplTest {
 
@@ -44,7 +43,6 @@ class DeductionLookupServiceImplTest {
     private final DeductionLookupServiceImpl service = new DeductionLookupServiceImpl(deductions, typeNames, FIXED_CLOCK);
 
     private static final UUID FOOD = UUID.randomUUID();
-    private static final UUID ACCOMMODATION = UUID.randomUUID();
     private static final UUID TRAVEL = UUID.randomUUID();
     private static final UUID CUSTOM = UUID.randomUUID();
 
@@ -133,36 +131,39 @@ class DeductionLookupServiceImplTest {
         verify(deductions).findActiveForCredit(eq(workerId), eq(companyId), any());
     }
 
-    // ---- markApplied ------------------------------------------------------------------------------
+    // ---- claimOneTime -----------------------------------------------------------------------------
 
     @Test
-    void markApplied_onOneTimeDeduction_setsAppliedAtAndSaves() {
-        WorkerDeduction oneTime = aDeduction(UUID.randomUUID(), UUID.randomUUID(), FOOD, false, LocalDate.of(2026, 1, 1));
-        when(deductions.findByIdForUpdate(oneTime.getId())).thenReturn(Optional.of(oneTime));
-        when(deductions.save(any())).thenAnswer(inv -> inv.getArgument(0));
+    void claimOneTime_whenTheUpdateTakesTheRow_returnsTrue_stampedWithTheClock() {
+        UUID deductionId = UUID.randomUUID();
+        when(deductions.claimOneTime(deductionId, FIXED_CLOCK.instant())).thenReturn(1);
 
-        service.markApplied(oneTime.getId());
-
-        assertThat(oneTime.getAppliedAt()).isEqualTo(FIXED_CLOCK.instant());
-        verify(deductions).save(oneTime);
+        assertThat(service.claimOneTime(deductionId)).isTrue();
+        verify(deductions).claimOneTime(deductionId, FIXED_CLOCK.instant());
+        verify(deductions, never()).save(any()); // one conditional UPDATE, never read-change-save
     }
 
     @Test
-    void markApplied_onRecurringDeduction_throwsIllegalStateException_neverSaves() {
-        WorkerDeduction recurring = aDeduction(UUID.randomUUID(), UUID.randomUUID(), ACCOMMODATION, true, LocalDate.of(2026, 1, 1));
-        when(deductions.findByIdForUpdate(recurring.getId())).thenReturn(Optional.of(recurring));
+    void claimOneTime_whenNoRowIsUpdated_returnsFalse() {
+        // 0 rows: another credit took it first (applied_at already set), so this credit must not apply it.
+        UUID deductionId = UUID.randomUUID();
+        when(deductions.claimOneTime(deductionId, FIXED_CLOCK.instant())).thenReturn(0);
 
-        assertThatThrownBy(() -> service.markApplied(recurring.getId()))
-                .isInstanceOf(IllegalStateException.class);
-        verify(deductions, never()).save(any());
+        assertThat(service.claimOneTime(deductionId)).isFalse();
     }
 
     @Test
-    void markApplied_unknownId_throwsResourceNotFound() {
-        UUID unknownId = UUID.randomUUID();
-        when(deductions.findByIdForUpdate(unknownId)).thenReturn(Optional.empty());
+    void claimOneTime_neverTakesARecurringDeduction() throws NoSuchMethodException {
+        // The guard is in the UPDATE itself: it matches only an unused ONE_TIME row, so for a recurring deduction it
+        // updates nothing and the service answers false (a recurring deduction has no "used up" state).
+        Query claim = WorkerDeductionRepository.class.getMethod("claimOneTime", UUID.class, Instant.class)
+                .getAnnotation(Query.class);
+        assertThat(claim.nativeQuery()).isTrue();
+        assertThat(claim.value()).contains("recurring = FALSE").contains("applied_at IS NULL");
 
-        assertThatThrownBy(() -> service.markApplied(unknownId))
-                .isInstanceOf(ResourceNotFoundException.class);
+        UUID recurringId = UUID.randomUUID();
+        when(deductions.claimOneTime(eq(recurringId), any())).thenReturn(0);
+
+        assertThat(service.claimOneTime(recurringId)).isFalse();
     }
 }

@@ -10,11 +10,13 @@ import in.anytimework.atwbackend.identity.application.AdminStaffService;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollAnomalyController;
-import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollCreditController;
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollMonthCloseController;
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollReportController;
 import in.anytimework.atwbackend.payroll.api.admin.dto.RecordChallanDetailsRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.ResolveAnomalyRequest;
+import in.anytimework.atwbackend.payroll.credit.api.admin.AdminPayrollCreditController;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,11 +31,14 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -142,8 +147,22 @@ class PayrollEngineAuthorizationIntegrationTest {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> creditController.list(null, null, null, null, null, null, null, PageRequest.of(0, 20)))
+                () -> creditController.list(null, null, null, null, null, null, null, null, PageRequest.of(0, 20)))
                 .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void creditList_withViewCreditsPermission_isAllowed_withEveryFilter() {
+        UUID withPerm = createStaffWithPermissions("payroll.view_credits");
+
+        // Random ids match nothing on the shared database: only the call's success is asserted, never a count.
+        var response = actingAs(withPerm, () -> creditController.list(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), Set.of(CreditType.SALARY_DAY, CreditType.WEEK_OFF_WORK),
+                Set.of(PayrollCreditStatus.HELD, PayrollCreditStatus.OPEN), true, LocalDate.of(2026, 10, 1),
+                LocalDate.of(2026, 10, 31), PageRequest.of(0, 20)));
+
+        assertThat(response.success()).isTrue();
+        assertThat(response.data().content()).isEmpty();
     }
 
     @Test
@@ -176,11 +195,55 @@ class PayrollEngineAuthorizationIntegrationTest {
     }
 
     @Test
+    void earningCalendar_withoutViewReportsPermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions();
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> reportController.earningCalendar(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void earningCalendar_withViewReportsPermission_isAllowed() {
+        UUID withPerm = createStaffWithPermissions("payroll.view_reports");
+
+        // A worker with no credits has an empty calendar (no 404 here: the calendar never looks the worker up).
+        var response = actingAs(withPerm, () -> reportController.earningCalendar(UUID.randomUUID(), aMonth()));
+
+        assertThat(response.success()).isTrue();
+        assertThat(response.data()).isEmpty();
+    }
+
+    @Test
     void salarySheet_withoutViewReportsPermission_isRejected() {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(() -> reportController.salarySheet(UUID.randomUUID(), aMonth()))
                 .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void salarySheet_withViewReportsPermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("payroll.view_reports");
+
+        // Unknown companyId -> the service's own ResourceNotFoundException, never AccessDeniedException.
+        actingAs(withPerm, () -> assertThatThrownBy(() -> reportController.salarySheet(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(ResourceNotFoundException.class));
+    }
+
+    @Test
+    void ecrEsicFile_withoutViewReportsPermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions();
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> reportController.ecrEsicFile(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void ecrEsicFile_withViewReportsPermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("payroll.view_reports");
+
+        actingAs(withPerm, () -> assertThatThrownBy(() -> reportController.ecrEsicFile(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(ResourceNotFoundException.class));
     }
 
     // =================================================================================================
@@ -280,12 +343,25 @@ class PayrollEngineAuthorizationIntegrationTest {
     }
 
     @Test
-    void sweep_withRunSweepPermission_isAllowed() {
+    void sweep_withRunSweepPermission_isAllowed_andReportsWhatTheRunDid() {
         UUID withPerm = createStaffWithPermissions("payroll.run_sweep");
 
         // No natural "business rejection" exists for a parameterless sweep - a clean run (possibly
-        // processing zero assignments) is itself the proof authorization passed.
-        assertThatCode(() -> actingAs(withPerm, sweepController::sweep)).doesNotThrowAnyException();
+        // processing zero assignments) is itself the proof authorization passed. The database is shared with
+        // other tests, so only the response's shape is checked, never its counts.
+        var response = actingAs(withPerm, sweepController::sweep);
+
+        assertThat(response.success()).isTrue();
+        assertThat(response.data()).isNotNull()
+                .hasFieldOrProperty("absencesRecorded")
+                .hasFieldOrProperty("assignmentsVisited")
+                .hasFieldOrProperty("daysProcessed")
+                .hasFieldOrProperty("creditsCreated")
+                .hasFieldOrProperty("assignmentsSettled")
+                .hasFieldOrProperty("problemCount")
+                .hasFieldOrProperty("problems")
+                .hasFieldOrProperty("waitingCount")
+                .hasFieldOrProperty("waiting");
     }
 
     // ---- sanity check the other direction too: super-admin bypasses every payroll-engine permission check ---

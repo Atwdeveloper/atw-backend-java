@@ -61,7 +61,7 @@ class LeaveApplicationServiceTest {
     private VacancyAssignmentSummary summary(VacancyType vacancyType) {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
                 vacancyType, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
-                false, null, null, null, false, false, null, null, null);
+                false, null, null, null, false, false, null, null, null, null, null, null, 0, false);
     }
 
     private void stubCommonLookups() {

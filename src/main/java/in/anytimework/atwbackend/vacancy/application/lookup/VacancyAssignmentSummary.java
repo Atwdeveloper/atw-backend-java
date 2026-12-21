@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.vacancy.application.lookup;
 
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 
@@ -36,6 +37,12 @@ import java.util.UUID;
  * <p>Payroll redesign step 1e removed the old per-vacancy bonus %, EL and overtime multiplier/minimum hours/base:
  * they are the vacancy's locked pay terms in payroll now (overtime's "starts after" hours through
  * {@code VacancyPayTermsService.overtimeStartsAfterHours}).</p>
+ *
+ * <p>Payroll redesign step 1f APPENDED {@code vacancyStartDate}, {@code assignmentEndedAt},
+ * {@code assignmentEndedReason}, {@code lunchDurationMinutes} and {@code lunchPaid} (last, in that order, so existing
+ * positional constructor calls only grow at the end). The payroll credit sweep needs them to work out the employed
+ * window (from the later of the assignment start and the vacancy start, to the leaving day, which depends on how the
+ * assignment ended) and the shift's paid hours (the shift minus an unpaid lunch).</p>
  */
 public record VacancyAssignmentSummary(
         UUID vacancyApplicationId,
@@ -59,6 +66,25 @@ public record VacancyAssignmentSummary(
         boolean autoRefillEnabled,
         LocalDate vacancyEndDate,
         UUID designationId,
-        UUID companyAddressId
+        UUID companyAddressId,
+        /**
+         * The vacancy's first working day. A worker can be assigned before the vacancy starts, so the days he is
+         * employed (and paid) begin at the later of this and the date of {@code assignmentStartedAt}.
+         */
+        LocalDate vacancyStartDate,
+        /** When this assignment ended; null while it is still active (then {@code active} is true for an ACCEPTED row). */
+        Instant assignmentEndedAt,
+        /**
+         * Why this assignment ended; null while it is still active. Payroll reads it to find the worker's leaving day
+         * (for example a day-1 no-show earns nothing, an auto-exit ends on the absence that triggered it).
+         */
+        AssignmentEndedReason assignmentEndedReason,
+        /** Length of the shift's lunch break, in minutes. */
+        int lunchDurationMinutes,
+        /**
+         * Whether that lunch break is paid. With {@code lunchDurationMinutes} it gives the shift's paid hours: the
+         * scheduled shift minus the lunch when the lunch is unpaid.
+         */
+        boolean lunchPaid
 ) {
 }

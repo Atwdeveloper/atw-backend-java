@@ -1,0 +1,653 @@
+package in.anytimework.atwbackend.payroll.credit;
+
+import in.anytimework.atwbackend.company.application.CompanyAddressInput;
+import in.anytimework.atwbackend.company.application.CompanyService;
+import in.anytimework.atwbackend.company.application.CompanyView;
+import in.anytimework.atwbackend.company.application.CreateCompanyCommand;
+import in.anytimework.atwbackend.company.domain.CompanyAddressType;
+import in.anytimework.atwbackend.company.domain.CompanyStatus;
+import in.anytimework.atwbackend.identity.domain.AdminUser;
+import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
+import in.anytimework.atwbackend.masterdata.application.DesignationService;
+import in.anytimework.atwbackend.masterdata.application.IndustryService;
+import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
+import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
+import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.payroll.application.CreateDeductionCommand;
+import in.anytimework.atwbackend.payroll.application.DeductionService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.engine.CreditKind;
+import in.anytimework.atwbackend.payroll.engine.PayCalculator;
+import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.engine.PayInput;
+import in.anytimework.atwbackend.payroll.engine.PayResult;
+import in.anytimework.atwbackend.payroll.engine.StatutoryAge;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayStructureSettingsReader;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
+import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.vacancy.application.CreateVacancyCommand;
+import in.anytimework.atwbackend.vacancy.application.UpdateVacancyCommand;
+import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
+import in.anytimework.atwbackend.vacancy.application.VacancyService;
+import in.anytimework.atwbackend.vacancy.application.VacancyView;
+import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
+import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import in.anytimework.atwbackend.worker.api.admin.dto.CreateWorkerRequest;
+import in.anytimework.atwbackend.worker.api.admin.dto.WorkerResponse;
+import in.anytimework.atwbackend.worker.application.WorkerService;
+import in.anytimework.atwbackend.worker.domain.Gender;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.SqlParameterValue;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.sql.Types;
+import java.time.DayOfWeek;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
+
+/**
+ * Builds and removes the data the payroll credit integration tests need (payroll redesign step 1f, design 20.6).
+ *
+ * <p><b>What it creates, and how.</b> Everything goes through the real services an admin would use, so the tests
+ * exercise the same code paths as production: a company ({@link CompanyService}), a worker ({@link WorkerService}),
+ * a vacancy that is created, published (which locks its pay terms) and has the worker directly assigned
+ * ({@link VacancyService}, {@link VacancyApplicationService}). Only the parts that a real service always stamps with
+ * "today" are then moved back in time with plain SQL ({@link JdbcTemplate}): the vacancy's start and end dates, the
+ * day its pay terms start ({@code vacancy_pay_structure.effective_from}) and the day the worker joined
+ * ({@code vacancy_application.responded_at}). That lets every test use the same fixed, fully past month - October 2026
+ * (31 days; Sundays are the 4th, 11th, 18th and 25th) - so no assertion depends on the day the suite runs. Attendance
+ * rows are inserted directly too: the punch-in flow (face match, GPS, approvals) is not what these tests are about.</p>
+ *
+ * <p><b>Master data</b> (an admin user, an industry, a skill category, a designation, a minimum wage of
+ * {@value #MIN_DAILY_WAGE_TEXT} a day for that skill category, and one company) is created once per test class by
+ * {@link #createMasterData()} and removed by {@link #deleteMasterData()}. Each test creates its own worker and
+ * vacancies, which {@link #cleanUp()} deletes afterwards, children first.</p>
+ *
+ * <p><b>Why the tests commit instead of rolling back.</b> The payroll sweep runs every day in its own transaction,
+ * and the concurrency tests run two threads; a test-managed rollback would hide exactly what is being tested. So the
+ * tests are NOT {@code @Transactional}: they commit to the shared local {@code atw_test} database and delete their own
+ * rows afterwards. (Deviation from the charter's Testcontainers preference, as design 20.6 records: the suite already
+ * runs against the local Postgres test database.)</p>
+ *
+ * <p>Not a Spring bean: each test class builds one from its {@link ApplicationContext}, so the test classes keep the
+ * plain {@code @SpringBootTest} configuration and share the cached application context with the rest of the suite.</p>
+ */
+final class CreditTestFixture {
+
+    private static final Logger log = LoggerFactory.getLogger(CreditTestFixture.class);
+
+    /** India Standard Time: the application clock's zone (ClockConfig). Every payroll "date" is an IST date. */
+    static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+    static final LocalDate OCT_1 = LocalDate.of(2026, 10, 1);
+    static final LocalDate OCT_31 = LocalDate.of(2026, 10, 31);
+    /** Every vacancy here runs 09:00-18:00 with an unpaid one-hour lunch: 8 paid hours, Sunday off. */
+    static final LocalTime SHIFT_START = LocalTime.of(9, 0);
+    static final LocalTime SHIFT_END = LocalTime.of(18, 0);
+    static final int LUNCH_MINUTES = 60;
+    static final BigDecimal PAID_HOURS = new BigDecimal("8");
+    static final String MIN_DAILY_WAGE_TEXT = "300.00";
+    /**
+     * The minimum daily wage for the test skill category. Low enough that a 20,000 salary never needs a top-up
+     * (20,000 / 31 = 645.16 a day), high enough that a 9,000 salary does in a 31-day month (9,000 / 31 = 290.32),
+     * while 9,000 still passes the publish check (26 days x 300 = 7,800).
+     */
+    static final BigDecimal MIN_DAILY_WAGE = new BigDecimal(MIN_DAILY_WAGE_TEXT);
+    /** Every test worker has a date of birth (no MISSING_DOB anomaly) and is far from the age-58 EPS rule. */
+    static final LocalDate WORKER_DATE_OF_BIRTH = LocalDate.of(1990, 5, 15);
+    static final BigDecimal CENT = new BigDecimal("0.01");
+
+    private static final RowMapper<CreditRow> CREDIT_ROW = (rs, rowNum) -> new CreditRow(
+            rs.getObject("id", UUID.class), rs.getObject("credit_date", LocalDate.class),
+            rs.getString("credit_type"), rs.getString("status"), rs.getBoolean("trial"),
+            rs.getObject("attendance_id", UUID.class), rs.getBigDecimal("gross_amount"),
+            rs.getBigDecimal("worker_statutory_total"), rs.getBigDecimal("company_statutory_total"),
+            rs.getBigDecimal("fund_total"), rs.getBigDecimal("total_deductions_applied"),
+            rs.getBigDecimal("net_amount"), rs.getBigDecimal("min_wage_top_up"),
+            rs.getObject("overtime_minutes", Integer.class));
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate readOnly;
+    private final AdminUserRepository adminUsers;
+    private final PasswordEncoder passwordEncoder;
+    private final IndustryService industryService;
+    private final SkillCategoryService skillCategoryService;
+    private final DesignationService designationService;
+    private final MinimumWageRateService minimumWageRateService;
+    private final GeographyLookupService geography;
+    private final CompanyService companyService;
+    private final WorkerService workerService;
+    private final VacancyService vacancyService;
+    private final VacancyApplicationService applications;
+    private final DeductionService deductionService;
+    private final PayRulesReader payRules;
+    private final PayStructureSettingsReader engineSettings;
+    private final PayrollSettingReader settingReader;
+
+    private UUID adminId;
+    private UUID industryId;
+    private UUID skillCategoryId;
+    private UUID designationId;
+    private UUID stateId;
+    private UUID cityId;
+    private Company primaryCompany;
+    private final List<UUID> companyIds = new ArrayList<>();
+
+    /** What the current test created; {@link #cleanUp()} deletes it and forgets it. */
+    private final Set<UUID> workerIds = new LinkedHashSet<>();
+    private final Set<UUID> vacancyIds = new LinkedHashSet<>();
+
+    CreditTestFixture(ApplicationContext context) {
+        this.jdbc = context.getBean(JdbcTemplate.class);
+        this.readOnly = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+        this.readOnly.setReadOnly(true);
+        this.adminUsers = context.getBean(AdminUserRepository.class);
+        this.passwordEncoder = context.getBean(PasswordEncoder.class);
+        this.industryService = context.getBean(IndustryService.class);
+        this.skillCategoryService = context.getBean(SkillCategoryService.class);
+        this.designationService = context.getBean(DesignationService.class);
+        this.minimumWageRateService = context.getBean(MinimumWageRateService.class);
+        this.geography = context.getBean(GeographyLookupService.class);
+        this.companyService = context.getBean(CompanyService.class);
+        this.workerService = context.getBean(WorkerService.class);
+        this.vacancyService = context.getBean(VacancyService.class);
+        this.applications = context.getBean(VacancyApplicationService.class);
+        this.deductionService = context.getBean(DeductionService.class);
+        this.payRules = context.getBean(PayRulesReader.class);
+        this.engineSettings = context.getBean(PayStructureSettingsReader.class);
+        this.settingReader = context.getBean(PayrollSettingReader.class);
+    }
+
+    // ================================================================================================ the records
+
+    /** A company and the address its vacancies are at. */
+    record Company(UUID id, UUID addressId) {
+    }
+
+    /** One worker's assignment to one vacancy, with what the payroll engine needs to recompute its credits. */
+    record Assignment(UUID applicationId, UUID vacancyId, UUID workerId, UUID companyId, UUID companyAddressId,
+                      UUID designationId, VacancyType type, BigDecimal payRate, LocalDate start, LocalDate end) {
+
+        /** The Pay Structure type of the vacancy (the two enums share their names). */
+        PayStructureType payType() {
+            return PayStructureType.valueOf(type.name());
+        }
+    }
+
+    /** One saved {@code payroll_credit} row, read back with plain SQL (6-decimal amounts, as stored). */
+    record CreditRow(UUID id, LocalDate date, String type, String status, boolean trial, UUID attendanceId,
+                     BigDecimal gross, BigDecimal workerStatutory, BigDecimal companyStatutory, BigDecimal fund,
+                     BigDecimal deductions, BigDecimal net, BigDecimal minWageTopUp, Integer overtimeMinutes) {
+    }
+
+    /**
+     * The four money totals a credit stores, added up the way the credit writer adds them: gross = every earning line,
+     * fund = the lines sent to a fund, worker / company statutory = the statutory rows each side pays.
+     */
+    record LineSums(BigDecimal gross, BigDecimal fund, BigDecimal workerStatutory, BigDecimal companyStatutory) {
+
+        /** The totals of one engine result (a "preview" the tests compare saved credits with). */
+        static LineSums of(PayResult result) {
+            BigDecimal gross = BigDecimal.ZERO;
+            BigDecimal fund = BigDecimal.ZERO;
+            for (PayResult.Line line : result.lines()) {
+                gross = gross.add(line.amount());
+                if (line.goesTo() == PayDestination.FUND) {
+                    fund = fund.add(line.amount());
+                }
+            }
+            BigDecimal worker = BigDecimal.ZERO;
+            BigDecimal company = BigDecimal.ZERO;
+            for (PayResult.StatutoryRow row : result.statutoryRows()) {
+                if (row.paidBy() == PaidBy.WORKER) {
+                    worker = worker.add(row.amount());
+                } else {
+                    company = company.add(row.amount());
+                }
+            }
+            return new LineSums(gross, fund, worker, company);
+        }
+
+        /** The same four totals added up over saved credits. */
+        static LineSums ofCredits(List<CreditRow> credits) {
+            return new LineSums(sum(credits, CreditRow::gross), sum(credits, CreditRow::fund),
+                    sum(credits, CreditRow::workerStatutory), sum(credits, CreditRow::companyStatutory));
+        }
+    }
+
+    // ============================================================================================= master data
+
+    /**
+     * Creates the data every test of a class shares. A fresh skill category gets its own minimum wage
+     * ({@link #MIN_DAILY_WAGE} from 2020), so no other test's rates can change what these tests expect; its designation
+     * has no statutory switch rows, so EPF, ESIC and Gratuity all apply ("no row = On").
+     */
+    void createMasterData() {
+        adminId = adminUsers.save(new AdminUser("credit-it-" + unique(), "credit-it-" + unique() + "@example.com",
+                passwordEncoder.encode("Whatever@123"), "Credit IT Actor", null, true, false)).getId();
+        industryId = industryService.create(new CreateIndustryRequest("Credit IT Industry " + unique())).id();
+        skillCategoryId = skillCategoryService.create(new CreateSkillCategoryRequest("Credit IT Category " + unique()))
+                .id();
+        designationId = designationService.create(new CreateDesignationRequest("Credit IT Designation " + unique(),
+                Set.of(industryId), industryId, skillCategoryId)).id();
+        var state = geography.listStates().stream()
+                .filter(s -> !geography.listCities(s.id()).isEmpty())
+                .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
+        stateId = state.id();
+        cityId = geography.listCities(stateId).get(0).id();
+        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, MIN_DAILY_WAGE,
+                LocalDate.of(2020, 1, 1)));
+        primaryCompany = newCompany();
+    }
+
+    /** The company created with the master data. */
+    Company company() {
+        return primaryCompany;
+    }
+
+    /** The admin user created with the master data (deductions and removals need one). */
+    UUID adminId() {
+        return adminId;
+    }
+
+    /** Another active company in the same state (a worker can work for two companies in one month). */
+    Company newCompany() {
+        CompanyView company = companyService.create(new CreateCompanyCommand("Credit IT Co " + unique(), industryId,
+                null, null, List.of(new CompanyAddressInput(CompanyAddressType.REGISTERED_OFFICE, true,
+                "1 Credit IT Street", null, stateId, cityId, "302001")), "Owner " + unique(),
+                "owner-" + unique() + "@example.com", null));
+        companyIds.add(company.id());
+        companyService.updateStatus(company.id(), CompanyStatus.ACTIVE, "Payroll credit integration test company");
+        return new Company(company.id(), company.addresses().get(0).id());
+    }
+
+    /**
+     * A new ACTIVE worker with the test designation. Created without Aadhaar e-KYC, then activated directly with the
+     * method the KYC listener calls ({@link WorkerService#activateAfterKycVerified}) - the KYC flow is not under test.
+     */
+    UUID newWorker() {
+        WorkerResponse worker = workerService.create(new CreateWorkerRequest("Credit IT", null, "Worker " + unique(),
+                null, Gender.MALE, WORKER_DATE_OF_BIRTH, uniqueMobile(), null, null, null, Set.of(designationId),
+                designationId, Set.of(), null));
+        workerIds.add(worker.id());
+        workerService.activateAfterKycVerified(worker.id());
+        return worker.id();
+    }
+
+    // =============================================================================================== vacancies
+
+    /**
+     * Creates, publishes and fills a one-worker vacancy for {@code workerId}, then moves it to [{@code start},
+     * {@code end}]: the vacancy dates, its pay terms period and the day the worker joined (midnight IST on
+     * {@code start}). The vacancy is created with future dates first, as an admin would, and moved afterwards.
+     */
+    Assignment assign(UUID workerId, Company company, VacancyType type, BigDecimal payRate, LocalDate start,
+                      LocalDate end, boolean overtimeAllowed, Integer trialPeriodDays, Integer trialPeriodHours,
+                      boolean trialPeriodPaid) {
+        LocalDate today = LocalDate.now(IST);
+        VacancyView draft = vacancyService.create(new CreateVacancyCommand(company.id(), company.addressId(),
+                designationId, type, 1, payRate, today.plusDays(7), today.plusDays(37), SHIFT_START, SHIFT_END,
+                LUNCH_MINUTES, false, false, List.of(DayOfWeek.SUNDAY.name()), overtimeAllowed, payoutFrequencyOf(type),
+                List.of(), false, trialPeriodDays, trialPeriodHours, trialPeriodPaid, false, null));
+        vacancyIds.add(draft.id());
+        vacancyService.publish(draft.id());
+        UUID applicationId = applications.directAssign(draft.id(), workerId, adminId).id();
+
+        jdbc.update("UPDATE vacancy SET start_date = ?, end_date = ? WHERE id = ?", start, end, draft.id());
+        jdbc.update("UPDATE vacancy_pay_structure SET effective_from = ? WHERE vacancy_id = ?", start, draft.id());
+        jdbc.update("UPDATE vacancy_application SET responded_at = ? WHERE id = ?", startOfDay(start), applicationId);
+        return new Assignment(applicationId, draft.id(), workerId, company.id(), company.addressId(), designationId,
+                type, payRate, start, end);
+    }
+
+    /**
+     * Moves the vacancy's end date later through the real update (every other field sent back unchanged), which is
+     * what reopens payroll for its running assignments.
+     */
+    void extendVacancy(UUID vacancyId, LocalDate newEndDate) {
+        VacancyView v = vacancyService.get(vacancyId);
+        vacancyService.update(vacancyId, new UpdateVacancyCommand(v.designationId(), v.companyAddressId(),
+                v.vacancyType(), v.shiftStartTime(), v.shiftEndTime(), v.lunchDurationMinutes(), v.lunchPaid(),
+                v.foodProvided(), v.weekOffDays().stream().map(DayOfWeek::name).toList(), v.overtimeAllowed(),
+                v.payoutFrequency(), v.payValues(), v.transportSafetyConfirmed(), v.startDate(), v.trialPeriodDays(),
+                v.trialPeriodHours(), v.trialPeriodPaid(), v.autoRefillEnabled(), v.minimumRating(), v.payRate(),
+                v.headcountRequired(), newEndDate));
+    }
+
+    /** Moves an ended assignment's end to {@code time} IST on {@code date} (a real removal is stamped "now"). */
+    void backdateAssignmentEnd(UUID applicationId, LocalDate date, LocalTime time) {
+        jdbc.update("UPDATE vacancy_application SET assignment_ended_at = ? WHERE id = ?", at(date, time),
+                applicationId);
+    }
+
+    /** When payroll finished with the assignment ({@code payroll_settled_at}); {@code null} while it is not settled. */
+    OffsetDateTime payrollSettledAt(UUID applicationId) {
+        return jdbc.queryForObject("SELECT payroll_settled_at FROM vacancy_application WHERE id = ?",
+                OffsetDateTime.class, applicationId);
+    }
+
+    // ============================================================================================== attendance
+
+    /** A PRESENT day with a check-in and a check-out (IST), needing no approval. Returns the attendance row id. */
+    UUID present(Assignment a, LocalDate date, LocalTime checkIn, LocalTime checkOut, Integer overtimeMinutes) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
+                        + "check_in_at, check_out_at, overtime_minutes, approval_status) "
+                        + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?, ?, 'NOT_REQUIRED')",
+                id, a.applicationId(), date, at(date, checkIn), at(date, checkOut),
+                new SqlParameterValue(Types.INTEGER, overtimeMinutes));
+        return id;
+    }
+
+    /** A full 09:00-18:00 PRESENT day on every day from {@code from} to {@code to} except Sundays (the week-off). */
+    void presentEveryWorkingDay(Assignment a, LocalDate from, LocalDate to) {
+        List<Object[]> rows = new ArrayList<>();
+        for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+            if (d.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                rows.add(new Object[]{UUID.randomUUID(), a.applicationId(), d, at(d, SHIFT_START), at(d, SHIFT_END)});
+            }
+        }
+        jdbc.batchUpdate("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
+                + "check_in_at, check_out_at, approval_status) "
+                + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?, 'NOT_REQUIRED')", rows);
+    }
+
+    /** An absence row ({@code ABSENT_EXCUSED} or {@code ABSENT_UNEXCUSED}), no check-in. */
+    UUID absent(Assignment a, LocalDate date, String status) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
+                        + "approval_status) VALUES (?, ?, ?, ?, ?, 'NOT_REQUIRED')",
+                id, a.applicationId(), date, status, "ABSENT_UNEXCUSED".equals(status) ? "SYSTEM_DERIVED" : "MANUAL");
+        return id;
+    }
+
+    /**
+     * An Earned Leave day: an applied leave that was approved and covered by EL (the leave application's
+     * {@code el_applied} flag), recorded on the attendance as {@code ABSENT_EXCUSED}.
+     */
+    void elLeaveDay(Assignment a, LocalDate date) {
+        jdbc.update("INSERT INTO leave_application (id, vacancy_application_id, leave_date, applied_at, status, "
+                        + "el_applied) VALUES (?, ?, ?, ?, 'SILENTLY_APPROVED', TRUE)",
+                UUID.randomUUID(), a.applicationId(), date, startOfDay(date.minusDays(3)));
+        absent(a, date, "ABSENT_EXCUSED");
+    }
+
+    // ============================================================================================== deductions
+
+    /**
+     * A recurring deduction (a type that needs no approval, so it is active at once) of {@code amount} a worked day,
+     * created through the real service and back-dated to the day before the assignment started - a deduction only
+     * applies to credits on or after the day it was made.
+     */
+    UUID recurringDeduction(Assignment a, BigDecimal amount) {
+        UUID typeId = jdbc.queryForObject("SELECT id FROM deduction_type WHERE needs_approval = FALSE "
+                + "AND status = 'ACTIVE' ORDER BY display_order LIMIT 1", UUID.class);
+        UUID id = deductionService.create(new CreateDeductionCommand(a.companyId(), a.workerId(), a.applicationId(),
+                typeId, amount, true, adminId, "Payroll credit integration test")).id();
+        jdbc.update("UPDATE worker_deduction SET created_at = ? WHERE id = ?", startOfDay(a.start().minusDays(1)), id);
+        return id;
+    }
+
+    // ================================================================================================= reading
+
+    /** The assignment's credits, oldest day first (and by type within a day). */
+    List<CreditRow> credits(UUID applicationId) {
+        return jdbc.query("SELECT id, credit_date, credit_type, status, trial, attendance_id, gross_amount, "
+                + "worker_statutory_total, company_statutory_total, fund_total, total_deductions_applied, net_amount, "
+                + "min_wage_top_up, overtime_minutes FROM payroll_credit WHERE vacancy_application_id = ? "
+                + "ORDER BY credit_date, credit_type", CREDIT_ROW, applicationId);
+    }
+
+    /** The earning lines inside the pay rate (Pay Rate Breakup and Included Benefits) of all the assignment's credits. */
+    BigDecimal insidePayRateTotal(UUID applicationId) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(e.amount), 0) FROM payroll_credit_earning e "
+                + "JOIN payroll_credit c ON c.id = e.payroll_credit_id "
+                + "WHERE c.vacancy_application_id = ? AND e.inside_pay_rate", BigDecimal.class, applicationId);
+    }
+
+    /** The earning lines inside the pay rate of one credit. */
+    BigDecimal insidePayRateOf(UUID creditId) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(amount), 0) FROM payroll_credit_earning "
+                + "WHERE payroll_credit_id = ? AND inside_pay_rate", BigDecimal.class, creditId);
+    }
+
+    /** What the worker's capped statutory rows (those with a wage ceiling: Employee PF) have taken in the month. */
+    BigDecimal runningTotalAmount(UUID workerId, LocalDate month) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(amount_used), 0) FROM payroll_running_total "
+                + "WHERE worker_id = ? AND period_month = ?", BigDecimal.class, workerId, month.withDayOfMonth(1));
+    }
+
+    /**
+     * The statutory lines with a wage ceiling (Employee PF) on the worker's payable (OPEN) credits between the two
+     * dates, over every assignment - what the running total must equal.
+     */
+    BigDecimal cappedStatutoryTotal(UUID workerId, LocalDate from, LocalDate to) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(s.amount), 0) FROM payroll_credit_statutory s "
+                + "JOIN payroll_credit c ON c.id = s.payroll_credit_id "
+                + "JOIN statutory_component_rate r ON r.id = s.statutory_component_rate_id "
+                + "WHERE c.worker_id = ? AND c.status = 'OPEN' AND r.wage_ceiling IS NOT NULL "
+                + "AND c.credit_date BETWEEN ? AND ?", BigDecimal.class, workerId, from, to);
+    }
+
+    /** The most a capped row may take in a month (ceiling x rate / 100), one value per distinct rate row used. */
+    List<BigDecimal> monthlyCeilingAmounts(UUID workerId) {
+        return jdbc.queryForList("SELECT DISTINCT r.wage_ceiling * r.rate_percent / 100 "
+                + "FROM payroll_credit_statutory s JOIN payroll_credit c ON c.id = s.payroll_credit_id "
+                + "JOIN statutory_component_rate r ON r.id = s.statutory_component_rate_id "
+                + "WHERE c.worker_id = ? AND r.wage_ceiling IS NOT NULL", BigDecimal.class, workerId);
+    }
+
+    /** How many of the worker's statutory lines the ceiling cut down (the engine notes them "capped: ..."). */
+    int cappedLineCount(UUID workerId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM payroll_credit_statutory s "
+                + "JOIN payroll_credit c ON c.id = s.payroll_credit_id "
+                + "WHERE c.worker_id = ? AND s.note LIKE 'capped:%'", Integer.class, workerId);
+        return count == null ? 0 : count;
+    }
+
+    /** The worker's anomalies of one type that point at a credit. */
+    int creditAnomalyCount(UUID workerId, String anomalyType) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM payroll_anomaly WHERE worker_id = ? "
+                + "AND anomaly_type = ? AND payroll_credit_id IS NOT NULL", Integer.class, workerId, anomalyType);
+        return count == null ? 0 : count;
+    }
+
+    // ================================================================================================= preview
+
+    /**
+     * What the payroll engine says for one credit of the assignment on {@code date}, worked out from the same rules
+     * the credit writer reads (the vacancy's locked terms, the statutory law with the designation's switches, the
+     * minimum wage and the Payroll Settings on that date) - the "preview" a saved credit must match.
+     *
+     * <p>Nothing is taken from the month's running totals ({@code alreadyThisMonth} is empty): only right when no
+     * capped row has reached its ceiling, which the tests that compare arrange.</p>
+     *
+     * @param hours         the hours the engine is given ({@code null} for Salary; the paid hours for Daily)
+     * @param workedShifts  a Salary month's worked shifts (the other kinds use 1)
+     * @param overtimeHours an OVERTIME credit's hours ({@code null} otherwise)
+     */
+    PayResult preview(Assignment a, CreditKind kind, LocalDate date, BigDecimal hours, int workedShifts,
+                      BigDecimal overtimeHours) {
+        return readOnly.execute(status -> {
+            PayRulesReader.LockedTerms terms = payRules.lockedTerms(a.vacancyId(), a.payType(), date)
+                    .orElseThrow(() -> new IllegalStateException("No locked pay terms on " + date));
+            PayRulesReader.PreparedLaw law = payRules.law(terms.spec(), a.designationId(), date);
+            PayRulesReader.MinimumWage wage = payRules.minimumWage(a.designationId(), a.companyId(),
+                    a.companyAddressId(), date);
+            if (wage.problem() != null) {
+                throw new IllegalStateException("No minimum wage: " + wage.problem().message());
+            }
+            PayStructureSettingsReader.EngineSettings engine = engineSettings.engineSettings(date, null);
+            boolean nightShift = settingReader.nightShiftWindow(date)
+                    .map(window -> window.overlaps(SHIFT_START, SHIFT_END)).orElse(false);
+            PayInput.Credit credit = new PayInput.Credit(kind, a.payRate(), hours, null, date.lengthOfMonth(),
+                    workedShifts, wage.rate().minDailyRate(), StatutoryAge.forRules(WORKER_DATE_OF_BIRTH, date),
+                    notEligibleCategoryIds(a.workerId(), date), nightShift, Map.of(), overtimeHours);
+            return PayCalculator.calculate(new PayInput(law.forEngine(), credit, terms.companyValues(), law.law(),
+                    engine.settings(), law.structureNotes()));
+        });
+    }
+
+    /** The statutory categories payroll decided the worker is not eligible for on {@code date} (saved decisions). */
+    private Set<UUID> notEligibleCategoryIds(UUID workerId, LocalDate date) {
+        return new HashSet<>(jdbc.queryForList("SELECT statutory_category_id FROM statutory_eligibility "
+                + "WHERE worker_id = ? AND NOT eligible AND period_start <= ? AND period_end >= ?",
+                UUID.class, workerId, date, date));
+    }
+
+    /** A worked day of a Daily/Hourly assignment exactly as the sweep would hand it to payroll (no trial, no overtime). */
+    PayrollIngestionRequest workedDay(Assignment a, LocalDate date, UUID attendanceId, LocalTime checkIn,
+                                      LocalTime checkOut) {
+        return new PayrollIngestionRequest(a.applicationId(), a.vacancyId(), a.workerId(), a.companyId(),
+                a.designationId(), a.companyAddressId(), a.payType(), a.payRate(),
+                new PayrollIngestionRequest.Shift(SHIFT_START, SHIFT_END, LUNCH_MINUTES, false), false,
+                PayrollIngestionRequest.Trial.NONE,
+                new PayrollIngestionRequest.Day(date, PayrollIngestionRequest.DayKind.WORKED, false, attendanceId,
+                        instant(date, checkIn), instant(date, checkOut), null, null));
+    }
+
+    // ================================================================================================ clean-up
+
+    /**
+     * Deletes what the current test created, children first (design 20.6): the credits' earning / statutory /
+     * deduction lines, anomalies, credits, running totals and eligibility decisions of the test's workers; then the
+     * attendance and leave rows, deductions, applications, pay-terms periods and vacancies; finally the workers.
+     * Payroll rows are deleted strictly (a failure fails the test: something was left behind). A worker that can't be
+     * deleted is only logged - it is inert master data.
+     */
+    void cleanUp() {
+        try {
+            for (UUID workerId : workerIds) {
+                String credits = "(SELECT id FROM payroll_credit WHERE worker_id = ?)";
+                jdbc.update("DELETE FROM payroll_credit_earning WHERE payroll_credit_id IN " + credits, workerId);
+                jdbc.update("DELETE FROM payroll_credit_statutory WHERE payroll_credit_id IN " + credits, workerId);
+                jdbc.update("DELETE FROM payroll_credit_deduction WHERE payroll_credit_id IN " + credits, workerId);
+                jdbc.update("DELETE FROM payroll_anomaly WHERE worker_id = ?", workerId);
+                jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
+                jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
+                jdbc.update("DELETE FROM statutory_eligibility WHERE worker_id = ?", workerId);
+            }
+            for (UUID vacancyId : vacancyIds) {
+                String assignments = "(SELECT id FROM vacancy_application WHERE vacancy_id = ?)";
+                jdbc.update("DELETE FROM attendance WHERE vacancy_application_id IN " + assignments, vacancyId);
+                jdbc.update("DELETE FROM leave_application WHERE vacancy_application_id IN " + assignments, vacancyId);
+            }
+            for (UUID workerId : workerIds) {
+                jdbc.update("DELETE FROM worker_deduction WHERE worker_id = ?", workerId);
+                jdbc.update("DELETE FROM worker_el_balance WHERE worker_id = ?", workerId);
+            }
+            for (UUID vacancyId : vacancyIds) {
+                jdbc.update("DELETE FROM vacancy_application WHERE vacancy_id = ?", vacancyId);
+                jdbc.update("DELETE FROM vacancy_pay_component_value WHERE vacancy_pay_structure_id IN "
+                        + "(SELECT id FROM vacancy_pay_structure WHERE vacancy_id = ?)", vacancyId);
+                jdbc.update("DELETE FROM vacancy_pay_structure WHERE vacancy_id = ?", vacancyId);
+                jdbc.update("DELETE FROM vacancy WHERE id = ?", vacancyId);
+            }
+            for (UUID workerId : workerIds) {
+                bestEffort("DELETE FROM worker WHERE id = ?", workerId);
+            }
+        } finally {
+            workerIds.clear();
+            vacancyIds.clear();
+        }
+    }
+
+    /** Deletes the class's master data, newest first; anything still referenced elsewhere is only logged. */
+    void deleteMasterData() {
+        if (skillCategoryId != null) {
+            bestEffort("DELETE FROM minimum_wage_rate WHERE skill_category_id = ?", skillCategoryId);
+        }
+        for (UUID companyId : companyIds) {
+            bestEffort("DELETE FROM attendance_setting WHERE company_id = ?", companyId);
+            bestEffort("DELETE FROM company WHERE id = ?", companyId);
+        }
+        if (designationId != null) {
+            bestEffort("DELETE FROM designation WHERE id = ?", designationId);
+        }
+        if (skillCategoryId != null) {
+            bestEffort("DELETE FROM skill_category WHERE id = ?", skillCategoryId);
+        }
+        if (industryId != null) {
+            bestEffort("DELETE FROM industry WHERE id = ?", industryId);
+        }
+        if (adminId != null) {
+            bestEffort("DELETE FROM admin_user WHERE id = ?", adminId);
+        }
+        companyIds.clear();
+    }
+
+    private void bestEffort(String sql, UUID id) {
+        try {
+            jdbc.update(sql, id);
+        } catch (RuntimeException e) {
+            log.warn("Test clean-up left a row behind ({} with {}): {}", sql, id, e.getMessage());
+        }
+    }
+
+    // ================================================================================================= helpers
+
+    /** A stored 6-decimal amount (or a sum of them) rounded the way money is shown: 2 decimals, HALF_UP. */
+    static BigDecimal money(BigDecimal amount) {
+        return amount.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /** Adds one column up over credits. */
+    static BigDecimal sum(List<CreditRow> credits, Function<CreditRow, BigDecimal> column) {
+        return credits.stream().map(column).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** {@code time} IST on {@code date}, as an instant. */
+    static Instant instant(LocalDate date, LocalTime time) {
+        return date.atTime(time).atZone(IST).toInstant();
+    }
+
+    /** {@code time} IST on {@code date}, as a JDBC-friendly timestamp with offset. */
+    private static OffsetDateTime at(LocalDate date, LocalTime time) {
+        return date.atTime(time).atZone(IST).toOffsetDateTime();
+    }
+
+    private static OffsetDateTime startOfDay(LocalDate date) {
+        return date.atStartOfDay(IST).toOffsetDateTime();
+    }
+
+    private static PayoutFrequency payoutFrequencyOf(VacancyType type) {
+        return switch (type) {
+            case SALARY -> PayoutFrequency.MONTHLY;
+            case DAILY, PIECE_RATE -> PayoutFrequency.DAILY;
+            case HOURLY -> PayoutFrequency.WEEKLY;
+        };
+    }
+
+    private static String unique() {
+        return UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private static String uniqueMobile() {
+        return "9" + String.format("%09d", ThreadLocalRandom.current().nextInt(1_000_000_000));
+    }
+}

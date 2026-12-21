@@ -1,9 +1,9 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;

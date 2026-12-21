@@ -2,16 +2,40 @@ package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
 import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
-import in.anytimework.atwbackend.payroll.domain.CreditType;
-import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver;
+import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver.DeductionTotal;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository.WorkerComponentTotal;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.WorkerTotals;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerRateTotal;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerReportFieldTotal;
+import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.engine.PayResult;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
+import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
+import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerStatutorySummary;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
@@ -19,177 +43,636 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Pure unit tests (no Spring, no DB) for {@link PayrollReportService} - specifically the Sec 9.1 month-end
- * rounding rule this phase ADDS: "Daily figures are kept to the paisa and rounded once at month end, per
- * worker, upward." Every {@link PayrollCredit} row already carries full 6dp precision (never rounded per
- * credit - see that entity's own Javadoc); THIS class's job is the one place that rounding is finally
- * applied, to the monthly aggregate totals only, using {@link java.math.RoundingMode#CEILING} ("upward"),
- * never {@code HALF_UP} - the two differ whenever a non-terminating remainder is smaller than half a paisa,
- * which {@code HALF_UP} would truncate away and {@code CEILING} still rounds up. Day-wise/per-credit figures
- * (a payslip's own {@code lineItems}, the earning calendar's rows) are never "month end" themselves and so
- * deliberately keep full, unrounded precision - confirmed here too.
+ * Pure unit tests (no Spring, no DB) for {@link PayrollReportService} on the credit lines (design §20.4): which
+ * credits each report reads, how the lines are grouped and named, and the spec §9.1 month-end rounding ("daily
+ * figures are kept to the paisa and rounded once at month end, per worker, upward").
+ *
+ * <p>Most money figures carry a tiny remainder past 2 decimals (a trailing {@code ...0001} at the 6th decimal), so
+ * {@code CEILING} and {@code HALF_UP} disagree: a test asserting the {@code CEILING} value would not pass under the
+ * wrong rounding mode by coincidence. Day figures (the calendar rows, the pay slip's line items) are never "month end"
+ * and keep their 6 decimals.</p>
  */
 class PayrollReportServiceTest {
 
+    private static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.OPEN,
+            PayrollCreditStatus.EARNINGS_CLOSED, PayrollCreditStatus.PENDING_WALLET_CREDIT);
+
     private final PayrollCreditRepository payrollCredits = mock(PayrollCreditRepository.class);
+    private final PayrollCreditEarningRepository earningLines = mock(PayrollCreditEarningRepository.class);
+    private final PayrollCreditStatutoryRepository statutoryLines = mock(PayrollCreditStatutoryRepository.class);
+    private final PayComponentNameReader componentNames = mock(PayComponentNameReader.class);
+    private final StatutoryRateReader statutoryRates = mock(StatutoryRateReader.class);
+    private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
-    private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
 
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
     private final YearMonth yearMonth = YearMonth.of(2026, 1);
+    private final LocalDate from = yearMonth.atDay(1);
+    private final LocalDate to = yearMonth.atEndOfMonth();
+
+    // Two versions of one Pay Structure: version 2 renamed Basic's payslip name.
+    private final UUID version1 = UUID.randomUUID();
+    private final UUID version2 = UUID.randomUUID();
+    private final UUID basic = UUID.randomUUID();
+    private final UUID hra = UUID.randomUUID();
+    private final UUID bonus = UUID.randomUUID();
+
+    // Statutory rows and the rate rows that priced them.
+    private final UUID employeePf = UUID.randomUUID();
+    private final UUID employerEpf = UUID.randomUUID();
+    private final UUID employeePfRate = UUID.randomUUID();
+    private final UUID employeePfNewRate = UUID.randomUUID();
+    private final UUID employerEpfRate = UUID.randomUUID();
+    private final UUID epfCategory = UUID.randomUUID();
 
     private PayrollReportService service() {
-        return new PayrollReportService(payrollCredits, workerLookup, companyLookup, deductionBreakdown);
+        return new PayrollReportService(payrollCredits, earningLines, statutoryLines, componentNames, statutoryRates,
+                deductionBreakdown, workerLookup, companyLookup);
     }
 
-    /**
-     * Every money field carries a deliberate tiny remainder beyond 2dp (a trailing {@code ...0001} at the
-     * 6th decimal) - just enough that {@code CEILING} and {@code HALF_UP} disagree (HALF_UP truncates such a
-     * small remainder away; CEILING always rounds any nonzero remainder up), so a test asserting the
-     * {@code CEILING} value would NOT also pass under the old/wrong rounding mode by coincidence.
-     */
-    private PayrollCredit oneCreditWithTinyRemainderEverywhere() {
-        PayrollCredit credit = new PayrollCredit(UUID.randomUUID(), workerId, companyId, null, LocalDate.of(2026, 1, 10), CreditType.DAY,
-                new BigDecimal("100.000001"), new BigDecimal("50.000001"), new BigDecimal("25.000001"),
-                new BigDecimal("18.335001"), new BigDecimal("4.165001"), new BigDecimal("2.500001"),
-                new BigDecimal("6.000001"), new BigDecimal("0.375001"), new BigDecimal("6.500001"),
-                new BigDecimal("1.625001"), new BigDecimal("2.405001"), BigDecimal.ZERO,
-                new BigDecimal("93.625001"), null);
-        // Every real PayrollCredit read back from the repository already has an id (Hibernate assigns one on
-        // insert) - earningCalendar's own deduction-breakdown lookup keys off it, so this fixture needs one too.
+    // =================================================================================================================
+    // Fixtures
+    // =================================================================================================================
+
+    private PayrollCredit credit(LocalDate date, CreditType type, UUID versionId, boolean trial, boolean held,
+                                 String gross, String workerStatutory, String companyStatutory, String fund,
+                                 String deductions) {
+        PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(), workerId, companyId, null,
+                date, type, trial, UUID.randomUUID(), versionId, UUID.randomUUID(), "{}", new BigDecimal(gross),
+                new BigDecimal(workerStatutory), new BigDecimal(companyStatutory), new BigDecimal(fund),
+                new BigDecimal(deductions), BigDecimal.ZERO, false, null, held));
+        // A credit read back from the database always has an id; the line lookups key off it.
         ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
         return credit;
     }
 
-    private void stubWorker() {
-        when(workerLookup.get(workerId)).thenReturn(new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE));
+    private PayrollCredit payable(LocalDate date, UUID versionId, String gross, String workerStatutory,
+                                  String companyStatutory, String fund, String deductions) {
+        return credit(date, CreditType.SALARY_DAY, versionId, false, false, gross, workerStatutory, companyStatutory,
+                fund, deductions);
     }
 
-    // =================================================================================================
-    // payslip
-    // =================================================================================================
+    private static PayrollCreditEarning earning(PayrollCredit credit, UUID componentId, PaySection section,
+                                                PayDestination goesTo, String amount) {
+        return PayrollCreditEarning.component(credit.getId(), new PayResult.Line(componentId, "ignored", "ignored",
+                section, ComponentKind.ALLOWANCE, new BigDecimal(amount), "", section == PaySection.PAY_RATE_BREAKUP,
+                true, goesTo, false));
+    }
+
+    private static PayrollCreditStatutory statutory(PayrollCredit credit, UUID componentId, UUID rateId,
+                                                    PaidBy paidBy, String base, String amount) {
+        return new PayrollCreditStatutory(credit.getId(), componentId, rateId, paidBy, new BigDecimal(base),
+                new BigDecimal(amount), null);
+    }
+
+    private RateDetail rate(UUID rateId, UUID componentId, String categoryCode, String name, PaidBy paidBy,
+                            String reportField) {
+        return new RateDetail(rateId, componentId, epfCategory, categoryCode, categoryCode, name, paidBy, reportField,
+                new BigDecimal("12.0000"), null);
+    }
+
+    /** Version 1 labels Basic "Basic Pay"; version 2 (newer) labels it "Basic Salary" and also has HRA and Bonus. */
+    private PayComponentNameReader.Names names() {
+        return new PayComponentNameReader.Names(Map.of(version1, 1, version2, 2), List.of(
+                new ComponentName(version1, 1, basic, "Basic", "Basic Pay", ComponentKind.BASIC_PAY,
+                        PaySection.PAY_RATE_BREAKUP, 1),
+                new ComponentName(version2, 2, basic, "Basic", "Basic Salary", ComponentKind.BASIC_PAY,
+                        PaySection.PAY_RATE_BREAKUP, 1),
+                new ComponentName(version2, 2, hra, "House Rent Allowance", "HRA", ComponentKind.ALLOWANCE,
+                        PaySection.PAY_RATE_BREAKUP, 2),
+                new ComponentName(version2, 2, bonus, "Statutory Bonus", "Bonus", ComponentKind.STATUTORY_BONUS,
+                        PaySection.BENEFITS, 1)));
+    }
+
+    private void stubWorker() {
+        when(workerLookup.get(workerId)).thenReturn(new WorkerSummary(workerId, "W-001", "Test Worker",
+                WorkerStatus.ACTIVE));
+    }
+
+    private void stubPayableCredits(PayrollCredit... credits) {
+        when(payrollCredits.findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(workerId, from, to,
+                PAYABLE)).thenReturn(List.of(credits));
+    }
+
+    // =================================================================================================================
+    // Pay slip
+    // =================================================================================================================
 
     @Test
-    void payslip_roundsAggregateTotalsUpward_toThePaisa_neverHalfUp() {
+    void payslip_groupsEarningsByComponentAndDestination_labelledFromTheNewestVersion_roundedUp() {
         stubWorker();
-        PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
-        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(credit));
+        PayrollCredit day1 = payable(LocalDate.of(2026, 1, 10), version1, "100.001", "12.001", "2.001",
+                "4.166", "10.251");
+        PayrollCredit day2 = payable(LocalDate.of(2026, 1, 11), version2, "100.001", "12.001", "2.001",
+                "4.166", "10.250");
+        stubPayableCredits(day1, day2);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(List.of(day1.getId(), day2.getId()))).thenReturn(List.of(
+                earning(day1, bonus, PaySection.BENEFITS, PayDestination.FUND, "4.166"),
+                earning(day1, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "50.001"),
+                earning(day2, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "50.001"),
+                earning(day2, hra, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "25.001"),
+                earning(day2, bonus, PaySection.BENEFITS, PayDestination.FUND, "4.166"),
+                earning(day2, bonus, PaySection.BENEFITS, PayDestination.WALLET, "1.000000")));
+        when(statutoryLines.findByPayrollCreditIdIn(List.of(day1.getId(), day2.getId()))).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(deductionBreakdown.totalsForCredits(List.of(day1.getId(), day2.getId()))).thenReturn(List.of());
 
         PayslipView view = service().payslip(workerId, yearMonth);
 
-        // Every total below would be the "...00" figure (not "...01") under HALF_UP, since 0.000001 is far
-        // below the half-paisa threshold HALF_UP would need to round up - CEILING rounds it up regardless.
-        assertThat(view.totalGrossEarning()).isEqualByComparingTo("100.01");
-        assertThat(view.totalBasic()).isEqualByComparingTo("50.01");
-        assertThat(view.totalHra()).isEqualByComparingTo("25.01");
-        assertThat(view.totalConveyance()).isEqualByComparingTo("18.34");
-        assertThat(view.totalBonus()).isEqualByComparingTo("4.17");
-        assertThat(view.totalEl()).isEqualByComparingTo("2.51");
-        assertThat(view.totalEmployeePf()).isEqualByComparingTo("6.01");
-        assertThat(view.totalEmployeeEsic()).isEqualByComparingTo("0.38");
-        assertThat(view.totalEmployerPf()).isEqualByComparingTo("6.51");
-        assertThat(view.totalEmployerEsic()).isEqualByComparingTo("1.63");
-        assertThat(view.totalGratuity()).isEqualByComparingTo("2.41");
-        assertThat(view.totalNet()).isEqualByComparingTo("93.63");
+        assertThat(view.earnings()).extracting(EarningAmountView::name, EarningAmountView::goesTo)
+                .as("by section, then the component's place, then wallet before fund")
+                .containsExactly(
+                        tuple("Basic Salary", PayDestination.WALLET),
+                        tuple("HRA", PayDestination.WALLET),
+                        tuple("Bonus", PayDestination.WALLET),
+                        tuple("Bonus", PayDestination.FUND));
+        EarningAmountView basicLine = view.earnings().get(0);
+        assertThat(basicLine.payComponentId()).isEqualTo(basic);
+        assertThat(basicLine.kind()).isEqualTo(ComponentKind.BASIC_PAY);
+        assertThat(basicLine.section()).isEqualTo(PaySection.PAY_RATE_BREAKUP);
+        assertThat(basicLine.amount()).as("100.002 rounds up").isEqualByComparingTo("100.01");
+        assertThat(view.earnings().get(1).amount()).isEqualByComparingTo("25.01");
+        assertThat(view.earnings().get(2).amount()).isEqualByComparingTo("1.00");
+        assertThat(view.earnings().get(3).amount()).as("8.332 into the fund rounds up").isEqualByComparingTo("8.34");
+        assertThat(view.earnings().get(3).kind()).isEqualTo(ComponentKind.STATUTORY_BONUS);
+
+        assertThat(view.workerCode()).isEqualTo("W-001");
+        assertThat(view.workerName()).isEqualTo("Test Worker");
+        assertThat(view.yearMonth()).isEqualTo(yearMonth);
+        assertThat(view.totalGross()).isEqualByComparingTo("200.01");
+        assertThat(view.totalWorkerStatutory()).isEqualByComparingTo("24.01");
+        assertThat(view.totalCompanyStatutory()).isEqualByComparingTo("4.01");
+        assertThat(view.totalToFunds()).isEqualByComparingTo("8.34");
+        assertThat(view.totalDeductions()).isEqualByComparingTo("20.51");
+        // net per credit = gross - worker statutory - fund - deductions: 73.583 + 73.584 = 147.167
+        assertThat(view.totalNet()).isEqualByComparingTo("147.17");
+    }
+
+    @Test
+    void payslip_sumsStatutoryPerRowAndPayer_namedByTheRateRowOfTheLatestCredit() {
+        stubWorker();
+        PayrollCredit day1 = payable(LocalDate.of(2026, 1, 10), version1, "100", "12", "2", "0", "0");
+        PayrollCredit day2 = payable(LocalDate.of(2026, 1, 20), version1, "100", "12", "2", "0", "0");
+        stubPayableCredits(day1, day2);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        // The law changed mid-month: day 2's Employee PF line was priced by a newer rate row with a new name.
+        when(statutoryLines.findByPayrollCreditIdIn(List.of(day1.getId(), day2.getId()))).thenReturn(List.of(
+                statutory(day2, employeePf, employeePfNewRate, PaidBy.WORKER, "100", "6.001"),
+                statutory(day1, employeePf, employeePfRate, PaidBy.WORKER, "100", "6.001"),
+                statutory(day1, employerEpf, employerEpfRate, PaidBy.COMPANY, "100", "2.001"),
+                statutory(day2, employerEpf, employerEpfRate, PaidBy.COMPANY, "100", "2.001")));
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of(
+                employeePfRate, rate(employeePfRate, employeePf, "EPF", "Employee PF", PaidBy.WORKER,
+                        "ECR: employee share"),
+                employeePfNewRate, rate(employeePfNewRate, employeePf, "EPF", "Employee Provident Fund",
+                        PaidBy.WORKER, "ECR: employee share"),
+                employerEpfRate, rate(employerEpfRate, employerEpf, "EPF", "Employer EPF", PaidBy.COMPANY,
+                        "ECR: employer EPF")));
+        when(deductionBreakdown.totalsForCredits(List.of(day1.getId(), day2.getId()))).thenReturn(List.of());
+
+        PayslipView view = service().payslip(workerId, yearMonth);
+
+        assertThat(view.workerStatutory()).singleElement().satisfies(row -> {
+            assertThat(row.statutoryComponentId()).isEqualTo(employeePf);
+            assertThat(row.categoryCode()).isEqualTo("EPF");
+            assertThat(row.name()).isEqualTo("Employee Provident Fund");
+            assertThat(row.amount()).isEqualByComparingTo("12.01");
+        });
+        assertThat(view.companyStatutory()).singleElement().satisfies(row -> {
+            assertThat(row.name()).isEqualTo("Employer EPF");
+            assertThat(row.amount()).isEqualByComparingTo("4.01");
+        });
+    }
+
+    @Test
+    void payslip_listsEachAppliedDeduction_withPayslipNameAndReason_roundedUp() {
+        stubWorker();
+        PayrollCredit day1 = payable(LocalDate.of(2026, 1, 10), version1, "100", "0", "0", "0", "20.501");
+        stubPayableCredits(day1);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        UUID deductionId = UUID.randomUUID();
+        UUID typeId = UUID.randomUUID();
+        when(deductionBreakdown.totalsForCredits(List.of(day1.getId()))).thenReturn(List.of(
+                new DeductionTotal(deductionId, typeId, "Canteen", "Daily canteen charge", new BigDecimal("20.501"))));
+
+        PayslipView view = service().payslip(workerId, yearMonth);
+
+        assertThat(view.deductions()).singleElement().satisfies(d -> {
+            assertThat(d.deductionId()).isEqualTo(deductionId);
+            assertThat(d.deductionTypeId()).isEqualTo(typeId);
+            assertThat(d.payslipName()).isEqualTo("Canteen");
+            assertThat(d.reason()).isEqualTo("Daily canteen charge");
+            assertThat(d.amount()).isEqualByComparingTo("20.51");
+        });
     }
 
     @Test
     void payslip_lineItems_keepFullSixDecimalPrecision_neverRounded() {
         stubWorker();
-        PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
-        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(credit));
+        PayrollCredit day1 = payable(LocalDate.of(2026, 1, 10), version1, "100.000001", "12.000001", "2.000001",
+                "4.165001", "10.250001");
+        stubPayableCredits(day1);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(deductionBreakdown.totalsForCredits(List.of(day1.getId()))).thenReturn(List.of());
 
         PayslipView view = service().payslip(workerId, yearMonth);
 
-        assertThat(view.lineItems()).hasSize(1);
-        assertThat(view.lineItems().get(0).netAmount()).isEqualByComparingTo("93.625001");
-        assertThat(view.lineItems().get(0).grossEarning()).isEqualByComparingTo("100.000001");
+        assertThat(view.lineItems()).singleElement().satisfies(item -> {
+            assertThat(item.id()).isEqualTo(day1.getId());
+            assertThat(item.grossAmount()).isEqualByComparingTo("100.000001");
+            assertThat(item.fundTotal()).isEqualByComparingTo("4.165001");
+            assertThat(item.netAmount()).isEqualByComparingTo("73.584998");
+        });
     }
 
     @Test
-    void payslip_sumOfTwoCredits_stillRoundsUpward_evenWhenTheRemainderIsTinier() {
+    void payslip_readsOnlyPayableCredits_andRunsNoLineQueries_forAnEmptyMonth() {
         stubWorker();
-        // Two credits whose net sums to 187.250002 - truncates to 187.25 under HALF_UP (3rd decimal is 0),
-        // but CEILING must still push it up to 187.26 since the remainder past 2dp is nonzero.
-        PayrollCredit c1 = oneCreditWithTinyRemainderEverywhere();
-        PayrollCredit c2 = oneCreditWithTinyRemainderEverywhere();
-        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(c1, c2));
+        stubPayableCredits();
 
         PayslipView view = service().payslip(workerId, yearMonth);
 
-        assertThat(view.totalNet()).isEqualByComparingTo("187.26");
+        verify(payrollCredits).findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(workerId, from, to,
+                PAYABLE);
+        verify(payrollCredits, never()).findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(any(), any(), any());
+        verifyNoInteractions(earningLines, statutoryLines, componentNames, statutoryRates, deductionBreakdown);
+        assertThat(view.earnings()).isEmpty();
+        assertThat(view.workerStatutory()).isEmpty();
+        assertThat(view.companyStatutory()).isEmpty();
+        assertThat(view.deductions()).isEmpty();
+        assertThat(view.lineItems()).isEmpty();
+        assertThat(view.totalGross()).isEqualByComparingTo("0.00");
+        assertThat(view.totalNet()).isEqualByComparingTo("0.00");
     }
 
-    // =================================================================================================
-    // salarySheet
-    // =================================================================================================
-
     @Test
-    void salarySheet_roundsEachWorkerRowUpward_toThePaisa() {
-        PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
-        when(companyLookup.exists(companyId)).thenReturn(true);
-        when(payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(credit));
-        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE)));
+    void payslip_unknownWorker_isNotFound() {
+        when(workerLookup.get(workerId)).thenThrow(new ResourceNotFoundException("Worker not found"));
 
-        List<SalarySheetRowView> rows = service().salarySheet(companyId, yearMonth);
-
-        assertThat(rows).hasSize(1);
-        SalarySheetRowView row = rows.get(0);
-        assertThat(row.creditDaysCount()).isEqualTo(1);
-        assertThat(row.totalGrossEarning()).isEqualByComparingTo("100.01");
-        assertThat(row.totalEmployeePf()).isEqualByComparingTo("6.01");
-        assertThat(row.totalNet()).isEqualByComparingTo("93.63");
+        assertThatThrownBy(() -> service().payslip(workerId, yearMonth)).isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(payrollCredits);
     }
 
-    // =================================================================================================
-    // ecrEsicFile
-    // =================================================================================================
+    // =================================================================================================================
+    // Earning calendar - every credit, day figures, never rounded (a single day is never "month end")
+    // =================================================================================================================
 
     @Test
-    void ecrEsicFile_roundsPfAndEsicTotalsUpward_toThePaisa() {
-        PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
-        when(companyLookup.exists(companyId)).thenReturn(true);
-        when(payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(credit));
-        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE)));
-
-        List<EcrEsicRowView> rows = service().ecrEsicFile(companyId, yearMonth);
-
-        assertThat(rows).hasSize(1);
-        EcrEsicRowView row = rows.get(0);
-        assertThat(row.totalEmployeePf()).isEqualByComparingTo("6.01");
-        assertThat(row.totalEmployerPf()).isEqualByComparingTo("6.51");
-        assertThat(row.totalEmployeeEsic()).isEqualByComparingTo("0.38");
-        assertThat(row.totalEmployerEsic()).isEqualByComparingTo("1.63");
-    }
-
-    // =================================================================================================
-    // earningCalendar - day-wise, deliberately NEVER rounded (a single day is never "month end").
-    // =================================================================================================
-
-    @Test
-    void earningCalendar_rowsKeepFullSixDecimalPrecision_neverRounded() {
-        PayrollCredit credit = oneCreditWithTinyRemainderEverywhere();
-        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()))
-                .thenReturn(List.of(credit));
-        when(deductionBreakdown.resolveForCredits(any())).thenReturn(Map.of());
-        when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId, new CompanySummary(companyId, "C-001", "Test Company", null)));
+    void earningCalendar_listsEveryCreditWithStatusAndTrial_inDateThenTypeOrder_keepingSixDecimals() {
+        PayrollCredit weekOff = credit(LocalDate.of(2026, 1, 4), CreditType.WEEK_OFF_WORK, version1, false, false,
+                "50.000001", "6.000001", "1", "0", "0");
+        PayrollCredit sameDay = credit(LocalDate.of(2026, 1, 4), CreditType.SALARY_DAY, version1, false, false,
+                "100.000001", "12.000001", "2", "4.165001", "10.250001");
+        PayrollCredit heldTrial = credit(LocalDate.of(2026, 1, 2), CreditType.SALARY_DAY, version1, true, true,
+                "100", "0", "0", "0", "0");
+        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, from, to))
+                .thenReturn(List.of(heldTrial, weekOff, sameDay));
+        when(companyLookup.getExisting(any())).thenReturn(Map.of(companyId,
+                new CompanySummary(companyId, "C-001", "Test Company", null)));
+        UUID deductionId = UUID.randomUUID();
+        DeductionAmount canteen = new DeductionAmount(deductionId, UUID.randomUUID(), "Food",
+                new BigDecimal("10.250001"), true, "Daily canteen charge");
+        when(deductionBreakdown.resolveForCredits(any())).thenReturn(Map.of(sameDay.getId(), List.of(canteen)));
+        when(statutoryLines.findByPayrollCreditIdInAndPaidBy(any(), eq(PaidBy.WORKER)))
+                .thenReturn(List.of(statutory(sameDay, employeePf, employeePfRate, PaidBy.WORKER, "100", "12.000001"),
+                        statutory(weekOff, employeePf, employeePfRate, PaidBy.WORKER, "50", "6.000001")));
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of(employeePfRate,
+                rate(employeePfRate, employeePf, "EPF", "Employee PF", PaidBy.WORKER, "ECR: employee share")));
 
         List<EarningCalendarRowView> rows = service().earningCalendar(workerId, yearMonth);
 
-        assertThat(rows).hasSize(1);
-        assertThat(rows.get(0).gross()).isEqualByComparingTo("100.000001");
-        assertThat(rows.get(0).net()).isEqualByComparingTo("93.625001");
+        assertThat(rows).extracting(EarningCalendarRowView::creditId)
+                .containsExactly(heldTrial.getId(), sameDay.getId(), weekOff.getId());
+        EarningCalendarRowView trialRow = rows.get(0);
+        assertThat(trialRow.status()).isEqualTo(PayrollCreditStatus.HELD);
+        assertThat(trialRow.trial()).isTrue();
+        assertThat(trialRow.workerStatutory()).isEmpty();
+        assertThat(trialRow.deductions()).isEmpty();
+
+        EarningCalendarRowView day = rows.get(1);
+        assertThat(day.creditDate()).isEqualTo(LocalDate.of(2026, 1, 4));
+        assertThat(day.jobType()).isEqualTo(CreditType.SALARY_DAY);
+        assertThat(day.status()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(day.trial()).isFalse();
+        assertThat(day.companyId()).isEqualTo(companyId);
+        assertThat(day.companyName()).isEqualTo("Test Company");
+        assertThat(day.gross()).isEqualByComparingTo("100.000001");
+        assertThat(day.workerStatutory()).singleElement().satisfies(line -> {
+            assertThat(line.statutoryComponentId()).isEqualTo(employeePf);
+            assertThat(line.categoryCode()).isEqualTo("EPF");
+            assertThat(line.name()).isEqualTo("Employee PF");
+            assertThat(line.amount()).isEqualByComparingTo("12.000001");
+        });
+        assertThat(day.workerStatutoryTotal()).isEqualByComparingTo("12.000001");
+        assertThat(day.fundTotal()).isEqualByComparingTo("4.165001");
+        assertThat(day.deductions()).containsExactly(canteen);
+        assertThat(day.totalDeductionsApplied()).isEqualByComparingTo("10.250001");
+        assertThat(day.net()).isEqualByComparingTo("73.584998");
+
+        assertThat(rows.get(2).jobType()).isEqualTo(CreditType.WEEK_OFF_WORK);
+        assertThat(rows.get(2).workerStatutory()).extracting(StatutoryAmountView::amount)
+                .containsExactly(new BigDecimal("6.000001"));
+    }
+
+    @Test
+    void earningCalendar_namesAMissingCompany_unknownCompany() {
+        PayrollCredit day = credit(LocalDate.of(2026, 1, 5), CreditType.DAY, version1, false, false, "10", "0", "0",
+                "0", "0");
+        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, from, to))
+                .thenReturn(List.of(day));
+        when(companyLookup.getExisting(any())).thenReturn(Map.of());
+        when(deductionBreakdown.resolveForCredits(any())).thenReturn(Map.of());
+        when(statutoryLines.findByPayrollCreditIdInAndPaidBy(any(), any())).thenReturn(List.of());
+
+        List<EarningCalendarRowView> rows = service().earningCalendar(workerId, yearMonth);
+
+        assertThat(rows).singleElement().extracting(EarningCalendarRowView::companyName).isEqualTo("Unknown company");
+        verifyNoInteractions(statutoryRates);
+    }
+
+    @Test
+    void earningCalendar_emptyMonth_runsNoOtherQuery() {
+        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, from, to))
+                .thenReturn(List.of());
+
+        assertThat(service().earningCalendar(workerId, yearMonth)).isEmpty();
+        verifyNoInteractions(companyLookup, deductionBreakdown, statutoryLines, statutoryRates);
+    }
+
+    // =================================================================================================================
+    // Salary sheet - summed by the database, one row per worker
+    // =================================================================================================================
+
+    @Test
+    void salarySheet_buildsOneRowPerWorker_fromTheAggregates_namedAndRoundedUp_orderedByWorkerCode() {
+        UUID otherWorker = UUID.randomUUID();
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of(
+                totals(workerId, 21L, "2100.001", "87.001", "252.001", "42.001", "20.501", "1740.498"),
+                totals(otherWorker, 3L, "300", "0", "0", "0", "0", "300")));
+        when(earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)).thenReturn(List.of(
+                componentTotal(workerId, bonus, PaySection.BENEFITS, PayDestination.FUND, "87.001"),
+                componentTotal(workerId, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "1050.001"),
+                componentTotal(otherWorker, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "300")));
+        when(payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE))
+                .thenReturn(List.of(version1, version2));
+        when(componentNames.read(List.of(version1, version2))).thenReturn(names());
+        // Employee PF was priced by two rate rows this month (a law change on the 16th): one statutory row, summed,
+        // named by the rate row used last.
+        when(statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE)).thenReturn(List.of(
+                rateTotal(workerId, employerEpf, employerEpfRate, PaidBy.COMPANY, "42.001", 31),
+                rateTotal(workerId, employeePf, employeePfNewRate, PaidBy.WORKER, "126.001", 31),
+                rateTotal(workerId, employeePf, employeePfRate, PaidBy.WORKER, "126", 15)));
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of(
+                employeePfRate, rate(employeePfRate, employeePf, "EPF", "Employee PF", PaidBy.WORKER,
+                        "ECR: employee share"),
+                employeePfNewRate, rate(employeePfNewRate, employeePf, "EPF", "Employee Provident Fund",
+                        PaidBy.WORKER, "ECR: employee share"),
+                employerEpfRate, rate(employerEpfRate, employerEpf, "EPF", "Employer EPF", PaidBy.COMPANY,
+                        "ECR: employer EPF")));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(
+                workerId, new WorkerSummary(workerId, "W-002", "Second Worker", WorkerStatus.ACTIVE),
+                otherWorker, new WorkerSummary(otherWorker, "W-001", "First Worker", WorkerStatus.ACTIVE)));
+
+        List<SalarySheetRowView> rows = service().salarySheet(companyId, yearMonth);
+
+        assertThat(rows).extracting(SalarySheetRowView::workerCode).containsExactly("W-001", "W-002");
+        SalarySheetRowView row = rows.get(1);
+        assertThat(row.workerId()).isEqualTo(workerId);
+        assertThat(row.workerName()).isEqualTo("Second Worker");
+        assertThat(row.creditDaysCount()).isEqualTo(21);
+        assertThat(row.totalGross()).isEqualByComparingTo("2100.01");
+        assertThat(row.totalToFunds()).isEqualByComparingTo("87.01");
+        assertThat(row.totalWorkerStatutory()).isEqualByComparingTo("252.01");
+        assertThat(row.totalCompanyStatutory()).isEqualByComparingTo("42.01");
+        assertThat(row.totalDeductions()).isEqualByComparingTo("20.51");
+        assertThat(row.totalNet()).isEqualByComparingTo("1740.50");
+
+        assertThat(row.earnings()).extracting(EarningAmountView::name).as("the component's name, not the payslip name")
+                .containsExactly("Basic", "Statutory Bonus");
+        assertThat(row.earnings().get(0).amount()).isEqualByComparingTo("1050.01");
+        assertThat(row.earnings().get(1).goesTo()).isEqualTo(PayDestination.FUND);
+        assertThat(row.earnings().get(1).amount()).isEqualByComparingTo("87.01");
+
+        assertThat(row.statutory()).hasSize(2);
+        SalarySheetRowView.Statutory workerPf = row.statutory().get(0);
+        assertThat(workerPf.statutoryComponentId()).isEqualTo(employeePf);
+        assertThat(workerPf.paidBy()).isEqualTo(PaidBy.WORKER);
+        assertThat(workerPf.name()).isEqualTo("Employee Provident Fund");
+        assertThat(workerPf.amount()).isEqualByComparingTo("252.01");
+        SalarySheetRowView.Statutory companyEpf = row.statutory().get(1);
+        assertThat(companyEpf.paidBy()).isEqualTo(PaidBy.COMPANY);
+        assertThat(companyEpf.name()).isEqualTo("Employer EPF");
+        assertThat(companyEpf.categoryCode()).isEqualTo("EPF");
+        assertThat(companyEpf.amount()).isEqualByComparingTo("42.01");
+
+        assertThat(rows.get(0).statutory()).isEmpty();
+        assertThat(rows.get(0).earnings()).singleElement().extracting(EarningAmountView::amount)
+                .isEqualTo(new BigDecimal("300.00"));
+    }
+
+    @Test
+    void salarySheet_namesAMissingWorker_unknown() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of(
+                totals(workerId, 1L, "10", "0", "0", "0", "0", "10")));
+        when(earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)).thenReturn(List.of());
+        when(payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE)).thenReturn(List.of(version1));
+        when(componentNames.read(any())).thenReturn(names());
+        when(statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE)).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(workerLookup.getAll(any())).thenReturn(Map.of());
+
+        assertThat(service().salarySheet(companyId, yearMonth)).singleElement().satisfies(row -> {
+            assertThat(row.workerCode()).isEqualTo("Unknown");
+            assertThat(row.workerName()).isEqualTo("Unknown worker");
+        });
+    }
+
+    @Test
+    void salarySheet_emptyMonth_runsNoLineQueries() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of());
+
+        assertThat(service().salarySheet(companyId, yearMonth)).isEmpty();
+        verifyNoInteractions(earningLines, statutoryLines, componentNames, workerLookup);
+    }
+
+    @Test
+    void salarySheet_unknownCompany_isNotFound() {
+        when(companyLookup.exists(companyId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service().salarySheet(companyId, yearMonth))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(payrollCredits);
+    }
+
+    // =================================================================================================================
+    // ECR / ESIC file - EPF and ESIC report fields, summed by the database
+    // =================================================================================================================
+
+    @Test
+    void ecrEsicFile_groupsReportFieldsPerWorker_withUanAndEsicNumbers_roundedUp_inFileOrder() {
+        UUID otherWorker = UUID.randomUUID();
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(statutoryLines.sumByWorkerAndReportField(companyId, from, to, PAYABLE, List.of("EPF", "ESIC")))
+                .thenReturn(List.of(
+                        fieldTotal(workerId, "ESIC", "ESIC file: employer share", PaidBy.COMPANY, "2100", "68.251"),
+                        fieldTotal(workerId, "EPF", "ECR: employer EPF", PaidBy.COMPANY, "2100.001", "77.071"),
+                        fieldTotal(workerId, "ESIC", "ESIC file: IP share", PaidBy.WORKER, "2100", "15.751"),
+                        fieldTotal(workerId, "EPF", "ECR: employee share", PaidBy.WORKER, "2100.001", "252.001"),
+                        fieldTotal(otherWorker, "EPF", "ECR: employee share", PaidBy.WORKER, "300", "36")));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(
+                workerId, new WorkerSummary(workerId, "W-002", "Second Worker", WorkerStatus.ACTIVE),
+                otherWorker, new WorkerSummary(otherWorker, "W-001", "First Worker", WorkerStatus.ACTIVE)));
+        when(workerLookup.statutoryDetails(any())).thenReturn(Map.of(
+                workerId, new WorkerStatutorySummary("100200300400", "3100200300")));
+
+        List<EcrEsicRowView> rows = service().ecrEsicFile(companyId, yearMonth);
+
+        assertThat(rows).extracting(EcrEsicRowView::workerCode).containsExactly("W-001", "W-002");
+        assertThat(rows.get(0).uanNumber()).as("no statutory details on file").isNull();
+        assertThat(rows.get(0).esicNumber()).isNull();
+        EcrEsicRowView row = rows.get(1);
+        assertThat(row.workerName()).isEqualTo("Second Worker");
+        assertThat(row.uanNumber()).isEqualTo("100200300400");
+        assertThat(row.esicNumber()).isEqualTo("3100200300");
+        assertThat(row.fields()).extracting(EcrEsicRowView.Field::reportField).as("EPF then ESIC, worker share first")
+                .containsExactly("ECR: employee share", "ECR: employer EPF", "ESIC file: IP share",
+                        "ESIC file: employer share");
+        EcrEsicRowView.Field employeeShare = row.fields().get(0);
+        assertThat(employeeShare.categoryCode()).isEqualTo("EPF");
+        assertThat(employeeShare.paidBy()).isEqualTo(PaidBy.WORKER);
+        assertThat(employeeShare.wages()).isEqualByComparingTo("2100.01");
+        assertThat(employeeShare.amount()).isEqualByComparingTo("252.01");
+        assertThat(row.fields().get(3).wages()).isEqualByComparingTo("2100.00");
+        assertThat(row.fields().get(3).amount()).isEqualByComparingTo("68.26");
+    }
+
+    @Test
+    void ecrEsicFile_emptyMonth_runsNoWorkerLookups() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(statutoryLines.sumByWorkerAndReportField(companyId, from, to, PAYABLE, List.of("EPF", "ESIC")))
+                .thenReturn(List.of());
+
+        assertThat(service().ecrEsicFile(companyId, yearMonth)).isEmpty();
+        verifyNoInteractions(workerLookup);
+    }
+
+    @Test
+    void ecrEsicFile_unknownCompany_isNotFound() {
+        when(companyLookup.exists(companyId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service().ecrEsicFile(companyId, yearMonth))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(statutoryLines);
+    }
+
+    // =================================================================================================================
+    // Month-end rounding
+    // =================================================================================================================
+
+    @Test
+    void roundUpAtMonthEnd_roundsARemainderUp_movesANegativeTowardZero_andReadsNullAsZero() {
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("10.0051"))).isEqualByComparingTo("10.01");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("10.0005"))).isEqualByComparingTo("10.01");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("1083.333330"))).isEqualByComparingTo("1083.34");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("10.000000"))).isEqualByComparingTo("10.00");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("-10.004"))).isEqualByComparingTo("-10.00");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(null)).isEqualByComparingTo("0.00");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("1.5")).scale()).isEqualTo(2);
+    }
+
+    /**
+     * Step 1f review: a full Salary month is exactly the salary on the payslip. Each day line keeps 6 decimals, so a
+     * ₹15,000 Salary over October's 31 days sums to 15000.000008 (Basic 50% 7500.000004, HRA and Conveyance
+     * 3750.000002 each); the leftovers of the day rounding must not round the month up by a paisa.
+     */
+    @Test
+    void roundUpAtMonthEnd_theLeftoversOfSixDecimalDayLines_neverRoundAFullMonthUpByAPaisa() {
+        BigDecimal day = new BigDecimal("15000").divide(new BigDecimal("31"), 6, RoundingMode.HALF_UP); // 483.870968
+        BigDecimal month = day.multiply(new BigDecimal("31"));
+        assertThat(month).isEqualByComparingTo("15000.000008");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(month)).isEqualByComparingTo("15000.00");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("7500.000004"))).isEqualByComparingTo("7500.00");
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("3750.000002"))).isEqualByComparingTo("3750.00");
+        // 310 day lines (10 components x 31 days), each off by the most 6-decimal rounding allows, still round right.
+        assertThat(PayrollReportService.roundUpAtMonthEnd(new BigDecimal("15000.000155"))).isEqualByComparingTo("15000.00");
+    }
+
+    // =================================================================================================================
+    // Aggregate rows (what Spring Data fills from the queries' column aliases)
+    // =================================================================================================================
+
+    private static WorkerTotals totals(UUID workerId, Long creditDays, String gross, String fund,
+                                       String workerStatutory, String companyStatutory, String deductions,
+                                       String net) {
+        return new WorkerTotals() {
+            @Override public UUID getWorkerId() { return workerId; }
+            @Override public Long getCreditDays() { return creditDays; }
+            @Override public BigDecimal getGross() { return new BigDecimal(gross); }
+            @Override public BigDecimal getFundTotal() { return new BigDecimal(fund); }
+            @Override public BigDecimal getWorkerStatutory() { return new BigDecimal(workerStatutory); }
+            @Override public BigDecimal getCompanyStatutory() { return new BigDecimal(companyStatutory); }
+            @Override public BigDecimal getDeductions() { return new BigDecimal(deductions); }
+            @Override public BigDecimal getNet() { return new BigDecimal(net); }
+        };
+    }
+
+    private static WorkerComponentTotal componentTotal(UUID workerId, UUID componentId, PaySection section,
+                                                       PayDestination goesTo, String amount) {
+        return new WorkerComponentTotal() {
+            @Override public UUID getWorkerId() { return workerId; }
+            @Override public UUID getPayComponentId() { return componentId; }
+            @Override public PaySection getSection() { return section; }
+            @Override public PayDestination getGoesTo() { return goesTo; }
+            @Override public BigDecimal getAmount() { return new BigDecimal(amount); }
+        };
+    }
+
+    private static WorkerRateTotal rateTotal(UUID workerId, UUID componentId, UUID rateId, PaidBy paidBy,
+                                             String amount, int lastDayOfJanuary) {
+        return new WorkerRateTotal() {
+            @Override public UUID getWorkerId() { return workerId; }
+            @Override public UUID getStatutoryComponentId() { return componentId; }
+            @Override public UUID getStatutoryComponentRateId() { return rateId; }
+            @Override public PaidBy getPaidBy() { return paidBy; }
+            @Override public BigDecimal getAmount() { return new BigDecimal(amount); }
+            @Override public LocalDate getLastCreditDate() { return LocalDate.of(2026, 1, lastDayOfJanuary); }
+        };
+    }
+
+    private static WorkerReportFieldTotal fieldTotal(UUID workerId, String categoryCode, String reportField,
+                                                     PaidBy paidBy, String wages, String amount) {
+        return new WorkerReportFieldTotal() {
+            @Override public UUID getWorkerId() { return workerId; }
+            @Override public String getCategoryCode() { return categoryCode; }
+            @Override public String getReportField() { return reportField; }
+            @Override public PaidBy getPaidBy() { return paidBy; }
+            @Override public BigDecimal getWages() { return new BigDecimal(wages); }
+            @Override public BigDecimal getAmount() { return new BigDecimal(amount); }
+        };
     }
 }

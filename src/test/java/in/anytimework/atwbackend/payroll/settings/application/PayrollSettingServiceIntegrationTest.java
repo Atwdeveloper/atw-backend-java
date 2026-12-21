@@ -1,8 +1,6 @@
 package in.anytimework.atwbackend.payroll.settings.application;
 
-import in.anytimework.atwbackend.payroll.application.lookup.LegacyStatutoryRate;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.engine.PayText;
@@ -37,10 +35,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Payroll Settings against the real {@code atw_test} database after V70: the migrated values, scheduling and
- * cancelling with every rule and text, the preview's worked examples, the lookups other modules read, and the
- * old-engine statutory adapter following the Statutory screen (decision U3). {@code @Transactional}: every test rolls
- * back, so the V70 rows are all each test sees.
+ * Payroll Settings against the real {@code atw_test} database after V70 and V74: the migrated values, scheduling and
+ * cancelling with every rule and text, the preview's worked examples, and the lookups other modules read. (The
+ * old-engine statutory adapter and its two settings were deleted in step 1f.) {@code @Transactional}: every test rolls
+ * back, so the migrated rows are all each test sees.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -55,8 +53,6 @@ class PayrollSettingServiceIntegrationTest {
     private PayrollSettingRepository rows;
     @Autowired
     private PayrollSettingLookup lookup;
-    @Autowired
-    private PayrollRateLookupService statutoryAdapter;
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
@@ -97,7 +93,7 @@ class PayrollSettingServiceIntegrationTest {
         List<PayrollSettingView> list = service.list(null);
 
         assertThat(list).extracting(PayrollSettingView::key).containsExactly(PayrollSettingKey.values());
-        assertThat(list).hasSize(26).allSatisfy(v -> {
+        assertThat(list).hasSize(24).allSatisfy(v -> {
             assertThat(v.current()).as(v.key() + " has a value today").isNotNull();
             assertThat(v.current().effectiveFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
             assertThat(v.upcoming()).isEmpty();
@@ -129,6 +125,15 @@ class PayrollSettingServiceIntegrationTest {
                 + "OR code LIKE 'payroll\\_setting.%'", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payroll_setting WHERE reason IS NULL OR btrim(reason) = ''",
                 Integer.class)).isZero();
+    }
+
+    /** A stored row whose key the enum no longer has would make every settings read fail, so V74 deleted them. */
+    @Test
+    void v74_deletedTheTwoOldEngineSettings_soEveryStoredKeyIsKnown() {
+        List<String> stored = jdbc.queryForList("SELECT DISTINCT setting_key FROM payroll_setting", String.class);
+        List<String> known = Arrays.stream(PayrollSettingKey.values()).map(Enum::name).toList();
+
+        assertThat(stored).doesNotContain("DEFAULT_BONUS_PERCENT", "DEFAULT_EL_PERCENT").isSubsetOf(known);
     }
 
     // ============================================================================================== schedule
@@ -297,10 +302,24 @@ class PayrollSettingServiceIntegrationTest {
         assertThat(month.displayBefore()).isEqualTo("Calendar (28–31)");
         assertThat(month.displayAfter()).isEqualTo("Fixed: 26 days");
         assertThat(month.text()).startsWith("Impact preview (example): Calendar (28–31) → Fixed: 26 days. Applies from "
-                + PayText.date(first) + " for all companies").contains("₹18,709.68 now → ₹18,461.54");
+                + PayText.date(first) + " for all companies").contains("₹18,709.68 now → ₹18,461.54")
+                .endsWith("₹18,461.54. Payroll pays calendar days until the Fixed month-end adjustment arrives "
+                        + "(Phase 2).");
         assertThat(windows.text()).contains("₹2,500.00 now → ₹3,000.00");
         assertThat(piece.text()).contains("₹1,200.00 now → ₹1,400.00");
         assertThat(rows.count()).isEqualTo(before);
+    }
+
+    @Test
+    void preview_ofMonthDaysBackToCalendar_hasNoFixedNote() {
+        LocalDate first = firstOfNextMonth();
+        schedule(PayrollSettingKey.MONTH_DAYS, "{\"mode\":\"FIXED\",\"days\":26}", first);
+
+        PayrollSettingPreviewView month = service.preview(
+                change(PayrollSettingKey.MONTH_DAYS, "{\"mode\":\"CALENDAR\"}", first.plusMonths(1), null));
+
+        assertThat(month.text()).contains("Fixed: 26 days → Calendar (28–31)").contains("₹18,461.54 now → ₹18,709.68")
+                .doesNotContain("Phase 2");
     }
 
     @Test
@@ -323,36 +342,5 @@ class PayrollSettingServiceIntegrationTest {
         assertThatThrownBy(() -> lookup.getNightShiftWindow(before)).isInstanceOf(PayrollRateNotConfiguredException.class);
         assertThat(lookup.getNumber(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, null)).as("null date = today")
                 .isEqualByComparingTo("2");
-    }
-
-    @Test
-    void theOldEngineAdapter_readsTheStatutoryScreen() {
-        Map<LegacyStatutoryRate, String> expected = Map.of(LegacyStatutoryRate.EMPLOYEE_PF_PERCENT, "12",
-                LegacyStatutoryRate.EMPLOYER_EPF_PERCENT, "3.67", LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, "8.33",
-                LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, "0.5", LegacyStatutoryRate.EMPLOYER_PF_ADMIN_PERCENT, "0.5",
-                LegacyStatutoryRate.PF_WAGE_CEILING, "15000", LegacyStatutoryRate.EMPLOYEE_ESIC_PERCENT, "0.75",
-                LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, "3.25", LegacyStatutoryRate.GRATUITY_PERCENT, "4.81");
-
-        assertThat(expected).containsOnlyKeys(Arrays.asList(LegacyStatutoryRate.values()));
-        expected.forEach((rate, value) ->
-                assertThat(statutoryAdapter.getRateValue(rate, today())).as(rate.name()).isEqualByComparingTo(value));
-        assertThatThrownBy(() -> statutoryAdapter.getRateValue(LegacyStatutoryRate.GRATUITY_PERCENT, LocalDate.of(2025, 12, 31)))
-                .as("no version in force is still an error").isInstanceOf(PayrollRateNotConfiguredException.class);
-    }
-
-    @Test
-    void theOldEngineAdapter_countsAnOffCategoryOrRowAsZero() {
-        jdbc.update("UPDATE statutory_component_rate SET active = false WHERE statutory_component_id = "
-                + "(SELECT sc.id FROM statutory_component sc JOIN statutory_category c ON c.id = sc.statutory_category_id "
-                + "WHERE c.code = 'EPF' AND sc.display_order = 4)");
-        assertThat(statutoryAdapter.getRateValue(LegacyStatutoryRate.EMPLOYER_EDLI_PERCENT, today())).isZero();
-        assertThat(statutoryAdapter.getRateValue(LegacyStatutoryRate.EMPLOYER_EPS_PERCENT, today())).isEqualByComparingTo("8.33");
-
-        jdbc.update("UPDATE statutory_category_version SET category_active = false WHERE statutory_category_id = "
-                + "(SELECT id FROM statutory_category WHERE code = 'ESIC')");
-        assertThat(statutoryAdapter.getRateValue(LegacyStatutoryRate.EMPLOYEE_ESIC_PERCENT, today())).isZero();
-        assertThat(statutoryAdapter.getRateValue(LegacyStatutoryRate.EMPLOYER_ESIC_PERCENT, today())).isZero();
-        assertThat(statutoryAdapter.getRateValue(LegacyStatutoryRate.PF_WAGE_CEILING, today()))
-                .as("other categories are untouched").isEqualByComparingTo("15000");
     }
 }

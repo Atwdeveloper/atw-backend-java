@@ -1,0 +1,411 @@
+package in.anytimework.atwbackend.payroll.credit.application;
+
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
+import in.anytimework.atwbackend.payroll.credit.application.CreditRulesLoader.CreditRules;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
+import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
+import in.anytimework.atwbackend.payroll.engine.PayCalculator;
+import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.engine.PayResult;
+import in.anytimework.atwbackend.payroll.engine.PayText;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
+import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+
+/**
+ * Real payroll credits on the new engine (plan §5, §16 step 1f): the attendance sweep hands over one day at a time and
+ * this works out and saves that day's credits.
+ *
+ * <p><b>Which credits a day gets</b> (plan §18 AI-1 to AI-3): a Daily, Hourly or Piece Rate worked day gets a
+ * {@link CreditType#DAY} credit; every employed day of a Salary month gets a {@link CreditType#SALARY_DAY} credit (a
+ * worked day with its shift, a week-off with none), so a full month pays exactly the salary. A worked week-off adds a
+ * {@link CreditType#WEEK_OFF_WORK} credit and approved overtime an {@link CreditType#OVERTIME} credit (Example 13); an
+ * Extra Pay credit that comes to ₹0 is not saved.</p>
+ *
+ * <p><b>What a credit saves</b>: one earning line per engine line, one statutory line per statutory row (with the rate
+ * row it used), the deductions taken, and the versions and settings used (AI-20). Every total on the credit is the sum
+ * of its own lines, so the lines always explain the credit; net = gross − worker statutory − the part sent to funds −
+ * deductions (AI-10).</p>
+ *
+ * <p><b>Trial</b>: a credit of an unpaid trial that hasn't passed is saved HELD. It is worked out against this month's
+ * running totals plus the same trial's earlier held days, but doesn't add to the totals; release adds it (AI-14).
+ * Forfeit ends it.</p>
+ *
+ * <p><b>Concurrency</b>: every write for one assignment first takes a lock on that assignment (a sweep and a retry can't
+ * both credit a day), then the worker's eligibility rows, then the worker's running totals for the month (row locks in
+ * one order), then a lock on the worker's deductions (a recurring deduction is charged once a date even when two
+ * assignments are credited at once; one-time deductions are also claimed atomically). Always in this order, so two
+ * credits never wait for each other in a circle. Each day is its own transaction, so a failing day keeps the days
+ * before it.</p>
+ */
+@Service
+public class PayrollCreditService implements PayrollCreditIngestionService {
+
+    private static final String EPF = "EPF";
+    private static final String ESIC = "ESIC";
+    /** Keeps a worker's lock key apart from an assignment's (both are folded UUIDs). */
+    private static final long WORKER_LOCK_SALT = 0x5741474553L;
+
+    private final PayrollCreditRepository credits;
+    private final PayrollCreditEarningRepository earnings;
+    private final PayrollCreditStatutoryRepository statutoryLines;
+    private final CreditRulesLoader rulesLoader;
+    private final RunningTotals runningTotals;
+    private final CreditDeductions deductions;
+    private final PayrollAnomalyRepository anomalies;
+    private final StatutoryRateReader statutoryRates;
+    private final Clock clock;
+
+    PayrollCreditService(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
+                         PayrollCreditStatutoryRepository statutoryLines, CreditRulesLoader rulesLoader,
+                         RunningTotals runningTotals, CreditDeductions deductions, PayrollAnomalyRepository anomalies,
+                         StatutoryRateReader statutoryRates, Clock clock) {
+        this.credits = credits;
+        this.earnings = earnings;
+        this.statutoryLines = statutoryLines;
+        this.rulesLoader = rulesLoader;
+        this.runningTotals = runningTotals;
+        this.deductions = deductions;
+        this.anomalies = anomalies;
+        this.statutoryRates = statutoryRates;
+        this.clock = clock;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<LocalDate> latestCreditDate(UUID vacancyApplicationId) {
+        return credits.findLatestCreditDate(vacancyApplicationId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasHeldCredits(UUID vacancyApplicationId) {
+        return credits.existsByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD);
+    }
+
+    /**
+     * Works out and saves the day's credits that don't exist yet (a day already credited is skipped, so a repeat is
+     * safe).
+     *
+     * @return how many credits were saved
+     * @throws BusinessRuleException    when a rule the day needs is missing, or the engine can't work the day out
+     * @throws IllegalArgumentException for a request that can't happen (a paid day off of a non-Salary vacancy)
+     */
+    @Override
+    @Transactional
+    public int ingestDay(PayrollIngestionRequest request) {
+        List<CreditType> planned = plan(request);
+        UUID assignmentId = request.vacancyApplicationId();
+        LocalDate date = request.day().date();
+        credits.lockAssignment(lockKey(assignmentId));
+        Set<CreditType> existing = EnumSet.noneOf(CreditType.class);
+        existing.addAll(credits.findCreditTypes(assignmentId, date));
+        List<CreditType> todo = planned.stream().filter(t -> !existing.contains(t)).toList();
+        if (todo.isEmpty()) {
+            return 0;
+        }
+
+        CreditRules rules = rulesLoader.load(request);
+        boolean hold = request.trial().holdCredits();
+        YearMonth month = YearMonth.from(date);
+        RunningTotals.Month totals = hold
+                ? runningTotals.peek(request.workerId(), month, rules.cappedRowIds())
+                : runningTotals.lock(request.workerId(), month, rules.cappedRowIds());
+
+        // A HELD credit isn't added to the totals until release, so the trial's earlier held days are added here:
+        // otherwise every held day of the month would see the same headroom and a release could overshoot it.
+        Map<UUID, BigDecimal> heldSoFar = hold ? heldThisMonth(assignmentId, month, rules.cappedRowIds()) : Map.of();
+
+        int created = 0;
+        boolean anyEpf = false;
+        boolean anyEsic = false;
+        for (CreditType type : todo) {
+            Map<UUID, BigDecimal> already = hold ? plus(totals.already(), heldSoFar) : totals.already();
+            PayResult result = PayCalculator.calculate(rules.input(type.engineKind(), already));
+            if (result.error() != null) {
+                throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
+                        + PayText.date(date) + ": " + result.error());
+            }
+            if (result.belowZero()) {
+                throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
+                        + PayText.date(date) + ": a pay line comes out below zero. Check the vacancy's Pay Structure.");
+            }
+            if (type.extraPay() && result.totals().total().signum() == 0) {
+                continue;
+            }
+            LineTotals lineTotals = LineTotals.of(result);
+            boolean dayCredit = type == CreditType.DAY || type == CreditType.SALARY_DAY;
+            CreditDeductions.Applied applied = CreditDeductions.Applied.NONE;
+            if (dayCredit && request.day().kind() == DayKind.WORKED) {
+                // One worker's deductions are taken one credit at a time across all their assignments, so a recurring
+                // deduction can't be charged twice on a date by two assignments credited at the same moment.
+                credits.lockAssignment(workerLockKey(request.workerId()));
+                applied = deductions.take(request.workerId(), request.companyId(), date,
+                        lineTotals.gross().subtract(lineTotals.fund()), result.minimumWageFloor());
+            }
+
+            PayrollCredit credit = credits.save(new PayrollCredit(new PayrollCredit.Draft(assignmentId,
+                    request.workerId(), request.companyId(), request.day().attendanceId(), date, type,
+                    request.trial().inTrialWindow(), rules.terms().vacancyPayStructureId(),
+                    rules.terms().payStructureVersionId(), rules.minimumWageRateId(),
+                    rules.snapshotJson(type.engineKind(), already), lineTotals.gross(), lineTotals.workerStatutory(),
+                    lineTotals.companyStatutory(), lineTotals.fund(), applied.applied(),
+                    result.minWageTopUp() == null ? BigDecimal.ZERO : result.minWageTopUp(), result.lowDay(),
+                    type == CreditType.OVERTIME ? request.day().overtimeMinutes() : null, hold)));
+            Set<String> savedCategories = saveLines(credit.getId(), result, rules);
+            deductions.save(credit.getId(), applied);
+            if (hold) {
+                heldSoFar = plus(heldSoFar, cappedAmounts(result, rules.cappedRowIds()));
+            } else {
+                totals.add(result);
+            }
+            raiseCreditAnomalies(credit, applied);
+            anyEpf |= savedCategories.contains(EPF);
+            anyEsic |= savedCategories.contains(ESIC);
+            created++;
+        }
+        if (created > 0) {
+            raiseWorkerAnomalies(request, rules, anyEpf, anyEsic);
+        }
+        return created;
+    }
+
+    /**
+     * Makes an assignment's HELD credits payable (its unpaid trial passed): oldest month first, each month's capped
+     * running totals locked and the held credits' capped statutory lines added, then each credit released.
+     */
+    @Override
+    @Transactional
+    public void releaseHeldCredits(UUID vacancyApplicationId) {
+        credits.lockAssignment(lockKey(vacancyApplicationId));
+        List<PayrollCredit> held = credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(
+                vacancyApplicationId, PayrollCreditStatus.HELD);
+        if (held.isEmpty()) {
+            return;
+        }
+        Map<UUID, List<PayrollCreditStatutory>> linesByCredit = new LinkedHashMap<>();
+        statutoryLines.findByPayrollCreditIdIn(held.stream().map(PayrollCredit::getId).toList())
+                .forEach(l -> linesByCredit.computeIfAbsent(l.getPayrollCreditId(), k -> new ArrayList<>()).add(l));
+        List<UUID> cappedRowIds = statutoryRates.ceilingComponentIds(linesByCredit.values().stream()
+                .flatMap(List::stream).map(PayrollCreditStatutory::getStatutoryComponentRateId).distinct().toList());
+        Map<YearMonth, List<PayrollCredit>> byMonth = new TreeMap<>();
+        held.forEach(c -> byMonth.computeIfAbsent(YearMonth.from(c.getCreditDate()), k -> new ArrayList<>()).add(c));
+        UUID workerId = held.get(0).getWorkerId();
+        for (Map.Entry<YearMonth, List<PayrollCredit>> entry : byMonth.entrySet()) {
+            if (!cappedRowIds.isEmpty()) {
+                List<RunningTotals.Month.Line> lines = entry.getValue().stream()
+                        .flatMap(c -> linesByCredit.getOrDefault(c.getId(), List.of()).stream())
+                        .map(l -> new RunningTotals.Month.Line(l.getStatutoryComponentId(), l.getBaseAmount(),
+                                l.getAmount()))
+                        .toList();
+                runningTotals.lock(workerId, entry.getKey(), cappedRowIds).add(lines);
+            }
+            entry.getValue().forEach(PayrollCredit::release);
+        }
+    }
+
+    /** Ends an assignment's HELD credits: its unpaid trial was not passed when it finished. Nothing is added anywhere. */
+    @Override
+    @Transactional
+    public void forfeitHeldCredits(UUID vacancyApplicationId) {
+        credits.lockAssignment(lockKey(vacancyApplicationId));
+        credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(vacancyApplicationId, PayrollCreditStatus.HELD)
+                .forEach(PayrollCredit::forfeit);
+    }
+
+    /**
+     * The credits a day gets, in the order they're worked out: the day credit first (its statutory rows use the month's
+     * totals before any Extra Pay credit of the same day).
+     */
+    static List<CreditType> plan(PayrollIngestionRequest request) {
+        PayrollIngestionRequest.Day day = request.day();
+        boolean salary = request.vacancyType() == PayStructureType.SALARY;
+        List<CreditType> kinds = new ArrayList<>();
+        if (day.kind() == DayKind.PAID_DAY_OFF) {
+            if (!salary) {
+                throw new IllegalArgumentException("Only a Salary vacancy pays a day off");
+            }
+            kinds.add(CreditType.SALARY_DAY);
+            return kinds;
+        }
+        kinds.add(salary ? CreditType.SALARY_DAY : CreditType.DAY);
+        if (day.weekOff()) {
+            kinds.add(CreditType.WEEK_OFF_WORK);
+        }
+        if (request.overtimeAllowed() && day.overtimeMinutes() != null && day.overtimeMinutes() > 0) {
+            kinds.add(CreditType.OVERTIME);
+        }
+        return kinds;
+    }
+
+    /** Saves the credit's earning and statutory lines; returns the statutory category codes it has lines in. */
+    private Set<String> saveLines(UUID creditId, PayResult result, CreditRules rules) {
+        List<PayrollCreditEarning> earningRows = result.lines().stream()
+                .filter(l -> l.amount().signum() != 0)
+                .map(l -> PayrollCreditEarning.component(creditId, l))
+                .toList();
+        earnings.saveAll(earningRows);
+        List<PayrollCreditStatutory> statutoryRows = new ArrayList<>();
+        Set<String> categories = new HashSet<>();
+        for (PayResult.StatutoryRow row : result.statutoryRows()) {
+            if (row.base().signum() == 0 && row.amount().signum() == 0 && row.note() == null) {
+                continue; // nothing to explain (e.g. an overtime credit, which has no statutory base)
+            }
+            UUID rateId = rules.rateIdOf(row.componentId()).orElseThrow(() -> new IllegalStateException(
+                    "No rate row for statutory component " + row.componentId() + " in the law used"));
+            statutoryRows.add(new PayrollCreditStatutory(creditId, row.componentId(), rateId, row.paidBy(), row.base(),
+                    row.amount(), row.note()));
+            categories.add(row.categoryCode());
+        }
+        statutoryLines.saveAll(statutoryRows);
+        return categories;
+    }
+
+    /** The credit type in words, for messages. */
+    private static String label(CreditType type) {
+        return switch (type) {
+            case DAY -> "day";
+            case SALARY_DAY -> "Salary day";
+            case OVERTIME -> "overtime";
+            case WEEK_OFF_WORK -> "week-off work";
+            case FESTIVAL_WORK -> "festival work";
+            case CORRECTION -> "correction";
+        };
+    }
+
+    private void raiseCreditAnomalies(PayrollCredit credit, CreditDeductions.Applied applied) {
+        if (applied.capped()) {
+            anomalies.save(new PayrollAnomaly(credit.getWorkerId(), credit.getCompanyId(), credit.getId(),
+                    PayrollAnomalyType.DEDUCTION_CAPPED, clock.instant(), "Requested deductions of "
+                    + PayText.inr(applied.requested()) + " capped to " + PayText.inr(applied.applied()) + " by the "
+                    + applied.wallText() + "."));
+        }
+        if (credit.getNetAmount().signum() < 0) {
+            anomalies.save(new PayrollAnomaly(credit.getWorkerId(), credit.getCompanyId(), credit.getId(),
+                    PayrollAnomalyType.NEGATIVE_NET, clock.instant(), "Net amount for this credit is negative: "
+                    + PayText.inr(credit.getNetAmount())));
+        }
+    }
+
+    /** The worker's data gaps payroll noticed (AI-17), each raised once until it's resolved. */
+    private void raiseWorkerAnomalies(PayrollIngestionRequest request, CreditRules rules, boolean anyEpf,
+                                      boolean anyEsic) {
+        if (anyEpf && !rules.profile().hasUanNumber()) {
+            raiseOnce(request, PayrollAnomalyType.MISSING_UAN, "No UAN number on file for this worker.");
+        }
+        if (anyEsic && !rules.profile().hasEsicNumber()) {
+            raiseOnce(request, PayrollAnomalyType.MISSING_ESIC, "No ESIC number on file for this worker.");
+        }
+        if (rules.profile().dateOfBirth() == null) {
+            raiseOnce(request, PayrollAnomalyType.MISSING_DOB, "No date of birth on file for this worker, so the"
+                    + " statutory age rules (e.g. EPS stops at 58) used age 0.");
+        }
+    }
+
+    private void raiseOnce(PayrollIngestionRequest request, PayrollAnomalyType type, String details) {
+        anomalies.raiseWorkerLevelOnce(request.workerId(), request.companyId(), type.name(), clock.instant(), details);
+    }
+
+    /** The assignment's advisory lock key: the two halves of its id folded together. */
+    static long lockKey(UUID vacancyApplicationId) {
+        return vacancyApplicationId.getMostSignificantBits() ^ vacancyApplicationId.getLeastSignificantBits();
+    }
+
+    /** The worker's deductions lock key: the folded id, moved by a constant so it never equals an assignment's key. */
+    static long workerLockKey(UUID workerId) {
+        return lockKey(workerId) ^ WORKER_LOCK_SALT;
+    }
+
+    /** What the assignment's HELD credits of the month already took on each capped row. */
+    private Map<UUID, BigDecimal> heldThisMonth(UUID assignmentId, YearMonth month, List<UUID> cappedRowIds) {
+        if (cappedRowIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, BigDecimal> sums = new HashMap<>();
+        for (Object[] row : statutoryLines.sumHeldByComponent(assignmentId, month.atDay(1), month.atEndOfMonth(),
+                cappedRowIds)) {
+            sums.put((UUID) row[0], (BigDecimal) row[1]);
+        }
+        return sums;
+    }
+
+    /** A result's amounts on the capped rows. */
+    private static Map<UUID, BigDecimal> cappedAmounts(PayResult result, List<UUID> cappedRowIds) {
+        Map<UUID, BigDecimal> amounts = new HashMap<>();
+        for (PayResult.StatutoryRow row : result.statutoryRows()) {
+            if (cappedRowIds.contains(row.componentId())) {
+                amounts.merge(row.componentId(), row.amount(), BigDecimal::add);
+            }
+        }
+        return amounts;
+    }
+
+    /** Two per-row amount maps added together (a new map). */
+    private static Map<UUID, BigDecimal> plus(Map<UUID, BigDecimal> a, Map<UUID, BigDecimal> b) {
+        if (b.isEmpty()) {
+            return a;
+        }
+        Map<UUID, BigDecimal> sum = new HashMap<>(a);
+        b.forEach((id, amount) -> sum.merge(id, amount, BigDecimal::add));
+        return sum;
+    }
+
+    /**
+     * A credit's totals, each the sum of its own (6-decimal) lines: gross = every earning line, fund = the lines sent to
+     * a fund, worker / company statutory = the statutory rows each pays. The engine's own totals are the same before
+     * its 6-decimal rounding; summing the saved lines keeps every credit explained by its lines to the paisa fraction.
+     */
+    record LineTotals(BigDecimal gross, BigDecimal fund, BigDecimal workerStatutory, BigDecimal companyStatutory) {
+
+        static LineTotals of(PayResult result) {
+            BigDecimal gross = BigDecimal.ZERO;
+            BigDecimal fund = BigDecimal.ZERO;
+            for (PayResult.Line line : result.lines()) {
+                gross = gross.add(line.amount());
+                if (line.goesTo() == PayDestination.FUND) {
+                    fund = fund.add(line.amount());
+                }
+            }
+            BigDecimal worker = BigDecimal.ZERO;
+            BigDecimal company = BigDecimal.ZERO;
+            for (PayResult.StatutoryRow row : result.statutoryRows()) {
+                if (row.paidBy() == PaidBy.WORKER) {
+                    worker = worker.add(row.amount());
+                } else {
+                    company = company.add(row.amount());
+                }
+            }
+            return new LineTotals(gross, fund, worker, company);
+        }
+    }
+}

@@ -47,7 +47,8 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
      * One worker's (or one assignment's) attendance across a date range, oldest first - backs the monthly
      * register grid report for BOTH its filter modes: a single {@code vacancyApplicationId} (pass a
      * one-element collection) or a worker's resolved set of {@code vacancyApplicationId}s across the month
-     * (see {@code AttendanceReportService}).
+     * (see {@code AttendanceReportService}). The payroll sweep reads one assignment's days to walk with it too (one
+     * query per assignment, never one per day).
      */
     List<Attendance> findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
             Collection<UUID> vacancyApplicationIds, LocalDate from, LocalDate to);
@@ -74,9 +75,30 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
      */
     List<Attendance> findByVacancyApplicationIdOrderByAttendanceDateDesc(UUID vacancyApplicationId, Pageable pageable);
 
-    /** The latest {@code attendanceDate} already recorded for this assignment - lets {@code closeOutMissedDays} resume from the gap instead of re-scanning the whole history every run. Empty for an assignment with no rows at all yet. */
+    /** The latest {@code attendanceDate} recorded for this assignment (today's check-in included); empty when it has no row at all yet - {@code closeOutMissedDays}'s day-1 no-show check. */
     @Query("select max(a.attendanceDate) from Attendance a where a.vacancyApplicationId = :vacancyApplicationId")
     Optional<LocalDate> findLatestAttendanceDate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+
+    /**
+     * The dates from {@code from} to {@code to} (both included) that already have a row for this assignment, in one
+     * query: {@code closeOutMissedDays} fills every other working day of that range, also one behind a later check-in.
+     * Served by the {@code (vacancy_application_id, attendance_date)} unique index.
+     */
+    @Query("select a.attendanceDate from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
+            + "and a.attendanceDate between :from and :to")
+    List<LocalDate> findAttendanceDatesBetween(@Param("vacancyApplicationId") UUID vacancyApplicationId,
+                                               @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /**
+     * The latest {@code attendanceDate} recorded for this assignment on or before {@code date}; empty when it has no
+     * row by then. The payroll sweep uses it to find an ended assignment's leaving day (the absence that triggered an
+     * auto-exit, or whether the worker has a row on the day the assignment ended). Served by the
+     * {@code (vacancy_application_id, attendance_date)} unique index.
+     */
+    @Query("select max(a.attendanceDate) from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
+            + "and a.attendanceDate <= :date")
+    Optional<LocalDate> findLatestAttendanceDateOnOrBefore(@Param("vacancyApplicationId") UUID vacancyApplicationId,
+                                                           @Param("date") LocalDate date);
 
     /** How many {@code ON_LEAVE_PAID} days are on file - each credits one full scheduled-shift-duration toward the trial-period worked-minutes clock (see {@code AttendanceService#isTrialPassed}). */
     long countByVacancyApplicationIdAndStatus(UUID vacancyApplicationId, AttendanceStatus status);

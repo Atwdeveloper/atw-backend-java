@@ -252,6 +252,9 @@ public class VacancyService {
      * <p><strong>From this phase: a genuine {@code endDate} EXTENSION also runs
      * {@link #resolveExtensionConflicts}</strong> - see that private method's own Javadoc for the full
      * "a worker whose extended days overlap another booking keeps his old end date" rule.</p>
+     *
+     * <p><strong>Payroll redesign step 1f: an {@code endDate} moved later also reopens payroll</strong> on the
+     * vacancy's running assignments ({@link #reopenPayrollOfRunningAssignments}), so the added days get credited.</p>
      */
     @Transactional
     public VacancyView update(UUID id, UpdateVacancyCommand command) {
@@ -333,9 +336,35 @@ public class VacancyService {
         if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
             resolveExtensionConflicts(vacancy, previousEndDate, command.endDate());
         }
+        // Deliberately AFTER the conflict endings above - see reopenPayrollOfRunningAssignments.
+        if (command.endDate().isAfter(previousEndDate)) {
+            reopenPayrollOfRunningAssignments(vacancy);
+        }
 
         vacancies.save(vacancy);
         return toView(vacancy);
+    }
+
+    /**
+     * Payroll redesign step 1f: an end date moved LATER gives the vacancy's running assignments new days to be paid
+     * for, so this clears their "payroll settled" marker ({@code vacancy_application.payroll_settled_at}) and the
+     * payroll credit sweep visits them again and credits the added days. The sweep sets that marker once a FINISHED
+     * assignment (for a running one: its vacancy's end date had passed) has every day credited, and never comes back
+     * to a settled assignment - without this clear the added days would never be paid.
+     *
+     * <p>Only ACCEPTED assignments that have NOT ended are reopened: an ended assignment's last day does not move
+     * with the vacancy. That includes a worker this same update has just ended for
+     * {@link AssignmentEndedReason#EXTENSION_CONFLICT} (he keeps his old end date), which is why this runs after
+     * {@link #resolveExtensionConflicts}: the repository flushes those endings first, so the UPDATE skips him.
+     * Credits already made are untouched - a forfeited unpaid-trial credit stays forfeited; the sweep only adds the
+     * days that are still missing. One UPDATE for the whole vacancy
+     * ({@link VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}); it runs under the vacancy row
+     * lock this method already holds, which the sweep's {@code markPayrollSettled} also takes, so a settle can never
+     * slip in between this clear and its commit.</p>
+     */
+    private void reopenPayrollOfRunningAssignments(Vacancy vacancy) {
+        applications.clearPayrollSettledOfRunningAssignments(vacancy.getId(), VacancyApplicationStatus.ACCEPTED,
+                clock.instant());
     }
 
     /**

@@ -5,11 +5,13 @@ who knows the business (from the old Laravel app) but is still learning Spring B
 module does, why it behaves the way it does, the full request→database flow, the complete database schema
 (every table, every column, with example rows), and how the three modules talk to each other.
 
-Everything here was read directly out of the real Flyway migrations (`V45`–`V63`) and the real service
+Everything here was read directly out of the real Flyway migrations (`V45`–`V75`) and the real service
 classes (`VacancyService`, `VacancyApplicationService`, `AttendanceService`, `ManualAttendanceService`,
-`LeaveApplicationService`, `PayrollCreditSweepService`, `PayrollCreditService`, `PayrollSplitCalculator`,
-`PayrollMonthCloseService`, `DeductionService`) — not guessed. Where the code itself flags something as a
-judgment call, a known gap, or a question for you, that is called out explicitly.
+`LeaveApplicationService`, `PayrollCreditSweepService`, the new credit engine's `PayrollCreditService` in
+`payroll/credit/application`, `PayrollMonthCloseService`, `DeductionService`) — not guessed. Where the code
+itself flags something as a judgment call, a known gap, or a question for you, that is called out explicitly.
+(The old `PayrollSplitCalculator` and the old `payroll/application/PayrollCreditService` were deleted in payroll
+redesign step 1f.)
 
 **Companion references already in the repo** (API-contract level detail, endpoint-by-endpoint):
 `docs/vacancy-api.md`, `docs/attendance-api.md`, `docs/payroll-api.md`, `FRONTEND_FEATURE_GUIDE.md`, and the
@@ -20,9 +22,29 @@ those.
 > overtime multiplier / minimum hours / base, night allowance) or a cost snapshot. Its pay comes from its type's
 > **Pay Structure**; the company only picks the values the admin left open (`payValues`), and **publishing locks
 > the pay terms in payroll** (`vacancy_pay_structure` + `vacancy_pay_component_value`). §2.3–§2.6 and the
-> `vacancy` table below are updated. The credit sections (§4) still describe **today's** credit engine, which
-> step 1f replaces; until then it makes no overtime credits and gives Salary day credits no Bonus or EL. Full
-> rules: `docs/payroll-api.md` §6.12 and `docs/payroll-redesign-plan.md` §18 AH.
+> `vacancy` table below are updated. Full rules: `docs/payroll-api.md` §6.12 and
+> `docs/payroll-redesign-plan.md` §18 AH.
+
+> **Payroll redesign step 1f (21 Dec 2026) — credits on the new engine.** Every payroll credit is now worked
+> out by the new engine from the vacancy's locked pay terms and saved as **lines**: one earning line per Pay
+> Structure component and one statutory line per statutory row (no more fixed Basic/HRA/PF/ESIC columns).
+> What changed for the business, in short:
+> - **Salary month formula:** a Salary worker gets one `SALARY_DAY` credit for **every employed calendar day**
+>   (salary ÷ days in the month), worked days and **week-offs alike**, so a full month pays exactly the
+>   salary. Unpaid absences get nothing. (This fixes the old bug where Salary week-offs were never paid.)
+> - **Worked week-off:** the normal day credit **plus** an extra `WEEK_OFF_WORK` credit.
+> - **Overtime:** approved overtime becomes its own `OVERTIME` credit (only when the vacancy allows
+>   overtime), never more than the time from the scheduled shift end to the check-out (and nothing when that
+>   time is within the grace or below the "starts after" hours).
+> - **Trial:** a trial day is a normal credit with `trial = true` (the `TRIAL` credit type is gone). An unpaid
+>   trial keeps its credits `HELD`; **passed → released** (`OPEN`), **not passed when the assignment
+>   finishes → forfeited**.
+> - **Settle:** the sweep runs the attendance close-out first, credits up to **yesterday**, reports failures
+>   and waiting days, and keeps visiting an assignment until it is **settled** (finished, every day credited,
+>   no `HELD` credit left).
+>
+> §4.2–§4.11, §5 and §6 below are updated. API changes: `docs/payroll-api.md` ("Breaking changes in step 1f")
+> and `docs/attendance-api.md` §4.6. All build choices: `docs/payroll-redesign-plan.md` §18 AI.
 
 ---
 
@@ -335,6 +357,7 @@ active," as explained in §2.7.
 | `removal_reason` | VARCHAR(20) nullable | `PERFORMANCE`/`MISCONDUCT`/`ROLE_ENDED`/`OTHER` — only meaningful for `COMPANY_REMOVAL` |
 | `company_caused` | BOOLEAN default false | true = no rating/reason required |
 | `source` | VARCHAR(20) default `WORKER_APPLIED` | `WORKER_APPLIED` (unused scaffolding) / `ADMIN_ASSIGNED` (the real flow) |
+| `payroll_settled_at` | TIMESTAMPTZ nullable | **`V75`, payroll step 1f:** stamped by the payroll sweep once the assignment is finished for payroll (every employed day credited, no `HELD` trial credit left); the sweep then stops visiting it (§4.4). Extending the vacancy's end date clears it on not-ended assignments. Index `idx_vacancy_application_to_sweep` serves the sweep's "still to settle" list |
 | UNIQUE (`vacancy_id`, `worker_id`) WHERE `status='ACCEPTED' AND assignment_ended_at IS NULL` | | at most one *currently active* assignment per worker per vacancy — but a worker CAN be reassigned after a prior stint ends |
 | audit columns | | |
 
@@ -454,15 +477,21 @@ A worker's leave request, recorded by an admin on their behalf (again, no worker
 
 ### 3.5 Deriving absence, and the 3-day auto-exit rule
 
-For every active assignment, a daily process (`closeOutMissedDays`, callable on demand — no scheduled job
-wired yet) walks forward from the last recorded day through yesterday, and for every non-week-off day with
-**no punch at all**, creates a `SYSTEM_DERIVED` row:
+For every active assignment, a daily process (`closeOutMissedDays` — since payroll step 1f it runs as the
+**first step of the payroll sweep**, §4.4; still no scheduled job) walks forward from the day after the latest
+payroll credit through yesterday (not from the newest attendance row: a day missed before a later check-in is
+still found), and for every non-week-off day with **no punch at all**, creates a `SYSTEM_DERIVED` row. It
+never starts before the assignment's **first employed day** — the later of the day the worker was assigned and
+the vacancy's start date (step 1f: a worker assigned a week before the vacancy starts is not absent, or a day-1
+no-show, before it starts):
 
 * Covered by an approved/pending leave application → `ABSENT_EXCUSED` (never counts toward auto-exit).
 * Otherwise → `ABSENT_UNEXCUSED`.
 
 **Day-1 no-show**: if the very first expected working day of a brand-new assignment has no punch at all,
-the assignment is ended immediately with reason `DAY1_NO_SHOW` — this doesn't wait for 3 days.
+the assignment is ended immediately with reason `DAY1_NO_SHOW` — this doesn't wait for 3 days. Only while the
+worker has no attendance row at all: if the worker came on a later day (the close-out ran after that check-in),
+the missed first day is an ordinary `ABSENT_UNEXCUSED` day and the assignment goes on (step 1f review).
 
 **3-consecutive-absence auto-exit**: otherwise, after each new `ABSENT_UNEXCUSED` day, the system checks the
 last `AUTO_EXIT_ABSENCE_DAYS` (3, by default) attendance rows — if **all** of them are `ABSENT_UNEXCUSED`,
@@ -560,7 +589,8 @@ grace, no overtime).
 | audit columns | | |
 
 Note: this tracks **days**, not money — EL *money* travels with the worker and is computed by Payroll at
-credit time (`DEFAULT_EL_PERCENT` today; the Pay Structure from step 1f), never stored here.
+credit time from the vacancy's Pay Structure (since step 1f), never stored here. An EL-covered leave day itself
+gets **no credit** in step 1f: it is paid later from the EL fund (Phase 2).
 
 ---
 
@@ -579,45 +609,43 @@ Since payroll redesign step 1c (`V70`) there are two sources, both versioned by 
 from a future date, never an edit of an existing one) and both read "as of" the date being computed:
 
 **Statutory law → the Statutory screen** (`statutory_category` / `statutory_version` / `statutory_row`,
-`docs/payroll-api.md` §6.9). Today's engine and the vacancy cost read these nine numbers from it, from
-01-Jan-2026: Employee PF 12%; Employer EPF 3.67%, EPS 8.33%, EDLI 0.50%, PF Admin 0.50% (together "employer PF",
+`docs/payroll-api.md` §6.9). The credit engine and the vacancy cost read these rows from it (seeded values,
+from 01-Jan-2026): Employee PF 12%; Employer EPF 3.67%, EPS 8.33%, EDLI 0.50%, PF Admin 0.50% (together "employer PF",
 13%); PF wage ceiling ₹15,000/month; Employee ESIC 0.75%; Employer ESIC 3.25%; Gratuity 4.81% (flat, uncapped).
 A row or category Inactive on the date counts as 0; no version in force is an error.
 
-**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 26 keys). The ones
-this guide's flows read:
+**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 24 keys since
+step 1f). The ones this guide's flows read:
 
 | `setting_key` | Value from 01-Jan-2026 | What it's for |
 |---|---|---|
 | `STATUTORY_MIN_BONUS_PERCENT` | 8.33% | the legal floor a vacancy's Bonus % must meet (checked by the quote at publish) |
 | `BONUS_BASE_CEILING` | ₹7,000 | government ceiling the bonus is calculated against |
-| `GST_PERCENT` | 18% | (billing-time concern, not used per-credit) |
+| `GST_PERCENT` | 18% | read by the engine for its billing figures; nothing is billed per credit yet (billing is Phase 2) |
 | `SALARY_MIN_WAGE_CHECK_DAYS` | 26 | days used in the SALARY minimum-wage check and SALARY↔hourly conversions (was `STANDARD_MONTH_DAYS`) |
 | `NORMAL_WORKING_DAY_HOURS` | 8 | used in SALARY/DAILY↔hourly conversions |
 | `NIGHT_SHIFT_WINDOW` | 22:00–06:00 | the night window for transport safety (§2.5) — no longer hardcoded |
+| `MONTH_DAYS` | Calendar | Salary month days; step 1f credits always use calendar days (Fixed is saved and previewed, its month-end adjustment is Phase 2) |
 | `MAX_TOTAL_DEDUCTION_PERCENT` / `MIN_WAGE_WALL` | 50% / On | the deduction walls (§4.7) |
+| `BONUS_EL_PAYOUT_OTHER` / `BONUS_EL_PAYOUT_SALARY` | With each credit / Into the fund | where Bonus and EL go: the wallet (Daily/Hourly/Piece Rate) or their fund (Salary), §4.5 |
+| `PIECE_RATE_MIN_WAGE_TOP_UP` | Off | whether a Piece Rate day is topped up to the minimum wage (§4.5) |
 | `TRIAL_MAX_DAYS_SALARY` | 2 days | hard cap a SALARY vacancy's own trial can't exceed |
 | `TRIAL_MAX_HOURS_OTHER` | 4 hours | hard cap for DAILY/HOURLY/PIECE_RATE trials |
 | `AUTO_EXIT_ABSENCE_DAYS` | 3 | the auto-exit threshold (§3.5) |
 | `GRACE_PERIOD_DEFAULT_MINUTES` / `MIN` / `MAX` | 30 / 0 / 60 | attendance grace-window bounds |
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
-| `DEFAULT_BONUS_PERCENT` | 8.33% | today's engine: DAILY/HOURLY/PIECE_RATE's bonus % (SALARY credits get none between steps 1e and 1f) |
-| `DEFAULT_EL_PERCENT` | 5% | today's engine: DAILY/HOURLY/PIECE_RATE's EL % (SALARY credits get none between steps 1e and 1f) |
 | `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
 | `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
 
-The old `payroll_rate` table and its admin API were dropped in step 1c.
+The old `payroll_rate` table and its admin API were dropped in step 1c. The two keys only the old engine read,
+`DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT`, were deleted in step 1f (`V74`): Bonus and EL now come from
+each vacancy's Pay Structure.
 
-`legacy_pay_component` (called `pay_component` until payroll redesign step 1b) is a simple catalog of named
-pay pieces: `BONUS`, `EL`, `NIGHT_ALLOWANCE`, `HRA`, `CONVEYANCE`, `OVERTIME` (note: **no `BASIC` row** — it's
-never excludable, so it never needed one). `legacy_pay_component_statutory_mapping` says, per component,
-whether it's **excluded** from the "wage base" test — today, `HRA`/`CONVEYANCE`/`BONUS`/`EL`/`OVERTIME` are
-all excluded; `NIGHT_ALLOWANCE` is not. This reproduces the business spec's fixed rule ("minimum-wage-relevant
-pay = rate − bonus − EL") as data instead of hardcoded Java logic. **Read-only since redesign step 1b:** the
-admin API that edited these rows (`/api/v1/admin/pay-components`) was deleted, so the flags no longer change.
-The credit engine's 50% add-back (§4.6) keeps reading them until step 1f, which drops both tables (the vacancy
-publish check stopped reading them in step 1e). The new admin screen that replaces them is Pay Structures
-(`docs/payroll-api.md` §6.10).
+**Pay Structures** (`docs/payroll-api.md` §6.10) are the third source since step 1f: one per vacancy type, they
+say how a pay rate splits into Basic, allowances, benefits and Extra Pay, and which lines count for the statutory
+base. Publishing a vacancy locks its version and values (§2.5); every credit reads that lock. The old
+`legacy_pay_component` / `legacy_pay_component_statutory_mapping` tables (the fixed "wage base" exclusions) were
+dropped in step 1f.
 
 ### 4.3 Designation-level statutory switches
 
@@ -632,131 +660,146 @@ on `designation` (Masterdata).
 
 ### 4.4 The sweep — turning a settled attendance day into money
 
-`PayrollCreditSweepService` (lives in the Attendance module — see §1 for why) walks forward day-by-day for
-every active assignment, from the day after its last payroll credit through yesterday or the vacancy's end
-date. For each day, it **stops** (retries on the next run) the moment it meets:
+`PayrollCreditSweepService` (lives in the Attendance module — see §1 for why) is started by
+`POST /api/v1/admin/payroll/credits/sweep` (no scheduler yet). Since payroll redesign step 1f one run does this
+(full API: `docs/attendance-api.md` §4.6):
 
-* a day with no attendance fact at all,
-* a day still `PENDING_APPROVAL`,
-* a `PRESENT` day with no check-out time yet,
-* a `PIECE_RATE` `PRESENT` day whose units figure isn't approved yet.
+1. **Close-out first** (§3.5): absences are recorded for every active assignment up to yesterday. This can end an
+   assignment (day-1 no-show, auto-exit).
+2. **Then every accepted assignment whose payroll isn't settled yet** (`vacancy_application.payroll_settled_at`
+   is empty, `V75`) — also ended ones, until they are settled:
+   * **Employed window:** from the first employed day (the later of the day the worker was assigned and the
+     vacancy's start date) to the vacancy's end date, or earlier to the **leaving day** of an ended assignment:
+     a day-1 no-show has no employed day at all; an auto-exit ends on the absence that triggered it; any other
+     ending ends on the day it happened when the worker has an attendance row that day, else on the day before.
+   * **Days walked:** from the day after the last credit up to **yesterday** (today may still be going on) or
+     the end of the window.
+   * **Each day:**
+     * `PRESENT`, checked out, approved (and, for `PIECE_RATE`, units approved) → handed to payroll
+       (`PayrollCreditIngestionService`) as a plain data request — never an `Attendance` or `Vacancy` entity.
+     * A **week-off with no row** → a paid day off on a **Salary** vacancy (the Salary month formula, §4.5);
+       nothing on other types. While the worker has no attendance row at all, a Salary week-off waits for day 1
+       (`FIRST_DAY_PENDING`): a day-1 no-show gets nothing.
+     * `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` / `ON_LEAVE_PAID` → no credit, the walk goes on (an EL leave day is
+       paid later from the EL fund, Phase 2).
+     * A working day with **no row at all** → on an active assignment the walk stops (`ATTENDANCE_MISSING`); on
+       an ended one it is an unpaid absence and the walk goes on (the close-out never visits ended assignments).
+     * A day that **isn't final yet** stops the walk (retried next run) and is reported as *waiting*:
+       `APPROVAL_PENDING` (still `PENDING_APPROVAL`), `CHECKOUT_MISSING` (`PRESENT` with no check-out),
+       `UNITS_PENDING` (`PIECE_RATE` units not approved), `FIRST_DAY_PENDING` (a `SALARY` week-off before the
+       worker's first attendance: paid once the worker has attended, never for a day-1 no-show).
+   * **Trial** (§4.8): an unpaid trial that has been passed gets its `HELD` credits released before the walk.
+   * **Settle:** once the window has ended (before today) and every day of it was walked, the trial is checked one
+     last time (passed → release, not passed → forfeit). With no `HELD` credit left, `payroll_settled_at` is
+     stamped and later runs skip the assignment. A vacancy reaching its end date finishes its assignments **for
+     payroll only** (they are not ended, so no headcount or refill side effects). **Extending the vacancy's end
+     date** clears the stamp on its not-ended assignments, so the sweep visits them again.
+3. **The answer is a result object** — counts (`absencesRecorded`, `assignmentsVisited`, `daysProcessed`,
+   `creditsCreated`, `assignmentsSettled`), the `problems` (an assignment that failed, with a message the admin
+   can act on, e.g. a missing Payroll Setting) and the `waiting` days, the first 100 of each.
 
-An `ABSENT_EXCUSED`/`ABSENT_UNEXCUSED` day earns nothing but **is** a settled fact — the walk advances past
-it without calling the payroll engine at all. A `PRESENT` or `ON_LEAVE_PAID` day gets ingested.
+**Transactions:** the sweep has no transaction of its own. Each payroll call (one day's credits, a release, a
+forfeit) and the settle mark is its own transaction in the module that owns the data, so a failing day keeps the
+days before it, and one assignment's failure never touches another's. Running the sweep again is always safe:
+`payroll_credit` is unique per (assignment, date, credit type), so a day is never paid twice.
 
-**Before anything else**, every assignment with a trial configured gets checked against `isTrialPassed`
-(§3.6): if passed, any `HELD` credits are released to `OPEN`; if not passed and the assignment has already
-ended, they're `FORFEITED` instead (§4.8).
+### 4.5 How one credit is worked out — the engine
 
-### 4.5 How gross pay splits into components
+Since step 1f every credit is worked out by the redesign's engine (`payroll/engine`, the same arithmetic Try it
+uses), called by the credit writer `payroll/credit/application/PayrollCreditService`. The old fixed formulas
+(`PayrollSplitCalculator`) are deleted. The steps, in short (full table: `docs/payroll-redesign-plan.md` §5):
 
-This is `PayrollSplitCalculator` — pure arithmetic, no database calls, independently unit-tested. Every
-intermediate figure is kept at **6 decimal places**, not 2 — the business spec is explicit that daily
-figures are kept to the paisa and only rounded once, at month end, upward. (`payroll_credit`'s money columns
-are `NUMERIC(14,6)` for exactly this reason — don't "fix" this to 2dp to match other tables.)
+1. **Find the rules on the credit date:** the vacancy's locked Pay Structure version and values
+   (`vacancy_pay_structure`), the statutory versions, the minimum wage and the Payroll Settings. If one is
+   missing, the day stops with a message saying what to set up — nothing is guessed.
+2. **Earning:** Daily = the day rate (the shift's paid hours = the shift minus an unpaid lunch; no half-day);
+   Hourly = rate × the actual check-in → check-out hours, never more than the paid hours; Piece Rate = approved
+   units × rate; Salary = salary ÷ days in the month (always calendar days in step 1f).
+3. **Split the pay rate** (Pay Rate Breakup): Basic Pay's % (never below the minimum-wage floor), then the
+   allowances, the benefits **Included** inside the rate, and the Balance of Pay Rate (whatever is left).
+4. **Extra Pay:** night allowance on a night shift is a line of the day credit; week-off work, overtime and
+   festival work are **their own credits**.
+5. **Benefits on top** (e.g. Salary Bonus and EL), then the **minimum-wage top-up** if needed (not for Piece Rate
+   while `PIECE_RATE_MIN_WAGE_TOP_UP` is Off).
+6. **Deductions** (§4.7), **statutory** (§4.6), then **net** = gross − worker statutory − the part sent to funds
+   − deductions.
+7. **Save** the credit, one earning line per component (`payroll_credit_earning`), one statutory line per row
+   (`payroll_credit_statutory`), the versions it used and a JSON snapshot of the settings and facts.
 
-**DAILY / HOURLY — the "carve-out" formula** (Sec 2.1): Basic is found first, then Bonus/EL are carved out
-of the remaining gross, then whatever's left splits into HRA/Conveyance:
+**Credit types** (`credit_type`): `DAY` (a worked Daily/Hourly/Piece Rate day), `SALARY_DAY` (one employed day of
+a Salary month), `OVERTIME`, `WEEK_OFF_WORK`, and later `FESTIVAL_WORK` and `CORRECTION`. One worked day can make
+up to three credits; an Extra Pay credit that comes to ₹0 is not saved. A trial day is not a type any more: it is
+`trial = true` on the credit.
 
-```
-Basic      = max(50% × grossEarning, minimumWageFloor)
-bonusBase  = min(Basic, dailyBonusBaseCeiling)
-Bonus      = bonusPercent% × bonusBase
-EL         = elPercent% × Basic
-remaining  = grossEarning − Basic − Bonus − EL
-HRA        = min(50% × Basic, remaining)
-Conveyance = remaining − HRA
-```
+**Worked example — Daily ₹1,000, 8 paid hours** (plan Example 1 × 10, the seeded Daily Pay Structure, Bonus and
+EL paid with each credit):
 
-**Worked example** (our DAILY vacancy, `pay_rate = ₹700/day`, minimum wage floor ≈ ₹333.33/day, bonus 8.33%,
-EL 5%, bonus-base ceiling ≈ ₹333.33/day):
+| Line | Amount |
+|---|---|
+| Basic Pay (50%) | ₹500.00 |
+| HRA (50% of Basic) | ₹250.00 |
+| Conveyance (the balance) | ₹183.35 |
+| Advance bonus (8.33% of Basic, Included) | ₹41.65 |
+| EL (5% of Basic, Included) | ₹25.00 |
+| **Gross** | **₹1,000.00** |
+| − Employee PF (12% of the ₹500 base) | −₹60.00 |
+| − Employee ESIC (0.75% of ₹500) | −₹3.75 |
+| **Net to wallet** | **₹936.25** |
 
-| Component | Formula | Amount |
-|---|---|---|
-| Basic | max(350.00, 333.33) | **₹350.00** |
-| Bonus | 8.33% × min(350, 333.33) = 8.33% × 333.33 | **₹27.77** |
-| EL | 5% × 350.00 | **₹17.50** |
-| Remaining | 700 − 350 − 27.77 − 17.50 | 304.73 |
-| HRA | min(175.00, 304.73) | **₹175.00** |
-| Conveyance | 304.73 − 175.00 | **₹129.73** |
-| **Gross earning** | | **₹700.00** |
+The company's statutory on top (billed, never taken from the worker): Employer EPF ₹18.35 + EPS ₹41.65 + EDLI
+₹2.50 + Admin Charges ₹2.50 + Employer ESIC ₹16.25 + Gratuity ₹24.05 = ₹105.30.
 
-**SALARY — the opposite order** (Sec 2.3): for the **whole month**, Bonus/EL are **additional on top** of
-`pay_rate`, not carved out of it — the split happens once per month, then divided evenly per day
-(`perDayShare`):
+**Same vacancy, more events** (plan Example 13): working on its week-off Sunday pays that day's ₹1,000 `DAY`
+credit **plus** a `WEEK_OFF_WORK` credit of ₹933.35 (1 × the day pay: Basic + HRA + Conveyance). One approved
+overtime hour is an `OVERTIME` credit of ₹125.00 (2 × hourly Basic: ₹500 ÷ 8 h × 2).
 
-```
-Basic      = max(50% × monthlySalary, dailyMinimumWage × daysInMonth)
-remaining  = monthlySalary − Basic            (bonus/EL NOT subtracted here!)
-HRA        = min(50% × Basic, remaining)
-Conveyance = remaining − HRA
-Bonus      = bonusPercent% × min(Basic, monthlyBonusBaseCeiling)
-EL         = Vacancy.elAmount  (a flat ₹ figure the company chose, not a %)
-```
+**Salary month formula** (plan §5 and Example 4, salary ₹20,000): one `SALARY_DAY` credit for **every employed
+calendar day** — worked days and week-offs alike — each worth salary ÷ days in the month; an unpaid absence gets
+none.
 
-> **Between steps 1e and 1f** the vacancy's `bonusPercent` and `elAmount` no longer exist, so today's engine
-> gives Salary day credits **no Bonus and no EL**. Step 1f moves credits onto the new engine and the locked
-> pay terms.
+| Situation (31-day month) | Pays |
+|---|---|
+| Full month with 4 week-offs | **₹20,000.00** (the old engine paid worked days only: ₹17,419.35 — the week-off bug) |
+| 2 unpaid absences | 20,000 − 2 × 20,000 ÷ 31 = **₹18,709.68** |
+| Joins on the 15th | 20,000 × 17 ÷ 31 = **₹10,967.74** |
 
-**Worked example** (`pay_rate = ₹20,000/month`, 30-day month, min wage ≈ ₹333.33/day → ₹10,000/month floor,
-bonus 8.33%, `el_amount = ₹833`):
+On a Salary vacancy Bonus and EL are paid **on top** and go **into their funds** (`BONUS_EL_PAYOUT_SALARY` = Into
+the fund): they are part of the gross but not of the wallet pay — the credit's `fund_total`. Plan Example 2
+(₹20,000, full 30-day month): Bonus ₹833.00 and EL ₹833.33 go to the funds; net to wallet ₹18,618.77.
 
-| Component (monthly) | Formula | Amount |
-|---|---|---|
-| Basic | max(10,000, 10,000) | **₹10,000** |
-| Remaining | 20,000 − 10,000 | 10,000 |
-| HRA | min(5,000, 10,000) | **₹5,000** |
-| Conveyance | 10,000 − 5,000 | **₹5,000** |
-| Bonus | 8.33% × min(10,000, 10,000) | **₹833** |
-| EL | flat | **₹833** |
-| **Total remuneration** | | **₹21,666** |
+**Piece Rate, low-earning day** (plan Example 3): ₹210 earned, minimum wage ₹283, no top-up → Basic ₹185.30,
+Bonus ₹15.44, EL ₹9.26 (all fit inside the ₹210); net ₹186.37; the credit is flagged `below_minimum_wage`.
 
-Divided across 30 days → each day's credit: Basic ₹333.33, HRA ₹166.67, Conveyance ₹166.67, Bonus ₹27.77,
-EL ₹27.77 (gross earning per day ≈ ₹722.20).
+**Precision:** every line keeps **6 decimal places**, and a credit's totals are the sums of its saved lines, so
+`net_amount = gross_amount − worker_statutory_total − fund_total − total_deductions_applied` holds exactly (a
+database CHECK). Rounding happens once, at month end per worker, upward (CEILING) on the reports — don't "fix"
+`payroll_credit`'s `NUMERIC(14,6)` columns to 2 dp.
 
-**PIECE_RATE — "low-earning day" formula** (Sec 2.2), applied to *every* PIECE_RATE credit (not just a
-conditional "low" case — it's the only PIECE_RATE formula the business spec gives, flagged as an
-interpretation):
+### 4.6 Statutory — PF, ESIC, gratuity (and any row added later)
 
-```
-grossEarning = max(unitsCompleted × payRate, minimumWageFloor)
-Basic        = grossEarning / (1 + bonusFraction + elFraction)
-Bonus        = bonusFraction × Basic
-EL           = elFraction × Basic
-HRA = Conveyance = 0
-```
+For each statutory category that applies (the designation's switch is On, §4.3), every row of the version in
+force (Employee PF, Employer EPF, EPS, EDLI, Admin Charges, Employee/Employer ESIC, Gratuity, or a row added
+later) is **rate × base**, saved as one `payroll_credit_statutory` line with the rate row it used, the base and,
+when needed, a note. A row that comes out ₹0 because of a cap or the age-58 move is kept with its note.
 
-### 4.6 Statutory deductions — PF, ESIC, gratuity
+* **The base** is the lines the Pay Structure ticks for that category (seeded: Basic Pay), plus Sec 2.4's
+  **50% add-back**: if the non-wage part is more than half of the total pay, the excess is added back. In the
+  Daily example the non-wage part is exactly 50%, so the base is Basic ₹500. With Salary Bonus and EL on top it
+  always triggers (plan Example 2: base ₹10,833.17 instead of ₹10,000).
+* **Employee PF cap:** at most ₹1,800 a month (12% × the ₹15,000 wage ceiling) **across all companies**. The
+  worker's running total per month and capped row (`payroll_running_total`) is locked while a credit is worked
+  out, so two credits at the same moment can't both use the same headroom (plan Example 5: ₹1,750 already
+  deducted → a ₹200 deduction becomes ₹50).
+* **Age 58:** from the 1st of the month after the 58th birthday Employer EPS moves to Employer EPF (plan
+  Example 6; CA to confirm, plan §17 item 6). No date of birth on file → the age rules use 0 and a `MISSING_DOB` anomaly is raised.
+* **ESIC eligibility** is decided once per worker, category and half-year and kept for the period
+  (`statutory_eligibility`). Until the CA says which wage decides it (plan §17 item 3) everyone is eligible and
+  the decision is saved as provisional.
 
-All four percentages (employee PF, employee ESIC, employer PF, employer ESIC, gratuity) are applied against
-a **statutory base**, not plain Basic — Sec 2.4's "50%-wage-test add-back": if the components marked
-wage-base-excluded (HRA/Conveyance/Bonus/EL today) sum to **more than 50%** of the day's total remuneration,
-the excess is added back onto Basic. In practice, since the split is designed so Basic ≈ 50% of gross and
-the other four components make up the rest, this wall is very often hit exactly — the statutory base
-converges to almost exactly 50% of total remuneration on most days. (This is a real, confirmed behavior of
-the formula, not a bug.)
-
-Continuing the DAILY worked example: excluded components sum to 175 + 129.73 + 27.77 + 17.50 = **350.00**,
-exactly half of the ₹700 gross — no add-back needed, statutory base = Basic = ₹350.00.
-
-| Deduction | Formula | Amount (this example) |
-|---|---|---|
-| Employee PF | 12% × 350.00 | ₹42.00 |
-| Employee ESIC | 0.75% × 350.00 | ₹2.63 |
-| Employer PF (total) | 13.00% × 350.00 | ₹45.50 |
-| Employer ESIC | 3.25% × 350.00 | ₹11.38 |
-| Gratuity | 4.81% × 350.00 | ₹16.84 |
-| **Net pay** | 700 − 42.00 − 2.625 (no deductions), kept unrounded internally | **₹655.375** (shown as ₹655.38 if rounded for display) |
-
-**Employee PF has a running monthly cap** — ₹1,800/month (`PF_WAGE_CEILING × EMPLOYEE_PF_PERCENT`), tracked
-across **all companies** a worker works at, via a running-total query guarded by a Postgres advisory lock
-(so two concurrent credits for the same worker/month can never both under-cap against a stale total).
-Employer PF/ESIC and gratuity are **never capped** — flat percentages every time.
-
-> ⚠️ **Flagged in the code itself, not by me**: the statutory base is hardcoded to "basic-plus-addback" because
-> the governing spec's own checkbox matrix for this was corrupted/illegible in the source document, with an
-> unresolved note: *"CA to confirm: ESIC on basic assumes HRA and conveyance are excluded components."* This
-> has never been signed off by a chartered accountant. See §6.
+> ⚠️ **Still waiting on a chartered accountant:** the seeded statutory base ticks (ESIC on Basic only, HRA and
+> Conveyance excluded) and the 50% rule come from the spec, whose own matrix for this rule was illegible in the
+> source document. They are marked "CA to confirm" (plan §17 items 1, 2 and 8). Changing them is now a **data**
+> change on the Pay Structure screen, not a code change. See §6.
 
 ### 4.7 Company deductions — one row per deduction type
 
@@ -764,46 +807,64 @@ Employer PF/ESIC and gratuity are **never capped** — flat percentages every ti
 (redesign step 1c, `V71`; seeded Food, Accommodation, Travel — no approval needed, usable immediately — and
 Custom, which needs a *different* admin's maker-checker approval first). Admins add types without a code
 change (`docs/payroll-api.md` §6.7); whether a deduction needs approval is fixed from its type when it is made. Each
-deduction is either **one-time** (consumed once, marked `applied_at`) or **recurring** (re-applied every
-eligible attended day, forever, with no separate "still active" flag — it naturally stops mattering once the
-worker has no more assignment to attach credits to).
+deduction is either **one-time** (taken once, marked `applied_at`) or **recurring** (taken on every eligible
+worked day, with no separate "still active" flag — it naturally stops mattering once the worker has no more
+assignment to attach credits to).
 
-**Two walls cap how much can actually be deducted from any one day**, whichever is smaller (both Payroll
-Settings, read for the credit date since step 1c):
-1. Gross earning minus the minimum-wage floor for that day (never push someone below minimum wage) — only
-   while `MIN_WAGE_WALL` is On (seeded On).
-2. `MAX_TOTAL_DEDUCTION_PERCENT` of gross earning (seeded 50%: never take more than half a day's pay).
+Since step 1f a deduction is taken **only from the day credit of a worked day** — never from an Extra Pay credit
+(overtime, week-off work) and never from a Salary week-off. A one-time deduction is **claimed atomically** (two
+sweeps at once can't both take it); a recurring one is taken at most once per date. What each deduction took is
+stored per credit (`payroll_credit_deduction`) and shown on the payslip with its reason.
 
-If the requested deductions exceed what's allowed, only the capped amount is applied, and a
-`DEDUCTION_CAPPED` anomaly is raised automatically (§4.9) — nothing fails silently.
+**Two walls cap how much can actually be deducted from one credit**, whichever is smaller. Both are measured on
+the pay that goes to the wallet (gross minus the part sent to funds), and both are Payroll Settings read for the
+credit date:
+1. The wallet pay minus the day's minimum-wage floor (never push someone below minimum wage) — only while
+   `MIN_WAGE_WALL` is On (seeded On). For Daily the floor is pro-rated to the paid hours (a deliberate step-1f
+   change that matches the publish check).
+2. `MAX_TOTAL_DEDUCTION_PERCENT` of the wallet pay (seeded 50%: never take more than half a day's pay).
+
+If the requested deductions exceed what's allowed, each is scaled down (the last takes the rounding remainder)
+and a `DEDUCTION_CAPPED` anomaly is raised automatically (§4.9) — nothing fails silently.
 
 ### 4.8 Trial hold / release / forfeit
 
-If a vacancy's trial is **unpaid** (`trial_period_paid = false`), every credit earned during the still-open
-trial window is computed **in full** but saved `HELD` — not yet payable. Each sweep run re-checks
-`isTrialPassed`:
+Every credit inside the vacancy's trial window gets `trial = true` (Salary: the first trial days from the first
+employed day; other types: as many days as the trial hours need at the shift's length). If the trial is
+**unpaid** (`trial_period_paid = false`), those credits are computed **in full** but saved `HELD` — not yet
+payable, and not yet added to the PF running totals. The sweep checks `isTrialPassed` (§3.6):
 
-* **Passed** → every `HELD` credit for that assignment flips to `OPEN` (now payable).
-* **Not passed, and the assignment has ended** → every `HELD` credit is `FORFEITED` — the worker loses that
-  pay permanently (**this is a deliberate business rule you confirmed**, not a default I chose).
+* **Passed** → every `HELD` credit for that assignment flips to `OPEN` (now payable), oldest month first, and
+  their capped statutory lines are added to the running totals then.
+* **Not passed when the assignment finishes** (it ended, or the vacancy's end date passed) → every `HELD` credit
+  is `FORFEITED` — the worker loses that pay permanently (**a deliberate business rule you confirmed**, not a
+  default I chose). One-time deductions taken by those credits stay used up.
 
 If the trial is **paid** (`trial_period_paid = true`), nothing is ever held — the worker is paid normally
-throughout; the credit is just *labeled* `TRIAL` while within the window, purely for reporting.
+throughout; `trial = true` is just a label for reporting.
 
 ### 4.9 Overtime, and the anomaly worklist
 
-**Overtime** is always a **separate credit row** (`credit_type = OVERTIME`) — it never goes through the
-component split or any statutory step at all (per the spec). *Between steps 1e and 1f no overtime credits are
-made:* attendance still records the overtime minutes (overtime starts after the locked Overtime Pay "starts
-after" hours in force on the attendance date), and step 1f pays them with the new engine.
+**Overtime** is always a **separate credit** (`credit_type = OVERTIME`), made only when the vacancy allows
+overtime. Attendance records the overtime minutes at check-out (overtime starts after the locked Overtime Pay
+"starts after" hours in force on that date); payroll pays those minutes, but never more than the time from the
+**scheduled shift end** to the check-out. An overtime credit is never split into Basic/HRA/... and gets no 50%
+add-back; with the seeded Pay Structures it has no statutory lines (example: one hour = ₹125.00, §4.5).
+
+**Worked week-off:** the day's own credit (`DAY` / `SALARY_DAY`) **plus** a `WEEK_OFF_WORK` credit paying the
+Week-off Work Pay items (seeded 1 × the day pay).
 
 **Anomalies** (`payroll_anomaly`) are a live worklist, never something that stops payroll from running:
 
 | Type | Raised when |
 |---|---|
-| `MISSING_UAN` / `MISSING_ESIC` | the worker has no UAN/ESIC number on file at the time a credit is computed (worker-level, not tied to one credit) |
+| `MISSING_UAN` / `MISSING_ESIC` | the worker has no UAN/ESIC number on file and the credit has EPF/ESIC lines (worker-level, not tied to one credit) |
+| `MISSING_DOB` | the worker has no date of birth on file, so the age rules used 0 (worker-level, new in step 1f) |
 | `NEGATIVE_NET` | a credit's own net amount computed below zero |
 | `DEDUCTION_CAPPED` | requested deductions exceeded one of the two walls above |
+
+A worker-level anomaly is raised **once while unresolved**; a unique partial index makes this safe even when two
+sweeps run at the same time.
 
 ### 4.10 Month close — the two-step close
 
@@ -825,7 +886,9 @@ portal reconciliation) are recorded manually afterward — never computed, since
 government portal.
 
 Once `FULLY_CLOSED`, a month can never be reopened — any correction becomes a **new** credit in a **later**
-month (the `CORRECTION` credit type is seeded for this but not yet wired up).
+month (the `CORRECTION` credit type is seeded for this but not yet wired up). Until then, a credit the sweep
+makes late for a day in an already-closed month (e.g. an approval that came after the close) is still created
+`OPEN` — step 1f keeps today's behaviour; proper late items are Phase 2.
 
 ### 4.11 Database tables — Payroll module
 
@@ -834,7 +897,7 @@ month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `setting_key` | VARCHAR(40) | one of the 26 `PayrollSettingKey` values (keys, types and limits live in the Java enum) |
+| `setting_key` | VARCHAR(40) | one of the 24 `PayrollSettingKey` values (keys, types and limits live in the Java enum; `V74` deleted the rows of the two removed keys) |
 | `value_number` / `value_text` / `value_json` | NUMERIC(14,4) / VARCHAR(40) / JSONB | one is set, by the key's type: a number; a choice token; a time window or cancellation windows (JSON). Month days keeps its mode in `value_text` (plus the days in `value_number` when Fixed); a CHECK enforces this |
 | `effective_from` | DATE | scheduled for a future date only, via the API |
 | `reason` | VARCHAR(500) | why it changed |
@@ -865,61 +928,96 @@ month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 | UNIQUE (`designation_id`, `statutory_category_id`, `effective_from`) WHERE `status='ACTIVE'` | | |
 | audit columns | | |
 
-#### `legacy_pay_component` — read-only since redesign step 1b (no admin API), dropped in 1f
+#### `legacy_pay_component` / `legacy_pay_component_statutory_mapping` — dropped in step 1f (`V74`)
 
-Renamed from `pay_component` by `V69`; that name now belongs to the new Pay Structure component identity table
-(`docs/payroll-api.md` §6.10).
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | UUID PK | |
-| `code` | VARCHAR(40) UNIQUE | `BONUS`/`EL`/`NIGHT_ALLOWANCE`/`HRA`/`CONVEYANCE`/`OVERTIME` |
-| `name` | VARCHAR(100) | display label |
-| `display_order` | INT | |
-| `status` | VARCHAR(20) default `ACTIVE` | |
-| audit columns | | |
-
-#### `legacy_pay_component_statutory_mapping` — read-only since redesign step 1b (no admin API), dropped in 1f
-
-Renamed from `pay_component_statutory_mapping` by `V69`.
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | UUID PK | |
-| `pay_component_id` | UUID NOT NULL | FK → `legacy_pay_component`, `RESTRICT` |
-| `statutory_head` | VARCHAR(30) | only `WAGE_BASE_TEST` today |
-| `excluded` | BOOLEAN | true for HRA/CONVEYANCE/BONUS/EL/OVERTIME, false for NIGHT_ALLOWANCE |
-| `effective_from` / `status` | versioned by date, `ACTIVE`/`INACTIVE` | |
-| UNIQUE (`pay_component_id`, `statutory_head`, `effective_from`) WHERE `status='ACTIVE'` | | |
-| audit columns | | |
+The old fixed pay-piece catalog (`BONUS`/`EL`/`NIGHT_ALLOWANCE`/`HRA`/`CONVEYANCE`/`OVERTIME`) and its "excluded
+from the wage base" flags were read-only since step 1b and are gone since step 1f. Pay Structures replace them
+(`docs/payroll-api.md` §6.10): each component's own ticks say what counts for the statutory base.
 
 #### `payroll_credit` — one row per (assignment, day, credit type) — the heart of the engine
+
+Reshaped by `V74` (step 1f). `V74` started clean: it deleted every old credit, credit deduction line, anomaly and
+month close, and reset `worker_deduction.applied_at` (dev/test data only; the next sweep credits the days again
+on the new engine).
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
 | `vacancy_application_id` | UUID NOT NULL | FK → `vacancy_application`, `RESTRICT` |
 | `worker_id` / `company_id` | UUID NOT NULL | FK, `RESTRICT` |
-| `attendance_id` | UUID nullable | FK → `attendance`, `SET NULL` |
+| `attendance_id` | UUID nullable | FK → `attendance`, `SET NULL`; empty for a Salary week-off (nobody checked in) |
 | `credit_date` | DATE | |
-| `credit_type` | VARCHAR(20) | `DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`TRIAL`/`FESTIVAL`(unwired)/`CORRECTION`(unwired) |
-| `gross_earning` | NUMERIC(14,6) NOT NULL | ≥ 0 — **6 decimal places, not 2!** |
-| `basic`/`hra`/`conveyance`/`bonus`/`el` | NUMERIC(14,6) nullable | always null together for `OVERTIME` credits, always set together otherwise |
-| `employee_pf`/`employee_esic`/`employer_pf_total`/`employer_esic`/`gratuity` | NUMERIC(14,6) nullable | same null-pairing rule |
+| `credit_type` | VARCHAR(20) | `DAY`/`SALARY_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`FESTIVAL_WORK`(not produced yet)/`CORRECTION`(Phase 2) — `TRIAL` and `FESTIVAL` are gone |
+| `trial` | BOOLEAN NOT NULL | the day is inside the vacancy's trial window (a label; payability is `status`) |
+| `vacancy_pay_structure_id` + `pay_structure_version_id` | UUID NOT NULL | the vacancy lock period and its Pay Structure version (one composite FK → `vacancy_pay_structure`, `RESTRICT`) |
+| `minimum_wage_rate_id` | UUID NOT NULL | FK → `minimum_wage_rate`, `RESTRICT` — the minimum wage in force |
+| `gross_amount` | NUMERIC(14,6) NOT NULL | ≥ 0 — the sum of the earning lines (was `gross_earning`) — **6 decimal places, not 2!** |
+| `worker_statutory_total` / `company_statutory_total` | NUMERIC(14,6) NOT NULL | ≥ 0 — sums of the statutory lines paid by the worker / the company |
+| `fund_total` | NUMERIC(14,6) NOT NULL | between 0 and `gross_amount` — the part of the gross paid into funds, not the wallet |
 | `total_deductions_applied` | NUMERIC(14,6) default 0 | ≥ 0 |
-| `net_amount` | NUMERIC(14,6) NOT NULL | can be negative (→ raises a `NEGATIVE_NET` anomaly, never blocked) |
-| `overtime_minutes` | INT nullable | only for `OVERTIME` credits |
+| `net_amount` | NUMERIC(14,6) NOT NULL | = gross − worker statutory − fund total − deductions, **exactly** (CHECK `chk_payroll_credit_net_adds_up`); can be negative (→ a `NEGATIVE_NET` anomaly, never blocked) |
+| `min_wage_top_up` / `below_minimum_wage` | NUMERIC(14,6) / BOOLEAN NOT NULL | what the engine added to reach the minimum wage (already inside the lines) / whether the day earned less before it |
+| `overtime_minutes` | INT nullable | set (> 0) on every `OVERTIME` credit and on no other (CHECK) |
+| `settings_snapshot` | JSONB NOT NULL | the settings and facts the engine used (for "explain this credit later") |
+| `corrects_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` — Phase 2 corrections |
 | `status` | VARCHAR(20) default `OPEN` | `HELD`/`OPEN`/`EARNINGS_CLOSED`/`PENDING_WALLET_CREDIT`/`FORFEITED` |
 | `payroll_month_close_id` | UUID nullable | FK → `payroll_month_close`, `SET NULL` |
 | UNIQUE (`vacancy_application_id`, `credit_date`, `credit_type`) | | the sweep's own idempotency key — never double-credits the same day |
 | audit columns | | |
 
-**Example row** for the DAILY worked example above: `credit_date=2026-01-05`, `credit_type=TRIAL` (first day,
-still inside the trial window), `gross_earning=700.000000`, `basic=350.000000`, `hra=175.000000`,
-`conveyance=129.730000`, `bonus=27.770000`, `el=17.500000`, `employee_pf=42.000000`,
-`employee_esic=2.625000`, `employer_pf_total=45.500000`, `employer_esic=11.375000`, `gratuity=16.835000`,
-`total_deductions_applied=0`, `net_amount=655.375000`, `status=OPEN` (trial was paid in this example, so
-nothing was held).
+Dropped by `V74`: `basic`, `hra`, `conveyance`, `bonus`, `el`, `employee_pf`, `employee_esic`,
+`employer_pf_total`, `employer_esic`, `gratuity` — the lines below replace them.
+
+**Example row** for the Daily ₹1,000 example in §4.5 (a worked day, outside the trial, ₹50 Food deduction):
+`credit_type=DAY`, `trial=false`, `gross_amount=1000.000000`, `worker_statutory_total=63.750000`,
+`company_statutory_total=105.300000`, `fund_total=0.000000`, `total_deductions_applied=50.000000`,
+`net_amount=886.250000`, `min_wage_top_up=0.000000`, `below_minimum_wage=false`, `status=OPEN`.
+
+#### `payroll_credit_earning` — one earning line per component (`V74`)
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `payroll_credit_id` | UUID NOT NULL | FK → `payroll_credit`, `CASCADE` |
+| `pay_component_id` | UUID nullable | FK → `pay_component`, `RESTRICT`; set on every `COMPONENT` line (empty only for Phase 2 system lines). Indexed |
+| `line_kind` | VARCHAR(30) | `COMPONENT` (the only kind step 1f writes) / `MONTH_END_ADJUSTMENT` / `ARREARS` (Phase 2) |
+| `section` | VARCHAR(30) | `PAY_RATE_BREAKUP` / `BENEFITS` / `EXTRA_PAY` |
+| `inside_pay_rate` / `extra_pay_part` | BOOLEAN | inside the pay rate (e.g. an Included bonus) or on top / the Extra Pay part of a component |
+| `goes_to` | VARCHAR(20) | `WALLET` / `FUND` |
+| `amount` | NUMERIC(14,6) | ≥ 0 on a `COMPONENT` line |
+| UNIQUE (`payroll_credit_id`, `pay_component_id`, `extra_pay_part`, `line_kind`) | | a line can't be saved twice |
+
+Example: the Daily ₹1,000 credit has five lines — Basic 500, HRA 250, Conveyance 183.35, Advance bonus 41.65,
+EL 25 — all `COMPONENT`, `goes_to=WALLET`.
+
+#### `payroll_credit_statutory` — one statutory line per row (`V74`)
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `payroll_credit_id` | UUID NOT NULL | FK → `payroll_credit`, `CASCADE` |
+| `statutory_component_id` + `statutory_component_rate_id` | UUID NOT NULL | the row and the exact rate row used (composite FK → `statutory_component_rate`, `RESTRICT`) |
+| `paid_by` | VARCHAR(20) | `WORKER` / `COMPANY` |
+| `base_amount` / `amount` | NUMERIC(14,6) | ≥ 0 — the wages the rate was applied to / the result |
+| `note` | VARCHAR(300) nullable | why it is what it is, e.g. "capped: ₹1,800 already this month (all companies), max ₹1,800 a month" |
+| UNIQUE (`payroll_credit_id`, `statutory_component_id`) | | |
+
+#### `payroll_running_total` — what a worker already paid this month on a capped row (`V74`)
+
+One row per (worker, month, statutory row with a wage ceiling — Employee PF today): `base_used`, `amount_used`
+(NUMERIC(14,6)). Created on first use and locked (`SELECT … FOR UPDATE`) by every credit that reads it, so two
+credits of one worker can't both use the same headroom. `HELD` credits are added only when released.
+
+#### `statutory_eligibility` — eligibility decided once per period (`V74`)
+
+One row per (worker, statutory category, period start): `period_start`, `period_end`, `eligible`, `decided_on`,
+`basis_amount` (the wage that decided it — empty until the CA confirms which wage decides ESIC eligibility, plan
+§17 item 3; until then everyone is eligible and the decision is provisional).
+
+#### `payroll_credit_deduction` — what each deduction took from one credit (`V66`)
+
+`payroll_credit_id` + `worker_deduction_id` + `amount` NUMERIC(14,6) ≥ 0 (after the walls). Written with the
+credit, never worked out again; the payslip and the earning calendar read it.
 
 #### `payroll_anomaly`
 
@@ -927,12 +1025,13 @@ nothing was held).
 |---|---|---|
 | `id` | UUID PK | |
 | `worker_id` / `company_id` | UUID NOT NULL | FK, `RESTRICT` |
-| `payroll_credit_id` | UUID nullable | FK → `payroll_credit`, `SET NULL` — null only for `MISSING_UAN`/`MISSING_ESIC` (worker-level facts) |
-| `anomaly_type` | VARCHAR(20) | `MISSING_UAN`/`MISSING_ESIC`/`NEGATIVE_NET`/`DEDUCTION_CAPPED` |
+| `payroll_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` (since `V74`) — null only for `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB` (worker-level facts) |
+| `anomaly_type` | VARCHAR(20) | `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB`/`NEGATIVE_NET`/`DEDUCTION_CAPPED` |
 | `detected_at` | TIMESTAMPTZ | |
 | `details` | VARCHAR(500) nullable | |
 | `resolved` | BOOLEAN default false | |
 | `resolved_at` / `resolved_by_admin_id` / `resolution_note` | nullable, both-set-or-both-null with `resolved` | |
+| UNIQUE (`worker_id`, `anomaly_type`) WHERE unresolved and worker-level | | `uq_payroll_anomaly_open_worker_level` (`V74`): a worker-level anomaly is raised once while open |
 | audit columns | | |
 
 #### `payroll_month_close`
@@ -961,7 +1060,7 @@ nothing was held).
 | `approval_status` | VARCHAR(20) default `NOT_REQUIRED` | `NOT_REQUIRED`/`PENDING_APPROVAL`/`APPROVED`/`REJECTED` — starts `PENDING_APPROVAL` only when its type needed approval when it was made |
 | `requested_by_admin_id` | UUID NOT NULL | FK, `RESTRICT` |
 | `decided_by_admin_id` / `decided_at` | nullable, paired | |
-| `applied_at` | TIMESTAMPTZ nullable | one-time deductions only — a recurring one never gets "used up" |
+| `applied_at` | TIMESTAMPTZ nullable | one-time deductions only — set atomically by the first credit that takes it; a recurring one never gets "used up". `V74` reset it to empty (clean start) |
 | `reason` | VARCHAR(500) nullable | |
 | audit columns | | |
 
@@ -1011,24 +1110,38 @@ attendance:
 
 **4. Payroll sweep ingests the day (Payroll module)**
 
-`PayrollCreditSweepService` (in the Attendance module) sees `att-0001` is `PRESENT` with a check-out time,
-and calls into `PayrollCreditIngestionService` (in the Payroll module) with a plain data request — never a
-direct reference to the `Attendance` or `Vacancy` entities themselves.
+On 6 January an admin runs the sweep (`POST /api/v1/admin/payroll/credits/sweep`). It first runs the attendance
+close-out (nothing to record: Ramesh punched in). Then `PayrollCreditSweepService` (in the Attendance module)
+walks `app-0001` from its first employed day, 2026-01-05, up to yesterday: `att-0001` is `PRESENT`, checked out
+and needs no approval, so it calls `PayrollCreditIngestionService` (in the Payroll module) with a plain data
+request — never a direct reference to the `Attendance` or `Vacancy` entities themselves. Payroll works the day
+out with the engine (§4.5) from the Daily Pay Structure version `vac-0001` locked when it was published:
 
 ```
 payroll_credit:
   id = credit-0001, vacancy_application_id = app-0001, worker_id = worker-ramesh
-  attendance_id = att-0001, credit_date = 2026-01-05, credit_type = TRIAL
-  gross_earning = 700.000000, basic = 350.000000, hra = 175.000000, conveyance = 129.730000
-  bonus = 27.770000, el = 17.500000
-  employee_pf = 42.000000, employee_esic = 2.625000
-  employer_pf_total = 45.500000, employer_esic = 11.375000, gratuity = 16.835000
-  net_amount = 655.375000, status = OPEN   ← paid trial, nothing held
+  attendance_id = att-0001, credit_date = 2026-01-05, credit_type = DAY
+  trial = true                 ← 5 Jan is inside the 4-hour trial window (1 shift of 9 h)
+  gross_amount = 700.000000    ← the sum of the earning lines below
+  worker_statutory_total = the Employee PF + Employee ESIC lines
+  fund_total = 0               ← Daily: Bonus and EL are paid with each credit (to the wallet)
+  net_amount = gross − worker statutory − fund − deductions (exactly)
+  status = OPEN                ← paid trial, nothing held
+payroll_credit_earning (one line each): Basic Pay, HRA, Conveyance, Advance bonus, EL
+payroll_credit_statutory (one line each): Employee PF, Employee ESIC (worker);
+  Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity (company)
 ```
 
-**5. If the trial had been unpaid instead**: that same credit would have been saved `status = HELD`.
-Every subsequent day's sweep re-checks `isTrialPassed` for `app-0001` — once Ramesh's cumulative worked
-time exceeds 4 hours, every `HELD` credit for `app-0001` flips to `OPEN` in one step.
+The exact amounts are the engine's: see the Daily ₹1,000 worked example in §4.5 for a line-by-line result. No
+overtime credit is made (the check-out was within grace, so no overtime was recorded), and no `WEEK_OFF_WORK`
+credit (5 January is a working day, not one of the vacancy's week-offs). The sweep answers with a result object, e.g. `daysProcessed = 1`, `creditsCreated = 1`.
+
+**5. If the trial had been unpaid instead**: credits inside the trial window are saved `status = HELD` while the
+trial isn't passed yet when the sweep runs. Each run re-checks `isTrialPassed` for `app-0001`: once Ramesh's
+worked time exceeds 4 hours, every `HELD` credit flips to `OPEN` in one step, before the walk. (In this story he
+worked almost 9 hours on 5 January, so by the time the sweep credits that day the trial is already passed and the
+credit is `OPEN` straight away.) Had his assignment finished before he passed, the `HELD` credits would have been
+`FORFEITED` when the sweep settled it.
 
 **6. End of month (Payroll module)**
 
@@ -1039,7 +1152,10 @@ An admin calls `closeEarnings` for BlueOak, January 2026 → every `OPEN` credit
 **7. If Ramesh later quits or is removed** (Vacancy module, `removeWorker`): `app-0001.assignment_ended_at`
 gets set, `vacancy.headcount_filled` drops back to 0, and — since `vac-0001.auto_refill_enabled = true` and
 there's still plenty of runway before `end_date` — a `vacancy_refill_signal` row opens for `vac-0001`,
-visible to an admin to manually assign a replacement.
+visible to an admin to manually assign a replacement. Payroll keeps going for the days he was employed: the
+next sweeps credit `app-0001` up to his leaving day (the removal day if he has an attendance row that day, else
+the day before), then stamp `app-0001.payroll_settled_at` and stop visiting it. The same happens at the vacancy's
+end date (30 June) if he stays to the end.
 
 This is the whole loop: **Vacancy decides the deal → Attendance records the facts → Payroll turns facts into
 money**, and endings/removals in either Vacancy or Attendance always flow back through the same
@@ -1053,11 +1169,16 @@ refill-signal state never drifts out of sync.
 These are flagged **in the code itself** (not my own invention) as things built conservatively, pending your
 confirmation — collected here in one place since you asked to be told about anything like this:
 
-1. **Statutory base is hardcoded to "Basic (+ 50%-wall add-back)."** The governing spec's own checkbox
-   matrix for this was corrupted/illegible in the source document. There's a standing, unresolved note:
-   *"CA to confirm: ESIC on basic assumes HRA and conveyance are excluded components."* This has never been
-   signed off by a chartered accountant and underlies every PF/ESIC/gratuity figure platform-wide. Per the
-   project charter, this needs explicit CA/business sign-off before it's trusted in production.
+1. **The statutory base still needs a chartered accountant's sign-off.** Since payroll step 1f it is no longer
+   hardcoded: each Pay Structure's ticks decide which lines count (seeded: Basic Pay, plus the Sec 2.4 50%
+   add-back), and every statutory line saves the base it used. But the seeded choice comes from the governing
+   spec, whose own checkbox matrix for this was corrupted/illegible in the source document — *"CA to confirm:
+   ESIC on basic assumes HRA and conveyance are excluded components"* (plan §17 items 1, 2 and 8). It underlies
+   every PF/ESIC/gratuity figure platform-wide; per the project charter it needs explicit CA/business sign-off
+   before it's trusted in production. Fixing it, once answered, is a data change on the Pay Structure screen.
+   Step 1f also made build choices that wait for your review, with eight open questions (e.g. no "sandwich"
+   rule for week-offs inside absences; a vacancy shorter than its unpaid trial forfeits all trial pay; which
+   wage decides ESIC eligibility): `docs/payroll-redesign-plan.md` §18 AI.
 2. **No worker/company self-service portal exists anywhere yet.** Every "application," "leave request," and
    "direct assign" is recorded by an **admin acting on the worker/company's behalf** — there is no worker
    login, no company-owner login. The `WORKER_APPLIED` application source and the "company owner must
@@ -1067,14 +1188,16 @@ confirmation — collected here in one place since you asked to be told about an
    per-company scoping check yet.
 4. **No worker-discovery/matching/notification engine** — `vacancy_refill_signal` only *detects and exposes*
    the need for a replacement; nothing searches for or contacts candidate workers automatically.
-5. **No scheduled jobs are wired up yet** for: closing out missed attendance days, the leave silent-approval
-   sweep, the payroll credit sweep, or month-close — all of these are currently **callable on demand only**
-   (e.g. by an admin action or a future cron). Whether/how to schedule them is an infrastructure decision
-   left open for you.
+5. **No scheduled jobs are wired up yet** for: the payroll credit sweep (which since step 1f runs the
+   attendance close-out of missed days as its first step), the leave silent-approval sweep, or month-close —
+   all of these are currently **callable on demand only** (e.g. by an admin action or a future cron). Whether/how
+   to schedule them is an infrastructure decision left open for you.
 6. **Cancellation (Vacancy "Phase 2")** — `vacancy_cancellation`/`vacancy_cancellation_tier` tables exist
    with no logic behind them. A published vacancy today can only be extended, never cancelled or shortened.
-7. **`FESTIVAL` and `CORRECTION` credit types, and `CreditType.CORRECTION`'s "a correction after month-close
-   is a new credit in a later month"** are named in the schema/enum but have no wired caller yet.
+7. **`FESTIVAL_WORK` and `CORRECTION` credit types, and `CreditType.CORRECTION`'s "a correction after
+   month-close is a new credit in a later month"** are named in the schema/enum but have no wired caller yet
+   (festival work waits for the company festival calendar; corrections, the Fixed month-days adjustment and
+   EL-leave payouts from the EL fund are Phase 2).
 8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** `PENDING_WALLET_CREDIT`
    is payroll's current terminal state — correct money is computed and ready, but nothing yet moves it into
    a worker's wallet or bills the company.

@@ -49,7 +49,7 @@ import java.util.UUID;
  * NOT resolved inside this service by calling {@code
  * in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService} - doing so would
  * create a forbidden Spring Modulith CYCLE: {@code vacancy.application.VacancyService} already depends on
- * THIS module ({@code PayComponentLookupService}/{@code PayrollRateLookupService}), so a reverse
+ * THIS module ({@code PayrollSettingLookup}/{@code VacancyPayTermsService}), so a reverse
  * payroll -&gt; vacancy edge here would form a module cycle {@code ModularityTests} disallows. Instead,
  * {@link #createBulk} takes an already-resolved list of {@link CreateDeductionCommand} - one per worker,
  * each carrying its OWN {@code workerId}/{@code vacancyApplicationId} - and the CALLER (the admin frontend,

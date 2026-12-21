@@ -1,13 +1,6 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
-import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
-import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookupService;
-import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
-import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutoryLookup;
-import in.anytimework.atwbackend.payroll.application.lookup.DesignationStatutorySwitches;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
@@ -15,7 +8,6 @@ import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsServi
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.engine.PayUnits;
-import in.anytimework.atwbackend.payroll.engine.StatutoryLaw;
 import in.anytimework.atwbackend.payroll.paystructure.domain.CalculationMethod;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentSpec;
@@ -33,8 +25,6 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.VacancyPayStructure
 import in.anytimework.atwbackend.payroll.paystructure.domain.VacancyPayStructureRepository;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
-import in.anytimework.atwbackend.payroll.statutory.application.StatutoryCategoryView;
-import in.anytimework.atwbackend.payroll.statutory.application.StatutoryService;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -47,7 +37,6 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,11 +64,7 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
     private final PayStructureLoader loader;
     private final PayStructureSettingsReader settings;
     private final PayrollSettingReader settingReader;
-    private final StatutoryService statutoryService;
-    private final DesignationStatutoryLookup designationSwitches;
-    private final DesignationLookupService designations;
-    private final CompanyLookupService companies;
-    private final MinimumWageRateLookupService minimumWages;
+    private final PayRulesReader payRules;
     private final VacancyPayStructureRepository periods;
     private final VacancyPayComponentValueRepository periodValues;
     private final AdminActorLookupService adminActors;
@@ -87,10 +72,8 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
 
     public VacancyPayTermsServiceImpl(PayStructureRepository structures, PayStructureVersionRepository versions,
                                       PayStructureLoader loader, PayStructureSettingsReader settings,
-                                      PayrollSettingReader settingReader, StatutoryService statutoryService,
-                                      DesignationStatutoryLookup designationSwitches,
-                                      DesignationLookupService designations, CompanyLookupService companies,
-                                      MinimumWageRateLookupService minimumWages, VacancyPayStructureRepository periods,
+                                      PayrollSettingReader settingReader, PayRulesReader payRules,
+                                      VacancyPayStructureRepository periods,
                                       VacancyPayComponentValueRepository periodValues,
                                       AdminActorLookupService adminActors, ObjectMapper objectMapper) {
         this.structures = structures;
@@ -98,11 +81,7 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         this.loader = loader;
         this.settings = settings;
         this.settingReader = settingReader;
-        this.statutoryService = statutoryService;
-        this.designationSwitches = designationSwitches;
-        this.designations = designations;
-        this.companies = companies;
-        this.minimumWages = minimumWages;
+        this.payRules = payRules;
         this.periods = periods;
         this.periodValues = periodValues;
         this.adminActors = adminActors;
@@ -184,17 +163,13 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         Objects.requireNonNull(vacancyId, "vacancyId");
         Objects.requireNonNull(facts, "facts");
         LocalDate today = loader.today();
-        VacancyPayStructure period = periods
-                .findFirstByVacancyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(vacancyId, today)
+        PayRulesReader.LockedTerms terms = payRules.lockedTerms(vacancyId, facts.vacancyType(), today)
                 .orElseThrow(() -> new BusinessRuleException(NO_PAY_TERMS));
-        PayStructureVersion version = versions.findById(period.getPayStructureVersionId())
-                .orElseThrow(() -> new IllegalStateException("Locked version " + period.getPayStructureVersionId()
+        PayStructureVersion version = versions.findById(terms.payStructureVersionId())
+                .orElseThrow(() -> new IllegalStateException("Locked version " + terms.payStructureVersionId()
                         + " is missing"));
-        PayStructureSpec spec = loader.loadSpec(version.getId(), facts.vacancyType());
-        List<VacancyPayValue> locked = periodValues.findByVacancyPayStructureId(period.getId()).stream()
-                .map(v -> new VacancyPayValue(v.getPayComponentId(), v.getValue(), v.getStartsAfterHours()))
-                .toList();
-        return quote(version, spec, facts, VacancyPayQuoter.valuesInForce(spec, locked), today);
+        return quote(version, terms.spec(), facts, VacancyPayQuoter.valuesInForce(terms.spec(), terms.lockedValues()),
+                today);
     }
 
     @Override
@@ -333,21 +308,12 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         }
         refuse(problems);
 
-        List<StatutoryCategoryView> categories = statutoryService.listCategories(asOf);
-        DesignationStatutorySwitches switches = designationSwitches.switchesOn(facts.designationId(), asOf);
-        EnginePreparation prepared = PayStructureRules.prepareForEngine(spec);
-        PayStructureSpec forEngine = withDesignationSwitches(prepared.sanitizedSpec(), categories, switches);
-        StatutoryLaw law = StatutoryLawMapper.toLaw(forEngine, categories);
-        List<VacancyPayQuote.StatutoryVersionUsed> used = categories.stream()
-                .filter(c -> PayStructureLoader.activeInLaw(c) && forEngine.switchedOn(c.id()))
-                .map(c -> new VacancyPayQuote.StatutoryVersionUsed(c.id(), c.code(), c.name(), c.inForce().id(),
-                        c.inForce().effectiveFrom()))
-                .toList();
+        PayRulesReader.PreparedLaw law = payRules.law(spec, facts.designationId(), asOf);
 
         VacancyPayQuoter.Context ctx = new VacancyPayQuoter.Context(version.getId(), version.getVersionNo(), asOf,
-                forEngine, prepared.structureNotes(), law, engineSettings.settings(), facts, minimumDailyWage,
+                law.forEngine(), law.structureNotes(), law.law(), engineSettings.settings(), facts, minimumDailyWage,
                 night.get().overlaps(facts.shiftStartTime(), facts.shiftEndTime()), hours, checkDays,
-                settings.legalLimits(asOf), values, used);
+                settings.legalLimits(asOf), values, law.versionsUsed());
         try {
             return VacancyPayQuoter.quote(ctx);
         } catch (IllegalStateException e) {
@@ -360,43 +326,13 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
      * {@code null} with a problem added.
      */
     private BigDecimal minimumDailyWage(VacancyPayFacts facts, LocalDate asOf, List<ApiError.FieldError> problems) {
-        DesignationSummary designation = designations.getExisting(List.of(facts.designationId()))
-                .get(facts.designationId());
-        if (designation == null) {
-            problems.add(new ApiError.FieldError("designationId", "Unknown designation."));
+        PayRulesReader.MinimumWage found = payRules.minimumWage(facts.designationId(), facts.companyId(),
+                facts.companyAddressId(), asOf);
+        if (found.problem() != null) {
+            problems.add(found.problem());
             return null;
         }
-        Optional<UUID> stateId = companies.addressStateIdIfBelongsToCompany(facts.companyId(), facts.companyAddressId());
-        if (stateId.isEmpty()) {
-            problems.add(new ApiError.FieldError("companyAddressId", "Can't find the state of this company address:"
-                    + " the address must belong to the company and have a state."));
-            return null;
-        }
-        if (designation.skillCategoryId() == null) {
-            problems.add(new ApiError.FieldError("designationId",
-                    "This designation has no skill category, so its minimum wage can't be found."));
-            return null;
-        }
-        Optional<MinimumWageRateSummary> rate = minimumWages.resolve(stateId.get(), designation.skillCategoryId(), asOf);
-        if (rate.isEmpty()) {
-            problems.add(new ApiError.FieldError(null, "No minimum wage rate is configured for this state and skill"
-                    + " category on " + PayText.date(asOf) + ". Configure one first."));
-            return null;
-        }
-        return rate.get().minDailyRate();
-    }
-
-    /**
-     * The version's switch row with the designation's switches on top: a category applies only when the version
-     * switches it on and the designation doesn't switch it off on the date (plan §4.2 condition 3).
-     */
-    static PayStructureSpec withDesignationSwitches(PayStructureSpec spec, List<StatutoryCategoryView> categories,
-                                                    DesignationStatutorySwitches switches) {
-        Map<UUID, Boolean> merged = new LinkedHashMap<>(spec.categorySwitches());
-        for (StatutoryCategoryView c : categories) {
-            merged.put(c.id(), spec.switchedOn(c.id()) && switches.isOn(c.code()));
-        }
-        return spec.withCategorySwitches(merged);
+        return found.rate().minDailyRate();
     }
 
     private static ApiError.FieldError missing(String label, LocalDate date) {

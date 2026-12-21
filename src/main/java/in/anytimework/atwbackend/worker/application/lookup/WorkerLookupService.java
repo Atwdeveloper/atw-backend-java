@@ -58,4 +58,19 @@ public interface WorkerLookupService {
      * reads as absent" convention {@link #isActive} documents for itself.
      */
     Optional<WorkerStatutorySummary> statutoryDetail(UUID workerId);
+
+    /**
+     * A worker's payroll facts (date of birth, whether a UAN / ESIC number is on file), read without decrypting
+     * anything; payroll reads this once per credit day. A soft-deleted worker is still found: payroll owes them for
+     * the days worked before the deletion.
+     *
+     * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException if the worker id never existed
+     */
+    WorkerPayrollProfile payrollProfile(UUID workerId);
+
+    /**
+     * Several workers' statutory numbers (decrypted) in one query, for the ECR/ESIC report; a worker with no row on file
+     * is left out.
+     */
+    Map<UUID, WorkerStatutorySummary> statutoryDetails(Collection<UUID> workerIds);
 }

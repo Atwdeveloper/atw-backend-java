@@ -40,8 +40,9 @@ public enum PayrollSettingKey {
             NumberRule.between("0", "31"), List.of(), false, "Blocks Salary EL below it (CA to confirm)"),
     SALARY_MIN_WAGE_CHECK_DAYS(SettingGroup.LEGAL_LIMITS, "Salary minimum-wage check: days", SettingType.NUMBER,
             "days", NumberRule.wholeBetween("20", "31"), List.of(), false,
-            "At vacancy publish a monthly salary must be at least the daily minimum wage × this number. Today's "
-                    + "vacancy cost preview also uses it (until step 1e)."),
+            "At vacancy publish a monthly salary must be at least the daily minimum wage × this number. The vacancy "
+                    + "cost box also uses it to work out a Salary vacancy's daily gross pay for the gross pay cap "
+                    + "check."),
 
     // -------------------------------------------------------------------------------------------------- Deductions
     MAX_TOTAL_DEDUCTION_PERCENT(SettingGroup.DEDUCTIONS, "Maximum total deductions", SettingType.NUMBER,
@@ -53,8 +54,8 @@ public enum PayrollSettingKey {
     // -------------------------------------------------------------------------------------------------- Piece rate
     PIECE_RATE_MIN_WAGE_TOP_UP(SettingGroup.PIECE_RATE, "Minimum-wage top-up for Piece Rate", SettingType.CHOICE,
             null, null, Choices.ON_OFF, false,
-            "Tops a Piece Rate day up to minimum wage (on the lawyer list). Read by Try it now and by the new engine "
-                    + "from step 1f; today's engine always tops up."),
+            "Tops a Piece Rate day up to minimum wage (on the lawyer list). Read by Try it, the vacancy cost box and "
+                    + "payroll credits."),
 
     // ------------------------------------------------------------------------------------------------ Cancellation
     CANCELLATION_WINDOWS(SettingGroup.CANCELLATION, "Cancellation Compensation windows",
@@ -100,29 +101,7 @@ public enum PayrollSettingKey {
 
     // ----------------------------------------------------------------------------------------------------- Billing
     GST_PERCENT(SettingGroup.BILLING, "GST", SettingType.NUMBER, "%", NumberRule.between("0", "100"), List.of(),
-            false, "Cost preview, later invoices"),
-
-    // ------------------------------------------------------------------------------- Today's engine (until step 1f)
-    /**
-     * The Bonus % (Sec 3.5 government-ceiling method, e.g. 8.33) the old engine uses for DAILY, HOURLY and PIECE_RATE
-     * credits. The spec draws the line the schema doesn't: "Daily/hourly/piece: method and percentage set by ADMIN"
-     * vs "Salary: company enters only the percentage in the vacancy" (Sec 3.5). The vacancy's own Bonus and EL columns
-     * that SALARY credits read were dropped by V73 (step 1e), so SALARY credits carry no Bonus or EL until the step 1f
-     * engine wiring. Copied from the old {@code payroll_rate} row by V70.
-     */
-    DEFAULT_BONUS_PERCENT(SettingGroup.OLD_ENGINE, "Bonus % (Daily / Hourly / Piece)", SettingType.NUMBER, "%",
-            NumberRule.between("0", "100"), List.of(), false,
-            "Today's engine only: the Bonus share of Daily, Hourly and Piece Rate credits. Pay Structures replace "
-                    + "it in step 1f."),
-    /**
-     * The EL % (of Basic) the old engine uses for DAILY, HOURLY and PIECE_RATE credits: the non-SALARY counterpart of
-     * the vacancy's former EL amount (a flat monthly rupee figure for SALARY, Sec 2.3; dropped by V73). Same
-     * reasoning as {@link #DEFAULT_BONUS_PERCENT}.
-     */
-    DEFAULT_EL_PERCENT(SettingGroup.OLD_ENGINE, "EL % (Daily / Hourly / Piece)", SettingType.NUMBER, "%",
-            NumberRule.between("0", "100"), List.of(), false,
-            "Today's engine only: the EL share of Daily, Hourly and Piece Rate credits. Pay Structures replace it in "
-                    + "step 1f.");
+            false, "Cost preview, later invoices");
 
     private final SettingGroup group;
     private final String label;

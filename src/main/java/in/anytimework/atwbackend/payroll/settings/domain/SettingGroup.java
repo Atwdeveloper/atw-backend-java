@@ -10,9 +10,7 @@ public enum SettingGroup {
     FUNDS("Funds"),
     ALERTS("Alerts"),
     ATTENDANCE_AND_VACANCY("Attendance & vacancy"),
-    BILLING("Billing"),
-    /** The two percentages only today's engine reads; they go with it in step 1f. */
-    OLD_ENGINE("Today's engine (until step 1f)");
+    BILLING("Billing");
 
     private final String label;
 

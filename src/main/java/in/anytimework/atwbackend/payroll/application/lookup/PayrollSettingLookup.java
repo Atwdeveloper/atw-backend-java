@@ -7,7 +7,7 @@ import java.time.LocalDate;
 
 /**
  * Public, read-only API for the Payroll Settings in force on a date (plan §4.4, §8.1, §12): attendance, vacancy and
- * today's credit engine read their settings here, never the settings tables.
+ * the credit writer's deduction walls read their settings here, never the settings tables.
  *
  * <p>Every method THROWS {@link PayrollRateNotConfiguredException} (HTTP 500, {@code PAYROLL_RATE_NOT_CONFIGURED})
  * when the key has no value on the date, or the key is not of the type asked for: a missing setting is a

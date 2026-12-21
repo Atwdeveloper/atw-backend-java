@@ -34,6 +34,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -60,6 +61,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -957,7 +959,7 @@ class VacancyServiceTest {
         return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
                 otherStart.atStartOfDay(clock.getZone()).toInstant(), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
                 Set.of(), new BigDecimal("600.00"), false, PayoutFrequency.WEEKLY, null, null,
-                false, true, otherEnd, null, null);
+                false, true, otherEnd, null, null, otherStart, null, null, 30, true);
     }
 
     @Test
@@ -1087,7 +1089,9 @@ class VacancyServiceTest {
         VacancyAssignmentSummary inactiveOverlapping = new VacancyAssignmentSummary(otherApplicationId, otherVacancyId,
                 workerId, UUID.randomUUID(), false /* NOT active */, originalEnd.plusDays(3).atStartOfDay(clock.getZone()).toInstant(),
                 VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"),
-                false, PayoutFrequency.WEEKLY, null, null, false, true, originalEnd.plusDays(20), null, null);
+                false, PayoutFrequency.WEEKLY, null, null, false, true, originalEnd.plusDays(20), null, null,
+                originalEnd.plusDays(3), originalEnd.plusDays(5).atStartOfDay(clock.getZone()).toInstant(),
+                AssignmentEndedReason.COMPANY_REMOVAL, 30, true);
         when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId, inactiveOverlapping));
 
         service().update(vacancyId, withEndDate(vacancy, extended));
@@ -1135,6 +1139,77 @@ class VacancyServiceTest {
 
         verify(applications, never()).findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), any());
         verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    // ---- update(): an end date moved later reopens payroll on the running assignments (payroll redesign step 1f).
+    // The payroll sweep stops visiting an assignment once its payroll is settled; the added days must still be paid. --
+
+    @Test
+    void update_endDateMovedLater_clearsPayrollSettledOnTheVacancysRunningAssignments_inOneUpdate() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(vacancyId, withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(applications, times(1)).clearPayrollSettledOfRunningAssignments(
+                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
+    }
+
+    @Test
+    void update_endDateMovedLater_clearsPayrollSettledOnlyAfterEndingTheConflictingWorkers() {
+        // A worker ended for EXTENSION_CONFLICT keeps his old end date, so his payroll must stay settled: the clear
+        // runs after his ending (the repository flushes it first) and only touches assignments that haven't ended.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(UUID.randomUUID(), workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, originalEnd.plusDays(10)));
+
+        InOrder order = inOrder(assignmentEndingService, applications);
+        order.verify(assignmentEndingService).endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+        order.verify(applications).clearPayrollSettledOfRunningAssignments(
+                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
+    }
+
+    @Test
+    void update_endDateUnchanged_neverClearsPayrollSettled() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), updateCommandFrom(vacancy));
+
+        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateMovedEarlierWhileDraft_neverClearsPayrollSettled() {
+        // Only a LATER end date adds days to pay; an earlier one (allowed while DRAFT) reopens nothing.
+        Vacancy vacancy = draftVacancy();
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        LocalDate earlier = vacancy.getEndDate().minusDays(5);
+
+        service().update(UUID.randomUUID(), withEndDate(vacancy, earlier));
+
+        assertThat(vacancy.getEndDate()).isEqualTo(earlier);
+        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
     }
 
     @Test

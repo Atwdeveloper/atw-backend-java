@@ -3,9 +3,26 @@ package in.anytimework.atwbackend.payroll.application;
 import in.anytimework.atwbackend.company.application.lookup.CompanyLookupService;
 import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
-import in.anytimework.atwbackend.payroll.domain.CreditType;
-import in.anytimework.atwbackend.payroll.domain.PayrollCredit;
-import in.anytimework.atwbackend.payroll.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver;
+import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository.WorkerComponentTotal;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.WorkerTotals;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerRateTotal;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerReportFieldTotal;
+import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
+import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
+import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerStatutorySummary;
@@ -15,221 +32,435 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * The four Sec 9.4 outputs - plain, bounded (one worker's or one company's one calendar month) query
- * reports against {@link PayrollCreditRepository}, never an aggregation/BI system, mirroring {@code
- * attendance.application.AttendanceReportService}'s own "batch-resolve names once per call, never once per
- * row" shape. Reads {@code PayrollCredit} rows regardless of their {@code status} (OPEN, closed, or
- * pending-wallet) - these are historical/current-period reports, not a month-close gate.
+ * The four spec §9.4 outputs, built from the credit lines (design §6, §20.4): the pay slip and the earning calendar
+ * (one worker's month) and the salary sheet and the ECR / ESIC file data (one company's month). Bounded reads, never a
+ * BI system: every lookup is batched (one query per table, never one per row or per worker), and the two company
+ * reports are summed by the database.
+ *
+ * <p><b>Which credits count</b> (plan §18 AI-18): the pay slip, salary sheet and ECR read only payable credits
+ * ({@link #PAYABLE}); a HELD credit (an unpaid trial not decided yet) and a FORFEITED one are left out. The earning
+ * calendar lists every credit with its status.</p>
+ *
+ * <p><b>Rounding</b> (spec §9.1 "daily figures are kept to the paisa and rounded once at month end, per worker,
+ * upward"): every month figure is rounded up to 2 decimals ({@link #roundUpAtMonthEnd}); day figures (the calendar rows,
+ * the pay slip's line items) keep their 6 decimals.</p>
+ *
+ * <p>Permissions are checked by the controller ({@code payroll.view_reports}).</p>
  */
 @Service
 @Transactional(readOnly = true)
 public class PayrollReportService {
 
+    /** The credits a worker is paid for: everything except HELD (unpaid trial not decided) and FORFEITED. */
+    static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.OPEN,
+            PayrollCreditStatus.EARNINGS_CLOSED, PayrollCreditStatus.PENDING_WALLET_CREDIT);
+
+    /** The statutory categories the ECR / ESIC file covers, in file order (design §20.4). */
+    static final List<String> ECR_CATEGORY_CODES = List.of("EPF", "ESIC");
+
+    private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final String UNKNOWN_CODE = "Unknown";
+    private static final String UNKNOWN_WORKER = "Unknown worker";
+    private static final String UNKNOWN_COMPANY = "Unknown company";
+
+    /** Statutory rows on a report: by category, then by name. */
+    private static final Comparator<StatutoryAmountView> STATUTORY_AMOUNT_ORDER = Comparator
+            .comparing(StatutoryAmountView::categoryCode, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(StatutoryAmountView::name, Comparator.nullsLast(Comparator.naturalOrder()));
+
     private final PayrollCreditRepository payrollCredits;
+    private final PayrollCreditEarningRepository earningLines;
+    private final PayrollCreditStatutoryRepository statutoryLines;
+    private final PayComponentNameReader componentNames;
+    private final StatutoryRateReader statutoryRates;
+    private final DeductionBreakdownResolver deductionBreakdown;
     private final WorkerLookupService workerLookup;
     private final CompanyLookupService companyLookup;
-    private final DeductionBreakdownResolver deductionBreakdown;
 
-    public PayrollReportService(PayrollCreditRepository payrollCredits, WorkerLookupService workerLookup,
-                                CompanyLookupService companyLookup, DeductionBreakdownResolver deductionBreakdown) {
+    public PayrollReportService(PayrollCreditRepository payrollCredits, PayrollCreditEarningRepository earningLines,
+                                PayrollCreditStatutoryRepository statutoryLines, PayComponentNameReader componentNames,
+                                StatutoryRateReader statutoryRates, DeductionBreakdownResolver deductionBreakdown,
+                                WorkerLookupService workerLookup, CompanyLookupService companyLookup) {
         this.payrollCredits = payrollCredits;
+        this.earningLines = earningLines;
+        this.statutoryLines = statutoryLines;
+        this.componentNames = componentNames;
+        this.statutoryRates = statutoryRates;
+        this.deductionBreakdown = deductionBreakdown;
         this.workerLookup = workerLookup;
         this.companyLookup = companyLookup;
-        this.deductionBreakdown = deductionBreakdown;
     }
 
-    /** Sec 9.4 pay slip - see {@link PayslipView}'s own Javadoc for why this is per WORKER, never per company. */
+    // =================================================================================================================
+    // Pay slip
+    // =================================================================================================================
+
+    /**
+     * Spec §9.4 pay slip: one worker's month across every company, from the payable credits (see {@link PayslipView}).
+     * Queries: the worker, the credits, then (only when there are credits) one each for the earning lines, the
+     * component names, the statutory lines, the rate rows, and the deduction lines.
+     *
+     * @throws ResourceNotFoundException when the worker doesn't exist
+     */
     public PayslipView payslip(UUID workerId, YearMonth yearMonth) {
         WorkerSummary worker = workerLookup.get(workerId);
-        List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
-                workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
+        List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(
+                workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth(), PAYABLE);
+        List<UUID> creditIds = credits.stream().map(PayrollCredit::getId).toList();
 
-        BigDecimal totalGross = ZERO, totalBasic = ZERO, totalHra = ZERO, totalConveyance = ZERO, totalBonus = ZERO, totalEl = ZERO,
-                totalEmployeePf = ZERO, totalEmployeeEsic = ZERO, totalEmployerPf = ZERO, totalEmployerEsic = ZERO, totalGratuity = ZERO,
-                totalDeductions = ZERO, totalOvertimeGross = ZERO, totalNet = ZERO;
+        BigDecimal gross = ZERO;
+        BigDecimal workerStatutory = ZERO;
+        BigDecimal companyStatutory = ZERO;
+        BigDecimal deductions = ZERO;
+        BigDecimal toFunds = ZERO;
+        BigDecimal net = ZERO;
         for (PayrollCredit c : credits) {
-            totalGross = totalGross.add(nullToZero(c.getGrossEarning()));
-            totalBasic = totalBasic.add(nullToZero(c.getBasic()));
-            totalHra = totalHra.add(nullToZero(c.getHra()));
-            totalConveyance = totalConveyance.add(nullToZero(c.getConveyance()));
-            totalBonus = totalBonus.add(nullToZero(c.getBonus()));
-            totalEl = totalEl.add(nullToZero(c.getEl()));
-            totalEmployeePf = totalEmployeePf.add(nullToZero(c.getEmployeePf()));
-            totalEmployeeEsic = totalEmployeeEsic.add(nullToZero(c.getEmployeeEsic()));
-            totalEmployerPf = totalEmployerPf.add(nullToZero(c.getEmployerPfTotal()));
-            totalEmployerEsic = totalEmployerEsic.add(nullToZero(c.getEmployerEsic()));
-            totalGratuity = totalGratuity.add(nullToZero(c.getGratuity()));
-            totalDeductions = totalDeductions.add(nullToZero(c.getTotalDeductionsApplied()));
-            totalNet = totalNet.add(nullToZero(c.getNetAmount()));
-            if (c.getCreditType() == CreditType.OVERTIME) {
-                totalOvertimeGross = totalOvertimeGross.add(nullToZero(c.getGrossEarning()));
-            }
+            gross = gross.add(c.getGrossAmount());
+            workerStatutory = workerStatutory.add(c.getWorkerStatutoryTotal());
+            companyStatutory = companyStatutory.add(c.getCompanyStatutoryTotal());
+            deductions = deductions.add(c.getTotalDeductionsApplied());
+            toFunds = toFunds.add(c.getFundTotal());
+            net = net.add(c.getNetAmount());
         }
-        return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth, roundUpAtMonthEnd(totalGross),
-                roundUpAtMonthEnd(totalBasic), roundUpAtMonthEnd(totalHra), roundUpAtMonthEnd(totalConveyance),
-                roundUpAtMonthEnd(totalBonus), roundUpAtMonthEnd(totalEl), roundUpAtMonthEnd(totalEmployeePf),
-                roundUpAtMonthEnd(totalEmployeeEsic), roundUpAtMonthEnd(totalEmployerPf), roundUpAtMonthEnd(totalEmployerEsic),
-                roundUpAtMonthEnd(totalGratuity), roundUpAtMonthEnd(totalDeductions), roundUpAtMonthEnd(totalOvertimeGross),
-                roundUpAtMonthEnd(totalNet), credits.stream().map(PayrollReportService::toCreditView).toList());
+
+        List<EarningAmountView> earnings = List.of();
+        List<StatutoryAmountView> workerRows = List.of();
+        List<StatutoryAmountView> companyRows = List.of();
+        List<PayslipView.Deduction> deductionRows = List.of();
+        if (!creditIds.isEmpty()) {
+            earnings = payslipEarnings(credits, creditIds);
+            Map<StatutoryKey, StatutoryTotal> statutory = payslipStatutory(credits, creditIds);
+            workerRows = statutoryAmounts(statutory, PaidBy.WORKER);
+            companyRows = statutoryAmounts(statutory, PaidBy.COMPANY);
+            deductionRows = deductionBreakdown.totalsForCredits(creditIds).stream()
+                    .map(d -> new PayslipView.Deduction(d.deductionId(), d.deductionTypeId(), d.payslipName(),
+                            d.reason(), roundUpAtMonthEnd(d.amount())))
+                    .toList();
+        }
+        return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth, earnings, workerRows,
+                companyRows, deductionRows, roundUpAtMonthEnd(gross), roundUpAtMonthEnd(workerStatutory),
+                roundUpAtMonthEnd(companyStatutory), roundUpAtMonthEnd(deductions), roundUpAtMonthEnd(toFunds),
+                roundUpAtMonthEnd(net), credits.stream().map(PayrollCreditView::from).toList());
+    }
+
+    /** The month's earning lines summed per (component, destination), labelled with the newest version's payslip name. */
+    private List<EarningAmountView> payslipEarnings(List<PayrollCredit> credits, List<UUID> creditIds) {
+        PayComponentNameReader.Names names = componentNames.read(credits.stream()
+                .map(PayrollCredit::getPayStructureVersionId).distinct().toList());
+        Map<EarningKey, EarningTotal> totals = new LinkedHashMap<>();
+        for (PayrollCreditEarning line : earningLines.findByPayrollCreditIdIn(creditIds)) {
+            totals.merge(new EarningKey(line.getPayComponentId(), line.getGoesTo()),
+                    new EarningTotal(line.getSection(), line.getAmount()), EarningTotal::plus);
+        }
+        return earningAmounts(totals, names, ComponentName::payslipLabel);
     }
 
     /**
-     * Sec 9.4 earning calendar - see {@link EarningCalendarRowView}'s own Javadoc for the deliberate in/out
-     * omission. {@code deductions} is read from each credit's own stored {@link
-     * in.anytimework.atwbackend.payroll.domain.PayrollCreditDeduction} breakdown (one batch query for the
-     * whole month, via {@link DeductionBreakdownResolver}) - NEVER re-derived as "what's currently active"
-     * for that date, which would silently go empty for a day that consumed a ONE_TIME deduction (see that
-     * entity's own Javadoc).
+     * The month's statutory lines summed per (statutory row, payer). Each row is named by the rate row of its latest
+     * credit (a month that crosses a law change shows the newer name).
+     */
+    private Map<StatutoryKey, StatutoryTotal> payslipStatutory(List<PayrollCredit> credits, List<UUID> creditIds) {
+        Map<UUID, LocalDate> dateByCredit = credits.stream()
+                .collect(Collectors.toMap(PayrollCredit::getId, PayrollCredit::getCreditDate));
+        List<PayrollCreditStatutory> lines = statutoryLines.findByPayrollCreditIdIn(creditIds);
+        Map<UUID, RateDetail> rates = statutoryRates.details(lines.stream()
+                .map(PayrollCreditStatutory::getStatutoryComponentRateId).distinct().toList());
+        Map<StatutoryKey, StatutoryTotal> totals = new LinkedHashMap<>();
+        for (PayrollCreditStatutory line : lines) {
+            totals.merge(new StatutoryKey(line.getStatutoryComponentId(), line.getPaidBy()),
+                    new StatutoryTotal(rates.get(line.getStatutoryComponentRateId()),
+                            dateByCredit.get(line.getPayrollCreditId()), line.getAmount()),
+                    StatutoryTotal::plus);
+        }
+        return totals;
+    }
+
+    private static List<StatutoryAmountView> statutoryAmounts(Map<StatutoryKey, StatutoryTotal> totals, PaidBy paidBy) {
+        return totals.entrySet().stream()
+                .filter(e -> e.getKey().paidBy() == paidBy)
+                .map(e -> new StatutoryAmountView(e.getKey().statutoryComponentId(), e.getValue().categoryCode(),
+                        e.getValue().name(), roundUpAtMonthEnd(e.getValue().amount())))
+                .sorted(STATUTORY_AMOUNT_ORDER)
+                .toList();
+    }
+
+    // =================================================================================================================
+    // Earning calendar
+    // =================================================================================================================
+
+    /**
+     * Spec §9.4 earning calendar: one row per credit of the worker's month, any status (see
+     * {@link EarningCalendarRowView}), by date and then credit type. The deductions are the ones saved with each credit
+     * ({@link DeductionBreakdownResolver}), never worked out again. Queries: the credits, then one each for the company
+     * names, the deduction lines (3), the worker's statutory lines and their rate rows (3).
      */
     public List<EarningCalendarRowView> earningCalendar(UUID workerId, YearMonth yearMonth) {
-        List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
-                workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
-        Map<UUID, String> companyNames = resolveCompanyNames(credits.stream().map(PayrollCredit::getCompanyId).distinct().toList());
-        Map<UUID, List<DeductionAmount>> deductionsByCredit = deductionBreakdown.resolveForCredits(
-                credits.stream().map(PayrollCredit::getId).toList());
-        return credits.stream().map(c -> new EarningCalendarRowView(c.getCreditDate(), c.getCompanyId(),
-                companyNames.getOrDefault(c.getCompanyId(), "Unknown company"), c.getCreditType(), c.getGrossEarning(),
-                c.getEmployeePf(), c.getEmployeeEsic(),
-                deductionsByCredit.getOrDefault(c.getId(), List.of()),
+        List<PayrollCredit> credits = new ArrayList<>(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
+                workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth()));
+        if (credits.isEmpty()) {
+            return List.of();
+        }
+        credits.sort(Comparator.comparing(PayrollCredit::getCreditDate).thenComparing(PayrollCredit::getCreditType));
+        List<UUID> creditIds = credits.stream().map(PayrollCredit::getId).toList();
+        Map<UUID, String> companyNames = resolveCompanyNames(credits.stream().map(PayrollCredit::getCompanyId).toList());
+        Map<UUID, List<DeductionAmount>> deductionsByCredit = deductionBreakdown.resolveForCredits(creditIds);
+        Map<UUID, List<StatutoryAmountView>> workerStatutoryByCredit = workerStatutoryByCredit(creditIds);
+        return credits.stream().map(c -> new EarningCalendarRowView(c.getId(), c.getCreditDate(), c.getCompanyId(),
+                companyNames.getOrDefault(c.getCompanyId(), UNKNOWN_COMPANY), c.getCreditType(), c.isTrial(),
+                c.getStatus(), c.getGrossAmount(), workerStatutoryByCredit.getOrDefault(c.getId(), List.of()),
+                c.getWorkerStatutoryTotal(), c.getFundTotal(), deductionsByCredit.getOrDefault(c.getId(), List.of()),
                 c.getTotalDeductionsApplied(), c.getNetAmount())).toList();
     }
 
-    /** Sec 9.4 salary sheet/register - per worker, this ONE company's credits only. */
-    public List<SalarySheetRowView> salarySheet(UUID companyId, YearMonth yearMonth) {
-        if (!companyLookup.exists(companyId)) {
-            throw new ResourceNotFoundException("Company not found");
+    /** The worker's own statutory lines of each credit (one query for the whole month), unrounded. */
+    private Map<UUID, List<StatutoryAmountView>> workerStatutoryByCredit(List<UUID> creditIds) {
+        List<PayrollCreditStatutory> lines = statutoryLines.findByPayrollCreditIdInAndPaidBy(creditIds, PaidBy.WORKER);
+        if (lines.isEmpty()) {
+            return Map.of();
         }
-        List<PayrollCredit> credits = payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(
-                companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
-        Map<UUID, List<PayrollCredit>> byWorker = new HashMap<>();
-        for (PayrollCredit c : credits) {
-            byWorker.computeIfAbsent(c.getWorkerId(), k -> new java.util.ArrayList<>()).add(c);
+        Map<UUID, RateDetail> rates = statutoryRates.details(lines.stream()
+                .map(PayrollCreditStatutory::getStatutoryComponentRateId).distinct().toList());
+        Map<UUID, List<StatutoryAmountView>> byCredit = new HashMap<>();
+        for (PayrollCreditStatutory line : lines) {
+            RateDetail rate = rates.get(line.getStatutoryComponentRateId());
+            byCredit.computeIfAbsent(line.getPayrollCreditId(), k -> new ArrayList<>())
+                    .add(new StatutoryAmountView(line.getStatutoryComponentId(), rate == null ? null : rate.categoryCode(),
+                            rate == null ? null : rate.name(), line.getAmount()));
         }
-        Map<UUID, WorkerSummary> workers = resolveWorkers(byWorker.keySet());
-        return byWorker.entrySet().stream().map(entry -> {
-            UUID workerId = entry.getKey();
-            List<PayrollCredit> rows = entry.getValue();
-            WorkerSummary worker = workers.get(workerId);
-            BigDecimal gross = ZERO, employeePf = ZERO, employeeEsic = ZERO, employerPf = ZERO, employerEsic = ZERO,
-                    gratuity = ZERO, deductions = ZERO, net = ZERO;
-            for (PayrollCredit c : rows) {
-                gross = gross.add(nullToZero(c.getGrossEarning()));
-                employeePf = employeePf.add(nullToZero(c.getEmployeePf()));
-                employeeEsic = employeeEsic.add(nullToZero(c.getEmployeeEsic()));
-                employerPf = employerPf.add(nullToZero(c.getEmployerPfTotal()));
-                employerEsic = employerEsic.add(nullToZero(c.getEmployerEsic()));
-                gratuity = gratuity.add(nullToZero(c.getGratuity()));
-                deductions = deductions.add(nullToZero(c.getTotalDeductionsApplied()));
-                net = net.add(nullToZero(c.getNetAmount()));
-            }
-            String code = worker != null ? worker.workerCode() : "Unknown";
-            String name = worker != null ? worker.fullName() : "Unknown worker";
-            return new SalarySheetRowView(workerId, code, name, rows.size(), roundUpAtMonthEnd(gross), roundUpAtMonthEnd(employeePf),
-                    roundUpAtMonthEnd(employeeEsic), roundUpAtMonthEnd(employerPf), roundUpAtMonthEnd(employerEsic),
-                    roundUpAtMonthEnd(gratuity), roundUpAtMonthEnd(deductions), roundUpAtMonthEnd(net));
-        }).sorted((a, b) -> a.workerCode().compareTo(b.workerCode())).toList();
+        byCredit.values().forEach(list -> list.sort(STATUTORY_AMOUNT_ORDER));
+        return byCredit;
     }
 
-    /** Sec 9.4 ECR/ESIC file - structured data only, see {@link EcrEsicRowView}'s own Javadoc on the deliberately-not-built real file format. */
+    // =================================================================================================================
+    // Salary sheet
+    // =================================================================================================================
+
+    /**
+     * Spec §9.4 salary sheet / register: one row per worker over this company's payable credits of the month, ordered
+     * by worker code. Summed by the database with three aggregate queries (per worker; per worker, component and
+     * destination; per worker, statutory row, rate row and payer), whatever the number of credits; then one query each
+     * for the versions used, their component names, the rate rows (3) and the workers.
+     *
+     * @throws ResourceNotFoundException when the company doesn't exist
+     */
+    public List<SalarySheetRowView> salarySheet(UUID companyId, YearMonth yearMonth) {
+        requireCompany(companyId);
+        LocalDate from = yearMonth.atDay(1);
+        LocalDate to = yearMonth.atEndOfMonth();
+        List<WorkerTotals> totals = payrollCredits.sumByWorker(companyId, from, to, PAYABLE);
+        if (totals.isEmpty()) {
+            return List.of();
+        }
+
+        Map<UUID, Map<EarningKey, EarningTotal>> earningsByWorker = new HashMap<>();
+        for (WorkerComponentTotal t : earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)) {
+            earningsByWorker.computeIfAbsent(t.getWorkerId(), k -> new LinkedHashMap<>())
+                    .merge(new EarningKey(t.getPayComponentId(), t.getGoesTo()),
+                            new EarningTotal(t.getSection(), t.getAmount()), EarningTotal::plus);
+        }
+        PayComponentNameReader.Names names = componentNames.read(
+                payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE));
+
+        List<WorkerRateTotal> rateTotals = statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE);
+        Map<UUID, RateDetail> rates = statutoryRates.details(rateTotals.stream()
+                .map(WorkerRateTotal::getStatutoryComponentRateId).distinct().toList());
+        Map<UUID, Map<StatutoryKey, StatutoryTotal>> statutoryByWorker = new HashMap<>();
+        for (WorkerRateTotal t : rateTotals) {
+            statutoryByWorker.computeIfAbsent(t.getWorkerId(), k -> new LinkedHashMap<>())
+                    .merge(new StatutoryKey(t.getStatutoryComponentId(), t.getPaidBy()),
+                            new StatutoryTotal(rates.get(t.getStatutoryComponentRateId()), t.getLastCreditDate(),
+                                    t.getAmount()),
+                            StatutoryTotal::plus);
+        }
+
+        Map<UUID, WorkerSummary> workers = workerLookup.getAll(totals.stream().map(WorkerTotals::getWorkerId).toList());
+        return totals.stream()
+                .map(t -> salarySheetRow(t, workers.get(t.getWorkerId()),
+                        earningsByWorker.getOrDefault(t.getWorkerId(), Map.of()),
+                        statutoryByWorker.getOrDefault(t.getWorkerId(), Map.of()), names))
+                .sorted(Comparator.comparing(SalarySheetRowView::workerCode,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+    }
+
+    private static SalarySheetRowView salarySheetRow(WorkerTotals t, WorkerSummary worker,
+                                                     Map<EarningKey, EarningTotal> earnings,
+                                                     Map<StatutoryKey, StatutoryTotal> statutory,
+                                                     PayComponentNameReader.Names names) {
+        List<SalarySheetRowView.Statutory> statutoryRows = statutory.entrySet().stream()
+                .map(e -> new SalarySheetRowView.Statutory(e.getKey().statutoryComponentId(),
+                        e.getValue().categoryCode(), e.getValue().name(), e.getKey().paidBy(),
+                        roundUpAtMonthEnd(e.getValue().amount())))
+                .sorted(Comparator.comparing(SalarySheetRowView.Statutory::categoryCode,
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(s -> s.paidBy() == PaidBy.WORKER ? 0 : 1)
+                        .thenComparing(SalarySheetRowView.Statutory::name,
+                                Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+        return new SalarySheetRowView(t.getWorkerId(), worker != null ? worker.workerCode() : UNKNOWN_CODE,
+                worker != null ? worker.fullName() : UNKNOWN_WORKER,
+                t.getCreditDays() == null ? 0 : t.getCreditDays().intValue(), roundUpAtMonthEnd(t.getGross()),
+                earningAmounts(earnings, names, ComponentName::name), roundUpAtMonthEnd(t.getFundTotal()),
+                roundUpAtMonthEnd(t.getWorkerStatutory()), roundUpAtMonthEnd(t.getCompanyStatutory()), statutoryRows,
+                roundUpAtMonthEnd(t.getDeductions()), roundUpAtMonthEnd(t.getNet()));
+    }
+
+    // =================================================================================================================
+    // ECR / ESIC file
+    // =================================================================================================================
+
+    /**
+     * Spec §9.4 ECR / ESIC file data: one row per worker with EPF or ESIC lines on this company's payable credits of
+     * the month, each report field summed by the database (wages = the lines' bases, amount = their amounts), ordered by
+     * worker code. UAN and ESIC numbers come from one batched worker lookup (see {@link EcrEsicRowView}).
+     *
+     * @throws ResourceNotFoundException when the company doesn't exist
+     */
     public List<EcrEsicRowView> ecrEsicFile(UUID companyId, YearMonth yearMonth) {
+        requireCompany(companyId);
+        List<WorkerReportFieldTotal> sums = new ArrayList<>(statutoryLines.sumByWorkerAndReportField(companyId,
+                yearMonth.atDay(1), yearMonth.atEndOfMonth(), PAYABLE, ECR_CATEGORY_CODES));
+        if (sums.isEmpty()) {
+            return List.of();
+        }
+        sums.sort(Comparator.comparingInt((WorkerReportFieldTotal t) -> ECR_CATEGORY_CODES.indexOf(t.getCategoryCode()))
+                .thenComparingInt(t -> t.getPaidBy() == PaidBy.WORKER ? 0 : 1)
+                .thenComparing(WorkerReportFieldTotal::getReportField, Comparator.nullsLast(Comparator.naturalOrder())));
+        Map<UUID, List<EcrEsicRowView.Field>> fieldsByWorker = new LinkedHashMap<>();
+        for (WorkerReportFieldTotal t : sums) {
+            fieldsByWorker.computeIfAbsent(t.getWorkerId(), k -> new ArrayList<>())
+                    .add(new EcrEsicRowView.Field(t.getReportField(), t.getCategoryCode(), t.getPaidBy(),
+                            roundUpAtMonthEnd(t.getWages()), roundUpAtMonthEnd(t.getAmount())));
+        }
+        List<UUID> workerIds = List.copyOf(fieldsByWorker.keySet());
+        Map<UUID, WorkerSummary> workers = workerLookup.getAll(workerIds);
+        Map<UUID, WorkerStatutorySummary> numbers = workerLookup.statutoryDetails(workerIds);
+        return fieldsByWorker.entrySet().stream()
+                .map(e -> {
+                    WorkerSummary worker = workers.get(e.getKey());
+                    WorkerStatutorySummary statutory = numbers.get(e.getKey());
+                    return new EcrEsicRowView(e.getKey(), worker != null ? worker.workerCode() : UNKNOWN_CODE,
+                            worker != null ? worker.fullName() : UNKNOWN_WORKER,
+                            statutory != null ? statutory.uanNumber() : null,
+                            statutory != null ? statutory.esicNumber() : null, List.copyOf(e.getValue()));
+                })
+                .sorted(Comparator.comparing(EcrEsicRowView::workerCode, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+    }
+
+    // =================================================================================================================
+    // Shared helpers
+    // =================================================================================================================
+
+    /**
+     * Earning totals as report entries: by section, then the component's place on the newest version, then wallet
+     * before fund; each named (with {@code label}) and given its kind from the newest version used, and rounded up.
+     */
+    private static List<EarningAmountView> earningAmounts(Map<EarningKey, EarningTotal> totals,
+                                                          PayComponentNameReader.Names names,
+                                                          Function<ComponentName, String> label) {
+        return totals.entrySet().stream()
+                .sorted(Comparator.comparingInt((Map.Entry<EarningKey, EarningTotal> e) -> e.getValue().section().ordinal())
+                        .thenComparingInt(e -> names.newest(e.getKey().payComponentId())
+                                .map(ComponentName::displayOrder).orElse(Integer.MAX_VALUE))
+                        .thenComparingInt(e -> e.getKey().goesTo().ordinal())
+                        .thenComparing(e -> String.valueOf(e.getKey().payComponentId())))
+                .map(e -> {
+                    Optional<ComponentName> name = names.newest(e.getKey().payComponentId());
+                    return new EarningAmountView(e.getKey().payComponentId(), name.map(label).orElse(null),
+                            name.map(ComponentName::kind).orElse(null), e.getValue().section(), e.getKey().goesTo(),
+                            roundUpAtMonthEnd(e.getValue().amount()));
+                })
+                .toList();
+    }
+
+    private void requireCompany(UUID companyId) {
         if (!companyLookup.exists(companyId)) {
             throw new ResourceNotFoundException("Company not found");
         }
-        List<PayrollCredit> credits = payrollCredits.findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(
-                companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth());
-        Map<UUID, List<PayrollCredit>> byWorker = new HashMap<>();
-        for (PayrollCredit c : credits) {
-            byWorker.computeIfAbsent(c.getWorkerId(), k -> new java.util.ArrayList<>()).add(c);
-        }
-        Map<UUID, WorkerSummary> workers = resolveWorkers(byWorker.keySet());
-        return byWorker.entrySet().stream().map(entry -> {
-            UUID workerId = entry.getKey();
-            List<PayrollCredit> rows = entry.getValue();
-            WorkerSummary worker = workers.get(workerId);
-            Optional<WorkerStatutorySummary> statutory = workerLookup.statutoryDetail(workerId);
-            BigDecimal employeePf = ZERO, employerPf = ZERO, employeeEsic = ZERO, employerEsic = ZERO;
-            for (PayrollCredit c : rows) {
-                employeePf = employeePf.add(nullToZero(c.getEmployeePf()));
-                employerPf = employerPf.add(nullToZero(c.getEmployerPfTotal()));
-                employeeEsic = employeeEsic.add(nullToZero(c.getEmployeeEsic()));
-                employerEsic = employerEsic.add(nullToZero(c.getEmployerEsic()));
-            }
-            String code = worker != null ? worker.workerCode() : "Unknown";
-            String name = worker != null ? worker.fullName() : "Unknown worker";
-            return new EcrEsicRowView(workerId, code, name, statutory.map(WorkerStatutorySummary::uanNumber).orElse(null),
-                    statutory.map(WorkerStatutorySummary::esicNumber).orElse(null), roundUpAtMonthEnd(employeePf),
-                    roundUpAtMonthEnd(employerPf), roundUpAtMonthEnd(employeeEsic), roundUpAtMonthEnd(employerEsic));
-        }).sorted((a, b) -> a.workerCode().compareTo(b.workerCode())).toList();
     }
 
     /**
-     * One {@link WorkerLookupService#getAll} call, never one lookup per id - deliberately NOT a loop
-     * calling {@link WorkerLookupService#get} per id inside a try/catch: {@code get}'s
-     * {@code ResourceNotFoundException}, thrown from {@code WorkerLookupServiceImpl}'s own
-     * {@code @Transactional} boundary, marks THIS method's ambient read transaction rollback-only the
-     * instant it propagates out of that bean, poisoning the whole report even though the exception
-     * looked fully handled here (same failure {@code VacancyApplicationService.resolveWorkers} hit from
-     * the identical pattern). {@code getAll} simply omits an id that doesn't resolve, so a worker later
-     * soft-deleted still can't fail the whole report, without ever throwing in the first place.
+     * Company names in one batch. {@link CompanyLookupService#getExisting} leaves out an id it can't find instead of
+     * throwing: a lookup that throws inside this read-only transaction would mark it rollback-only and fail the whole
+     * report, even if the exception were caught here.
      */
-    private Map<UUID, WorkerSummary> resolveWorkers(java.util.Collection<UUID> workerIds) {
-        return workerLookup.getAll(workerIds);
-    }
-
-    /** Same batch, non-throwing approach as {@link #resolveWorkers} and for the identical reason, via {@link CompanyLookupService#getExisting}. */
-    private Map<UUID, String> resolveCompanyNames(List<UUID> companyIds) {
+    private Map<UUID, String> resolveCompanyNames(Collection<UUID> companyIds) {
         List<UUID> distinctIds = companyIds.stream().distinct().toList();
         Map<UUID, CompanySummary> existing = companyLookup.getExisting(distinctIds);
         Map<UUID, String> result = new HashMap<>();
         for (UUID companyId : distinctIds) {
             CompanySummary company = existing.get(companyId);
-            result.put(companyId, company != null ? company.name() : "Unknown company");
+            result.put(companyId, company != null ? company.name() : UNKNOWN_COMPANY);
         }
         return result;
     }
 
-    private static final BigDecimal ZERO = BigDecimal.ZERO;
+    /**
+     * Spec §9.1's month-end rounding: "daily figures are kept to the paisa and rounded once at month end, per worker,
+     * upward". Applied once to each month figure the reports return, each on its own (so a total can differ from the
+     * sum of its rounded parts by a paisa or two, as is normal in payroll). {@link RoundingMode#CEILING}, not HALF_UP:
+     * a remainder rounds up (10.0051 → 10.01), and a negative net moves toward zero (-10.004 → -10.00).
+     *
+     * <p>Our day lines keep 6 decimals, not the paisa, so each carries a rounding leftover of up to half a millionth of
+     * a rupee. Summed over a month those leftovers must not round a whole paisa up: a ₹15,000 Salary over 31 days sums
+     * to 15000.000008, which is the salary, not ₹15,000.01. So the month figure is first rounded to 3 decimals
+     * (HALF_UP), which drops anything below half a tenth of a paisa, and only then rounded up (step 1f review).</p>
+     */
+    static BigDecimal roundUpAtMonthEnd(BigDecimal value) {
+        return (value != null ? value : ZERO).setScale(3, RoundingMode.HALF_UP).setScale(2, RoundingMode.CEILING);
+    }
 
-    private static BigDecimal nullToZero(BigDecimal value) {
-        return value != null ? value : ZERO;
+    /** One earning group: a component (empty for a system line) and where its money goes. */
+    private record EarningKey(UUID payComponentId, PayDestination goesTo) {
+    }
+
+    /** An earning group's running sum (the section is the component's, the same on every line). */
+    private record EarningTotal(PaySection section, BigDecimal amount) {
+
+        EarningTotal plus(EarningTotal other) {
+            return new EarningTotal(section, amount.add(other.amount));
+        }
+    }
+
+    /** One statutory group: a statutory row and who pays it. */
+    private record StatutoryKey(UUID statutoryComponentId, PaidBy paidBy) {
     }
 
     /**
-     * Sec 9.1's own closing rule, finally applied: "Daily figures are kept to the paisa and rounded once at
-     * month end, per worker, upward." Every per-credit figure stays at full 6dp precision right up until a
-     * month-end OUTPUT is generated (see {@link PayrollCredit}/{@link PayrollSplitCalculator}'s own Javadoc
-     * on why rounding is deliberately deferred that far) - this is that one rounding step, applied HERE, once,
-     * to each worker-level monthly total {@link #payslip}/{@link #salarySheet}/{@link #ecrEsicFile} return.
-     * {@link RoundingMode#CEILING}, not {@code HALF_UP}: "upward" means toward the worker's benefit even for
-     * the rare negative-net case ({@link in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType#NEGATIVE_NET}) -
-     * CEILING rounds e.g. -10.004 to -10.00 (less negative, i.e. still "upward"), exactly mirroring the
-     * ordinary positive case where e.g. 10.001 rounds up to 10.01.
+     * A statutory group's running sum, with the rate row used on the latest date (it names the group).
      *
-     * <p>Deliberately NOT applied to a payslip's own {@code lineItems} (each is one day's own credit, not a
-     * month-end aggregate - full precision there is correct, same reasoning {@link PayrollCredit}'s Javadoc
-     * already gives) nor to {@link #earningCalendar}'s day-wise rows (same reasoning - a single day is never
-     * "month end"). Each total below is rounded INDEPENDENTLY, so they will not always cross-foot to the
-     * exact paisa against each other afterward (e.g. gross-minus-deductions-minus-PF-minus-ESIC can differ
-     * from the separately-rounded net by a paisa or two) - standard, accepted practice in real payroll
-     * systems, not reconciled further this phase.</p>
+     * @param lastUsed the latest credit date the rate row was used on
      */
-    private static BigDecimal roundUpAtMonthEnd(BigDecimal value) {
-        return nullToZero(value).setScale(2, RoundingMode.CEILING);
-    }
+    private record StatutoryTotal(RateDetail rate, LocalDate lastUsed, BigDecimal amount) {
 
-    private static PayrollCreditView toCreditView(PayrollCredit c) {
-        return new PayrollCreditView(c.getId(), c.getVacancyApplicationId(), c.getWorkerId(), c.getCompanyId(), c.getAttendanceId(),
-                c.getCreditDate(), c.getCreditType(), c.getGrossEarning(), c.getBasic(), c.getHra(), c.getConveyance(), c.getBonus(),
-                c.getEl(), c.getEmployeePf(), c.getEmployeeEsic(), c.getEmployerPfTotal(), c.getEmployerEsic(), c.getGratuity(),
-                c.getTotalDeductionsApplied(), c.getNetAmount(), c.getOvertimeMinutes(), c.getStatus(), c.getPayrollMonthCloseId(),
-                c.getCreatedAt());
+        StatutoryTotal plus(StatutoryTotal other) {
+            boolean otherIsNewer = other.lastUsed != null && (lastUsed == null || other.lastUsed.isAfter(lastUsed));
+            return new StatutoryTotal(otherIsNewer ? other.rate : rate, otherIsNewer ? other.lastUsed : lastUsed,
+                    amount.add(other.amount));
+        }
+
+        String categoryCode() {
+            return rate == null ? null : rate.categoryCode();
+        }
+
+        String name() {
+            return rate == null ? null : rate.name();
+        }
     }
 }

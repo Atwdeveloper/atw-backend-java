@@ -1,17 +1,33 @@
 /**
- * Public, read-only API of the payroll module (Spring Modulith named interface "api"): other modules
- * depend on {@link in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup} (Payroll Settings,
- * step 1c), {@link in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService} (the old engine's
- * statutory percentages, read from the Statutory screen since step 1c) and
- * {@link in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService} (legacy data, read-only
- * since step 1b) here, never on the services behind the admin screens (for example
- * {@code payroll.settings.application.PayrollSettingService}), which stay internal. Mirrors exactly why
- * {@code masterdata.application.lookup}/{@code company.application.lookup} are their own sub-package
- * rather than the whole {@code application} package being the named interface - those classes must stay public
- * (the admin controllers in a sibling package call them).
+ * Public API of the payroll module (Spring Modulith named interface "api"). Other modules depend only on the types
+ * here, never on the services behind the admin screens (for example
+ * {@code payroll.settings.application.PayrollSettingService}), which stay internal:
+ * <ul>
+ *   <li><b>Credit ingestion</b> ({@link PayrollCreditIngestionService}, {@link PayrollIngestionRequest}): the
+ *       attendance module's payroll sweep hands payroll one employed day at a time, and releases or forfeits an
+ *       assignment's held trial credits (plan §8.2 flow 3). Payroll never reads vacancy or attendance itself: they
+ *       depend on payroll, not the reverse.</li>
+ *   <li><b>Deductions</b> ({@link DeductionLookupService}, {@link DeductionAmount}): the worker deductions that apply
+ *       to one day's credit, and the atomic claim that takes a one-time deduction only once.</li>
+ *   <li><b>Settings</b> ({@link PayrollSettingLookup}, {@link NightShiftWindow},
+ *       {@link PayrollRateNotConfiguredException}): the Payroll Settings in force on a date (plan §4.4), for
+ *       attendance and vacancy.</li>
+ *   <li><b>Vacancy pay terms and quote</b> ({@link VacancyPayTermsService}, {@link VacancyPayFacts},
+ *       {@link VacancyPayValue}, {@link VacancyPayQuote}): checking a vacancy's pay values, the cost box quote, and
+ *       locking the pay terms at publish (step 1e, plan §8.2 flow 4).</li>
+ *   <li><b>Designation statutory switches</b> ({@link DesignationStatutoryLookup},
+ *       {@link DesignationStatutorySwitches}): the statutory categories a designation has switched off on a
+ *       date.</li>
+ * </ul>
  *
- * <p>{@code payroll.settings.domain.PayrollSettingKey} is part of the same "api" interface (type-level
- * {@code @NamedInterface}), because callers name the setting they read.</p>
+ * <p>This is its own sub-package, rather than the whole {@code application} package being the named interface, for
+ * the same reason as {@code masterdata.application.lookup}/{@code company.application.lookup}: the services in
+ * {@code application} must stay public (the admin controllers in a sibling package call them), yet other modules
+ * must not use them.</p>
+ *
+ * <p>Two enums outside this package belong to the same "api" interface (type-level {@code @NamedInterface}), because
+ * callers name them: {@code payroll.settings.domain.PayrollSettingKey} (the setting to read) and
+ * {@code payroll.paystructure.domain.PayStructureType} (the vacancy's pay type).</p>
  */
 @org.springframework.modulith.NamedInterface("api")
 package in.anytimework.atwbackend.payroll.application.lookup;

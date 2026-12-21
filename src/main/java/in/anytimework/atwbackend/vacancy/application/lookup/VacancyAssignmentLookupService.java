@@ -41,8 +41,21 @@ public interface VacancyAssignmentLookupService {
 
     /**
      * Every currently-active assignment's id, platform-wide - backs the attendance module's on-demand
-     * "close out missed days" batch job and (from this phase) the payroll engine's own per-credit sweep.
+     * "close out missed days" batch job. (The payroll credit sweep used it too until payroll redesign step 1f; it
+     * now reads {@link #findAssignmentIdsToSweep}, which also keeps finished assignments until they are settled.)
      * Deliberately unbounded/unpaginated - a background/system job, not an end-user-facing listing.
      */
     List<UUID> findActiveAssignmentIds();
+
+    /**
+     * The payroll credit sweep's work list (payroll redesign step 1f): the id of every ACCEPTED assignment whose
+     * payroll is not settled yet ({@code payroll_settled_at} is null), ordered by id. That is every active assignment,
+     * plus every finished one (ended, or its vacancy's end date has passed) that may still have days to credit or an
+     * unpaid-trial credit to release or forfeit. Once the sweep has finished with an assignment it calls
+     * {@link VacancyAssignmentEndingService#markPayrollSettled}, which drops it from this list; extending the
+     * vacancy's end date puts a not-ended assignment back. Served by the V75 partial index
+     * {@code idx_vacancy_application_to_sweep}, so it stays fast however many settled assignments pile up.
+     * Unbounded/unpaginated like {@link #findActiveAssignmentIds}: a background job's list, not a screen.
+     */
+    List<UUID> findAssignmentIdsToSweep();
 }

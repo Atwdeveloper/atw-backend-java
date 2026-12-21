@@ -5,7 +5,8 @@ import java.util.UUID;
 
 /**
  * The designation statutory switches (plan §4.2 condition 3; V72 moved them from masterdata's designation to
- * payroll), for the vacancy cost at publish and the old engine. One query per call.
+ * payroll), for the vacancy cost at publish and payroll credits (both read them through {@code PayRulesReader}).
+ * One query per call.
  */
 public interface DesignationStatutoryLookup {
 
