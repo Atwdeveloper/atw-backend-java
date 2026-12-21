@@ -199,11 +199,7 @@ class PayrollCreditServiceTest {
         LocalTime shiftEnd = LocalTime.of(17, 0); // 8-hour shift
         Set<DayOfWeek> weekOffDays = Set.of(DayOfWeek.SUNDAY);
         BigDecimal payRate = new BigDecimal("100");
-        BigDecimal bonusPercent = null;
-        BigDecimal elAmount = null;
         boolean overtimeAllowed = true;
-        BigDecimal overtimeRateMultiplier = new BigDecimal("1.5");
-        String overtimeBase = "BASIC";
         Integer trialPeriodDays = null;
         Integer trialPeriodHours = null;
         // Default true/true so the new HELD/release/forfeit trial-pay logic never fires unless a test
@@ -218,11 +214,10 @@ class PayrollCreditServiceTest {
         BigDecimal unitsCompleted = null;
 
         PayrollIngestionRequest build() {
-            return new PayrollIngestionRequest(vacancyApplicationId, workerId, companyId, designationId, companyAddressId,
-                    UUID.randomUUID(), creditDate, vacancyType, shiftStart, shiftEnd, weekOffDays, payRate, bonusPercent,
-                    elAmount, overtimeAllowed, overtimeRateMultiplier, overtimeBase, trialPeriodDays, trialPeriodHours,
-                    trialPeriodPaid, trialPassed, assignmentStartedAt, onLeavePaid, checkInAt, checkOutAt, overtimeMinutes,
-                    unitsCompleted);
+            return new PayrollIngestionRequest(vacancyApplicationId, UUID.randomUUID(), workerId, companyId, designationId,
+                    companyAddressId, UUID.randomUUID(), creditDate, vacancyType, shiftStart, shiftEnd, weekOffDays, payRate,
+                    overtimeAllowed, trialPeriodDays, trialPeriodHours, trialPeriodPaid, trialPassed, assignmentStartedAt,
+                    onLeavePaid, checkInAt, checkOutAt, overtimeMinutes, unitsCompleted);
         }
     }
 
@@ -261,13 +256,14 @@ class PayrollCreditServiceTest {
     }
 
     // =================================================================================================
-    // Sec 2.3 worked example (SALARY), reproduced through the full service's monthly-split-then-per-day-
-    // share path: S=20000, dailyMinimumWage=200, April 2026 (a real 30-day month) -> monthly basic 10000 /
-    // hra 5000 / conveyance 5000 / bonus 833 / el 833 -> each divided by 30 for ONE day's own credit.
+    // Sec 2.3 split (SALARY), through the full service's monthly-split-then-per-day-share path: S=20000,
+    // dailyMinimumWage=200, April 2026 (a real 30-day month) -> monthly basic 10000 / hra 5000 / conveyance 5000,
+    // each divided by 30 for ONE day's own credit. Payroll redesign step 1e removed the vacancy's own bonus % and
+    // EL (they are locked pay terms now), so until step 1f this old flow credits Salary with bonus 0 and EL 0.
     // =================================================================================================
 
     @Test
-    void ingestWorkingDay_reproducesSec2_3WorkedExample_perDayShare_forSalaryVacancy() {
+    void ingestWorkingDay_salaryVacancy_perDayShare_withNoBonusOrElUntilStep1f() {
         stubHappyPathDefaults(new BigDecimal("200")); // the spec's own dailyMinimumWage for this example.
         // The Sec 2.3 worked example's own text computes bonus as a flat 8.33% of the full 10,000 basic,
         // unconstrained - it does not model Sec 3.5's SEPARATE bonus-base-ceiling mechanism interacting with
@@ -280,8 +276,6 @@ class PayrollCreditServiceTest {
         req.creditDate = LocalDate.of(2026, 4, 15); // April has exactly 30 days, matching the spec's own example.
         req.vacancyType = "SALARY";
         req.payRate = new BigDecimal("20000"); // SALARY: payRate carries the monthly salary.
-        req.bonusPercent = new BigDecimal("8.33");
-        req.elAmount = new BigDecimal("833"); // a flat MONTHLY rupee figure, per Sec 2.3 - never a percentage.
         req.overtimeMinutes = null;
         req.checkOutAt = Instant.parse("2026-04-15T11:30:00Z");
         req.checkInAt = Instant.parse("2026-04-15T03:30:00Z");
@@ -293,8 +287,8 @@ class PayrollCreditServiceTest {
         assertThat(saved.getBasic()).isEqualByComparingTo(new BigDecimal("10000").divide(thirty, 6, java.math.RoundingMode.HALF_UP));
         assertThat(saved.getHra()).isEqualByComparingTo(new BigDecimal("5000").divide(thirty, 6, java.math.RoundingMode.HALF_UP));
         assertThat(saved.getConveyance()).isEqualByComparingTo(new BigDecimal("5000").divide(thirty, 6, java.math.RoundingMode.HALF_UP));
-        assertThat(saved.getBonus()).isEqualByComparingTo(new BigDecimal("833").divide(thirty, 6, java.math.RoundingMode.HALF_UP));
-        assertThat(saved.getEl()).isEqualByComparingTo(new BigDecimal("833").divide(thirty, 6, java.math.RoundingMode.HALF_UP));
+        assertThat(saved.getBonus()).isZero();
+        assertThat(saved.getEl()).isZero();
         // grossEarning is the SUM of the five already-rounded per-day components (not a fresh division of
         // the pre-summed monthly total) - computed the same way production code derives it, so this does not
         // spuriously fail from independent per-component rounding at the 6th decimal place.
@@ -388,36 +382,6 @@ class PayrollCreditServiceTest {
         PayrollCredit saved = capturedDayCredit();
         assertThat(saved.getBasic()).isEqualByComparingTo("1666.666667");
         assertThat(saved.getEmployeePf()).isEqualByComparingTo("50.000000"); // the spec's own exact expected figure.
-    }
-
-    // =================================================================================================
-    // Overtime - Sec 2.5's explicit, confirmed exclusion: no component split, no statutory at all, net == gross.
-    // =================================================================================================
-
-    @Test
-    void ingestWorkingDay_overtimeCredit_hasNoStatutory_andNetEqualsGross() {
-        stubHappyPathDefaults(BigDecimal.ZERO);
-        Req req = new Req();
-        req.overtimeMinutes = 60; // 1 hour of overtime, on an 8-hour (480-minute) shift.
-        req.overtimeBase = "BASIC";
-        req.overtimeRateMultiplier = new BigDecimal("2.0");
-
-        service().ingestWorkingDay(req.build());
-
-        PayrollCredit overtime = capturedCreditOfType(CreditType.OVERTIME);
-        assertThat(overtime.getBasic()).isNull();
-        assertThat(overtime.getHra()).isNull();
-        assertThat(overtime.getEmployeePf()).isNull();
-        assertThat(overtime.getEmployeeEsic()).isNull();
-        assertThat(overtime.getEmployerPfTotal()).isNull();
-        assertThat(overtime.getGratuity()).isNull();
-        assertThat(overtime.getTotalDeductionsApplied()).isEqualByComparingTo("0.000000");
-        assertThat(overtime.getNetAmount()).isEqualByComparingTo(overtime.getGrossEarning());
-        assertThat(overtime.getOvertimeMinutes()).isEqualTo(60);
-        // basic for this day = 50 (R=100, floor=0) -> hourlyBase = 50/8 = 6.25 -> 6.25 * 2.0 multiplier * 1 hour = 12.50.
-        assertThat(overtime.getGrossEarning()).isEqualByComparingTo("12.500000");
-        // Deductions are never looked up for OVERTIME at all (task's own explicit instruction) - confirms the wall is vacuous, not bypassed.
-        verify(deductionLookup, times(1)).activeDeductionsFor(any(), any(), any()); // exactly once - only for the DAY credit, never for OVERTIME.
     }
 
     // =================================================================================================
@@ -691,18 +655,19 @@ class PayrollCreditServiceTest {
         verify(payrollCredits, never()).save(any());
     }
 
+    /** Payroll redesign step 1e (decision A): the old overtime credit is gone until step 1f's engine credits. */
     @Test
-    void ingestWorkingDay_dayCreditExists_butOvertimeDoesNot_stillCreatesTheOvertimeCreditOnly() {
+    void ingestWorkingDay_overtimeMinutes_createNoOvertimeCredit_untilStep1f() {
         stubHappyPathDefaults(BigDecimal.ZERO);
-        when(payrollCredits.existsByVacancyApplicationIdAndCreditDateAndCreditType(any(), any(), eq(CreditType.DAY))).thenReturn(true);
-        when(payrollCredits.existsByVacancyApplicationIdAndCreditDateAndCreditType(any(), any(), eq(CreditType.OVERTIME))).thenReturn(false);
         Req req = new Req();
         req.overtimeMinutes = 60;
 
         service().ingestWorkingDay(req.build());
 
         verify(payrollCredits, times(1)).save(any());
-        assertThat(capturedCreditOfType(CreditType.OVERTIME).getCreditType()).isEqualTo(CreditType.OVERTIME);
+        assertThat(capturedDayCredit().getCreditType()).isEqualTo(CreditType.DAY);
+        verify(payrollCredits, never()).existsByVacancyApplicationIdAndCreditDateAndCreditType(any(), any(),
+                eq(CreditType.OVERTIME));
     }
 
     // =================================================================================================
@@ -792,19 +757,6 @@ class PayrollCreditServiceTest {
         service().ingestWorkingDay(req.build());
 
         assertThat(capturedDayCredit().getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
-    }
-
-    @Test
-    void ingestWorkingDay_unpaidTrialNotYetPassed_overtimeCreditIsAlsoHeld() {
-        stubHappyPathDefaults(BigDecimal.ZERO);
-        Req req = new Req();
-        req.trialPeriodPaid = false;
-        req.trialPassed = false;
-        req.overtimeMinutes = 60;
-
-        service().ingestWorkingDay(req.build());
-
-        assertThat(capturedCreditOfType(CreditType.OVERTIME).getStatus()).isEqualTo(PayrollCreditStatus.HELD);
     }
 
     @Test

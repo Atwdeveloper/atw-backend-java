@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -54,11 +55,10 @@ class VacancyAssignmentLookupServiceImplTest {
         Vacancy vacancy = new Vacancy("VAC0000001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                false, null, null, false, true, null);
         vacancy.incrementHeadcountFilled();
-        vacancy.publish(clock.instant(), new BigDecimal("500.00"), new BigDecimal("13.00"), new BigDecimal("3.25"),
-                new BigDecimal("4.81"), new BigDecimal("773.34"));
+        vacancy.publish(clock.instant());
         return vacancy;
     }
 

@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.payroll.paystructure.domain;
 
+import org.springframework.modulith.NamedInterface;
+
 /**
  * The vacancy type a Pay Structure is for (plan §4.1): one global Pay Structure per type in step 1b.
  *
@@ -7,7 +9,11 @@ package in.anytimework.atwbackend.payroll.paystructure.domain;
  * vacancy calls payroll, never the other way round), and Spring Modulith's {@code ModularityTests} fails on such a
  * cycle. The constant names are the same as {@code VacancyType}'s, so the two map one to one by {@code name()}, and
  * the stored text in {@code pay_structure.vacancy_type} matches {@code vacancy.vacancy_type}.</p>
+ *
+ * <p>{@code @NamedInterface("api")} (step 1e): vacancy passes the type to
+ * {@code payroll.application.lookup.VacancyPayTermsService}, the way it passes {@code PayrollSettingKey}s.</p>
  */
+@NamedInterface("api")
 public enum PayStructureType {
 
     SALARY("Salary", "month"),

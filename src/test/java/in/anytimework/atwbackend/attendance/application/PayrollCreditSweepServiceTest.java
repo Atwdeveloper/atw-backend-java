@@ -63,7 +63,7 @@ class PayrollCreditSweepServiceTest {
     private VacancyAssignmentSummary pieceRateAssignment(boolean active, Integer trialPeriodHours) {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
                 Instant.parse("2026-11-30T00:00:00Z"), VacancyType.PIECE_RATE, LocalTime.of(9, 0), LocalTime.of(17, 0),
-                Set.of(), new BigDecimal("50.00"), null, null, false, null, null, null, null,
+                Set.of(), new BigDecimal("50.00"), false, null,
                 null, trialPeriodHours, false, true, null, null, null);
     }
 
@@ -197,7 +197,7 @@ class PayrollCreditSweepServiceTest {
     private VacancyAssignmentSummary dailyAssignmentSundayOff() {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true,
                 Instant.parse("2026-11-23T00:00:00Z"), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
-                Set.of(java.time.DayOfWeek.SUNDAY), new BigDecimal("800.00"), null, null, false, null, null, null, null,
+                Set.of(java.time.DayOfWeek.SUNDAY), new BigDecimal("800.00"), false, null,
                 null, null, false, true, null, null, null);
     }
 

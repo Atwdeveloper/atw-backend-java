@@ -30,9 +30,11 @@ Two controllers share the `/admin/vacancies` base path with no routing conflict:
 
 #### Creating a draft (`POST /admin/vacancies`, `vacancy.create`)
 
-A vacancy is created in `DRAFT` with `headcountFilled = 0` and every statutory check deferred. `CreateVacancyRequest` takes `companyId`/`companyAddressId`/`designationId`/`vacancyType`/`headcountRequired`/`payRate`/`startDate`/`endDate`/shift times/lunch terms/`weekOffDays`/overtime terms/`payoutFrequency`/`bonusPercent`/`elAmount`/`transportSafetyConfirmed`/trial terms/`autoRefillEnabled`/`minimumRating`/`nightAllowanceAmount`. `vacancyCode` is **never** a request field — it's server-generated (`VAC` + a 7-digit sequence value) and returned in the response.
+A vacancy is created in `DRAFT` with `headcountFilled = 0` and every statutory check deferred. `CreateVacancyRequest` takes `companyId`/`companyAddressId`/`designationId`/`vacancyType`/`headcountRequired`/`payRate`/`startDate`/`endDate`/shift times/lunch terms/`weekOffDays`/`overtimeAllowed`/`payoutFrequency`/`payValues`/`transportSafetyConfirmed`/trial terms/`autoRefillEnabled`/`minimumRating`.
 
-The service validates `companyId` is an existing, active company, `companyAddressId` belongs to it, and `designationId` exists — but deliberately does **not** check minimum wage, bonus floor, or any payroll-rate configuration at this point, so an admin can start drafting before every statutory rate exists. It does, however, check trial-period caps immediately if `trialPeriodDays` (SALARY) or `trialPeriodHours` (everything else) is supplied, against the platform-wide `TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER` rates — this can reject with `422 BUSINESS_RULE_VIOLATION`, or even `500 PAYROLL_RATE_NOT_CONFIGURED` if that rate is simply missing, on create itself, not only at publish.
+**Pay fields come from the Pay Structure (payroll redesign step 1e).** There are no `bonusPercent`/`elAmount`/overtime-multiplier/night-allowance fields any more. Build the pay part of the form from `GET /admin/payroll/pay-options?vacancyType=` (`vacancy.view`, [docs/payroll-api.md](docs/payroll-api.md) §6.12): it lists every Benefit and Extra Pay value with its default, the company's lower/upper limit and an `editable` flag (show the non-editable ones read-only), plus Overtime Pay's "starts after" hours. Send only what the company changed, as `payValues: [{componentId, value, startsAfterHours}]`; anything left out gets its default. For a live quote while the form is being filled (before saving), call `POST /admin/payroll/cost-preview` with the form values. `vacancyCode` is **never** a request field — it's server-generated (`VAC` + a 7-digit sequence value) and returned in the response.
+
+The service validates `companyId` is an existing, active company, `companyAddressId` belongs to it, and `designationId` exists, and payroll checks each pay pick at once (a value the company may change, inside its limits — refused with `422` and `fieldErrors` like `payValues[0].value`) — but it deliberately does **not** check the minimum wage, the legal limits or any statutory configuration at this point, so an admin can start drafting before every statutory rate exists. It does, however, check trial-period caps immediately if `trialPeriodDays` (SALARY) or `trialPeriodHours` (everything else) is supplied, against the platform-wide `TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER` rates — this can reject with `422 BUSINESS_RULE_VIOLATION`, or even `500 PAYROLL_RATE_NOT_CONFIGURED` if that rate is simply missing, on create itself, not only at publish.
 
 #### Editing — field-locking tiers (`PUT /admin/vacancies/{id}`, `vacancy.edit`)
 
@@ -40,8 +42,8 @@ Update is a **full replacement**, not a PATCH — the frontend must submit every
 
 | Tier | Fields | Locks when |
 |---|---|---|
-| **Tier 1** — locked forever | `designationId`, `companyAddressId`, `vacancyType`, `shiftStartTime`, `shiftEndTime`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `weekOffDays`, overtime terms (`overtimeAllowed`/`overtimeRateMultiplier`/`overtimeMinimumHours`/`overtimeBase`), `payoutFrequency`, `bonusPercent`, `elAmount`, `transportSafetyConfirmed` | the instant `status` first becomes `PUBLISHED` |
-| **Tier 2** — locks later | `startDate`, `trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid`, `autoRefillEnabled`, `minimumRating`, `nightAllowanceAmount` | `PUBLISHED` **and** `firstApplicantAt` is set (a worker has joined) |
+| **Tier 1** — locked forever | `designationId`, `companyAddressId`, `vacancyType`, `shiftStartTime`, `shiftEndTime`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `weekOffDays`, `overtimeAllowed`, `payoutFrequency`, `payValues` (compared as a set), `transportSafetyConfirmed` | the instant `status` first becomes `PUBLISHED` |
+| **Tier 2** — locks later | `startDate`, `trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid`, `autoRefillEnabled`, `minimumRating` | `PUBLISHED` **and** `firstApplicantAt` is set (a worker has joined) |
 | **Directional**, forever once published | `payRate` (increase-only), `headcountRequired` (increase-only, and never below `headcountFilled`), `endDate` (extend-only) | `PUBLISHED` |
 | Never editable here at all | `companyId`, `vacancyCode`, `status`, `headcountFilled` | always |
 
@@ -53,23 +55,20 @@ A genuine `endDate` **extension** on an already-published vacancy additionally w
 
 #### Publishing (`POST /admin/vacancies/{id}/publish`, `vacancy.publish`)
 
-No request body. This is a **fail-closed gate** — checks run in a fixed order and the first failure rejects immediately:
+No request body. This is a **fail-closed gate** — checks run in a fixed order and the first failure rejects immediately (one transaction: a refusal leaves the vacancy `DRAFT` with nothing locked):
 1. Must currently be `DRAFT`.
-2. Resolves minimum wage from the designation's skill category + company address's state — missing either rejects (`422`).
-3. **Minimum-wage check, now for all four `VacancyType` values** (closing what used to be a documented gap): converts `payRate` to an hourly equivalent and compares it to minimum wage. Hard-blocks `SALARY`/`DAILY`/`HOURLY`; for `PIECE_RATE` this is informational only (surfaced as `hourlyEquivalentWageBase`) — never a hard block, since a per-piece rate has no clean time basis.
-4. If `bonusPercent` is set at all (zero counts as set), it must clear the statutory minimum bonus rate.
-5. If the shift overlaps the night window (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from 01-Jan-2026 — no longer hardcoded), `transportSafetyConfirmed` must already be `true`.
-6. Resolves employer PF/ESIC/gratuity percentages from the Statutory screen (each zero if the designation's statutory switch for that category is Off today — [docs/payroll-api.md](docs/payroll-api.md) §6.11).
-7. Gross-pay cap, **SALARY/DAILY only**: exceeding the designation's cap either warns (appended to the response's `warnings`) or blocks, depending on an admin-configured setting (`WARN` is the seeded default).
-8. On success: freezes `minimumWageRateSnapshot`, `costPfPercentUsed`, `costEsiPercentUsed`, `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`, and `publishedAt` onto the vacancy row forever, and records a `VacancyStatusHistory` row.
+2. If the shift overlaps the night window (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from 01-Jan-2026), `transportSafetyConfirmed` must already be `true`.
+3. **Payroll quotes the vacancy and locks its pay terms** ([docs/payroll-api.md](docs/payroll-api.md) §6.12): today's Pay Structure version, the company's picks, the minimum wage for the address's state and the designation's skill category (missing → `422`). It refuses on a **block**: below the minimum wage (`SALARY`/`DAILY`/`HOURLY`; the message names the lowest passing rate), Bonus % below the legal minimum, Salary EL days below the floor. Otherwise it saves the version, every value in force and the quote.
+4. Gross-pay cap, **SALARY/DAILY only**: the quote's gross pay per day over the designation's cap either warns (appended to the response's `warnings`) or blocks, depending on an admin-configured setting (`WARN` is the seeded default).
+5. On success: stamps `publishedAt` and records a `VacancyStatusHistory` row.
 
-`hourlyEquivalentWageBase` and `warnings` are populated **only** on this publish response — every other read (including a later `GET`) leaves them `null`/empty. If your flow needs to show the admin what was computed at publish time, capture this response; don't expect to re-fetch it later.
+`warnings` (the quote's warnings, e.g. Overtime below the legal multiplier, plus a gross-pay-cap warning) is populated **only** on this publish response — every other read leaves it empty. What was locked can always be re-read later: `GET /admin/payroll/vacancies/{id}/pay-terms` (`vacancy.view`) returns the version, every value and the saved quote.
 
-A business-rule failure here is `422 BUSINESS_RULE_VIOLATION`; a genuinely *unconfigured* payroll rate/setting (not something the admin's input could have avoided) is `500 PAYROLL_RATE_NOT_CONFIGURED` — worth a distinct error-banner treatment ("ATW configuration gap" vs. "this vacancy doesn't qualify") rather than lumping both under one generic failure message.
+A business-rule failure here is `422 BUSINESS_RULE_VIOLATION`; a genuinely *unconfigured* setting (not something the admin's input could have avoided, e.g. the night window) is `500 PAYROLL_RATE_NOT_CONFIGURED` — worth a distinct error-banner treatment ("ATW configuration gap" vs. "this vacancy doesn't qualify") rather than lumping both under one generic failure message.
 
 #### Live cost preview (`GET /admin/vacancies/{id}/cost-preview`, `vacancy.view`)
 
-Its own dedicated DTO (`VacancyCostPreviewResponse`), not shared with anything — `{vacancyId, headcountRequired, rate, bonus, el, employerPf, employerEsi, gratuity, perWorkerSubtotal, grandTotal}`. `grandTotal = perWorkerSubtotal × headcountRequired`, always computed live (never a stored, pre-multiplied figure), so it reflects a since-increased headcount. For a `DRAFT` vacancy every percentage is freshly resolved from today's rates; for a `PUBLISHED` one, the PF/ESI/gratuity *percentages* frozen at publish are reused verbatim (never silently drift), but `payRate`/`bonusPercent`/`elAmount` are always this vacancy's **current** values — so a since-increased `payRate` (allowed, directional) is always reflected even on a published vacancy. Note: platform fee and GST are **not** part of this figure at all — both are a whole-month billing concept, not computed per vacancy.
+`VacancyCostPreviewResponse` = `{vacancyId, headcountRequired, locked, quote, totalForHeadcount}`. `quote` is payroll's `VacancyPayQuote` for **one worker** (one shift; Salary: one month), with the platform fee and GST — the same numbers as the Pay Structure's Try it: pay lines, statutory rows, totals, the minimum-wage check, `blocks`, `warnings`, "paid per event" rows. `totalForHeadcount = quote.totals.grandTotal × headcountRequired`, always live, so it reflects a since-increased headcount. A `DRAFT` (`locked: false`) is quoted on today's version with its picks, `blocks` included, so show them before the admin presses Publish; a `PUBLISHED` vacancy (`locked: true`) on its locked version and values with today's law and minimum wage and its current `payRate`.
 
 #### Deleting a draft (`DELETE /admin/vacancies/{id}`, `vacancy.delete`)
 
@@ -77,7 +76,7 @@ Hard SQL delete — `Vacancy` has no soft-delete column. Only works while `DRAFT
 
 #### Status history and vacancy-type field config
 
-`GET /admin/vacancies/{id}/status-history` is an immutable audit trail — today it can contain at most two rows per vacancy (creation's `null → DRAFT`, publish's `DRAFT → PUBLISHED`), since no other transition exists. `GET`/`PUT /admin/vacancies/type-field-config...` is pure form-shaping metadata (32 fixed rows, 4 `VacancyType` × 8 field groups) telling your create/edit form which fields to show/pre-fill per vacancy type — the backend never enforces `visible` as a validation rule, so a hidden field's submitted value is still silently accepted if you send it anyway.
+`GET /admin/vacancies/{id}/status-history` is an immutable audit trail — today it can contain at most two rows per vacancy (creation's `null → DRAFT`, publish's `DRAFT → PUBLISHED`), since no other transition exists. `GET`/`PUT /admin/vacancies/type-field-config...` is pure form-shaping metadata (20 fixed rows, 4 `VacancyType` × 5 field groups; the pay fields come from the pay options instead) telling your create/edit form which fields to show/pre-fill per vacancy type — the backend never enforces `visible` as a validation rule, so a hidden field's submitted value is still silently accepted if you send it anyway.
 
 ### From "application" to active assignment — there is no apply step yet
 
@@ -100,8 +99,8 @@ So "application" and "assignment" are the same database row and the same `Vacanc
 ### Backend-computed fields — never recompute these client-side
 
 - **`headcountFilled`** — system-maintained; mutated only by direct-assign/remove-worker. Never send it on an update request (it isn't even a field there).
-- **`minimumWageRateSnapshot`, `costPfPercentUsed`, `costEsiPercentUsed`, `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`, `publishedAt`** — frozen exactly once, at publish time, and never recomputed even if underlying rates change later. Use the live cost-preview endpoint, not these snapshot fields, if you need a current figure for a published vacancy.
-- **`hourlyEquivalentWageBase`, `warnings`** — transient; non-null/non-empty only in the direct response to the publish call.
+- **`publishedAt`** — stamped once, at publish. The pay locked at that moment lives in payroll (`GET /admin/payroll/vacancies/{id}/pay-terms`), not on the vacancy; use the live cost preview for a current figure.
+- **`warnings`** — transient; non-empty only in the direct response to the publish call.
 - **`vacancyCode`** — server-generated; never a request field.
 - **`firstApplicantAt`** — system-stamped the first time a worker is assigned; see the correction above.
 
@@ -554,9 +553,9 @@ Use a dense table for lists (attendance report rows, payroll credit lists, vacan
 
 Some fields are legitimately `null` until a specific later event — that's not missing data or an error, and shouldn't be presented as either.
 
-**Grounded example — vacancy publish-time cost snapshot.** `VacancyResponse` (`vacancy/api/admin/dto/VacancyResponse.java`) documents, in its own class-level comment, that every `cost*`/`minimumWageRateSnapshot` field (`costPfPercentUsed`, `costEsiPercentUsed`, `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`) plus `publishedAt` is `null` until the vacancy is published, then frozen forever at the value used at that moment. For a `DRAFT` vacancy:
-- Hide the "Cost snapshot" section entirely, or show it collapsed with an explicit "Calculated at publish time" placeholder — never an empty/zero-looking panel.
-- Once `publishedAt` is non-null, auto-expand it and show the frozen figures (and consider a small "as of publish" label, since these numbers don't update even if the underlying statutory rates change later).
+**Grounded example — a vacancy's locked pay terms.** A `DRAFT` vacancy has no pay terms yet (`GET /admin/payroll/vacancies/{id}/pay-terms` answers 404), and `publishedAt` is `null`. For a `DRAFT` vacancy:
+- Hide the "Locked pay terms" section entirely, or show it collapsed with an explicit "Locked at publish time" placeholder — never an empty/zero-looking panel. Show the live cost preview instead.
+- Once `publishedAt` is non-null, load the pay terms and show the version, the values and the saved quote (with a small "as of publish" label: the saved quote doesn't change when the law or settings change later).
 
 Apply the same pattern to `PayrollCredit.payrollMonthCloseId` (null until a month-close event stamps it — see §3.6/3.7) and to the type-dependent null component fields from §4.2: a collapsed-by-default, clearly-labeled section for anything that's "not yet populated" rather than "not applicable," expanding automatically once the backend populates it.
 

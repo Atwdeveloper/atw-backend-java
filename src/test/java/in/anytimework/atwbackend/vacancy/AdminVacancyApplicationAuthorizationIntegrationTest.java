@@ -208,15 +208,11 @@ class AdminVacancyApplicationAuthorizationIntegrationTest {
             UUID addressId = company.addresses().get(0).id();
 
             LocalDate startDate = LocalDate.now().plusDays(7);
-            // payRate comfortably clears the minimum-wage floor even AFTER the bonusPercent exclusion:
-            // (800 * 0.91) / 8h = 91.00/hour vs. the 650/8h = 81.25/hour floor (700.00 was only 79.63/hour
-            // after exclusion - just under the floor; confirmed empirically once this fixture's own
-            // integration tests could finally run for the first time, no longer blocked by an earlier
-            // unrelated migration bug).
+            // payRate comfortably clears the minimum wage after payroll carves the Benefits out of it (step 1e
+            // engine check): 9 paid hours at 650.00 per 8 h = 81.25/h; 800.00 would leave about 80.50/h.
             CreateVacancyRequest createRequest = new CreateVacancyRequest(company.id(), addressId, designationId,
-                    VacancyType.DAILY, headcountRequired, new BigDecimal("800.00"), startDate, startDate.plusMonths(6),
-                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, null, null,
-                    null, null, new BigDecimal("9.00"), null, false, null, null, false, true, null, null);
+                    VacancyType.DAILY, headcountRequired, new BigDecimal("1200.00"), startDate, startDate.plusMonths(6),
+                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, null, List.of(), false, null, null, false, true, null);
             VacancyResponse draft = vacancyController.create(createRequest).data();
             VacancyResponse published = vacancyController.publish(draft.id()).data();
             return new PublishedVacancyFixture(published, designationId);

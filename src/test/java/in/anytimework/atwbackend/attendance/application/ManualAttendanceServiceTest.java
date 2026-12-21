@@ -76,20 +76,20 @@ class ManualAttendanceServiceTest {
 
     private VacancyAssignmentSummary dayShiftSummary() {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
-                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
-                false, null, null, null, null, null, null, false, false, null, null, null);
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
+                false, null, null, null, false, false, null, null, null);
     }
 
     private VacancyAssignmentSummary nightShiftSummary() {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
-                VacancyType.DAILY, LocalTime.of(22, 0), LocalTime.of(6, 0), Set.of(), new BigDecimal("100.00"), null, null,
-                false, null, null, null, null, null, null, false, false, null, null, null);
+                VacancyType.DAILY, LocalTime.of(22, 0), LocalTime.of(6, 0), Set.of(), new BigDecimal("100.00"),
+                false, null, null, null, false, false, null, null, null);
     }
 
     private VacancyAssignmentSummary pieceRateShiftSummary() {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
-                VacancyType.PIECE_RATE, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), null, null,
-                false, null, null, null, null, null, null, false, false, null, null, null);
+                VacancyType.PIECE_RATE, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
+                false, null, null, null, false, false, null, null, null);
     }
 
     private void stubCommonLookups() {
@@ -190,8 +190,7 @@ class ManualAttendanceServiceTest {
         UUID goodId = UUID.randomUUID();
         UUID badId = UUID.randomUUID();
         when(vacancyApplicationLookup.get(goodId)).thenReturn(new VacancyAssignmentSummary(goodId, vacancyId, workerId, companyId,
-                true, Instant.EPOCH, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
-                null, null, false, null, null, null, null, null, null, false, false, null, null, null));
+                true, Instant.EPOCH, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"), false, null, null, null, false, false, null, null, null));
         when(vacancyApplicationLookup.get(badId)).thenThrow(new ResourceNotFoundException("Vacancy application not found"));
         when(attendances.findByVacancyApplicationIdAndAttendanceDateForUpdate(any(), any())).thenReturn(Optional.empty());
         when(adminActorLookup.existsOtherAdminWithPermission(any(), any())).thenReturn(false);

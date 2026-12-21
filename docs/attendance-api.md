@@ -328,10 +328,12 @@ shift, since its `attendanceDate` was already fixed at check-in time).
 
 Business rules — the four exact outcomes:
 1. Checked out before/at scheduled shift-end, or within the grace window after it → no overtime.
-2. Beyond grace, but overtime isn't allowed for this vacancy or its own minimum-hours threshold isn't
-   met → still no overtime.
-3. Beyond grace **and** overtime allowed **and** minutes-past-shift-end ≥ the vacancy's configured
-   minimum → `overtimeMinutes` = the **full** minutes past shift-end (not just the configured minimum).
+2. Beyond grace, but overtime isn't allowed for this vacancy, or the vacancy has no locked pay terms on
+   the attendance date, or Overtime Pay's "starts after" hours aren't reached → still no overtime.
+3. Beyond grace **and** overtime allowed **and** minutes-past-shift-end ≥ Overtime Pay's "starts after"
+   hours × 60 → `overtimeMinutes` = the **full** minutes past shift-end (not just the threshold). Since
+   payroll redesign step 1e the hours come from the vacancy's pay terms in force on the attendance date
+   (locked at publish, `docs/payroll-api.md` §6.12), no longer from a vacancy column.
 4. If overtime applies **and** the company's `overtimeApprovalMode=MANUAL` **and** this row is not
    *already* pending for a different reason set at check-in → routes to
    `PENDING_APPROVAL`/`OVERTIME_MANUAL_MODE`.

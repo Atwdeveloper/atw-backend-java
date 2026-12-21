@@ -75,8 +75,8 @@ public class DevSeedPayroll {
                 ctx.assignments.get("housekeeping_b"), type.get("Food"), new BigDecimal("50.00"),
                 false, ctx.superAdminId, "Canteen meal"));
 
-        // Deliberately exceeds this worker's per-day cap (gross 800, unskilled... semiskilled floor 720,
-        // cap = min(800-720, 50%*800) = 80) - raises DEDUCTION_CAPPED automatically on ingestion.
+        // Deliberately exceeds this worker's per-day cap (gross 850, semiskilled floor 720,
+        // cap = min(850-720, 50%*850) = 130) - raises DEDUCTION_CAPPED automatically on ingestion.
         deductionService.create(new CreateDeductionCommand(ctx.companies.get("blueoak"), ctx.workers.get("security_guard_a"),
                 ctx.assignments.get("security_guard_a"), type.get("Travel"), new BigDecimal("150.00"),
                 false, ctx.superAdminId, "One-time relocation travel cost"));

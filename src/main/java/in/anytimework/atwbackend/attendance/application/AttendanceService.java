@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -34,6 +35,7 @@ import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
@@ -67,14 +69,15 @@ public class AttendanceService {
     private final FaceAuthService faceAuthService;
     private final LeaveLookup leaveLookup;
     private final PayrollSettingLookup payrollSettingLookup;
+    private final VacancyPayTermsService vacancyPayTerms;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
     public AttendanceService(AttendanceRepository attendances, VacancyAssignmentLookupService scheduleLookup,
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
-                             PayrollSettingLookup payrollSettingLookup, Clock clock,
-                             PlatformTransactionManager transactionManager) {
+                             PayrollSettingLookup payrollSettingLookup, VacancyPayTermsService vacancyPayTerms,
+                             Clock clock, PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.scheduleLookup = scheduleLookup;
         this.assignmentEnding = assignmentEnding;
@@ -82,6 +85,7 @@ public class AttendanceService {
         this.faceAuthService = faceAuthService;
         this.leaveLookup = leaveLookup;
         this.payrollSettingLookup = payrollSettingLookup;
+        this.vacancyPayTerms = vacancyPayTerms;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -406,6 +410,10 @@ public class AttendanceService {
      * boundary); beyond grace without overtime applying (STILL paid to scheduled end - "unless overtime
      * applies" is the only escape); beyond grace WITH overtime applying (the full actual time past shift
      * end is paid/recorded, not just the configured minimum, once that minimum is actually met).
+     *
+     * <p>The minimum is Overtime Pay's "starts after" hours locked with the vacancy's pay terms on the attendance
+     * date (payroll redesign step 1e, {@link VacancyPayTermsService#overtimeStartsAfterHours}); no locked value
+     * (no Overtime Pay in the version, or no terms) means overtime never applies.</p>
      */
     private CheckOutComputation computeCheckOut(Instant checkOutAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
                                                 AttendanceSettingView settings) {
@@ -416,8 +424,11 @@ public class AttendanceService {
         if (minutesPastShiftEnd < 0 || minutesPastShiftEnd <= settings.graceMinutes()) {
             return new CheckOutComputation(null, null);
         }
-        boolean overtimeApplies = assignment.overtimeAllowed() && assignment.overtimeMinimumHours() != null
-                && minutesPastShiftEnd >= assignment.overtimeMinimumHours() * 60L;
+        if (!assignment.overtimeAllowed()) {
+            return new CheckOutComputation(null, null);
+        }
+        OptionalInt startsAfterHours = vacancyPayTerms.overtimeStartsAfterHours(assignment.vacancyId(), attendanceDate);
+        boolean overtimeApplies = startsAfterHours.isPresent() && minutesPastShiftEnd >= startsAfterHours.getAsInt() * 60L;
         if (!overtimeApplies) {
             return new CheckOutComputation(null, null);
         }

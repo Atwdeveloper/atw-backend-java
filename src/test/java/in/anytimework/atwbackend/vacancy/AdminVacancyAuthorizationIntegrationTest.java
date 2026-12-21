@@ -170,7 +170,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         LocalDate start = LocalDate.now().plusDays(7);
         return new CreateVacancyRequest(companyId, addressId, designationId, VacancyType.DAILY, 5, new BigDecimal("650.00"),
                 start, start.plusMonths(6), LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true,
-                Set.of(DayOfWeek.SUNDAY), false, null, null, null, null, null, null, false, null, null, false, true, null, null);
+                Set.of(DayOfWeek.SUNDAY), false, null, List.of(), false, null, null, false, true, null);
     }
 
     /** Placeholder shape only - every denial test below never reaches a real lookup, so these ids/values are never validated. */
@@ -181,8 +181,8 @@ class AdminVacancyAuthorizationIntegrationTest {
     private UpdateVacancyRequest aPlaceholderUpdateRequest() {
         LocalDate start = LocalDate.now().plusDays(7);
         return new UpdateVacancyRequest(UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY, LocalTime.of(9, 0),
-                LocalTime.of(18, 0), 30, true, true, Set.of(), false, null, null, null, null, null, null, false, start,
-                null, null, false, true, null, null, new BigDecimal("650.00"), 5, start.plusMonths(6));
+                LocalTime.of(18, 0), 30, true, true, Set.of(), false, null, List.of(), false, start,
+                null, null, false, true, null, new BigDecimal("650.00"), 5, start.plusMonths(6));
     }
 
     // ---- every endpoint: a caller with NO vacancy.* permission is rejected ----------------------
@@ -269,7 +269,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         UpdateVacancyTypeFieldConfigRequest request = new UpdateVacancyTypeFieldConfigRequest(true, null);
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> controller.updateFieldConfig(VacancyType.DAILY, VacancyTypeFieldKey.BONUS_PERCENT, request))
+                () -> controller.updateFieldConfig(VacancyType.DAILY, VacancyTypeFieldKey.PAYOUT_FREQUENCY, request))
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -301,7 +301,7 @@ class AdminVacancyAuthorizationIntegrationTest {
 
         List<VacancyTypeFieldConfigResponse> rows = actingAs(withPerm, () -> controller.listFieldConfig().data());
 
-        assertThat(rows).hasSize(32); // 4 vacancy types x 8 configurable field keys
+        assertThat(rows).hasSize(20); // 4 vacancy types x 5 configurable field keys (V73 removed the 3 pay keys)
     }
 
     @Test

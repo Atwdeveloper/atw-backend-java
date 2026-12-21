@@ -15,7 +15,8 @@ import lombok.Getter;
  * rule - a hidden field's submitted value is still accepted; only its default is served back to the
  * frontend when hidden.
  *
- * <p>Every (vacancyType, fieldKey) pair always has exactly one row - all 4 types x 7 keys (28 rows)
+ * <p>Every (vacancyType, fieldKey) pair always has exactly one row - all 4 types x 5 keys (20 rows: {@code V45}
+ * seeded 7 keys, {@code V51} added {@code LUNCH_TERMS}, {@code V73} deleted the 3 pay keys)
  * are seeded by {@code V45__vacancy.sql}, each starting {@code visible = true}/
  * {@code defaultValue = null}. There is no delete endpoint and no concept of an inactive/historical
  * version here (unlike {@code MinimumWageRate}/{@code PayrollRate}): a row is upserted in place via

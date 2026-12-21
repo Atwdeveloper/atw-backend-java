@@ -151,9 +151,8 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
         }
         return new VacancyAssignmentSummary(application.getId(), application.getVacancyId(), application.getWorkerId(),
                 vacancy.getCompanyId(), active, startedAt, vacancy.getVacancyType(), vacancy.getShiftStartTime(),
-                vacancy.getShiftEndTime(), weekOffDays, vacancy.getPayRate(), vacancy.getBonusPercent(), vacancy.getElAmount(),
-                vacancy.isOvertimeAllowed(), vacancy.getOvertimeRateMultiplier(), vacancy.getOvertimeMinimumHours(),
-                vacancy.getOvertimeBase(), vacancy.getPayoutFrequency(), vacancy.getTrialPeriodDays(), vacancy.getTrialPeriodHours(),
+                vacancy.getShiftEndTime(), weekOffDays, vacancy.getPayRate(),
+                vacancy.isOvertimeAllowed(), vacancy.getPayoutFrequency(), vacancy.getTrialPeriodDays(), vacancy.getTrialPeriodHours(),
                 vacancy.isTrialPeriodPaid(), vacancy.isAutoRefillEnabled(), vacancy.getEndDate(), vacancy.getDesignationId(),
                 vacancy.getCompanyAddressId());
     }

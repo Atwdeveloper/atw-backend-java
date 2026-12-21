@@ -8,7 +8,7 @@ import java.util.UUID;
 
 public interface VacancyTypeFieldConfigRepository extends JpaRepository<VacancyTypeFieldConfig, UUID> {
 
-    /** Backs the admin "list all config, grouped by type" endpoint - only ever 28 rows, no pagination needed. */
+    /** Backs the admin "list all config, grouped by type" endpoint - only ever 20 rows, no pagination needed. */
     List<VacancyTypeFieldConfig> findAllByOrderByVacancyTypeAscFieldKeyAsc();
 
     /** Every pair always has exactly one row (seeded) - this is how the upsert endpoint locates it. */

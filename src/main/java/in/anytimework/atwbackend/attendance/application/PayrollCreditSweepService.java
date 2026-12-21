@@ -199,11 +199,10 @@ public class PayrollCreditSweepService {
     private static PayrollIngestionRequest toRequest(VacancyAssignmentSummary assignment, Attendance fact, LocalDate creditDate,
                                                      boolean onLeavePaid, boolean trialPassed) {
         return new PayrollIngestionRequest(
-                assignment.vacancyApplicationId(), assignment.workerId(), assignment.companyId(), assignment.designationId(),
-                assignment.companyAddressId(), fact.getId(), creditDate, assignment.vacancyType().name(),
-                assignment.shiftStartTime(), assignment.shiftEndTime(), assignment.weekOffDays(), assignment.payRate(),
-                assignment.bonusPercent(), assignment.elAmount(), assignment.overtimeAllowed(), assignment.overtimeRateMultiplier(),
-                assignment.overtimeBase() != null ? assignment.overtimeBase().name() : null,
+                assignment.vacancyApplicationId(), assignment.vacancyId(), assignment.workerId(), assignment.companyId(),
+                assignment.designationId(), assignment.companyAddressId(), fact.getId(), creditDate,
+                assignment.vacancyType().name(), assignment.shiftStartTime(), assignment.shiftEndTime(),
+                assignment.weekOffDays(), assignment.payRate(), assignment.overtimeAllowed(),
                 assignment.trialPeriodDays(), assignment.trialPeriodHours(), assignment.trialPeriodPaid(), trialPassed,
                 assignment.assignmentStartedAt(), onLeavePaid,
                 fact.getCheckInAt(), fact.getCheckOutAt(), fact.getOvertimeMinutes(), fact.getUnitsCompleted());

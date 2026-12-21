@@ -1,11 +1,13 @@
 package in.anytimework.atwbackend.vacancy.api.admin;
 
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CompanyRef;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.DesignationRef;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyTypeFieldConfigRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyCostPreviewResponse;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyPayValueRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyStatusHistoryResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeFieldConfigResponse;
@@ -75,7 +77,7 @@ import java.util.function.Function;
  * and extending that is a tiny but out-of-scope-for-this-stage change to {@code VacancyService}).</p>
  */
 @Tag(name = "Admin - Vacancies", description = "Vacancy CRUD, the DRAFT -> PUBLISHED lifecycle action (a "
-        + "fail-closed gate against minimum-wage/payroll-rate configuration), its status-history audit "
+        + "fail-closed gate: payroll checks and locks the pay terms), its status-history audit "
         + "trail, a live cost-preview read, and the vacancy-type dynamic-field-config sub-resource. Every "
         + "endpoint - read or write - requires the matching vacancy.* permission.")
 @RestController
@@ -123,7 +125,8 @@ public class AdminVacancyController {
     }
 
     @Operation(summary = "Get a vacancy", description = "**Permission:** `vacancy.view`. Full detail, "
-            + "including the cost/compliance snapshot stamped at publish time (null fields until then).")
+            + "including the company's pay picks (`payValues`). The locked pay terms of a published vacancy are at "
+            + "GET /api/v1/admin/payroll/vacancies/{id}/pay-terms.")
     @Parameter(name = "id", description = "Vacancy id.")
     @GetMapping("/{id}")
     @PreAuthorize("@authz.has('vacancy.view')")
@@ -143,7 +146,9 @@ public class AdminVacancyController {
             `companyAddressId` must belong to that company; `designationId` must reference an existing \
             designation; `endDate` must not be before `startDate`; `headcountRequired`/`payRate` must be \
             positive. `weekOffDays`, when given, must name real days of the week (enforced by this \
-            field's type).""")
+            field's type). `payValues`: each must be a company choice of the vacancy type's Pay Structure \
+            version in force today (see GET /api/v1/admin/payroll/pay-options), at most once, inside its \
+            limits - a 422 with one `fieldErrors` entry (`payValues[i].value` etc.) per problem.""")
     @PostMapping
     @PreAuthorize("@authz.has('vacancy.create')")
     public ApiResponse<VacancyResponse> create(@Valid @RequestBody CreateVacancyRequest request) {
@@ -161,17 +166,18 @@ public class AdminVacancyController {
             - **While `DRAFT`:** every field below is freely, bidirectionally editable.
             - **Tier 1 - locked forever the instant status first becomes `PUBLISHED`:** `designationId`, \
               `companyAddressId`, `vacancyType`, shift times, lunch terms, `weekOffDays` (compared as an \
-              order-independent set), overtime terms (including `overtimeMinimumHours`/`overtimeBase`), \
-              `payoutFrequency`, `bonusPercent`, `elAmount`, `transportSafetyConfirmed`.
+              order-independent set), `overtimeAllowed`, `payoutFrequency`, `payValues` (compared as a \
+              set; payroll locks the complete values at publish), `transportSafetyConfirmed`.
             - **Tier 2 - locked only once `PUBLISHED` *and* a worker has already joined \
               (`firstApplicantAt` is set):** `startDate`, trial-period terms (including \
-              `trialPeriodHours`), `autoRefillEnabled`, `minimumRating`, `nightAllowanceAmount`.
+              `trialPeriodHours`), `autoRefillEnabled`, `minimumRating`.
             - **Directional once `PUBLISHED` (freely bidirectional while `DRAFT`):** `payRate` \
               (increase-only), `headcountRequired` (increase-only, and never below the number of workers \
               already filled, in every status), `endDate` (extend-only, never moved earlier).
 
-            A submitted value equal to the vacancy's current value for a locked field always succeeds as \
-            a no-op - only an ACTUAL change to a locked field is rejected (422). `companyId` can never be \
+            While `DRAFT`, `payValues` are checked against the (submitted) vacancy type's Pay Structure \
+            exactly as on Create. A submitted value equal to the vacancy's current value for a locked field \
+            always succeeds as a no-op - only an ACTUAL change to a locked field is rejected (422). `companyId` can never be \
             changed at all (no field for it here); status/publish have their own dedicated actions below.""")
     @Parameter(name = "id", description = "Vacancy id.")
     @PutMapping("/{id}")
@@ -184,36 +190,28 @@ public class AdminVacancyController {
             **Permission:** `vacancy.publish`.
 
             No request body. The single Phase 1 lifecycle transition: `DRAFT` -> `PUBLISHED`. A \
-            **fail-closed gate** - every check below runs in order and the FIRST one that fails rejects \
-            with a 422 (or, for a genuinely unconfigured payroll rate, a 500 - see \
-            `PayrollRateNotConfiguredException`'s own Javadoc); nothing is ever silently skipped or \
-            defaulted just because a rate happens to be missing:
+            **fail-closed gate** - nothing is ever silently skipped or defaulted because a rate or setting \
+            is missing:
 
             1. Must currently be `DRAFT`.
-            2. Resolves the applicable minimum wage rate for this vacancy's designation (skill category) \
-               and company address (state) - missing entirely (including a designation with no skill \
-               category assigned) rejects.
-            3. **Minimum-wage check, for every vacancy type.** Converts `payRate` to its hourly \
-               equivalent, subtracts the hourly-equivalent contribution of whichever pay components are \
-               currently excluded from the wage base (e.g. bonus/EL), and compares the result against the \
-               minimum wage's own hourly equivalent. Hard-blocks SALARY/DAILY/HOURLY; for PIECE_RATE this \
-               is never a hard block - the same figure is still computed and returned as \
-               `hourlyEquivalentWageBase`, an informational value only.
-            4. If `bonusPercent` is set (zero counts as set), it must be at least the current statutory \
-               minimum bonus rate - missing entirely, or below it, both reject.
-            5. If the shift overlaps the hardcoded 22:00-06:00 night window, `transportSafetyConfirmed` \
+            2. If the shift overlaps the night shift window (a Payroll Setting), `transportSafetyConfirmed` \
                must already be true.
-            6. Resolves employer PF/ESIC/gratuity percentages - each individually zero when this \
-               vacancy's designation has that statutory switch disabled.
-            7. **Gross-pay cap, SALARY/DAILY only** (never HOURLY/PIECE_RATE, regardless of pay rate): \
-               `payRate + bonus + EL`, converted to its DAILY equivalent (a SALARY figure is divided by \
-               the admin-configured standard month-days; a DAILY figure is already daily), is compared \
-               against the designation's daily gross-pay cap. When set and exceeded: `WARN` allows \
-               publishing with a warning in the response's `warnings`; `BLOCK` rejects.
-            8. On success: computes and permanently freezes the per-worker cost snapshot (every `cost*`/ \
-               `minimumWageRateSnapshot` field on the response - PF/ESI/gratuity are excluded from the \
-               per-worker total if their designation switch was off), stamps `publishedAt`, and records \
-               this transition in the status-history audit trail below.""")
+            3. **Payroll's pay checks** - the same engine as the cost preview: the vacancy type's Pay \
+               Structure version in force today, the minimum wage for the address's state and the \
+               designation's skill category, and every setting the engine needs must exist; the pay rate \
+               after the Benefits inside it must reach the minimum wage (Daily/Hourly on one shift, Salary \
+               on a month of the "salary minimum-wage check: days" setting; Piece Rate is not checked); \
+               Bonus must reach its legal minimum and Salary EL (days of pay) its floor. Every problem comes \
+               back in one 422 (`fieldErrors`). Overtime below the legal multiplier only warns.
+            4. **Gross-pay cap, SALARY/DAILY only**: the quote's gross pay per day (pay rate plus the \
+               Benefits paid on top; Salary divided by the check days) against the designation's daily cap. \
+               When set and exceeded: `WARN` allows publishing with a warning in `warnings`; `BLOCK` \
+               rejects.
+            5. On success: payroll **locks** the Pay Structure version, the complete values (every active \
+               Benefit and Extra Pay component) and the quote (see GET \
+               /api/v1/admin/payroll/vacancies/{id}/pay-terms), `publishedAt` is stamped, and the transition \
+               is recorded in the status-history audit trail below. A later Pay Structure change never \
+               touches this vacancy.""")
     @Parameter(name = "id", description = "Vacancy id.")
     @PostMapping("/{id}/publish")
     @PreAuthorize("@authz.has('vacancy.publish')")
@@ -224,15 +222,14 @@ public class AdminVacancyController {
     @Operation(summary = "Live cost preview", description = """
             **Permission:** `vacancy.view`.
 
-            The per-worker cost breakdown (rate, bonus, EL, employer PF, employer ESI, gratuity, and a \
-            per-worker subtotal) and a grand total for this vacancy's CURRENT `headcountRequired` - always \
-            read live, never a stored pre-multiplied figure (headcount may increase after publish).
+            The vacancy's cost from the payroll engine - the same quote as POST \
+            /api/v1/admin/payroll/cost-preview - for one worker (one month for Salary, one shift for Daily, \
+            Hourly and Piece Rate), and `totalForHeadcount` = the quote's `totals.grandTotal` x the CURRENT \
+            `headcountRequired` (always read live; headcount may increase after publish).
 
-            Works identically for a `DRAFT` vacancy (every percentage freshly resolved from today's rates \
-            and the designation's CURRENT statutory switches) and a `PUBLISHED` one (the percentages \
-            frozen at publish time are reused verbatim, never re-resolved) - either way `payRate`/ \
-            `bonusPercent`/`elAmount` are this vacancy's CURRENT values, so a since-increased `payRate` is \
-            always reflected.""")
+            A `DRAFT` is quoted on today's Pay Structure version with its `payValues`; a published vacancy \
+            (`locked: true`) on the version and values payroll locked at publish, with its CURRENT \
+            `payRate` and today's law and settings.""")
     @Parameter(name = "id", description = "Vacancy id.")
     @GetMapping("/{id}/cost-preview")
     @PreAuthorize("@authz.has('vacancy.view')")
@@ -269,9 +266,9 @@ public class AdminVacancyController {
     @Operation(summary = "List vacancy-type field configuration", description = """
             **Permission:** `vacancy.manage_field_config`.
 
-            All 32 rows (4 vacancy types x 8 configurable fields), ordered by `vacancyType` then \
+            All 20 rows (4 vacancy types x 5 configurable fields), ordered by `vacancyType` then \
             `fieldKey` - effectively already grouped by type. Unpaginated: this table can never grow past \
-            32 rows (no create/delete endpoint exists for it). Purely descriptive of the vacancy \
+            20 rows (no create/delete endpoint exists for it). Purely descriptive of the vacancy \
             create/edit FORM for the frontend - whether a field should be shown, and what to pre-fill when \
             it is hidden. The backend never enforces `visible` as a validation rule; a hidden field's \
             submitted value on Create/Update is still accepted.""")
@@ -284,7 +281,7 @@ public class AdminVacancyController {
     @Operation(summary = "Update one vacancy-type field's configuration", description = """
             **Permission:** `vacancy.manage_field_config`.
 
-            Every (`vacancyType`, `fieldKey`) pair always has exactly one existing row (all 32 are seeded \
+            Every (`vacancyType`, `fieldKey`) pair always has exactly one existing row (all 20 are seeded \
             upfront), so this is always an in-place update of `visible`/`defaultValue` - never a true \
             insert. Returns 404 in the should-never-happen case the pair is somehow missing, rather than \
             silently creating a new row.""")
@@ -304,22 +301,23 @@ public class AdminVacancyController {
                 request.vacancyType(), request.headcountRequired(), request.payRate(), request.startDate(),
                 request.endDate(), request.shiftStartTime(), request.shiftEndTime(), request.lunchDurationMinutes(),
                 request.lunchPaid(), request.foodProvided(), toWeekOffDayNames(request.weekOffDays()),
-                request.overtimeAllowed(), request.overtimeRateMultiplier(), request.overtimeMinimumHours(),
-                request.overtimeBase(), request.payoutFrequency(), request.bonusPercent(), request.elAmount(),
+                request.overtimeAllowed(), request.payoutFrequency(), toPayValues(request.payValues()),
                 request.transportSafetyConfirmed(), request.trialPeriodDays(), request.trialPeriodHours(),
-                request.trialPeriodPaid(), request.autoRefillEnabled(), request.minimumRating(),
-                request.nightAllowanceAmount());
+                request.trialPeriodPaid(), request.autoRefillEnabled(), request.minimumRating());
     }
 
     private static UpdateVacancyCommand toUpdateCommand(UpdateVacancyRequest request) {
         return new UpdateVacancyCommand(request.designationId(), request.companyAddressId(), request.vacancyType(),
                 request.shiftStartTime(), request.shiftEndTime(), request.lunchDurationMinutes(), request.lunchPaid(),
                 request.foodProvided(), toWeekOffDayNames(request.weekOffDays()), request.overtimeAllowed(),
-                request.overtimeRateMultiplier(), request.overtimeMinimumHours(), request.overtimeBase(),
-                request.payoutFrequency(), request.bonusPercent(), request.elAmount(), request.transportSafetyConfirmed(),
+                request.payoutFrequency(), toPayValues(request.payValues()), request.transportSafetyConfirmed(),
                 request.startDate(), request.trialPeriodDays(), request.trialPeriodHours(), request.trialPeriodPaid(),
-                request.autoRefillEnabled(), request.minimumRating(), request.nightAllowanceAmount(), request.payRate(),
+                request.autoRefillEnabled(), request.minimumRating(), request.payRate(),
                 request.headcountRequired(), request.endDate());
+    }
+
+    private static List<VacancyPayValue> toPayValues(List<VacancyPayValueRequest> values) {
+        return values == null ? List.of() : values.stream().map(VacancyPayValueRequest::toValue).toList();
     }
 
     /** The service's Command types take the raw, not-yet-validated {@code List<String>} day names - see {@code CreateVacancyCommand}'s own Javadoc for why. */
@@ -334,17 +332,17 @@ public class AdminVacancyController {
                 view.vacancyType(), view.status(), view.headcountRequired(), view.headcountFilled(), view.payRate(),
                 view.startDate(), view.endDate(), view.shiftStartTime(), view.shiftEndTime(), view.lunchDurationMinutes(),
                 view.lunchPaid(), view.foodProvided(), view.weekOffDays(), view.overtimeAllowed(),
-                view.overtimeRateMultiplier(), view.overtimeMinimumHours(), view.overtimeBase(), view.payoutFrequency(),
-                view.bonusPercent(), view.elAmount(), view.transportSafetyConfirmed(), view.trialPeriodDays(),
+                view.payoutFrequency(),
+                view.payValues().stream().map(v -> new VacancyResponse.PayValue(v.componentId(), v.value(),
+                        v.startsAfterHours())).toList(),
+                view.transportSafetyConfirmed(), view.trialPeriodDays(),
                 view.trialPeriodHours(), view.trialPeriodPaid(), view.autoRefillEnabled(), view.minimumRating(),
-                view.nightAllowanceAmount(), view.firstApplicantAt(), view.publishedAt(), view.minimumWageRateSnapshot(),
-                view.costPfPercentUsed(), view.costEsiPercentUsed(), view.costGratuityPercentUsed(),
-                view.costBeforeFeePerWorkerSnapshot(), view.hourlyEquivalentWageBase(), view.warnings(), view.createdAt());
+                view.firstApplicantAt(), view.publishedAt(), view.warnings(), view.createdAt());
     }
 
     private static VacancyCostPreviewResponse toCostPreviewResponse(VacancyCostPreviewView view) {
-        return new VacancyCostPreviewResponse(view.vacancyId(), view.headcountRequired(), view.rate(), view.bonus(),
-                view.el(), view.employerPf(), view.employerEsi(), view.gratuity(), view.perWorkerSubtotal(), view.grandTotal());
+        return new VacancyCostPreviewResponse(view.vacancyId(), view.headcountRequired(), view.locked(), view.quote(),
+                view.totalForHeadcount());
     }
 
     private static VacancyStatusHistoryResponse toHistoryResponse(VacancyStatusHistoryView view) {

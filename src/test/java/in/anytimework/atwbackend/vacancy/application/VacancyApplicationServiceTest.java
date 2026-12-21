@@ -80,14 +80,13 @@ class VacancyApplicationServiceTest {
         return new Vacancy("VAC0000001", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 headcountRequired, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy publishedVacancy(int headcountRequired) {
         Vacancy vacancy = draftVacancy(headcountRequired);
-        vacancy.publish(clock.instant(), new BigDecimal("500.00"), new BigDecimal("13.00"), new BigDecimal("3.25"),
-                new BigDecimal("4.81"), new BigDecimal("773.34"));
+        vacancy.publish(clock.instant());
         return vacancy;
     }
 

@@ -1,12 +1,16 @@
 package in.anytimework.atwbackend.vacancy.domain;
 
 import in.anytimework.atwbackend.shared.persistence.BaseEntity;
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import lombok.Getter;
+import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -14,6 +18,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -41,7 +49,7 @@ import java.util.UUID;
  * entity's API read as the same shape:
  * <ul>
  *   <li><strong>Tier 1</strong> - locks the instant {@code status} first becomes {@code PUBLISHED}:
- *       {@link #updateRoleAndLocation}, {@link #updateShiftAndAmenities}, {@link #updatePayStructure},
+ *       {@link #updateRoleAndLocation}, {@link #updateShiftAndAmenities}, {@link #updatePayTerms},
  *       {@link #confirmTransportSafety}.</li>
  *   <li><strong>Tier 2</strong> - locks only once {@code PUBLISHED} <em>and</em> {@link #getFirstApplicantAt()}
  *       is non-null (i.e. at least one worker has joined): {@link #updateEngagementTerms}. {@code
@@ -64,20 +72,19 @@ import java.util.UUID;
  *
  * <p>{@code firstApplicantAt} is non-null from the instant {@code VacancyApplicationService.directAssign}
  * records this vacancy's first-ever accepted application onward (see {@link #markFirstApplicant}) - still
- * {@code null} for any vacancy nothing has ever been assigned to. {@code publishedAt} and the four
- * {@code cost*}/{@code minimumWageRateSnapshot} columns are
- * stamped exactly once, by {@link #publish}, and never change again afterward even if the underlying
- * payroll rates change later - see the application layer's {@code VacancyCostCalculator} for how they
- * are computed. {@code costBeforeFeePerWorkerSnapshot} is deliberately a PER-WORKER figure, never
- * pre-multiplied by headcount - see {@code VacancyService}'s cost-preview capability, which multiplies
- * it by this vacancy's LIVE {@code headcountRequired} on every read instead (headcount can increase
- * after publish). The platform fee and GST are deliberately NOT part of this snapshot at all - both are
- * a whole-month wage-bill concept resolvable only at monthly billing time, not per-vacancy at publish.</p>
+ * {@code null} for any vacancy nothing has ever been assigned to. {@code publishedAt} is stamped exactly once, by
+ * {@link #publish}.</p>
+ *
+ * <p><strong>Pay terms (payroll redesign step 1e).</strong> The vacancy keeps only its pay rate, "overtime allowed"
+ * and the company's picks ({@link #getPayValues()}, table {@code vacancy_pay_value}) for the Benefits and Extra Pay
+ * of its type's Pay Structure; a component without a pick gets the Pay Structure's default. Payroll owns everything
+ * else: it checks the picks, quotes the cost, and at publish locks the version, the complete values and the quote in
+ * its own tables ({@code vacancy_pay_structure}, {@code vacancy_pay_component_value}). The old per-vacancy bonus %,
+ * EL, overtime terms, night allowance and the cost snapshot columns were dropped by V73.</p>
  *
  * <p>{@code shiftStartTime}/{@code shiftEndTime} are plain time-of-day values (a recurring daily
  * shift, not tied to a calendar date) - whether the shift is a night shift is computed from them at
- * publish time against a hardcoded window, not persisted here (see the application layer; there is no
- * {@code vacancy_setting} table yet). {@code weekOffDays} is a native Postgres text array (same
+ * publish time against Payroll Settings' night shift window, not persisted here. {@code weekOffDays} is a native Postgres text array (same
  * mapping mechanism as {@code faceauth.domain.WorkerFaceEnrollment.embedding}) holding
  * {@link java.time.DayOfWeek} constant names (e.g. {@code "SUNDAY"}) - validated as such at the service
  * layer, not by this entity.</p>
@@ -147,27 +154,9 @@ public class Vacancy extends BaseEntity {
     @Column(name = "overtime_allowed", nullable = false)
     private boolean overtimeAllowed;
 
-    @Column(name = "overtime_rate_multiplier", precision = 5, scale = 2)
-    private BigDecimal overtimeRateMultiplier;
-
-    /** Minimum hours of work beyond which overtime applies. Only meaningful once {@code overtimeAllowed} is true. */
-    @Column(name = "overtime_minimum_hours")
-    private Integer overtimeMinimumHours;
-
-    /** Which figure overtime pay is calculated against - see {@link WageBase}'s own Javadoc. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "overtime_base", length = 10)
-    private WageBase overtimeBase;
-
     @Enumerated(EnumType.STRING)
     @Column(name = "payout_frequency", length = 20)
     private PayoutFrequency payoutFrequency;
-
-    @Column(name = "bonus_percent", precision = 5, scale = 2)
-    private BigDecimal bonusPercent;
-
-    @Column(name = "el_amount", precision = 10, scale = 2)
-    private BigDecimal elAmount;
 
     @Column(name = "transport_safety_confirmed", nullable = false)
     private boolean transportSafetyConfirmed;
@@ -189,9 +178,6 @@ public class Vacancy extends BaseEntity {
     @Column(name = "minimum_rating", precision = 2, scale = 1)
     private BigDecimal minimumRating;
 
-    @Column(name = "night_allowance_amount", precision = 10, scale = 2)
-    private BigDecimal nightAllowanceAmount;
-
     /** Non-null the instant Phase 2's direct-assign logic records the first worker joining; gates Tier 2. Always null this phase. */
     @Column(name = "first_applicant_at")
     private Instant firstApplicantAt;
@@ -200,21 +186,15 @@ public class Vacancy extends BaseEntity {
     @Column(name = "published_at")
     private Instant publishedAt;
 
-    @Column(name = "minimum_wage_rate_snapshot", precision = 10, scale = 2)
-    private BigDecimal minimumWageRateSnapshot;
-
-    @Column(name = "cost_pf_percent_used", precision = 5, scale = 2)
-    private BigDecimal costPfPercentUsed;
-
-    @Column(name = "cost_esi_percent_used", precision = 5, scale = 2)
-    private BigDecimal costEsiPercentUsed;
-
-    @Column(name = "cost_gratuity_percent_used", precision = 5, scale = 2)
-    private BigDecimal costGratuityPercentUsed;
-
-    /** PER-WORKER, never pre-multiplied by headcount - see class Javadoc. */
-    @Column(name = "cost_before_fee_per_worker_snapshot", precision = 10, scale = 2)
-    private BigDecimal costBeforeFeePerWorkerSnapshot;
+    /**
+     * The company's picks for its Pay Structure's Benefits and Extra Pay (table {@code vacancy_pay_value}). Tier 1:
+     * fixed once published, when payroll locks the complete values. Loaded in batches, so a page of vacancies reads
+     * them in one query, not one per row.
+     */
+    @ElementCollection
+    @BatchSize(size = 100)
+    @CollectionTable(name = "vacancy_pay_value", joinColumns = @JoinColumn(name = "vacancy_id"))
+    private Set<VacancyPayChoice> payValues = new HashSet<>();
 
     protected Vacancy() {
         // required by JPA
@@ -233,11 +213,9 @@ public class Vacancy extends BaseEntity {
                    VacancyType vacancyType, int headcountRequired, BigDecimal payRate, LocalDate startDate,
                    LocalDate endDate, LocalTime shiftStartTime, LocalTime shiftEndTime, int lunchDurationMinutes,
                    boolean lunchPaid, boolean foodProvided, String[] weekOffDays, boolean overtimeAllowed,
-                   BigDecimal overtimeRateMultiplier, Integer overtimeMinimumHours, WageBase overtimeBase,
-                   PayoutFrequency payoutFrequency, BigDecimal bonusPercent, BigDecimal elAmount,
+                   PayoutFrequency payoutFrequency, Collection<VacancyPayChoice> payValues,
                    boolean transportSafetyConfirmed, Integer trialPeriodDays, Integer trialPeriodHours,
-                   boolean trialPeriodPaid, boolean autoRefillEnabled, BigDecimal minimumRating,
-                   BigDecimal nightAllowanceAmount) {
+                   boolean trialPeriodPaid, boolean autoRefillEnabled, BigDecimal minimumRating) {
         this.vacancyCode = vacancyCode;
         this.companyId = companyId;
         this.companyAddressId = companyAddressId;
@@ -256,19 +234,14 @@ public class Vacancy extends BaseEntity {
         this.foodProvided = foodProvided;
         this.weekOffDays = weekOffDays != null ? weekOffDays : new String[0];
         this.overtimeAllowed = overtimeAllowed;
-        this.overtimeRateMultiplier = overtimeRateMultiplier;
-        this.overtimeMinimumHours = overtimeMinimumHours;
-        this.overtimeBase = overtimeBase;
         this.payoutFrequency = payoutFrequency;
-        this.bonusPercent = bonusPercent;
-        this.elAmount = elAmount;
+        replacePayValues(payValues);
         this.transportSafetyConfirmed = transportSafetyConfirmed;
         this.trialPeriodDays = trialPeriodDays;
         this.trialPeriodHours = trialPeriodHours;
         this.trialPeriodPaid = trialPeriodPaid;
         this.autoRefillEnabled = autoRefillEnabled;
         this.minimumRating = minimumRating;
-        this.nightAllowanceAmount = nightAllowanceAmount;
     }
 
     // ---- Tier 1: locks forever the instant status first becomes PUBLISHED ----
@@ -291,20 +264,28 @@ public class Vacancy extends BaseEntity {
         this.weekOffDays = weekOffDays != null ? weekOffDays : new String[0];
     }
 
-    /** How pay beyond the base rate works. Tier 1 - see class Javadoc. */
-    public void updatePayStructure(boolean overtimeAllowed, BigDecimal overtimeRateMultiplier, Integer overtimeMinimumHours,
-                                   WageBase overtimeBase, PayoutFrequency payoutFrequency, BigDecimal bonusPercent,
-                                   BigDecimal elAmount) {
+    /** How pay beyond the base rate works: overtime allowed, payout frequency and the company's picks. Tier 1 - see class Javadoc. */
+    public void updatePayTerms(boolean overtimeAllowed, PayoutFrequency payoutFrequency,
+                               Collection<VacancyPayChoice> payValues) {
         this.overtimeAllowed = overtimeAllowed;
-        this.overtimeRateMultiplier = overtimeRateMultiplier;
-        this.overtimeMinimumHours = overtimeMinimumHours;
-        this.overtimeBase = overtimeBase;
         this.payoutFrequency = payoutFrequency;
-        this.bonusPercent = bonusPercent;
-        this.elAmount = elAmount;
+        replacePayValues(payValues);
     }
 
-    /** Standalone (not folded into {@link #updatePayStructure}) because publish-time night-shift validation reads it directly. Tier 1 - see class Javadoc. */
+    /** The company's picks, read-only; see the field's Javadoc. */
+    public Set<VacancyPayChoice> getPayValues() {
+        return Collections.unmodifiableSet(payValues);
+    }
+
+    private void replacePayValues(Collection<VacancyPayChoice> newValues) {
+        Set<VacancyPayChoice> next = newValues == null ? Set.of() : Set.copyOf(newValues);
+        if (!payValues.equals(next)) {
+            payValues.clear();
+            payValues.addAll(next);
+        }
+    }
+
+    /** Standalone (not folded into {@link #updatePayTerms}) because publish-time night-shift validation reads it directly. Tier 1 - see class Javadoc. */
     public void confirmTransportSafety(boolean transportSafetyConfirmed) {
         this.transportSafetyConfirmed = transportSafetyConfirmed;
     }
@@ -313,15 +294,13 @@ public class Vacancy extends BaseEntity {
 
     /** Terms that matter once a worker has actually engaged with this vacancy. Tier 2 - see class Javadoc (including why {@code autoRefillEnabled} belongs here). */
     public void updateEngagementTerms(LocalDate startDate, Integer trialPeriodDays, Integer trialPeriodHours,
-                                      boolean trialPeriodPaid, boolean autoRefillEnabled, BigDecimal minimumRating,
-                                      BigDecimal nightAllowanceAmount) {
+                                      boolean trialPeriodPaid, boolean autoRefillEnabled, BigDecimal minimumRating) {
         this.startDate = startDate;
         this.trialPeriodDays = trialPeriodDays;
         this.trialPeriodHours = trialPeriodHours;
         this.trialPeriodPaid = trialPeriodPaid;
         this.autoRefillEnabled = autoRefillEnabled;
         this.minimumRating = minimumRating;
-        this.nightAllowanceAmount = nightAllowanceAmount;
     }
 
     // ---- Directional once PUBLISHED (bidirectional while DRAFT) - the service compares against the
@@ -387,21 +366,12 @@ public class Vacancy extends BaseEntity {
 
     /**
      * The one Phase 1 state transition: {@code DRAFT -> PUBLISHED}. A plain state-setter, not
-     * self-validating - every precondition (designation/state resolution, minimum wage floor, bonus
-     * floor, the designation-gated PF/ESIC/gratuity rates, the gross-pay cap, the night-shift/transport-
-     * safety check) is the service's responsibility, performed BEFORE this is called, same "dumb setter"
-     * convention as {@code Company#changeStatus}. Takes the already-resolved/computed snapshot values
-     * and stamps them verbatim - see class Javadoc for why they never change again afterward.
+     * self-validating - every precondition (the night-shift/transport-safety check, payroll's pay-terms checks and
+     * lock, the gross-pay cap) is the service's responsibility, performed BEFORE this is called, same "dumb setter"
+     * convention as {@code Company#changeStatus}.
      */
-    public void publish(Instant publishedAt, BigDecimal minimumWageRateSnapshot, BigDecimal costPfPercentUsed,
-                        BigDecimal costEsiPercentUsed, BigDecimal costGratuityPercentUsed,
-                        BigDecimal costBeforeFeePerWorkerSnapshot) {
+    public void publish(Instant publishedAt) {
         this.status = VacancyStatus.PUBLISHED;
         this.publishedAt = publishedAt;
-        this.minimumWageRateSnapshot = minimumWageRateSnapshot;
-        this.costPfPercentUsed = costPfPercentUsed;
-        this.costEsiPercentUsed = costEsiPercentUsed;
-        this.costGratuityPercentUsed = costGratuityPercentUsed;
-        this.costBeforeFeePerWorkerSnapshot = costBeforeFeePerWorkerSnapshot;
     }
 }

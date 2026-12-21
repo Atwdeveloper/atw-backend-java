@@ -11,7 +11,6 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 import in.anytimework.atwbackend.vacancy.domain.WorkerRemovalReason;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,7 +26,8 @@ import java.util.UUID;
 
 /**
  * Dev-seed phase 3: 8 vacancies (all 4 {@link VacancyType} values, DRAFT and PUBLISHED, two different
- * assignment-ending edge cases) and every worker's assignment. Split into {@link #seedVacanciesAndAssignments}
+ * assignment-ending edge cases) and every worker's assignment. Since payroll redesign step 1e every vacancy takes
+ * its type's Pay Structure defaults ({@code payValues} empty) and publishing locks them in payroll. Split into {@link #seedVacanciesAndAssignments}
  * (create everything, end nothing) plus two separate ending methods the orchestrator calls only once a
  * payroll sweep has run against each still-active assignment first - see those methods' own Javadoc, and
  * {@code DevDataSeeder}'s class Javadoc, for why ending an assignment before it is ever swept would
@@ -115,14 +115,14 @@ public class DevSeedVacancies {
     private void seedSecurityGuardVacancy(SeedContext ctx) {
         CreateVacancyCommand command = new CreateVacancyCommand(
                 ctx.companies.get("blueoak"), ctx.companyAddresses.get("blueoak"), ctx.designations.get("security_guard"),
-                VacancyType.DAILY, 3, new BigDecimal("800.00"),
+                VacancyType.DAILY, 3, new BigDecimal("850.00"), // clears the step 1e minimum-wage check: 720/day x 1.1333 = 815.98
                 LocalDate.of(2026, 10, 1), LocalDate.of(2027, 3, 31),
                 LocalTime.of(22, 0), LocalTime.of(6, 0),
                 30, true, false,
-                SUNDAY_OFF, true, new BigDecimal("1.5"), 1, WageBase.BASIC,
-                PayoutFrequency.DAILY, new BigDecimal("8.50"), null,
+                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
+                
                 true, // transportSafetyConfirmed - required, this shift crosses the 22:00-06:00 night window
-                null, null, false, true, null, new BigDecimal("100.00"));
+                null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "security_guard_night", command);
 
         Instant oct1 = atIst(LocalDate.of(2026, 10, 1));
@@ -144,9 +144,9 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 11, 1), LocalDate.of(2027, 4, 30),
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 60, false, true,
-                SUNDAY_OFF, true, new BigDecimal("1.5"), 1, WageBase.BASIC,
-                PayoutFrequency.WEEKLY, new BigDecimal("8.50"), null,
-                false, null, null, false, false, null, null);
+                SUNDAY_OFF, true, PayoutFrequency.WEEKLY, List.of(), // payValues: every Pay Structure default
+                
+                false, null, null, false, false, null);
         UUID vacancyId = createAndPublish(ctx, "housekeeping", command);
 
         Instant nov1 = atIst(LocalDate.of(2026, 11, 1));
@@ -163,9 +163,9 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 10, 15), LocalDate.of(2027, 4, 14),
                 LocalTime.of(8, 0), LocalTime.of(17, 0),
                 45, true, false,
-                SUNDAY_OFF, false, null, null, null,
-                PayoutFrequency.DAILY, new BigDecimal("8.50"), null,
-                false, null, null, false, false, null, null);
+                SUNDAY_OFF, false, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
+                
+                false, null, null, false, false, null);
         UUID vacancyId = createAndPublish(ctx, "mason_labourer", command);
 
         Instant oct15 = atIst(LocalDate.of(2026, 10, 15));
@@ -182,9 +182,8 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 9, 15), LocalDate.of(2027, 9, 14),
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 60, false, false,
-                SUNDAY_OFF, false, null, null, null,
-                PayoutFrequency.MONTHLY, new BigDecimal("8.50"), new BigDecimal("300.00"),
-                false, null, null, false, true, null, null);
+                SUNDAY_OFF, false, PayoutFrequency.MONTHLY, List.of(), // payValues: every Pay Structure default
+                false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "site_supervisor", command);
 
         Instant sep15 = atIst(LocalDate.of(2026, 9, 15));
@@ -200,11 +199,10 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 11, 16), LocalDate.of(2027, 5, 15),
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 30, true, true,
-                SUNDAY_OFF, false, null, null, null,
-                PayoutFrequency.MONTHLY, new BigDecimal("8.50"), new BigDecimal("250.00"),
+                SUNDAY_OFF, false, PayoutFrequency.MONTHLY, List.of(), // payValues: every Pay Structure default
                 false,
                 2, null, false, // trialPeriodDays=2, UNPAID - drives the HELD/release/forfeit story
-                true, null, null);
+                true, null);
         UUID vacancyId = createAndPublish(ctx, "machine_operator", command);
 
         Instant nov16 = atIst(LocalDate.of(2026, 11, 16));
@@ -225,9 +223,9 @@ public class DevSeedVacancies {
                 LocalDate.of(2027, 1, 15), LocalDate.of(2027, 7, 14),
                 LocalTime.of(9, 0), LocalTime.of(17, 0),
                 30, true, false,
-                SUNDAY_OFF, true, new BigDecimal("1.5"), 1, WageBase.BASIC,
-                PayoutFrequency.DAILY, new BigDecimal("8.50"), null,
-                false, null, null, false, false, null, null);
+                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
+                
+                false, null, null, false, false, null);
         VacancyView created = vacancyService.create(command);
         ctx.vacancies.put("delivery_helper_draft", created.id());
         // Deliberately never published - shows the DRAFT lifecycle state with zero downstream activity.
@@ -242,9 +240,9 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 12, 1), LocalDate.of(2027, 5, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0),
                 30, false, false,
-                SUNDAY_OFF, false, null, null, null,
-                PayoutFrequency.WEEKLY, new BigDecimal("8.50"), null,
-                false, null, null, false, true, null, null);
+                SUNDAY_OFF, false, PayoutFrequency.WEEKLY, List.of(), // payValues: every Pay Structure default
+                
+                false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "warehouse_packer", command);
 
         // Backdated to a real past Monday with ZERO attendance ever recorded (see DevSeedAttendance,
@@ -259,13 +257,13 @@ public class DevSeedVacancies {
     private void seedLoaderVacancy(SeedContext ctx) {
         CreateVacancyCommand command = new CreateVacancyCommand(
                 ctx.companies.get("metro"), ctx.companyAddresses.get("metro"), ctx.designations.get("loader"),
-                VacancyType.DAILY, 2, new BigDecimal("750.00"),
+                VacancyType.DAILY, 2, new BigDecimal("850.00"), // 9 paid hours: 650/8 h x 9 x 1.1333 = 828.73 is the lowest passing rate
                 LocalDate.of(2026, 11, 23), LocalDate.of(2027, 5, 22),
                 LocalTime.of(8, 0), LocalTime.of(17, 0),
                 30, true, false,
-                SUNDAY_OFF, true, new BigDecimal("1.5"), 1, WageBase.BASIC,
-                PayoutFrequency.DAILY, new BigDecimal("8.50"), null,
-                false, null, null, false, true, null, null);
+                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
+                
+                false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "loader", command);
 
         Instant nov23 = atIst(LocalDate.of(2026, 11, 23));

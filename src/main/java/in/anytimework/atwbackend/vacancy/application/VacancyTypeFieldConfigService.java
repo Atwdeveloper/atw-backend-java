@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * Pure frontend-configuration data: for each (vacancyType, fieldKey) pair, whether that field should be
  * shown on the vacancy create/edit form and what default value to pre-fill when hidden - see
- * {@link VacancyTypeFieldConfig}'s class Javadoc for the full contract (always exactly 28 rows, seeded
+ * {@link VacancyTypeFieldConfig}'s class Javadoc for the full contract (always exactly 20 rows, seeded
  * by {@code V45__vacancy.sql}; never enforced as a backend validation rule - a hidden field's submitted
  * value is still accepted by {@code VacancyService}).
  *
@@ -29,12 +29,12 @@ public class VacancyTypeFieldConfigService {
     }
 
     /**
-     * All 28 rows, ordered by {@code vacancyType} then {@code fieldKey} - effectively "grouped by type"
-     * already, since every type's 7 rows sort together; not worth the extra complexity of returning a
+     * All 20 rows, ordered by {@code vacancyType} then {@code fieldKey} - effectively "grouped by type"
+     * already, since every type's 5 rows sort together; not worth the extra complexity of returning a
      * {@code Map<VacancyType, List<VacancyTypeFieldConfigView>>} for a fixed, small 28-row result the
      * frontend can trivially group itself. Unpaginated, same reasoning as every other small, bounded
      * reference listing in this codebase (e.g. {@code DesignationLookupService.list}) - this table can
-     * never grow past 28 rows (no create/delete endpoint exists).
+     * never grow past 20 rows (no create/delete endpoint exists).
      */
     @Transactional(readOnly = true)
     public List<VacancyTypeFieldConfigView> list() {
@@ -48,7 +48,7 @@ public class VacancyTypeFieldConfigService {
      * "upsert" to match this module's own business-rule vocabulary, but every pair is seeded upfront
      * (see {@link VacancyTypeFieldConfig}'s class Javadoc) - this throws {@link ResourceNotFoundException}
      * in the should-never-happen case the pair is missing, rather than silently inserting a 29th row that
-     * would break the "always exactly 28 rows" invariant the rest of this module (and the frontend) rely
+     * would break the "always exactly 20 rows" invariant the rest of this module (and the frontend) rely
      * on.
      */
     @Transactional

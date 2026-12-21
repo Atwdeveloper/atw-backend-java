@@ -2,7 +2,6 @@ package in.anytimework.atwbackend.vacancy.application.lookup;
 
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
@@ -33,6 +32,10 @@ import java.util.UUID;
  * (designation's {@code skillCategoryId} + the posting address's {@code stateId}), and neither id was
  * previously exposed here. Both are plain UUIDs into other modules, same convention as every other id
  * field on this record.</p>
+ *
+ * <p>Payroll redesign step 1e removed the old per-vacancy bonus %, EL and overtime multiplier/minimum hours/base:
+ * they are the vacancy's locked pay terms in payroll now (overtime's "starts after" hours through
+ * {@code VacancyPayTermsService.overtimeStartsAfterHours}).</p>
  */
 public record VacancyAssignmentSummary(
         UUID vacancyApplicationId,
@@ -48,12 +51,7 @@ public record VacancyAssignmentSummary(
         LocalTime shiftEndTime,
         Set<DayOfWeek> weekOffDays,
         BigDecimal payRate,
-        BigDecimal bonusPercent,
-        BigDecimal elAmount,
         boolean overtimeAllowed,
-        BigDecimal overtimeRateMultiplier,
-        Integer overtimeMinimumHours,
-        WageBase overtimeBase,
         PayoutFrequency payoutFrequency,
         Integer trialPeriodDays,
         Integer trialPeriodHours,

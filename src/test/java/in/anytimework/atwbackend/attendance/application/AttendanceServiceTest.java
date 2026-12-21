@@ -9,13 +9,13 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
@@ -33,6 +33,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 
@@ -67,6 +68,7 @@ class AttendanceServiceTest {
     private final FaceAuthService faceAuthService = mock(FaceAuthService.class);
     private final LeaveLookup leaveLookup = mock(LeaveLookup.class);
     private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
+    private final VacancyPayTermsService vacancyPayTerms = mock(VacancyPayTermsService.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
@@ -79,7 +81,7 @@ class AttendanceServiceTest {
         // harmless for every other test here, which never reaches that code path.
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         return new AttendanceService(attendances, scheduleLookup, assignmentEnding, settingService, faceAuthService,
-                leaveLookup, payrollSettingLookup, clock, transactionManager);
+                leaveLookup, payrollSettingLookup, vacancyPayTerms, clock, transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -88,7 +90,11 @@ class AttendanceServiceTest {
 
     // ---- fixtures -----------------------------------------------------------------------------------
 
-    /** 9:00-18:00 shift, Sunday off, overtime allowed with a 1-hour minimum - the governing spec's own worked example. */
+    /**
+     * 9:00-18:00 shift, Sunday off, overtime allowed with a 1-hour minimum - the governing spec's own worked example.
+     * The minimum is Overtime Pay's "starts after" hours from the vacancy's locked pay terms (step 1e), stubbed on
+     * payroll's {@code VacancyPayTermsService}; {@code null} = no locked value.
+     */
     private AssignmentFixture dayShiftAssignment() {
         return new AssignmentFixture();
     }
@@ -108,13 +114,15 @@ class AttendanceServiceTest {
 
         VacancyAssignmentSummary build() {
             return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
-                    assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"), null, null,
-                    overtimeAllowed, new BigDecimal("1.50"), overtimeMinimumHours, WageBase.BASIC, PayoutFrequency.DAILY,
+                    assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"),
+                    overtimeAllowed, PayoutFrequency.DAILY,
                     trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null);
         }
 
         void stub() {
             when(scheduleLookup.get(vacancyApplicationId)).thenReturn(build());
+            when(vacancyPayTerms.overtimeStartsAfterHours(eq(vacancyId), any())).thenReturn(
+                    overtimeMinimumHours == null ? OptionalInt.empty() : OptionalInt.of(overtimeMinimumHours));
         }
     }
 
@@ -444,6 +452,39 @@ class AttendanceServiceTest {
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
 
         assertThat(view.overtimeMinutes()).isEqualTo(60);
+    }
+
+    @Test
+    void checkOut_threshold_isTheLockedStartsAfterHours_onTheAttendanceDate() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.overtimeMinimumHours = 2; // locked "starts after" 2 h: 60 min past end is not overtime
+        fixture.stub();
+        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubMatchedFace();
+        stubDefaultSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isNull();
+        verify(vacancyPayTerms).overtimeStartsAfterHours(vacancyId, LocalDate.of(2026, 12, 1));
+    }
+
+    @Test
+    void checkOut_noLockedOvertimeTerms_overtimeNeverApplies() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.overtimeMinimumHours = null; // no Overtime Pay locked for the vacancy
+        fixture.stub();
+        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubMatchedFace();
+        stubDefaultSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(21, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isNull();
     }
 
     @Test

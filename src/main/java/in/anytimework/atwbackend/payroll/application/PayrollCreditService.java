@@ -248,26 +248,13 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         DesignationSummary designation = designationLookup.get(request.designationId());
         CreditType creditType = resolveCreditType(request);
 
-        ComponentSplit split = null;
-        BigDecimal grossEarning = null;
         if (!payrollCredits.existsByVacancyApplicationIdAndCreditDateAndCreditType(
                 request.vacancyApplicationId(), request.creditDate(), creditType)) {
-            Computed computed = computeAndSaveDayCredit(request, designation, creditType);
-            split = computed.split();
-            grossEarning = computed.grossEarning();
+            computeAndSaveDayCredit(request, designation, creditType);
         }
-
-        if (request.overtimeMinutes() != null && request.overtimeMinutes() > 0 && request.overtimeAllowed()
-                && !payrollCredits.existsByVacancyApplicationIdAndCreditDateAndCreditType(
-                        request.vacancyApplicationId(), request.creditDate(), CreditType.OVERTIME)) {
-            // Needs THIS SAME day's own Basic/HRA/Conveyance (Sec 2.5's "that credit-period's own computed
-            // Basic figure") - recompute if the day credit above already existed from an earlier call
-            // (cheap, pure-function-backed, deterministic given the same inputs).
-            if (split == null) {
-                split = recomputeSplitOnly(request, designation, creditType);
-            }
-            createOvertimeCredit(request, split);
-        }
+        // Payroll redesign step 1e (decision A, no bridge): the old overtime credit read the vacancy's own
+        // multiplier and base, which are gone (the vacancy's locked pay terms replace them). No overtime credit is
+        // created until step 1f moves crediting to the new engine (CreditKind.OVERTIME).
     }
 
     private record Computed(ComponentSplit split, BigDecimal grossEarning) {
@@ -288,7 +275,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             BigDecimal monthlyCeiling = PayrollSplitCalculator.monthlyBonusBaseCeiling(
                     bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
             ComponentSplit monthly = PayrollSplitCalculator.splitSalaryMonthly(request.payRate(), minimumWage.minDailyRate(),
-                    daysInMonth, request.bonusPercent(), request.elAmount(), monthlyCeiling);
+                    daysInMonth, null, null, monthlyCeiling); // step 1e: no per-vacancy bonus/EL until 1f
             split = PayrollSplitCalculator.perDayShare(monthly, daysInMonth);
             grossEarning = split.totalRemuneration();
         } else {
@@ -408,65 +395,6 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                 creditDeductions.save(new PayrollCreditDeduction(creditId, deduction.deductionId(), lineAmount));
             }
         }
-    }
-
-    /** Re-derives JUST the component split (no save, no side effects) for a day whose credit already exists from an earlier call but whose OVERTIME sibling does not yet. Pure re-computation is safe/cheap: every input is either a rate effective AS OF {@code creditDate} or this same immutable request, so it reproduces the exact same split deterministically. */
-    private ComponentSplit recomputeSplitOnly(PayrollIngestionRequest request, DesignationSummary designation, CreditType creditType) {
-        RequestVacancyType vacancyType = RequestVacancyType.valueOf(request.vacancyType());
-        LocalDate creditDate = request.creditDate();
-        YearMonth yearMonth = YearMonth.from(creditDate);
-        int daysInMonth = yearMonth.lengthOfMonth();
-        MinimumWageRateSummary minimumWage = resolveMinimumWage(request, designation, creditDate);
-        BigDecimal bonusBaseCeilingConstant = payrollSettingLookup.getNumber(PayrollSettingKey.BONUS_BASE_CEILING, creditDate);
-        if (vacancyType == RequestVacancyType.SALARY) {
-            BigDecimal monthlyCeiling = PayrollSplitCalculator.monthlyBonusBaseCeiling(
-                    bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
-            ComponentSplit monthly = PayrollSplitCalculator.splitSalaryMonthly(request.payRate(), minimumWage.minDailyRate(),
-                    daysInMonth, request.bonusPercent(), request.elAmount(), monthlyCeiling);
-            return PayrollSplitCalculator.perDayShare(monthly, daysInMonth);
-        }
-        BigDecimal normalWorkingDayHours = payrollSettingLookup.getNumber(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS, creditDate);
-        BigDecimal bonusPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_BONUS_PERCENT, creditDate);
-        BigDecimal elPercent = payrollSettingLookup.getNumber(PayrollSettingKey.DEFAULT_EL_PERCENT, creditDate);
-        BigDecimal dailyCeiling = PayrollSplitCalculator.dailyBonusBaseCeiling(
-                bonusBaseCeilingConstant, minimumWage.minDailyRate(), daysInMonth);
-        long regularMinutes = regularWorkedMinutes(request, vacancyType);
-        BigDecimal minimumWageFloor = resolveNonSalaryMinimumWageFloor(vacancyType, minimumWage, normalWorkingDayHours, regularMinutes);
-        if (vacancyType == RequestVacancyType.PIECE_RATE) {
-            BigDecimal grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes).max(minimumWageFloor);
-            return PayrollSplitCalculator.splitLowEarning(grossEarning, bonusPercent, elPercent);
-        }
-        BigDecimal grossEarning = resolveNonSalaryGrossEarning(request, vacancyType, regularMinutes);
-        return PayrollSplitCalculator.splitCarveOut(grossEarning, minimumWageFloor, bonusPercent, elPercent, dailyCeiling);
-    }
-
-    /**
-     * Sec 2.5 - a SEPARATE lump-sum credit, no component split, no statutory step at all (explicit,
-     * confirmed exclusion, never a judgment call). {@code base per hour} is this SAME day's own basic
-     * (BASIC) or basic+HRA+conveyance (GROSS), converted to an hourly figure by dividing by this
-     * assignment's own scheduled shift length - the spec names the rupee figure each wageBase resolves to
-     * but not this hourly-conversion step explicitly, so it is flagged here as this class's own
-     * interpretation of "base per hour", not a literal quote.
-     */
-    private void createOvertimeCredit(PayrollIngestionRequest request, ComponentSplit daySplit) {
-        long shiftMinutes = shiftDurationMinutes(request.shiftStartTime(), request.shiftEndTime());
-        BigDecimal baseRupeeAmount = "GROSS".equals(request.overtimeBase())
-                ? daySplit.basic().add(daySplit.hra()).add(daySplit.conveyance())
-                : daySplit.basic();
-        BigDecimal hourlyBase = baseRupeeAmount.divide(
-                BigDecimal.valueOf(shiftMinutes).divide(SIXTY, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP),
-                PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
-        BigDecimal overtimeHours = BigDecimal.valueOf(request.overtimeMinutes()).divide(SIXTY, PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
-        BigDecimal overtimeGross = hourlyBase.multiply(request.overtimeRateMultiplier()).multiply(overtimeHours)
-                .setScale(PayrollSplitCalculator.SCALE, RoundingMode.HALF_UP);
-
-        PayrollCredit credit = new PayrollCredit(request.vacancyApplicationId(), request.workerId(), request.companyId(),
-                request.attendanceId(), request.creditDate(), CreditType.OVERTIME, overtimeGross, null, null, null, null, null,
-                null, null, null, null, null, ZERO, overtimeGross, request.overtimeMinutes());
-        if (shouldHold(request)) {
-            credit.hold();
-        }
-        payrollCredits.save(credit);
     }
 
     /**

@@ -16,6 +16,14 @@ judgment call, a known gap, or a question for you, that is called out explicitly
 3 Postman collections under `postman/`. This guide is the "why and how it fits together" layer underneath
 those.
 
+> **Payroll redesign step 1e (21 Dec 2026).** A vacancy no longer carries its own pay terms (bonus %, EL,
+> overtime multiplier / minimum hours / base, night allowance) or a cost snapshot. Its pay comes from its type's
+> **Pay Structure**; the company only picks the values the admin left open (`payValues`), and **publishing locks
+> the pay terms in payroll** (`vacancy_pay_structure` + `vacancy_pay_component_value`). §2.3–§2.6 and the
+> `vacancy` table below are updated. The credit sections (§4) still describe **today's** credit engine, which
+> step 1f replaces; until then it makes no overtime credits and gives Salary day credits no Bonus or EL. Full
+> rules: `docs/payroll-api.md` §6.12 and `docs/payroll-redesign-plan.md` §18 AH.
+
 ---
 
 ## Table of contents
@@ -102,12 +110,15 @@ future work ("Phase 2", not built).
 
 ### 2.3 Vacancy types — the four shapes of "how this job pays"
 
-| `vacancy_type` | `pay_rate` means... | Has EL (%) | Has trial in... |
+| `vacancy_type` | `pay_rate` means... | Pay Structure (seed) | Has trial in... |
 |---|---|---|---|
-| `SALARY` | ₹ per **month** | flat ₹ amount (`el_amount`), company's own choice | **days** |
-| `DAILY` | ₹ per **day** | % of basic (platform default) | hours |
-| `HOURLY` | ₹ per **hour** | % of basic (platform default) | hours |
-| `PIECE_RATE` | ₹ per **piece/unit completed** | % of basic (platform default) | hours |
+| `SALARY` | ₹ per **month** | Bonus and EL **on top** of the rate; the company may pick Bonus 8.33–20% and EL 1.25–3 days | **days** |
+| `DAILY` | ₹ per **day** | Bonus 8.33% and EL 5% **inside** the rate, fixed | hours |
+| `HOURLY` | ₹ per **hour** | as Daily | hours |
+| `PIECE_RATE` | ₹ per **piece/unit completed** | as Daily, no Overtime Pay | hours |
+
+The admin can change a Pay Structure (Payroll Setup); the company sees which values it may change from
+`GET /api/v1/admin/payroll/pay-options?vacancyType=`.
 
 This single field quietly changes dozens of downstream formulas — minimum-wage comparisons, bonus-base
 ceilings, the component split, the trial-pass calculation, even which admin form fields are shown at all
@@ -123,12 +134,11 @@ freshly row-locked copy of the vacancy (so two concurrent edits can never both "
 posting):
 `vacancy_type`, `designation_id`, `company_address_id`, `shift_start_time`, `shift_end_time`,
 `lunch_duration_minutes`, `lunch_paid`, `food_provided`, `week_off_days`, `overtime_allowed`,
-`overtime_rate_multiplier`, `overtime_minimum_hours`, `overtime_base`, `payout_frequency`, `bonus_percent`,
-`el_amount`, `transport_safety_confirmed`.
+`payout_frequency`, the pay picks (`vacancy_pay_value`, compared as a set), `transport_safety_confirmed`.
 
 **Tier 2 — locked only once PUBLISHED *and* at least one worker has ever joined** (`first_applicant_at` is
 set): `start_date`, `trial_period_days`, `trial_period_hours`, `trial_period_paid`, `auto_refill_enabled`,
-`minimum_rating`, `night_allowance_amount`.
+`minimum_rating`.
 
 *Why the two-step Tier 2 gate?* Before anyone has joined, there's no one to protect from a changed deal, so
 these fields can still move. The moment the first worker is actually placed, freezing them too.
@@ -148,42 +158,42 @@ to have *another* active assignment elsewhere that would now overlap the newly-a
 assignment on **this** vacancy is ended immediately (reason `EXTENSION_CONFLICT`) rather than silently
 double-booking them. This also raises an auto-refill signal for the now-reopened slot (§2.8).
 
-### 2.5 Publishing — the compliance gate
+### 2.5 Publishing — the compliance gate that locks the pay terms
 
 `publish()` is a **fail-closed gate**: every check below runs in order, and the very first failure throws —
-nothing is silently skipped just because a rate happens to be missing.
+nothing is silently skipped just because a value happens to be missing. It is one transaction, so a refusal
+anywhere leaves the vacancy `DRAFT` with nothing locked.
 
 1. Must currently be `DRAFT`.
-2. Resolve this vacancy's **minimum wage rate** (by the company address's state + the designation's skill
-   category). Missing entirely → rejected (you can't publish until a minimum wage rate is configured for
-   that state/skill combination).
-3. **Minimum-wage check**, converting `pay_rate` to an hourly-equivalent figure and subtracting whichever
-   components are flagged "wage-base-excluded" (bonus, EL — see §4.2). Hard-blocks `SALARY`/`DAILY`/`HOURLY`
-   if below the minimum wage; for `PIECE_RATE` this is **informational only** (there's no principled "hours"
-   concept for a per-piece rate, so it can't be hard-blocked — the figure is still shown to the admin).
-4. If a bonus percent is set at all, it must be ≥ the statutory minimum bonus (`STATUTORY_MIN_BONUS_PERCENT`,
-   8.33% today).
-5. If the shift overlaps the **night window** (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from
-   01-Jan-2026; no longer hardcoded since redesign step 1c), `transport_safety_confirmed` must be true.
-6. Resolve employer PF/ESIC/gratuity percentages from the Statutory screen — **each one individually zeroed
-   out** if this vacancy's designation has that statutory category switched Off on the date (§4.3). Then
-   compute the full per-worker cost breakdown.
-7. **Only for `SALARY`/`DAILY`** (never `HOURLY`/`PIECE_RATE`): if the designation has a
-   `max_daily_gross_pay_cap` and this vacancy's daily-equivalent gross pay exceeds it, resolve the
-   `GROSS_PAY_CAP_ENFORCEMENT` setting — `WARN` publishes anyway with a warning on the response;
-   `BLOCK` rejects outright.
-8. Stamp `status = PUBLISHED`, `published_at`, and freeze every `cost_*`/`minimum_wage_rate_snapshot` column
-   — **these never change again**, even if the underlying rates change later. This is what lets you always
-   answer "what was this vacancy's compliance picture at the moment it went live?"
+2. If the shift overlaps the **night window** (Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from
+   01-Jan-2026), `transport_safety_confirmed` must be true.
+3. **Payroll quotes the vacancy and locks its pay terms** (`VacancyPayTermsService.lockAtPublish`). It takes the
+   Pay Structure version in force today and the company's picks, finds the minimum wage (company address's state
+   + designation's skill category; missing → rejected), and runs the same engine Try it uses. It refuses if a
+   pick is no longer valid, or the quote has a **block**:
+   * **minimum wage** — the engine's own check (spec §6.3): the rate must carry Basic at the minimum wage with
+     the Included Benefits on top. Daily and Hourly are checked on the shift's paid hours, Salary on 26 days
+     ("salary minimum-wage check: days") × 8 hours; Piece Rate is not checked. Example: a 4-hour ₹200 day is
+     ₹45.28 an hour after its Benefits, above a ₹35.38 minimum, so it passes. A failure names the lowest
+     passing rate;
+   * Bonus % below the legal minimum, or Salary EL days below the floor (Overtime below the legal multiplier only
+     **warns**).
+   Otherwise it saves `vacancy_pay_structure` (the version, effective today) and `vacancy_pay_component_value`
+   (**every** value in force, the fixed ones too), with the quote as JSON.
+4. **Only for `SALARY`/`DAILY`**: if the designation has a `max_daily_gross_pay_cap` and the quote's gross pay
+   per day (the rate plus the Benefits paid on top) exceeds it, resolve the `GROSS_PAY_CAP_ENFORCEMENT` setting
+   — `WARN` publishes anyway with a warning on the response; `BLOCK` rejects outright (and the lock is rolled
+   back).
+5. Stamp `status = PUBLISHED`, `published_at`, and write a status-history row. The answer to "what was this
+   vacancy's pay at the moment it went live?" is now the lock: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms`.
 
 ### 2.6 Cost preview — "what will this actually cost the company?"
 
-A live, on-demand calculation (`GET` cost preview), always computed with the vacancy's **current**
-`pay_rate`/`bonus_percent`/`el_amount` and **current** `headcount_required` (never a stored, stale total —
-headcount can increase after publish). The only thing that differs between a DRAFT and a PUBLISHED vacancy:
-a DRAFT resolves today's PF/ESIC/gratuity percentages fresh; a PUBLISHED one reuses the percentages frozen
-at publish time (so the preview still reflects the compliance snapshot that was locked in, even while using
-the live pay rate).
+A live, on-demand quote from payroll's engine (`GET` cost preview): one worker for one shift (Salary: one
+month), with the platform fee and GST, plus `totalForHeadcount` = the grand total × the **current**
+`headcount_required` (headcount can increase after publish). A DRAFT is quoted on today's Pay Structure version
+with its picks (exactly what publish would do, blocks included); a PUBLISHED vacancy on its **locked** version
+and values, with today's law, settings and minimum wage and its current `pay_rate`.
 
 ### 2.7 Assigning and removing workers
 
@@ -245,25 +255,29 @@ list and manually direct-assign a replacement, which automatically closes the si
 | `lunch_paid` / `food_provided` | BOOLEAN default false | Tier 1 |
 | `week_off_days` | VARCHAR(10)[] default `{}` | native Postgres text array of day names, e.g. `{SUNDAY}` — Tier 1 |
 | `overtime_allowed` | BOOLEAN default false | Tier 1 |
-| `overtime_rate_multiplier` | NUMERIC(5,2) nullable | Tier 1 |
-| `overtime_minimum_hours` | INT nullable | Tier 1 (added V51) |
-| `overtime_base` | VARCHAR(10) nullable | `BASIC` / `GROSS` — Tier 1 (added V51) |
 | `payout_frequency` | VARCHAR(20) nullable | `DAILY`/`WEEKLY`/`MONTHLY` — Tier 1 |
-| `bonus_percent` | NUMERIC(5,2) nullable | ≥ 0 — Tier 1 |
-| `el_amount` | NUMERIC(10,2) nullable | ≥ 0, flat monthly ₹ figure (SALARY only concept) — Tier 1 |
 | `transport_safety_confirmed` | BOOLEAN default false | Tier 1 |
 | `trial_period_days` | INT nullable | SALARY trials — Tier 2 |
 | `trial_period_hours` | INT nullable | non-SALARY trials — Tier 2 (added V51) |
 | `trial_period_paid` | BOOLEAN default false | Tier 2 |
 | `auto_refill_enabled` | BOOLEAN default true | Tier 2 (added V51) |
 | `minimum_rating` | NUMERIC(2,1) nullable | Tier 2 |
-| `night_allowance_amount` | NUMERIC(10,2) nullable | Tier 2 |
 | `first_applicant_at` | TIMESTAMPTZ nullable | set on first ever assignment; gates Tier 2 |
 | `published_at` | TIMESTAMPTZ nullable | |
-| `minimum_wage_rate_snapshot` | NUMERIC(10,2) nullable | frozen at publish |
-| `cost_pf_percent_used` / `cost_esi_percent_used` / `cost_gratuity_percent_used` | NUMERIC(5,2) nullable | frozen at publish (`cost_gratuity_percent_used` added V51) |
-| `cost_before_fee_per_worker_snapshot` | NUMERIC(10,2) nullable | per-worker total at publish time, **before** platform fee/GST (renamed from `cost_total_per_worker_snapshot` in V51 — those two were split off since platform fee/GST are a whole-month billing concept) |
 | `created_at`/`updated_at`/`created_by`/`updated_by`/`version` | audit columns | standard on every table in this schema |
+
+`V73` (step 1e) dropped `overtime_rate_multiplier`, `overtime_minimum_hours`, `overtime_base`, `bonus_percent`,
+`el_amount`, `night_allowance_amount`, `minimum_wage_rate_snapshot` and the four `cost_*` columns. Their
+replacements:
+
+| Table (owner) | What it holds |
+|---|---|
+| `vacancy_pay_value` (vacancy) | The company's picks: PK (`vacancy_id`, `pay_component_id`), `value` NUMERIC(14,4) ≥ 0, `starts_after_hours` 0–24 (Overtime Pay only). Free while DRAFT, Tier 1 once published. |
+| `vacancy_pay_structure` (payroll) | One row per period of a vacancy's pay terms: `vacancy_id`, `pay_structure_version_id`, `effective_from` (UNIQUE per vacancy), `change_kind` (`PUBLISH` now; `MOVE` / `LOCK_BREAK` later), `reason`, `changed_by_admin_id`, `quote_snapshot` JSONB. |
+| `vacancy_pay_component_value` (payroll) | The complete values of one period: every active Benefit and Extra Pay component with a value, UNIQUE (period, component). |
+
+Already-published vacancies were backfilled with a `PUBLISH` period on the version in force on their publish date,
+with that version's **default** values (`quote_snapshot = {"backfilled": true}`); their old values were not kept.
 
 **Example row** (what we'll follow through the rest of this guide):
 
@@ -292,14 +306,14 @@ list and manually direct-assign a replacement, which automatically closes the si
 |---|---|---|
 | `id` | UUID PK | |
 | `vacancy_type` | VARCHAR(20) | |
-| `field_key` | VARCHAR(30) | one of 8: `OVERTIME_TERMS`, `BONUS_PERCENT`, `EL_AMOUNT`, `PAYOUT_FREQUENCY`, `NIGHT_ALLOWANCE`, `TRIAL_PERIOD`, `WEEK_OFF_DAYS`, `LUNCH_TERMS` |
+| `field_key` | VARCHAR(30) | one of 5: `OVERTIME_TERMS`, `PAYOUT_FREQUENCY`, `TRIAL_PERIOD`, `WEEK_OFF_DAYS`, `LUNCH_TERMS` (`V73` deleted `BONUS_PERCENT`, `EL_AMOUNT`, `NIGHT_ALLOWANCE`) |
 | `visible` | BOOLEAN default true | |
 | `default_value` | VARCHAR(255) nullable | pre-fill value when hidden |
 | UNIQUE (`vacancy_type`, `field_key`) | | |
 
-32 rows total (4 types × 8 keys). The backend **never enforces this as validation** — a hidden field's
-submitted value is still accepted; it only controls what the frontend *shows*. Example: `NIGHT_ALLOWANCE`
-is hidden for all 4 types; `WEEK_OFF_DAYS` only shows for `SALARY`; `LUNCH_TERMS` only shows for `HOURLY`.
+20 rows total (4 types × 5 keys). The backend **never enforces this as validation** — a hidden field's
+submitted value is still accepted; it only controls what the frontend *shows*. Example: `WEEK_OFF_DAYS` only
+shows for `SALARY`; `LUNCH_TERMS` only shows for `HOURLY`. The pay fields come from the Pay Structure instead.
 
 #### `vacancy_application` — one worker's application-or-assignment against one vacancy
 
@@ -546,7 +560,7 @@ grace, no overtime).
 | audit columns | | |
 
 Note: this tracks **days**, not money — EL *money* travels with the worker and is computed by Payroll at
-credit time (`DEFAULT_EL_PERCENT`/`Vacancy.elAmount`), never stored here.
+credit time (`DEFAULT_EL_PERCENT` today; the Pay Structure from step 1f), never stored here.
 
 ---
 
@@ -575,7 +589,7 @@ this guide's flows read:
 
 | `setting_key` | Value from 01-Jan-2026 | What it's for |
 |---|---|---|
-| `STATUTORY_MIN_BONUS_PERCENT` | 8.33% | the legal floor a vacancy's own bonus% must meet |
+| `STATUTORY_MIN_BONUS_PERCENT` | 8.33% | the legal floor a vacancy's Bonus % must meet (checked by the quote at publish) |
 | `BONUS_BASE_CEILING` | ₹7,000 | government ceiling the bonus is calculated against |
 | `GST_PERCENT` | 18% | (billing-time concern, not used per-credit) |
 | `SALARY_MIN_WAGE_CHECK_DAYS` | 26 | days used in the SALARY minimum-wage check and SALARY↔hourly conversions (was `STANDARD_MONTH_DAYS`) |
@@ -587,8 +601,8 @@ this guide's flows read:
 | `AUTO_EXIT_ABSENCE_DAYS` | 3 | the auto-exit threshold (§3.5) |
 | `GRACE_PERIOD_DEFAULT_MINUTES` / `MIN` / `MAX` | 30 / 0 / 60 | attendance grace-window bounds |
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
-| `DEFAULT_BONUS_PERCENT` | 8.33% | DAILY/HOURLY/PIECE_RATE's own bonus % (SALARY uses the vacancy's own `bonus_percent` instead) |
-| `DEFAULT_EL_PERCENT` | 5% | DAILY/HOURLY/PIECE_RATE's own EL % (SALARY uses `elAmount`, a flat ₹) |
+| `DEFAULT_BONUS_PERCENT` | 8.33% | today's engine: DAILY/HOURLY/PIECE_RATE's bonus % (SALARY credits get none between steps 1e and 1f) |
+| `DEFAULT_EL_PERCENT` | 5% | today's engine: DAILY/HOURLY/PIECE_RATE's EL % (SALARY credits get none between steps 1e and 1f) |
 | `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
 | `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
 
@@ -601,8 +615,8 @@ whether it's **excluded** from the "wage base" test — today, `HRA`/`CONVEYANCE
 all excluded; `NIGHT_ALLOWANCE` is not. This reproduces the business spec's fixed rule ("minimum-wage-relevant
 pay = rate − bonus − EL") as data instead of hardcoded Java logic. **Read-only since redesign step 1b:** the
 admin API that edited these rows (`/api/v1/admin/pay-components`) was deleted, so the flags no longer change.
-The credit engine's 50% add-back (§4.6) and the vacancy publish check (§2.5) keep reading them until steps
-1e/1f, and step 1f drops both tables. The new admin screen that replaces them is Pay Structures
+The credit engine's 50% add-back (§4.6) keeps reading them until step 1f, which drops both tables (the vacancy
+publish check stopped reading them in step 1e). The new admin screen that replaces them is Pay Structures
 (`docs/payroll-api.md` §6.10).
 
 ### 4.3 Designation-level statutory switches
@@ -679,6 +693,10 @@ Conveyance = remaining − HRA
 Bonus      = bonusPercent% × min(Basic, monthlyBonusBaseCeiling)
 EL         = Vacancy.elAmount  (a flat ₹ figure the company chose, not a %)
 ```
+
+> **Between steps 1e and 1f** the vacancy's `bonusPercent` and `elAmount` no longer exist, so today's engine
+> gives Salary day credits **no Bonus and no EL**. Step 1f moves credits onto the new engine and the locked
+> pay terms.
 
 **Worked example** (`pay_rate = ₹20,000/month`, 30-day month, min wage ≈ ₹333.33/day → ₹10,000/month floor,
 bonus 8.33%, `el_amount = ₹833`):
@@ -775,9 +793,9 @@ throughout; the credit is just *labeled* `TRIAL` while within the window, purely
 ### 4.9 Overtime, and the anomaly worklist
 
 **Overtime** is always a **separate credit row** (`credit_type = OVERTIME`) — it never goes through the
-component split or any statutory step at all (per the spec). It's computed from that same day's own
-Basic (or Basic+HRA+Conveyance, if `overtime_base = GROSS`), converted to an hourly rate against the
-scheduled shift length, then multiplied by the overtime rate multiplier and the actual overtime hours.
+component split or any statutory step at all (per the spec). *Between steps 1e and 1f no overtime credits are
+made:* attendance still records the overtime minutes (overtime starts after the locked Overtime Pay "starts
+after" hours in force on the attendance date), and step 1f pays them with the new engine.
 
 **Anomalies** (`payroll_anomaly`) are a live worklist, never something that stops payroll from running:
 
@@ -965,9 +983,9 @@ vacancy:
   trial_period_hours = 4, trial_period_paid = true
 ```
 
-Admin publishes it on 2026-01-02 — the publish gate checks minimum wage (passes), bonus floor (8.33% ≥
-8.33%, passes), night shift (09:00–18:00, not a night shift, no transport-safety needed), resolves PF/ESIC/
-gratuity percentages for Security Guard (all enabled), stamps the cost snapshot.
+Admin publishes it on 2026-01-02 — night shift (09:00–18:00, not a night shift, no transport-safety needed),
+then payroll quotes it on the Daily Pay Structure: minimum wage (passes), legal limits (pass), statutory for
+Security Guard (all switched on). Payroll locks the pay terms (version, every value, the quote) from 2026-01-02.
 
 **2. Worker assigned (Vacancy module)**
 

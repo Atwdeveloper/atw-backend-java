@@ -1699,6 +1699,349 @@
       ]
     },
     {
+      "name": "Vacancy Pay Terms",
+      "description": "Payroll redesign step 1e (`docs/payroll-api.md` §6.12): the vacancy form's pay options, a quote from form values, and a published vacancy's locked pay terms. All three need `vacancy.view`. The vacancy's own cost preview (ATW-Vacancy -> Vacancy Lifecycle -> Vacancy Cost Preview) returns the same quote for a saved vacancy.",
+      "item": [
+        {
+          "name": "Pay Options",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const editable = (pm.response.json().data.options || []).find(o => o.editable);",
+                  "if (editable) { pm.environment.set('payComponentId', editable.componentId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-options?vacancyType=DAILY",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "pay-options"
+              ],
+              "query": [
+                {
+                  "key": "vacancyType",
+                  "value": "DAILY"
+                }
+              ]
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nThe vacancy form's pay fields for one vacancy type (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`), from its Pay Structure version in force today: one option per active Benefit and Extra Pay component that has a value, in calculation order. Show `editable: false` options read-only; for an editable one the company may pick a value from `lowerLimit` to `upperLimit`. Overtime Pay also has `startsAfter` (default and range of the hours after shift end before overtime starts). `legalMinimum` is the legal minimum today for Bonus %, Salary EL days and the Overtime multiplier.\n\nThe form sends only the changed values, as the vacancy's `payValues: [{componentId, value, startsAfterHours}]`. The Tests script saves the first editable option's id to `{{payComponentId}}`.\n\nThe example is the seeded Daily Pay Structure (Bonus and EL fixed and inside the rate; Overtime Pay and Festival Pay editable).\n\nNull fields are left out of the real JSON (a missing key means `null`); the saved example shows some of them for completeness.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown `vacancyType` | `VALIDATION_ERROR` | 400 |\n| No version in force today (never after `V69`) | `BUSINESS_RULE_VIOLATION` | 422 |"
+          },
+          "response": [
+            {
+              "name": "200 - Daily pay options",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-options?vacancyType=DAILY",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-options"
+                  ],
+                  "query": [
+                    {
+                      "key": "vacancyType",
+                      "value": "DAILY"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"vacancyType\": \"DAILY\",\n    \"payStructureVersionId\": \"5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c\",\n    \"versionNo\": 1,\n    \"effectiveFrom\": \"2026-01-01\",\n    \"options\": [ {\n      \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n      \"kind\": \"STATUTORY_BONUS\",\n      \"section\": \"BENEFITS\",\n      \"name\": \"Bonus\",\n      \"method\": \"PCT_OF_COMPONENTS\",\n      \"unitLabel\": \"(%)\",\n      \"paidWhen\": null,\n      \"baseText\": \"Basic Pay + Week-off Work Pay + Festival Pay\",\n      \"defaultValue\": 8.3300,\n      \"lowerLimit\": 8.3300,\n      \"upperLimit\": 8.3300,\n      \"editable\": false,\n      \"startsAfter\": null,\n      \"legalMinimum\": 8.33\n    }, {\n      \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n      \"kind\": \"EARNED_LEAVE\",\n      \"section\": \"BENEFITS\",\n      \"name\": \"Earned Leave\",\n      \"method\": \"PCT_OF_COMPONENTS\",\n      \"unitLabel\": \"(%)\",\n      \"paidWhen\": null,\n      \"baseText\": \"Basic Pay\",\n      \"defaultValue\": 5.0000,\n      \"lowerLimit\": 5.0000,\n      \"upperLimit\": 5.0000,\n      \"editable\": false,\n      \"startsAfter\": null,\n      \"legalMinimum\": null\n    }, {\n      \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n      \"kind\": \"OVERTIME_PAY\",\n      \"section\": \"EXTRA_PAY\",\n      \"name\": \"Overtime Pay\",\n      \"method\": \"MULTIPLE_OF_RATE\",\n      \"unitLabel\": \"(×)\",\n      \"paidWhen\": \"Approved overtime hours\",\n      \"baseText\": \"Basic Pay\",\n      \"defaultValue\": 2.0000,\n      \"lowerLimit\": 1.0000,\n      \"upperLimit\": 3.0000,\n      \"editable\": true,\n      \"startsAfter\": {\n        \"defaultHours\": 1,\n        \"lowerLimit\": 0,\n        \"upperLimit\": 4,\n        \"editable\": true\n      },\n      \"legalMinimum\": 2\n    }, {\n      \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n      \"kind\": \"NIGHT_ALLOWANCE\",\n      \"section\": \"EXTRA_PAY\",\n      \"name\": \"Night Allowance\",\n      \"method\": \"FLAT_AMOUNT\",\n      \"unitLabel\": \"(₹ per night shift)\",\n      \"paidWhen\": \"Night shift\",\n      \"baseText\": null,\n      \"defaultValue\": 0.0000,\n      \"lowerLimit\": 0.0000,\n      \"upperLimit\": 0.0000,\n      \"editable\": false,\n      \"startsAfter\": null,\n      \"legalMinimum\": null\n    }, {\n      \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n      \"kind\": \"WEEK_OFF_WORK_PAY\",\n      \"section\": \"EXTRA_PAY\",\n      \"name\": \"Week-off Work Pay\",\n      \"method\": \"MULTIPLE_OF_RATE\",\n      \"unitLabel\": \"(×)\",\n      \"paidWhen\": \"Week-off worked\",\n      \"baseText\": \"Basic Pay + House Rent Allowance + Conveyance Allowance\",\n      \"defaultValue\": 1.0000,\n      \"lowerLimit\": 1.0000,\n      \"upperLimit\": 1.0000,\n      \"editable\": false,\n      \"startsAfter\": null,\n      \"legalMinimum\": null\n    }, {\n      \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n      \"kind\": \"FESTIVAL_PAY\",\n      \"section\": \"EXTRA_PAY\",\n      \"name\": \"Festival Pay\",\n      \"method\": \"MULTIPLE_OF_RATE\",\n      \"unitLabel\": \"(×)\",\n      \"paidWhen\": \"Festival worked\",\n      \"baseText\": \"Basic Pay + House Rent Allowance + Conveyance Allowance\",\n      \"defaultValue\": 2.0000,\n      \"lowerLimit\": 1.0000,\n      \"upperLimit\": 3.0000,\n      \"editable\": true,\n      \"startsAfter\": null,\n      \"legalMinimum\": null\n    } ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cost Preview (form values)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/cost-preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "cost-preview"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vacancyType\": \"DAILY\",\n  \"companyId\": \"{{companyId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"payRate\": 1000.0,\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 60,\n  \"lunchPaid\": false,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"payValues\": [],\n  \"expectedWorkedShifts\": null,\n  \"expectedUnits\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nA quote from the vacancy form's values **before the vacancy is saved** (nothing is written): the same engine and numbers as the Pay Structure's Try it, for **one worker** - Salary: one month (30-day month, `expectedWorkedShifts` worked shifts, default 26); Daily and Hourly: one shift of the paid hours; Piece Rate: one shift making `expectedUnits` pieces (default 1). The worker is Try it's: age 30, ESIC eligible, no PF so far this month.\n\n`payValues` = only the company's picks (e.g. `[{\"componentId\": \"{{payComponentId}}\", \"value\": 2.5, \"startsAfterHours\": 2}]`); anything left out gets its default.\n\nThe response's `minimumWage` is the engine's own check (spec §6.3: the rate must carry Basic at the minimum wage with the Included Benefits on top; Daily/Hourly on the shift, Salary on 26 days x normal hours, Piece Rate not checked). What would stop a publish is returned in `blocks` (not as an error), and what is allowed but worth showing in `warnings`. Full field list: `docs/payroll-api.md` §6.12. Amounts are exact (up to 6 decimals).\n\nThe example: seeded Daily Pay Structure, ₹1,000, 09:00-18:00 with 60 min unpaid lunch = 8 paid hours, minimum wage ₹283.04 a day.\n\nNull fields are left out of the real JSON (a missing key means `null`); the saved example shows some of them for completeness.\n\n**Errors** (422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem)\n\n| Condition | Field |\n|---|---|\n| A pick that isn't a company choice, sent twice, outside its limits, more than 4 decimals | `payValues[i].componentId` / `.value` |\n| `startsAfterHours` on a component other than Overtime Pay, or outside its range | `payValues[i].startsAfterHours` |\n| A shift with no paid hours | `shiftEndTime` |\n| Unknown designation, or one with no skill category | `designationId` |\n| The address isn't the company's, or has no state | `companyAddressId` |\n| No minimum wage rate for that state and skill category today; a missing Payroll Setting | (no field) |"
+          },
+          "response": [
+            {
+              "name": "200 - Daily ₹1,000, 8 h",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/cost-preview",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "cost-preview"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyType\": \"DAILY\",\n  \"companyId\": \"{{companyId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"payRate\": 1000.0,\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 60,\n  \"lunchPaid\": false,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"payValues\": [],\n  \"expectedWorkedShifts\": null,\n  \"expectedUnits\": null\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"payStructureVersionId\": \"5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c\",\n    \"versionNo\": 1,\n    \"asOf\": \"2026-12-21\",\n    \"quotedFor\": \"One day: a shift of 8 h\",\n    \"payRate\": 1000.00,\n    \"payableHours\": 8,\n    \"nightShift\": false,\n    \"minimumDailyWage\": 283.04,\n    \"minimumWage\": {\n      \"applies\": true,\n      \"passed\": true,\n      \"hourlyWageAfterBenefits\": 116.67,\n      \"minimumHourlyWage\": 35.38,\n      \"minimumPayRate\": null,\n      \"message\": \"The pay rate after the Benefits inside it is ₹116.67 an hour; minimum wage is ₹35.38 an hour.\"\n    },\n    \"grossPayPerDay\": 1000.000000,\n    \"lines\": [ {\n      \"componentId\": \"6d64211d-9402-3c7f-b39a-0616e2b60f1a\",\n      \"name\": \"Basic Pay\",\n      \"section\": \"PAY_RATE_BREAKUP\",\n      \"amount\": 500.000000,\n      \"how\": \"50% of Pay Rate, never below minimum wage\",\n      \"extraPayPart\": false\n    }, {\n      \"componentId\": \"478111e3-9361-33dd-addf-299ebb38fb58\",\n      \"name\": \"House Rent Allowance\",\n      \"section\": \"PAY_RATE_BREAKUP\",\n      \"amount\": 250.000000,\n      \"how\": \"50% of Basic Pay, limited to what is left\",\n      \"extraPayPart\": false\n    }, {\n      \"componentId\": \"beb77e06-7886-399b-9cc1-ea0569bb2f83\",\n      \"name\": \"Conveyance Allowance\",\n      \"section\": \"PAY_RATE_BREAKUP\",\n      \"amount\": 183.350000,\n      \"how\": \"Whatever is left of the Pay Rate (always last)\",\n      \"extraPayPart\": false\n    }, {\n      \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n      \"name\": \"Bonus\",\n      \"section\": \"BENEFITS\",\n      \"amount\": 41.650000,\n      \"how\": \"8.33% of Basic Pay (inside the rate) + 8.33% of Week-off Work Pay + Festival Pay (on top, when paid)\",\n      \"extraPayPart\": false\n    }, {\n      \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n      \"name\": \"Earned Leave\",\n      \"section\": \"BENEFITS\",\n      \"amount\": 25.000000,\n      \"how\": \"5% of Basic Pay\",\n      \"extraPayPart\": false\n    } ],\n    \"statutoryRows\": [ {\n      \"categoryCode\": \"EPF\",\n      \"name\": \"Employee PF\",\n      \"paidBy\": \"WORKER\",\n      \"base\": 500.000000,\n      \"ratePercent\": 12.0000,\n      \"amount\": 60.000000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"EPF\",\n      \"name\": \"Employer EPF\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 3.6700,\n      \"amount\": 18.350000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"EPF\",\n      \"name\": \"Employer EPS\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 8.3300,\n      \"amount\": 41.650000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"EPF\",\n      \"name\": \"EDLI\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 0.5000,\n      \"amount\": 2.500000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"EPF\",\n      \"name\": \"Admin Charges\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 0.5000,\n      \"amount\": 2.500000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"ESIC\",\n      \"name\": \"Employee ESIC\",\n      \"paidBy\": \"WORKER\",\n      \"base\": 500.000000,\n      \"ratePercent\": 0.7500,\n      \"amount\": 3.750000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"ESIC\",\n      \"name\": \"Employer ESIC\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 3.2500,\n      \"amount\": 16.250000,\n      \"note\": null\n    }, {\n      \"categoryCode\": \"GRATUITY\",\n      \"name\": \"Gratuity\",\n      \"paidBy\": \"COMPANY\",\n      \"base\": 500.000000,\n      \"ratePercent\": 4.8100,\n      \"amount\": 24.050000,\n      \"note\": null\n    } ],\n    \"totals\": {\n      \"total\": 1000.000000,\n      \"wages\": 500.000000,\n      \"addBack\": 0.000000,\n      \"workerStatutory\": 63.750000,\n      \"companyStatutory\": 105.300000,\n      \"fund\": 0.000000,\n      \"wallet\": 936.250000,\n      \"companyCost\": 1105.300000,\n      \"fee\": 80.000000,\n      \"beforeGst\": 1185.300000,\n      \"gst\": 213.354000,\n      \"grandTotal\": 1398.654000\n    },\n    \"overtime\": {\n      \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n      \"name\": \"Overtime Pay\",\n      \"perHour\": 125.000000,\n      \"multiplier\": 2.0000,\n      \"baseNames\": \"Basic Pay\",\n      \"startsAfterHours\": 1\n    },\n    \"paidPerEvent\": [ {\n      \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n      \"name\": \"Overtime Pay\",\n      \"event\": \"Approved overtime hours\",\n      \"amount\": 125.000000,\n      \"how\": \"2 × hourly rate of Basic Pay, after 1 h\",\n      \"used\": true,\n      \"note\": null\n    }, {\n      \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n      \"name\": \"Night Allowance\",\n      \"event\": \"Night shift\",\n      \"amount\": 0.000000,\n      \"how\": \"₹0 per night shift\",\n      \"used\": false,\n      \"note\": \"Not used: this shift is not a night shift.\"\n    }, {\n      \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n      \"name\": \"Week-off Work Pay\",\n      \"event\": \"Week-off worked\",\n      \"amount\": 933.350000,\n      \"how\": \"1 × day pay (Basic Pay + House Rent Allowance + Conveyance Allowance), per week-off day\",\n      \"used\": true,\n      \"note\": null\n    }, {\n      \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n      \"name\": \"Festival Pay\",\n      \"event\": \"Festival worked\",\n      \"amount\": 933.350000,\n      \"how\": \"(multiplier 2 − 1) × day pay, on top of that day’s pay\",\n      \"used\": true,\n      \"note\": null\n    }, {\n      \"componentId\": \"9631cc73-9862-398f-bde9-f6f8d7a7c962\",\n      \"name\": \"Cancellation Compensation\",\n      \"event\": \"Company cancels a booked day late\",\n      \"amount\": null,\n      \"how\": \"from Payroll Settings → Cancellation\",\n      \"used\": true,\n      \"note\": null\n    } ],\n    \"valuesUsed\": [ {\n      \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n      \"name\": \"Bonus\",\n      \"value\": 8.3300,\n      \"unitLabel\": \"(%)\",\n      \"startsAfterHours\": null,\n      \"chosen\": false\n    }, {\n      \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n      \"name\": \"Earned Leave\",\n      \"value\": 5.0000,\n      \"unitLabel\": \"(%)\",\n      \"startsAfterHours\": null,\n      \"chosen\": false\n    }, {\n      \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n      \"name\": \"Overtime Pay\",\n      \"value\": 2.0000,\n      \"unitLabel\": \"(×)\",\n      \"startsAfterHours\": 1,\n      \"chosen\": false\n    }, {\n      \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n      \"name\": \"Night Allowance\",\n      \"value\": 0.0000,\n      \"unitLabel\": \"(₹ per night shift)\",\n      \"startsAfterHours\": null,\n      \"chosen\": false\n    }, {\n      \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n      \"name\": \"Week-off Work Pay\",\n      \"value\": 1.0000,\n      \"unitLabel\": \"(×)\",\n      \"startsAfterHours\": null,\n      \"chosen\": false\n    }, {\n      \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n      \"name\": \"Festival Pay\",\n      \"value\": 2.0000,\n      \"unitLabel\": \"(×)\",\n      \"startsAfterHours\": null,\n      \"chosen\": false\n    } ],\n    \"blocks\": [ ],\n    \"warnings\": [ ],\n    \"notes\": [ ],\n    \"statutoryVersions\": [ ],\n    \"assumptions\": {\n      \"daysInMonth\": 30,\n      \"workedShifts\": null,\n      \"units\": null,\n      \"workerAge\": 30,\n      \"esicEligible\": true,\n      \"employeePfAlreadyThisMonth\": 0,\n      \"normalHours\": 8,\n      \"serviceFeePercent\": 8,\n      \"gstPercent\": 18\n    }\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Pick outside its limits",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/cost-preview",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "cost-preview"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyType\": \"DAILY\",\n  \"companyId\": \"{{companyId}}\",\n  \"companyAddressId\": \"{{addressId}}\",\n  \"designationId\": \"{{designationId}}\",\n  \"payRate\": 1000.0,\n  \"shiftStartTime\": \"09:00:00\",\n  \"shiftEndTime\": \"18:00:00\",\n  \"lunchDurationMinutes\": 60,\n  \"lunchPaid\": false,\n  \"weekOffDays\": [\n    \"SUNDAY\"\n  ],\n  \"overtimeAllowed\": true,\n  \"payValues\": [],\n  \"expectedWorkedShifts\": null,\n  \"expectedUnits\": null\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Festival Pay must be between 1× and 3×.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"payValues[0].value\",\n        \"message\": \"Festival Pay must be between 1× and 3×.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"2a3b4c5d6e7f8091\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Vacancy Pay Terms",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/vacancies/{{vacancyId}}/pay-terms",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "vacancies",
+                "{{vacancyId}}",
+                "pay-terms"
+              ]
+            },
+            "description": "**Permission:** `vacancy.view`.\n\nA published vacancy's **locked pay terms**, oldest period first: the Pay Structure version, the complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote saved at publish (`quoteSnapshot`, same shape as Cost Preview). Publishing writes the first period (`changeKind: PUBLISH`, effective the publish day in IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A vacancy published before step 1e has a backfilled period with that version's default values, `quoteSnapshot: {\"backfilled\": true}` and no `changedBy`.\n\nAttendance takes Overtime Pay's \"starts after\" hours from the period in force on the attendance date. Needs `{{vacancyId}}` of a published vacancy (ATW-Vacancy -> Create Vacancy, then Publish Vacancy).\n\nNull fields are left out of the real JSON (a missing key means `null`); the saved example shows some of them for completeness.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No pay terms: not published, or no such vacancy | `RESOURCE_NOT_FOUND` | 404 |"
+          },
+          "response": [
+            {
+              "name": "200 - Locked at publish",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/vacancies/{{vacancyId}}/pay-terms",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "pay-terms"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"vacancyId\": \"7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a\",\n    \"periods\": [\n      {\n        \"id\": \"8e7d6c5b-4a3f-4e2d-9c1b-0a9f8e7d6c5b\",\n        \"effectiveFrom\": \"2026-12-21\",\n        \"changeKind\": \"PUBLISH\",\n        \"reason\": null,\n        \"changedBy\": {\n          \"id\": \"1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9\",\n          \"name\": \"Super Admin\",\n            \"userType\": \"ADMIN\"\n        },\n        \"createdAt\": \"2026-12-21T05:30:00Z\",\n        \"payStructureVersionId\": \"5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c\",\n        \"versionNo\": 1,\n        \"values\": [\n          {\n            \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n            \"name\": \"Bonus\",\n            \"value\": 8.33,\n            \"unitLabel\": \"(%)\",\n            \"startsAfterHours\": null\n          },\n          {\n            \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n            \"name\": \"Earned Leave\",\n            \"value\": 5.0,\n            \"unitLabel\": \"(%)\",\n            \"startsAfterHours\": null\n          },\n          {\n            \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n            \"name\": \"Overtime Pay\",\n            \"value\": 2.0,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": 1\n          },\n          {\n            \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n            \"name\": \"Night Allowance\",\n            \"value\": 0.0,\n            \"unitLabel\": \"(₹ per night shift)\",\n            \"startsAfterHours\": null\n          },\n          {\n            \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n            \"name\": \"Week-off Work Pay\",\n            \"value\": 1.0,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": null\n          },\n          {\n            \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n            \"name\": \"Festival Pay\",\n            \"value\": 2.0,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": null\n          }\n        ],\n        \"quoteSnapshot\": {\n          \"payStructureVersionId\": \"5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c\",\n          \"versionNo\": 1,\n          \"asOf\": \"2026-12-21\",\n          \"quotedFor\": \"One day: a shift of 8 h\",\n          \"payRate\": 1000.00,\n          \"payableHours\": 8,\n          \"nightShift\": false,\n          \"minimumDailyWage\": 283.04,\n          \"minimumWage\": {\n            \"applies\": true,\n            \"passed\": true,\n            \"hourlyWageAfterBenefits\": 116.67,\n            \"minimumHourlyWage\": 35.38,\n            \"minimumPayRate\": null,\n            \"message\": \"The pay rate after the Benefits inside it is ₹116.67 an hour; minimum wage is ₹35.38 an hour.\"\n          },\n          \"grossPayPerDay\": 1000.000000,\n          \"lines\": [ {\n            \"componentId\": \"6d64211d-9402-3c7f-b39a-0616e2b60f1a\",\n            \"name\": \"Basic Pay\",\n            \"section\": \"PAY_RATE_BREAKUP\",\n            \"amount\": 500.000000,\n            \"how\": \"50% of Pay Rate, never below minimum wage\",\n            \"extraPayPart\": false\n          }, {\n            \"componentId\": \"478111e3-9361-33dd-addf-299ebb38fb58\",\n            \"name\": \"House Rent Allowance\",\n            \"section\": \"PAY_RATE_BREAKUP\",\n            \"amount\": 250.000000,\n            \"how\": \"50% of Basic Pay, limited to what is left\",\n            \"extraPayPart\": false\n          }, {\n            \"componentId\": \"beb77e06-7886-399b-9cc1-ea0569bb2f83\",\n            \"name\": \"Conveyance Allowance\",\n            \"section\": \"PAY_RATE_BREAKUP\",\n            \"amount\": 183.350000,\n            \"how\": \"Whatever is left of the Pay Rate (always last)\",\n            \"extraPayPart\": false\n          }, {\n            \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n            \"name\": \"Bonus\",\n            \"section\": \"BENEFITS\",\n            \"amount\": 41.650000,\n            \"how\": \"8.33% of Basic Pay (inside the rate) + 8.33% of Week-off Work Pay + Festival Pay (on top, when paid)\",\n            \"extraPayPart\": false\n          }, {\n            \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n            \"name\": \"Earned Leave\",\n            \"section\": \"BENEFITS\",\n            \"amount\": 25.000000,\n            \"how\": \"5% of Basic Pay\",\n            \"extraPayPart\": false\n          } ],\n          \"statutoryRows\": [ {\n            \"categoryCode\": \"EPF\",\n            \"name\": \"Employee PF\",\n            \"paidBy\": \"WORKER\",\n            \"base\": 500.000000,\n            \"ratePercent\": 12.0000,\n            \"amount\": 60.000000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"EPF\",\n            \"name\": \"Employer EPF\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 3.6700,\n            \"amount\": 18.350000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"EPF\",\n            \"name\": \"Employer EPS\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 8.3300,\n            \"amount\": 41.650000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"EPF\",\n            \"name\": \"EDLI\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 0.5000,\n            \"amount\": 2.500000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"EPF\",\n            \"name\": \"Admin Charges\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 0.5000,\n            \"amount\": 2.500000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"ESIC\",\n            \"name\": \"Employee ESIC\",\n            \"paidBy\": \"WORKER\",\n            \"base\": 500.000000,\n            \"ratePercent\": 0.7500,\n            \"amount\": 3.750000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"ESIC\",\n            \"name\": \"Employer ESIC\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 3.2500,\n            \"amount\": 16.250000,\n            \"note\": null\n          }, {\n            \"categoryCode\": \"GRATUITY\",\n            \"name\": \"Gratuity\",\n            \"paidBy\": \"COMPANY\",\n            \"base\": 500.000000,\n            \"ratePercent\": 4.8100,\n            \"amount\": 24.050000,\n            \"note\": null\n          } ],\n          \"totals\": {\n            \"total\": 1000.000000,\n            \"wages\": 500.000000,\n            \"addBack\": 0.000000,\n            \"workerStatutory\": 63.750000,\n            \"companyStatutory\": 105.300000,\n            \"fund\": 0.000000,\n            \"wallet\": 936.250000,\n            \"companyCost\": 1105.300000,\n            \"fee\": 80.000000,\n            \"beforeGst\": 1185.300000,\n            \"gst\": 213.354000,\n            \"grandTotal\": 1398.654000\n          },\n          \"overtime\": {\n            \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n            \"name\": \"Overtime Pay\",\n            \"perHour\": 125.000000,\n            \"multiplier\": 2.0000,\n            \"baseNames\": \"Basic Pay\",\n            \"startsAfterHours\": 1\n          },\n          \"paidPerEvent\": [ {\n            \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n            \"name\": \"Overtime Pay\",\n            \"event\": \"Approved overtime hours\",\n            \"amount\": 125.000000,\n            \"how\": \"2 × hourly rate of Basic Pay, after 1 h\",\n            \"used\": true,\n            \"note\": null\n          }, {\n            \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n            \"name\": \"Night Allowance\",\n            \"event\": \"Night shift\",\n            \"amount\": 0.000000,\n            \"how\": \"₹0 per night shift\",\n            \"used\": false,\n            \"note\": \"Not used: this shift is not a night shift.\"\n          }, {\n            \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n            \"name\": \"Week-off Work Pay\",\n            \"event\": \"Week-off worked\",\n            \"amount\": 933.350000,\n            \"how\": \"1 × day pay (Basic Pay + House Rent Allowance + Conveyance Allowance), per week-off day\",\n            \"used\": true,\n            \"note\": null\n          }, {\n            \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n            \"name\": \"Festival Pay\",\n            \"event\": \"Festival worked\",\n            \"amount\": 933.350000,\n            \"how\": \"(multiplier 2 − 1) × day pay, on top of that day’s pay\",\n            \"used\": true,\n            \"note\": null\n          }, {\n            \"componentId\": \"9631cc73-9862-398f-bde9-f6f8d7a7c962\",\n            \"name\": \"Cancellation Compensation\",\n            \"event\": \"Company cancels a booked day late\",\n            \"amount\": null,\n            \"how\": \"from Payroll Settings → Cancellation\",\n            \"used\": true,\n            \"note\": null\n          } ],\n          \"valuesUsed\": [ {\n            \"componentId\": \"97e1221a-63b5-3243-a149-752cffbba036\",\n            \"name\": \"Bonus\",\n            \"value\": 8.3300,\n            \"unitLabel\": \"(%)\",\n            \"startsAfterHours\": null,\n            \"chosen\": false\n          }, {\n            \"componentId\": \"8f09f1b8-6e4b-3bff-abbe-d1593b060d94\",\n            \"name\": \"Earned Leave\",\n            \"value\": 5.0000,\n            \"unitLabel\": \"(%)\",\n            \"startsAfterHours\": null,\n            \"chosen\": false\n          }, {\n            \"componentId\": \"0f2c9687-409a-3720-809d-39f46be93a6f\",\n            \"name\": \"Overtime Pay\",\n            \"value\": 2.0000,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": 1,\n            \"chosen\": false\n          }, {\n            \"componentId\": \"4145bf7d-9b7a-3596-a303-ff717b69c9fb\",\n            \"name\": \"Night Allowance\",\n            \"value\": 0.0000,\n            \"unitLabel\": \"(₹ per night shift)\",\n            \"startsAfterHours\": null,\n            \"chosen\": false\n          }, {\n            \"componentId\": \"a1bdb72a-d419-3dc1-9e45-b31d7e4c4360\",\n            \"name\": \"Week-off Work Pay\",\n            \"value\": 1.0000,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": null,\n            \"chosen\": false\n          }, {\n            \"componentId\": \"fa2a3868-3d3b-36ab-aa1f-c192398ffe3d\",\n            \"name\": \"Festival Pay\",\n            \"value\": 2.0000,\n            \"unitLabel\": \"(×)\",\n            \"startsAfterHours\": null,\n            \"chosen\": false\n          } ],\n          \"blocks\": [ ],\n          \"warnings\": [ ],\n          \"notes\": [ ],\n          \"statutoryVersions\": [ ],\n          \"assumptions\": {\n            \"daysInMonth\": 30,\n            \"workedShifts\": null,\n            \"units\": null,\n            \"workerAge\": 30,\n            \"esicEligible\": true,\n            \"employeePfAlreadyThisMonth\": 0,\n            \"normalHours\": 8,\n            \"serviceFeePercent\": 8,\n            \"gstPercent\": 18\n          }\n        }\n      }\n    ]\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "404 - Not published",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/vacancies/{{vacancyId}}/pay-terms",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "vacancies",
+                    "{{vacancyId}}",
+                    "pay-terms"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"This vacancy has no pay terms: it is not published, or it doesn't exist.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-21T10:00:00Z\",\n    \"traceId\": \"3b4c5d6e7f809102\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Deductions",
       "description": "Company-side worker deductions (`AdminDeductionController`, governing spec Sec 5.6), each of one **deduction type** from **Deduction Types** (seeded Food, Accommodation, Travel - usable immediately - and Custom, which needs a different admin's maker-checker approval). Requests send `deductionTypeId` (run **List Deduction Types** first; it saves `{{deductionTypeId}}`); responses return `deductionTypeId` + `deductionTypeName`. No statutory value lives here at all - PF/ESIC/gratuity are computed entirely separately inside the payroll-credit engine from the Statutory screen, never represented as a deduction row. No edit/cancel endpoint exists for an existing deduction - only create (single/bulk), decide, get, and list.",
       "item": [

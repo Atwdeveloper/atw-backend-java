@@ -31,7 +31,7 @@ import java.util.UUID;
  * {@link PayStructureSeedSpecs#EPF}, {@link PayStructureSeedSpecs#ESIC} and {@link PayStructureSeedSpecs#GRATUITY},
  * so the seeded components' ticks point at them.</p>
  */
-final class EngineFixtures {
+public final class EngineFixtures {
 
     static final UUID EMPLOYEE_PF = statutoryId("Employee PF");
     static final UUID EMPLOYER_EPF = statutoryId("Employer EPF");
@@ -87,7 +87,7 @@ final class EngineFixtures {
     // ---- law and settings -------------------------------------------------------------------------------------
 
     /** V68's seeded law (version 1 of EPF, ESIC and Gratuity), switched on or off by the spec's switch row. */
-    static StatutoryLaw law(PayStructureSpec spec) {
+    public static StatutoryLaw law(PayStructureSpec spec) {
         return new StatutoryLaw(List.of(
                 epf(spec.switchedOn(PayStructureSeedSpecs.EPF)),
                 esic(spec.switchedOn(PayStructureSeedSpecs.ESIC)),
@@ -140,7 +140,7 @@ final class EngineFixtures {
      * The mockup's settings (SETTINGS_SEED + FEE_PCT): 8 normal hours, ceiling ₹7,000, Piece top-up Off, Salary
      * Benefits into the fund, other types' Benefits with each credit, GST 18%, service fee 8%.
      */
-    static PaySettings settings() {
+    public static PaySettings settings() {
         return settings(false);
     }
 

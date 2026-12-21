@@ -32,12 +32,18 @@ import java.util.UUID;
  * codebase that already legally depends on BOTH {@code vacancy.application.lookup} (for the assignment
  * schedule/pay-structure) AND this module (for rate lookups), so it is the correct, acyclic place to
  * translate those two modules' own rich types into this plain shape before calling across the boundary.
- * {@code vacancyType}/{@code overtimeBase} are passed as the enum's own {@code name()} string rather than
- * {@code vacancy.domain.VacancyType}/{@code WageBase} themselves, for the identical cycle-avoidance
- * reason.</p>
+ * {@code vacancyType} is passed as the enum's own {@code name()} string rather than
+ * {@code vacancy.domain.VacancyType} itself, for the identical cycle-avoidance reason.</p>
+ *
+ * <p><strong>Payroll redesign step 1e</strong> removed the old per-vacancy {@code bonusPercent}, {@code elAmount},
+ * {@code overtimeRateMultiplier} and {@code overtimeBase} (the vacancy's locked pay terms replace them) and added
+ * {@code vacancyId}, the key of those terms (plan §12). Until step 1f moves crediting to the new engine, the old
+ * flow credits Salary with no bonus or EL and creates no overtime credits.</p>
  */
 public record PayrollIngestionRequest(
         UUID vacancyApplicationId,
+        /** The vacancy: the key of its locked pay terms in payroll ({@code vacancy_pay_structure}). */
+        UUID vacancyId,
         UUID workerId,
         UUID companyId,
         UUID designationId,
@@ -50,14 +56,7 @@ public record PayrollIngestionRequest(
         LocalTime shiftEndTime,
         Set<DayOfWeek> weekOffDays,
         BigDecimal payRate,
-        /** SALARY-only input - see {@code PayrollSettingKey.DEFAULT_BONUS_PERCENT}'s own Javadoc for why this is never read for the other types. */
-        BigDecimal bonusPercent,
-        /** SALARY-only input, already a flat MONTHLY rupee figure - see {@code PayrollSettingKey.DEFAULT_EL_PERCENT}'s own Javadoc. */
-        BigDecimal elAmount,
         boolean overtimeAllowed,
-        BigDecimal overtimeRateMultiplier,
-        /** {@code "BASIC"} or {@code "GROSS"} (the enum's own {@code name()}), or {@code null} when overtime is not allowed at all. */
-        String overtimeBase,
         Integer trialPeriodDays,
         Integer trialPeriodHours,
         /** The vacancy's own configured flag - whether its trial window pays the worker regardless of pass/fail outcome. Drives the hold/release/forfeit rule together with {@link #trialPassed} - see {@code payroll.domain.PayrollCreditStatus#HELD}'s own Javadoc. */

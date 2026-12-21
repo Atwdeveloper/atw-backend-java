@@ -106,8 +106,9 @@ public enum PayrollSettingKey {
     /**
      * The Bonus % (Sec 3.5 government-ceiling method, e.g. 8.33) the old engine uses for DAILY, HOURLY and PIECE_RATE
      * credits. The spec draws the line the schema doesn't: "Daily/hourly/piece: method and percentage set by ADMIN"
-     * vs "Salary: company enters only the percentage in the vacancy" (Sec 3.5), so {@code Vacancy.bonusPercent} and
-     * {@code elAmount} are read only for SALARY credits. Copied from the old {@code payroll_rate} row by V70.
+     * vs "Salary: company enters only the percentage in the vacancy" (Sec 3.5). The vacancy's own Bonus and EL columns
+     * that SALARY credits read were dropped by V73 (step 1e), so SALARY credits carry no Bonus or EL until the step 1f
+     * engine wiring. Copied from the old {@code payroll_rate} row by V70.
      */
     DEFAULT_BONUS_PERCENT(SettingGroup.OLD_ENGINE, "Bonus % (Daily / Hourly / Piece)", SettingType.NUMBER, "%",
             NumberRule.between("0", "100"), List.of(), false,
@@ -115,7 +116,7 @@ public enum PayrollSettingKey {
                     + "it in step 1f."),
     /**
      * The EL % (of Basic) the old engine uses for DAILY, HOURLY and PIECE_RATE credits: the non-SALARY counterpart of
-     * {@code Vacancy.elAmount}, which for SALARY is a flat monthly rupee figure (Sec 2.3), not a percentage. Same
+     * the vacancy's former EL amount (a flat monthly rupee figure for SALARY, Sec 2.3; dropped by V73). Same
      * reasoning as {@link #DEFAULT_BONUS_PERCENT}.
      */
     DEFAULT_EL_PERCENT(SettingGroup.OLD_ENGINE, "EL % (Daily / Hourly / Piece)", SettingType.NUMBER, "%",

@@ -1,31 +1,23 @@
 package in.anytimework.atwbackend.vacancy.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
+
 import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * The per-worker cost breakdown plus a grand total for this vacancy's CURRENT {@code headcountRequired}
- * - returned by {@code VacancyService.costPreview}. {@code headcountRequired} is always read live (never
- * a stored, pre-multiplied figure - see {@link in.anytimework.atwbackend.vacancy.domain.Vacancy}'s class
- * Javadoc on {@code costBeforeFeePerWorkerSnapshot}), so {@code grandTotal} always reflects this
- * vacancy's CURRENT headcount even if it changed after publish.
+ * A vacancy's cost - returned by {@code VacancyService.costPreview}: payroll's quote for one worker (one month for
+ * Salary, one shift otherwise) and {@code totalForHeadcount}, the quote's {@code totals.grandTotal} times the
+ * vacancy's CURRENT {@code headcountRequired} (always read live, never stored - headcount can increase after publish).
  *
- * <p>Works identically for a {@code DRAFT} vacancy (every percentage freshly resolved from today's
- * rates/designation flags) and a {@code PUBLISHED} one (the percentages are the ones frozen at publish
- * time) - see {@code VacancyService.costPreview}'s own Javadoc for exactly how the two differ (only in
- * WHERE the percentages come from, never in the per-component formula, which is
- * {@link VacancyCostCalculator#calculate} either way).</p>
+ * @param locked {@code true} once published: the quote uses the Pay Structure version and values payroll locked at
+ *               publish; {@code false} for a DRAFT, quoted on today's version
  */
 public record VacancyCostPreviewView(
         UUID vacancyId,
         int headcountRequired,
-        BigDecimal rate,
-        BigDecimal bonus,
-        BigDecimal el,
-        BigDecimal employerPf,
-        BigDecimal employerEsi,
-        BigDecimal gratuity,
-        BigDecimal perWorkerSubtotal,
-        BigDecimal grandTotal
+        boolean locked,
+        VacancyPayQuote quote,
+        BigDecimal totalForHeadcount
 ) {
 }

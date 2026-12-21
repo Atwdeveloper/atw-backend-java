@@ -1597,8 +1597,8 @@ statutory screen has one), and the collections in `postman/` have no Pay Structu
 A statutory category (EPF, ESIC, Gratuity, or one added later) can be switched **Off for one designation from a
 date** (plan §4.2 condition 3). With no change, every category is **On** ("no row = On"), so a new designation
 or a new category needs nothing. A category applies to a credit only if it is also active in the law (§6.9)
-and, from step 1e, switched on in the vacancy's Pay Structure. Today the vacancy cost at publish (employer PF,
-ESIC, Gratuity) and the old engine (employee and employer shares) read the switches in force on their date.
+and switched on in the vacancy's Pay Structure. The vacancy quote and its lock at publish (§6.12) and the old
+engine (employee and employer shares) read the switches in force on their date.
 
 | Method & path | Permission | Notes |
 |---|---|---|
@@ -1622,6 +1622,119 @@ then the current switches stay.`
 designation); `This change was already cancelled.`; `This switch is in force since 01-Jan-2026. A switch in
 force can't be cancelled; schedule a new change instead.`; warns about a later change of the same category.
 The cancelled row stays (status `CANCELLED`) for the audit trail.
+
+### 6.12 Vacancy pay terms (payroll redesign, step 1e) — `/api/v1/admin/payroll`
+
+> **Replaces** the vacancy's own pay columns (`bonusPercent`, `elAmount`, `overtimeRateMultiplier`,
+> `overtimeMinimumHours`, `overtimeBase`, `nightAllowanceAmount`), its cost snapshot (`minimumWageRateSnapshot`,
+> `cost*PercentUsed`, `costBeforeFeePerWorkerSnapshot`) and the old cost calculator. `V73` dropped those columns;
+> already-published vacancies got pay terms on the version in force on their publish date **with that version's
+> default values** (the old values were not copied, plan §18 AH).
+
+A vacancy's pay comes from its type's **Pay Structure** (§6.10). The company may change only the values the admin
+left open (a component whose company lower limit is below its upper limit, and Overtime Pay's "starts after"
+hours when its range allows). Those picks go in the vacancy's `payValues` (see `docs/vacancy-api.md`): free while
+the vacancy is DRAFT, frozen once it is published. **Publishing locks the pay terms in payroll**: the version, the
+complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote. From
+then on the lock is what payroll and attendance use.
+
+As in §6.10, **null fields are left out of the JSON**: where a table below says a field is `null`, the key is
+missing from the real response (the examples show it for completeness).
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| `GET /pay-options?vacancyType=` | `vacancy.view` | The vacancy form's pay fields for a type, from the version in force today. |
+| `POST /cost-preview` | `vacancy.view` | A quote from form values, before the vacancy is saved. Nothing is written. |
+| `GET /vacancies/{vacancyId}/pay-terms` | `vacancy.view` | A published vacancy's locked pay terms. 404 when it has none. |
+
+The vacancy's own `GET /api/v1/admin/vacancies/{id}/cost-preview` returns the same quote for a saved vacancy (DRAFT:
+today's version and its picks; published: its locked version and values) plus `totalForHeadcount`.
+
+#### `GET /pay-options?vacancyType=DAILY`
+
+`VacancyPayOptionsView`: `{vacancyType, payStructureVersionId, versionNo, effectiveFrom, options: [...]}`, one
+option per active Benefit and Extra Pay component that has a value, in calculation order:
+
+| Field | Meaning |
+|---|---|
+| `componentId`, `kind`, `section`, `name`, `method` | The component (`section` is `BENEFITS` or `EXTRA_PAY`). |
+| `unitLabel` | How the value reads, e.g. `% of Basic Pay`, `× the hourly rate`, `days of pay`. |
+| `paidWhen` | Extra Pay only: the event, e.g. `Approved overtime hours`. |
+| `baseText` | The base, e.g. `Basic Pay`; `null` when none. |
+| `defaultValue`, `lowerLimit`, `upperLimit` | The default and the company limits. |
+| `editable` | `true` when the company may pick a value (lower < upper). Show the others read-only. |
+| `startsAfter` | Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`. |
+| `legalMinimum` | Bonus %, Salary EL days and Overtime multiplier: the legal minimum today, else `null`. |
+
+422 `No Daily Pay Structure version is in force on 21-Dec-2026.` (or `There is no Daily Pay Structure.`) should never happen after V69.
+
+#### `POST /cost-preview`
+
+Body (`VacancyCostPreviewRequest`): `{vacancyType, companyId, companyAddressId, designationId, payRate,
+shiftStartTime, shiftEndTime, lunchDurationMinutes, lunchPaid, weekOffDays, overtimeAllowed, payValues,
+expectedWorkedShifts, expectedUnits}`. `payValues` is a list of `{componentId, value, startsAfterHours}` (only the
+company's picks; anything left out gets its default). `expectedWorkedShifts` (Salary, default 26) and
+`expectedUnits` (Piece Rate, default 1) only shape the quote.
+
+Refusals (422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem; the message is the problem itself when
+there is one, else a count):
+
+- a pick: `payValues[0].componentId` *"… is not a company choice in the Daily Pay Structure in force."*, *"Festival
+  Pay is sent twice."*; `payValues[0].value` *"Festival Pay must be between 1× and 3×."*, *"… is fixed at …"*,
+  *"… can have at most 4 decimals."*; `payValues[0].startsAfterHours` *"Only Overtime Pay has “starts after”
+  hours."*, *"Overtime must start after 0 to 4 hours."*;
+- the shift and the quote inputs: `shiftEndTime` *"The shift has no paid hours: check the shift times and the unpaid
+  lunch."*; `payRate` *"Enter a pay rate above 0."*; `expectedWorkedShifts` *"Worked shifts must be from 0 to 31."*;
+  `expectedUnits` *"Enter the pieces made: 0 or more."*;
+- the minimum wage: `designationId` *"Unknown designation."* or *"This designation has no skill category, so its
+  minimum wage can't be found."*; `companyAddressId` *"Can't find the state of this company address …"*; *"No
+  minimum wage rate is configured for this state and skill category on 21-Dec-2026. Configure one first."*;
+- a missing Payroll Setting the quote needs (normal hours, service fee, GST, the Salary check days, the night
+  window).
+
+The **blocks** a publish would refuse (minimum wage, a legal limit) are **not** refusals here: the quote returns
+them in `blocks`, so the form can show them next to the numbers.
+
+**Response: `VacancyPayQuote`** (also inside the vacancy cost preview and saved as the lock's `quoteSnapshot`):
+
+| Field | Meaning |
+|---|---|
+| `payStructureVersionId`, `versionNo`, `asOf` | The version and the day the quote is for. |
+| `quotedFor` | e.g. `One day: a shift of 8 h`, `One month (30 days, 26 worked shifts)`. |
+| `payRate`, `payableHours` | The rate and the shift's paid hours (start to end, overnight wraps, minus an unpaid lunch). `payableHours` is `null` for Salary. |
+| `nightShift` | The Payroll Settings night window overlaps the shift. |
+| `minimumDailyWage` | The state × skill category rate on `asOf`. |
+| `minimumWage` | `{applies, passed, hourlyWageAfterBenefits, minimumHourlyWage, minimumPayRate, message}`. The engine's own check (spec §6.3): the rate must carry Basic at the minimum wage with the Included Benefits on top. Daily and Hourly are checked on the shift; Salary on 26 days ("salary minimum-wage check: days") × normal hours; Piece Rate is not checked (`applies: false`). On a failure `minimumPayRate` is the lowest passing rate, rounded up to the paisa. |
+| `grossPayPerDay` | Salary: the check month's pay and on-top Benefits ÷ 26; Daily: the shift's; Hourly and Piece Rate: `null`. The vacancy compares it with the designation's gross pay cap. |
+| `lines` | The pay lines: `{componentId, name, section, amount, how, extraPayPart}`. |
+| `statutoryRows` | `{categoryCode, name, paidBy, base, ratePercent, amount, note}`. |
+| `totals` | `{total, wages, addBack, workerStatutory, companyStatutory, fund, wallet, companyCost, fee, beforeGst, gst, grandTotal}`: the same numbers as Try it (§6.10.6). Amounts are exact (up to 6 decimals); round for display. |
+| `overtime` | When overtime is allowed: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`. |
+| `paidPerEvent` | Try it's "Paid per event" rows, `{componentId, name, event, amount, how, used, note}`. `used: false` with a note when the vacancy can't have the event (no week-off days, overtime not allowed, not a night shift). |
+| `valuesUsed` | Every value in force: `{componentId, name, value, unitLabel, startsAfterHours, chosen}` (`chosen` = the company's pick). |
+| `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting. |
+| `warnings` | Allowed but worth showing: Overtime below the legal multiplier. |
+| `notes` | The engine's notes, as in Try it. |
+| `statutoryVersions` | `{categoryId, code, name, versionId, effectiveFrom}` of each statutory category applied. |
+| `assumptions` | `{daysInMonth, workedShifts, units, workerAge, esicEligible, employeePfAlreadyThisMonth, normalHours, serviceFeePercent, gstPercent}`: the quote's worker is Try it's (age 30, ESIC eligible, no PF so far). |
+
+Worked check (plan §6.3, `VacancyPayQuoterTest`): Daily ₹200, a 4-hour shift, minimum wage ₹283.04 a day →
+`minimumWage.hourlyWageAfterBenefits` **₹45.28**, passed (minimum ₹35.38). Daily ₹150 on the same shift fails with
+`minimumPayRate` **160.39**. Daily ₹1,000, 8 hours → `totals.wallet` 936.25, `grandTotal` 1,398.65 (plan Example 1).
+
+#### `GET /vacancies/{vacancyId}/pay-terms`
+
+`VacancyPayTermsView`: `{vacancyId, periods: [...]}`, oldest first. Each period: `{id, effectiveFrom, changeKind,
+reason, changedBy: {id, name}, createdAt, payStructureVersionId, versionNo, values: [{componentId, name, value,
+unitLabel, startsAfterHours}], quoteSnapshot}`. Step 1e writes only `changeKind: PUBLISH` (effective the publish
+day, IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A backfilled period (V73) has
+`quoteSnapshot: {"backfilled": true}` and `changedBy: null`. 404 `This vacancy has no pay terms: it is not
+published, or it doesn't exist.`
+
+**What reads the lock:** attendance check-out takes Overtime Pay's "starts after" hours from the period in force on
+the attendance date (no period = no overtime). The vacancy cost preview of a published vacancy uses the locked
+version and values with today's law, settings and minimum wage, and the current pay rate. *(Until step 1f the old
+credit flow makes no overtime credits and Salary day credits carry no Bonus or EL.)*
 
 ---
 
@@ -1700,6 +1813,7 @@ already computed and saved — a `PayrollCredit` row, once saved, is never recom
 | `deduction.approve` | Decide a pending deduction (§6.2) |
 | `payroll.setup_view` | Read Payroll Setup: statutory categories (§6.9), Pay Structures incl. Try it (§6.10), Payroll Settings (§6.6), designation switches (§6.11). Seeded by `V68` |
 | `payroll.deduction_type_manage` | Deduction types (§6.7): add (with approval), rename, payslip name, Active/Inactive. Seeded by `V71` |
+| `vacancy.view` | The vacancy pay-terms endpoints (§6.12): pay options, cost preview, a vacancy's pay terms. The vacancy module's own code, reused because the vacancy screens call them |
 
 **Super Admin only, no code grants it:** statutory changes, Pay Structure draft actions, every Payroll Settings
 change and preview, designation switch changes, a deduction type without approval (new, or switched off), and
