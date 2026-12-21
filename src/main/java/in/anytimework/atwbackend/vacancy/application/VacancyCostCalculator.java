@@ -135,8 +135,9 @@ final class VacancyCostCalculator {
      * matches each against the vacancy's own known fields: {@code "BONUS"} -&gt; {@code bonusPercent}
      * (converted to a rupee amount first, then to its hourly equivalent), {@code "EL"} -&gt;
      * {@code elAmount} (already a rupee amount). A code with no corresponding {@code case} here
-     * (including, today, {@code "NIGHT_ALLOWANCE"}) is a no-op - exactly as the governing spec intends, so
-     * a newly-ticked component needs no code change here unless a field is actually added to match it.
+     * (including, today, {@code "NIGHT_ALLOWANCE"}) is a no-op - exactly as the governing spec intends. Since
+     * payroll redesign step 1b those codes come from the legacy, read-only pay component catalog (no admin API
+     * any more), so the set no longer changes until a later redesign step replaces this check (plan §13).
      */
     static BigDecimal hourlyEquivalentWageBase(VacancyType vacancyType, BigDecimal payRate, BigDecimal bonusPercent,
                                                BigDecimal elAmount, Set<String> excludedComponentCodes,

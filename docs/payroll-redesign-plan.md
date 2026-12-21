@@ -1,6 +1,6 @@
 # Payroll Redesign: Plan
 
-> **Status:** Phase 1 in progress. **Step 1a (statutory) is built and tested (19 Dec)**; steps 1b to 1f are not started. Review rounds 1 to 5 are applied (see the boxes below). Everything in §18 is now decided. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
+> **Status:** Phase 1 in progress. **Step 1a (statutory) is built and tested (19 Dec). Step 1b (Pay Structures) is built and tested (21 Dec)**; steps 1c to 1f are not started. Review rounds 1 to 5 are applied (see the boxes below). §18 A to AD are decided; §18 AE lists the routine choices made while building 1b, for your review. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
 > **Date:** 19 Dec 2026 (first written 17 Dec 2026) · **Branch:** `feature-rahul` (this file is not committed yet)
 > **Clickable mockup:** [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html), v3.2. Open it in any browser. Add `?selftest` to the address to run its 105 built-in checks.
 > **Rule source:** *ATW Master Development Specification v2.0* ("the spec"). Section numbers like **§2.1** point to it.
@@ -1294,7 +1294,7 @@ Tests are reported as passed only after they have actually run.
 | Step | What | Done when |
 |---|---|---|
 | 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests. **Done 19 Dec:** V68, `payroll/statutory/`, 82 tests; API in `docs/payroll-api.md` §6.9. Nothing reads the new tables until 1c |
-| 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results; the old pay-components API is deleted |
+| 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results; the old pay-components API is deleted. **Done 21 Dec:** V69, `payroll/paystructure/` and `payroll/engine/`, 538 tests there (full run on 21 Dec after the final review fixes: 1,746 tests, 0 failures); API in `docs/payroll-api.md` §6.10. The old pay-components API and its 6 permission codes are deleted, and the old tables are renamed `legacy_*`. Routine build choices: §18 AE. Nothing but Try it and Activate's sample reads the new tables until 1e |
 | 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids; `payroll_rate`, the old rates and settings APIs, the deduction enum, the designation booleans and the hardcoded night window are deleted |
 | 1d | Engine + golden spec tests | Every §6 example passes |
 | 1e | Vacancy: pay options, cost preview, lock at publish, minimum-wage check via engine, backfill | Publishing locks terms; preview = engine; the old cost calculator and vacancy pay columns are deleted |
@@ -1364,9 +1364,9 @@ The engine will do what the screens say, so these answers change **data, not cod
 
 ---
 
-## 18. Decisions made while writing (all decided in rounds 1–5)
+## 18. Decisions made while writing (A–AD decided; AE made while building step 1b)
 
-These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. Everything here is now decided.)*
+These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. A to AD are decided. 21 Dec: AE lists the routine choices made while building step 1b; they wait for your review.)*
 
 | # | My choice | Why |
 |---|---|---|
@@ -1400,6 +1400,45 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 | AB | *(**decided by you in round 5**)* **Overtime has one base**: a plain tick list the admin sets (seed: Basic Pay only), used for every vacancy. No named options, no Default, no Add / Remove, and the company does not pick a base. Nothing ticked is refused at Save and at Activate, because overtime would pay ₹0. **This differs from spec §2.5** ("The company chooses the overtime base in the vacancy … Options list is admin-managed"). | Your round-5 answer: "make only single … if we need multiple then think later". One base is simpler for admins, companies and workers. Adding options later is a small change: one new table, and today's ticks become its first option. The PO should know the spec is not followed here for now. |
 | AC | *(**decided by you in round 5**)* **Cancelling or shortening charges only the first removed day.** The hours left before its shift start pick the window; each worker booked for that day gets their share; later removed days are free. Workers are still paid **only after the company pays** (spec §6.6; you confirmed this in round 5 rather than ATW paying first). | Your round-5 answer: a worker who hears late loses that one day, and for later days there is time to find other work. With the spec's windows (all 24 h or less) this gives the same amounts as checking every removed day; it only differs if an admin sets a window longer than 24 h. |
 | AD | *(**decided by you, 19 Dec, before Phase 1**)* **Delete as we replace.** Each Phase 1 step deletes the old code, API and tables it replaces, in the same commit (§13, §14), instead of keeping everything until one clean-up in Phase 2. The truly unused leftovers went first, before Phase 1 (V67). | You asked to remove the old payroll before Phase 1. Apart from the V67 leftovers, all of it is still used today (vacancy publish and cost preview, attendance grace period and auto-exit, refill signals, trial limits, credits), so deleting it all first would have broken dev for weeks. This way nothing breaks, and nothing old is left behind. |
+| AE | *(21 Dec, **for your review**)* **Step 1b's build choices** (the design's D1–D27 and its later additions), one line each in the list below this table. None changes an agreed rule; they fill gaps the plan and the mockup left open. | Each one is the simplest safe reading of the plan, the mockup and the spec. The API docs (`docs/payroll-api.md` §6.10) show how each one behaves. |
+
+**AE, one line each:**
+
+- **D1 Names:** compared ignoring capital letters and every space (`Shift Allowance` = `ShiftAllowance`), across all statuses; saved trimmed, with inner spaces collapsed to one.
+- **D2 Two new legal limits** are `payroll_rate` rows for now: overtime legal minimum 2× and Salary EL floor 1.25 days, from 01-Jan-2026. A missing one blocks Activate, never a 500. Step 1c moves them into Payroll Settings.
+- **D3 One settings reader** for Pay Structures. It never throws on a missing value. The settings that arrive in 1c (piece top-up Off, the two Bonus & EL payout choices) are fixed starting values, shown as Try it assumptions.
+- **D4 Try it's service fee** is an optional input (default 8%) and is never stored.
+- **D5 Activate's date** must be today or later, and after every activated version's date.
+- **D6 "Had vs added":** a save is refused only for the saved component's own problems and the new blocks it causes elsewhere; a reorder only for the new blocks it causes. Old problems of other components never refuse a save.
+- **D7 Copy never refuses** on rule problems. A base item that has no place in the target (Overtime into Piece Rate) is dropped and reported.
+- **D8 Delete** is in the API only, for a plain component that is in no activated version and in no other base.
+- **D9 Switch row:** a category can be switched on if it is active in the law now or from a later date; Activate blocks one that is inactive on the effective date.
+- **D10 "No line below 0"** at Activate: 9 engine runs (company values at the defaults, all lower limits, all upper limits), each at ₹283 × 1, × 1.5 and × 3. It also catches a Festival lower limit below 1.
+- **D11 Field limits** (value per method, at most 4 decimals, whole "starts after" hours 0–24, names 1–100 characters) are rule checks, so validate and Save give the same texts.
+- **D12 Engine money** is exact BigDecimal, rounded to 6 decimals only at the end.
+- **D13 Try it** follows the mockup's algorithm; its money-model questions stay open for 1d and 1f.
+- **D14 Activate's sample minimum wage** is a fixed ₹283 (the spec's example), not a legal figure.
+- **D15 The API's component id** is the stable identity id, `componentId` (this plan's `{rowId}`).
+- **D16 Revision:** every draft write sends the structure's `revision`; a stale one gives 409 and changes nothing.
+- **D17 The balance and Cancellation Compensation** take only name, payslip name, ticks and "counts as wages". Fields a kind does not use are cleaned in one place, shared by seeds, Save and Copy.
+- **D18 A base item the form does not offer** (an inactive one included) refuses the save.
+- **D19 A new draft** copies the activated version with the highest number, even a future one.
+- **D20 Discard** deletes the draft and the components created only in it; its number and names are free again.
+- **D21 Percent and multiplier texts** show up to 4 decimals, with trailing zeros removed.
+- **D22 Texts take settings from the data** (for example the bonus ceiling), never a typed-in figure.
+- **D23 Status:** only Basic Pay, the balance, and switching a row back on above 100% are refused; anything else the change causes comes back as a warning, and Activate still blocks on it.
+- **D24 Warnings after a change:** the new gap warnings, the saved component's inactive base items, and the twin hint.
+- **D25 Rule problems** have a stable code, a severity, the component, the field, a second id and the text (the codes are in `RuleCodes`).
+- **D26 The form-rules API** carries everything the dialog and Try it need, so the screen hardcodes no rule.
+- **D27 Every built-in** must be in the version (9; Piece Rate 8), or Activate blocks.
+- **Later addition, legal limits:** a missing legal limit blocks only where its line compares with it, so a missing Salary EL floor never blocks a Daily draft.
+- **Later addition, the sample's signal:** "below 0" is judged on exact amounts, before the 6-decimal rounding.
+- **Later addition, more codes:** `ORDER_INVALID`, `ALWAYS_ACTIVE`, `DELETE_BUILT_IN`, `DELETE_IN_ACTIVE_VERSION`, `DELETE_IN_BASE`, `BASE_NOT_OFFERED`, `NAME_TOO_LONG`, `PAYSLIP_NAME_TOO_LONG` and `LIMITS_OUT_OF_RANGE`. The rule checker never emits `BASE_OTHER_STRUCTURE` (another structure's id shows as `BASE_MISSING`); only Copy uses it, as a warning, when it drops an item.
+- **Later addition, validate:** validate and Save share one evaluation, so validate returns exactly Save's refusals.
+- **Later addition, built-in duplicates:** they are counted over rows of every status.
+- **Later addition, the draft badge:** a row is marked Changed only when a setting changes or a real reorder moves it, so adding or deleting a row never marks the others.
+- **Later addition, Try it's text:** several problems give "The Try it inputs have N problems. Fix them and try again.", because Try it changes nothing.
+- **Known gap, not built:** an activated version that starts in the future can't be cancelled yet. Statutory has this; a later step should add `DELETE /pay-structures/{id}/versions/{versionId}` for future versions.
 
 ---
 

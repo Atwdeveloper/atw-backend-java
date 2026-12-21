@@ -25,6 +25,14 @@ public interface PayrollRateRepository extends JpaRepository<PayrollRate, UUID>,
             PayrollRateType rateType, ActiveStatus status, LocalDate effectiveFrom);
 
     /**
+     * The next scheduled change after a date: the earliest active row whose effective_from is still ahead. The Pay
+     * Structure form rules show it next to each legal limit ("from 01-Apr-2027: 2.5") so an admin preparing a draft
+     * sees a change that is already announced. Returns {@code Optional} so a reader never has to catch anything.
+     */
+    Optional<PayrollRate> findFirstByRateTypeAndStatusAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(
+            PayrollRateType rateType, ActiveStatus status, LocalDate effectiveFrom);
+
+    /**
      * The id of the single current row for EVERY rate type at once - backs the admin "current rate per
      * type" listing, as opposed to
      * {@link #findFirstByRateTypeAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc}'s

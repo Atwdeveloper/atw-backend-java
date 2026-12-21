@@ -55,7 +55,7 @@ repeated in every table:
 | `NOT_FOUND` | 404 | Mistyped/unknown path — Spring's own routing-level 404, distinct from the endpoint-specific `RESOURCE_NOT_FOUND` below. |
 | `MALFORMED_REQUEST` | 400 | JSON request body missing entirely or not parseable. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | Wrong `Content-Type` header for a JSON endpoint. |
-| `INTERNAL_ERROR` | 500 | Unexpected server error — §7 lists several specific gaps in this module where a missing-but-required query parameter or multipart part currently surfaces as this instead of a clean `400`. |
+| `INTERNAL_ERROR` | 500 | Unexpected server error — §7 item 1: a missing-but-required multipart part still surfaces as this instead of a clean `400`. (A missing required query parameter is a `400 VALIDATION_ERROR` since payroll step 1b.) |
 
 None of this module's endpoints are rate-limited (the platform's rate limiter only guards the fixed
 login/OTP/password-reset endpoint set, none of which live here).
@@ -609,7 +609,7 @@ Business rules:
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Invalid `status`/`approvalStatus` enum literal. |
-| `INTERNAL_ERROR` | 500 | **Gap:** `attendanceDate` is a required query parameter with no default; omitting it entirely fails Spring's own parameter binding before the service's own "required" check ever runs, and that specific failure has no handler anywhere in this codebase — see §7. |
+| `VALIDATION_ERROR` | 400 | `attendanceDate` omitted entirely: `Missing parameter 'attendanceDate'`. Spring's own parameter binding refuses it before the service's own "required" check runs (a 500 before payroll step 1b, §7). |
 
 #### GET `/reports/monthly`
 
@@ -632,7 +632,7 @@ Business rules:
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Neither or both of `vacancyApplicationId`/`workerId` supplied — this specific check reliably reaches the service since both are genuinely optional at the binding layer. |
 | `RESOURCE_NOT_FOUND` | 404 | `vacancyApplicationId` supplied but unknown. |
-| `INTERNAL_ERROR` | 500 | Same gap as `reports/daily` if `month` is omitted entirely — see §7. |
+| `VALIDATION_ERROR` | 400 | `month` omitted entirely: `Missing parameter 'month'` (as `reports/daily`). |
 
 ---
 
@@ -711,7 +711,7 @@ this endpoint. **Status: 200 OK.**
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
 | `VALIDATION_ERROR` | 400 | Malformed UUID. |
-| `INTERNAL_ERROR` | 500 | **Gap:** `vacancyApplicationId` omitted entirely — the same unhandled missing-required-parameter gap as the attendance reports (§7). |
+| `VALIDATION_ERROR` | 400 | `vacancyApplicationId` omitted entirely: `Missing parameter 'vacancyApplicationId'` (since payroll step 1b; it was a 500 before, §7). |
 
 #### GET `/el-balance`
 
@@ -727,7 +727,7 @@ below) — an arbitrary/nonexistent pair simply returns zero. **Status: 200 OK.*
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Malformed UUID. |
-| `INTERNAL_ERROR` | 500 | **Gap:** `workerId`/`companyId` omitted entirely — same gap as above. |
+| `VALIDATION_ERROR` | 400 | `workerId`/`companyId` omitted entirely: `Missing parameter '{name}'` (as above). |
 
 #### PUT `/el-balance`
 
@@ -842,15 +842,14 @@ different places — reported exactly as found, not assumed either way:
 
 ## 7. Open Questions for the Backend Team
 
-1. **Missing required query params/multipart parts surface as `500 INTERNAL_ERROR`, not `400`.** The
-   central exception handler has no handler for Spring's own "missing request parameter"/"missing multipart
-   part" exceptions anywhere in this codebase. This affects: check-in/check-out's required `file` part;
-   `GET /reports/daily`'s required `attendanceDate`; `GET /reports/monthly`'s required `month`;
-   `GET /leave-applications`'s required `vacancyApplicationId`; `GET /leave-applications/el-balance`'s
-   required `workerId`/`companyId`. Each of these also has its **own** service-level "this is required"
-   check that would otherwise produce a clean `400` — but it likely can never be reached via HTTP, since
-   Spring's own parameter binding fails first. Frontend code must never omit these params; worth a
-   deliberate fix, or an explicit decision that this is acceptable as-is.
+1. **Missing required multipart parts surface as `500 INTERNAL_ERROR`, not `400`.** The central exception
+   handler has no handler for Spring's own "missing multipart part" exception. This affects check-in/check-out's
+   required `file` part. **Query parameters are fixed** (payroll step 1b): a missing `attendanceDate`
+   (`GET /reports/daily`), `month` (`GET /reports/monthly`), `vacancyApplicationId` (`GET /leave-applications`)
+   or `workerId`/`companyId` (`GET /leave-applications/el-balance`) now gives `400 VALIDATION_ERROR`
+   `Missing parameter '{name}'`. The service-level "this is required" checks for them still can't be reached
+   via HTTP, since Spring's own parameter binding refuses first. Frontend code must never omit the `file`
+   part; the same one-handler fix would close it.
 2. **`markForgottenCheckout` never runs the self-approval shortcut** (§2.3), unlike every other recording
    action in this module (§4.2) — a forgotten-checkout row always needs a genuinely different admin to
    approve it, even on a single-admin platform where every sibling action would self-approve. This is

@@ -8,18 +8,13 @@ import in.anytimework.atwbackend.identity.application.AdminRoleService;
 import in.anytimework.atwbackend.identity.application.AdminStaffService;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
-import in.anytimework.atwbackend.payroll.api.admin.AdminPayComponentController;
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollRateController;
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollSettingController;
-import in.anytimework.atwbackend.payroll.api.admin.dto.CreatePayComponentRequest;
-import in.anytimework.atwbackend.payroll.api.admin.dto.CreatePayComponentStatutoryMappingRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreatePayrollRateRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreatePayrollSettingRequest;
-import in.anytimework.atwbackend.payroll.api.admin.dto.PayComponentResponse;
 import in.anytimework.atwbackend.payroll.api.admin.dto.UpdateActiveStatusRequest;
 import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
 import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
-import in.anytimework.atwbackend.payroll.domain.StatutoryHead;
 import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,8 +41,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Proves EVERY new payroll-module admin controller genuinely rejects a caller lacking the matching
- * permission, across all four permission modules this round introduces ({@code payroll_rate.*},
- * {@code payroll_setting.*}, {@code pay_component.*}, {@code pay_component_statutory_mapping.*}) - mirrors
+ * permission, across both permission modules this round introduces ({@code payroll_rate.*},
+ * {@code payroll_setting.*}; the old {@code pay_component.*}/{@code pay_component_statutory_mapping.*} API and
+ * its codes were deleted in payroll redesign step 1b) - mirrors
  * the standard approach this codebase uses for every such authorization-only suite (the real, Spring-proxied
  * controller bean, under a simulated {@code SecurityContext}; {@code @PreAuthorize}'s method-security
  * interceptor runs before the target method body, so every denial case never actually touches the
@@ -61,8 +57,6 @@ class PayrollAuthorizationIntegrationTest {
     private AdminPayrollRateController rateController;
     @Autowired
     private AdminPayrollSettingController settingController;
-    @Autowired
-    private AdminPayComponentController componentController;
     @Autowired
     private AdminUserRepository adminUsers;
     @Autowired
@@ -208,88 +202,6 @@ class PayrollAuthorizationIntegrationTest {
                 .doesNotThrowAnyException();
     }
 
-    // ================================================================================================
-    // pay_component
-    // ================================================================================================
-
-    @Test
-    void payComponent_list_withoutViewPermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.listComponents(null, null, PageRequest.of(0, 20)))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void payComponent_create_withoutCreatePermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-        CreatePayComponentRequest request = new CreatePayComponentRequest("TEST_" + unique(), "Test Component", 99);
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.createComponent(request))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void payComponent_updateStatus_withoutToggleStatusPermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-        UpdateActiveStatusRequest request = new UpdateActiveStatusRequest(ActiveStatus.INACTIVE);
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.updateComponentStatus(UUID.randomUUID(), request))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void payComponent_list_withViewPermission_isAllowed() {
-        UUID withPerm = createStaffWithPermissions("pay_component.view");
-
-        assertThatCode(() -> actingAs(withPerm, () -> componentController.listComponents(null, null, PageRequest.of(0, 20))))
-                .doesNotThrowAnyException();
-    }
-
-    // ================================================================================================
-    // pay_component_statutory_mapping
-    // ================================================================================================
-
-    @Test
-    void statutoryMapping_list_withoutViewPermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.listMappings(null, null, null, PageRequest.of(0, 20)))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void statutoryMapping_create_withoutCreatePermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-        CreatePayComponentStatutoryMappingRequest request = new CreatePayComponentStatutoryMappingRequest(
-                UUID.randomUUID(), StatutoryHead.WAGE_BASE_TEST, true, uniqueFutureEffectiveDate());
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.createMapping(request))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void statutoryMapping_updateStatus_withoutToggleStatusPermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-        UpdateActiveStatusRequest request = new UpdateActiveStatusRequest(ActiveStatus.INACTIVE);
-
-        actingAs(noPerms, () -> assertThatThrownBy(() -> componentController.updateMappingStatus(UUID.randomUUID(), request))
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void statutoryMapping_create_withCreatePermission_isAllowed() {
-        UUID setupActor = createSuperAdminActor();
-        PayComponentResponse component = actingAs(setupActor, () -> componentController.createComponent(
-                new CreatePayComponentRequest("TEST_" + unique(), "Test Component", 99)).data());
-        UUID withPerm = createStaffWithPermissions("pay_component_statutory_mapping.create");
-        CreatePayComponentStatutoryMappingRequest request = new CreatePayComponentStatutoryMappingRequest(
-                component.id(), StatutoryHead.WAGE_BASE_TEST, true, uniqueFutureEffectiveDate());
-
-        assertThatCode(() -> actingAs(withPerm, () -> componentController.createMapping(request)))
-                .doesNotThrowAnyException();
-    }
-
     // ---- sanity check the other direction too: super-admin bypasses every payroll permission check ---
 
     @Test
@@ -299,8 +211,6 @@ class PayrollAuthorizationIntegrationTest {
         assertThatCode(() -> actingAs(superAdmin, () -> {
             rateController.list(null, null, PageRequest.of(0, 20));
             settingController.list(null, null, PageRequest.of(0, 20));
-            componentController.listComponents(null, null, PageRequest.of(0, 20));
-            componentController.listMappings(null, null, null, PageRequest.of(0, 20));
         })).doesNotThrowAnyException();
     }
 }

@@ -543,7 +543,8 @@ populates `hourlyEquivalentWageBase` and `warnings`. **Status: 200 OK.**
 3. **Minimum-wage check, for all four `vacancyType` values.** Converts `payRate` to its hourly equivalent
    (the formula differs per `vacancyType` — see §6), subtracts the hourly-equivalent contribution of
    whichever pay components are currently flagged as excluded from the wage-base test (today, only
-   `bonusPercent`/`elAmount` are actually wired), and compares the result to the minimum wage's own hourly
+   `bonusPercent`/`elAmount` are actually wired; the flags are a legacy list, fixed since payroll redesign
+   step 1b deleted its admin API), and compares the result to the minimum wage's own hourly
    equivalent. **Hard-blocks** `SALARY`/`DAILY`/`HOURLY` with `422` if below. **Never hard-blocks**
    `PIECE_RATE` — a per-piece rate has no principled time basis to convert cleanly — the figure is still
    computed and returned only as the informational `hourlyEquivalentWageBase`.

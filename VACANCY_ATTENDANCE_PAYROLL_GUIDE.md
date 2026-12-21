@@ -587,15 +587,21 @@ of an existing one), and scoped `ACTIVE`/`INACTIVE`.
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
 | `DEFAULT_BONUS_PERCENT` | 8.33% | DAILY/HOURLY/PIECE_RATE's own bonus % (SALARY uses the vacancy's own `bonus_percent` instead) |
 | `DEFAULT_EL_PERCENT` | 5.00% | DAILY/HOURLY/PIECE_RATE's own EL % (SALARY uses `elAmount`, a flat ₹) |
+| `STATUTORY_MIN_OVERTIME_MULTIPLIER` | 2× | (redesign step 1b, `V69`) Overtime legal minimum: a Pay Structure whose Overtime lower limit is below it gets an Activate warning |
+| `STATUTORY_MIN_EL_DAYS_SALARY` | 1.25 days a month | (redesign step 1b, `V69`) EL floor for Salary: a Salary Earned Leave on Days of Pay whose lower limit is below it blocks Activate |
 
 `payroll_setting` holds policy switches, not numbers — today just `GROSS_PAY_CAP_ENFORCEMENT = WARN`.
 
-`pay_component` is a simple catalog of named pay pieces: `BONUS`, `EL`, `NIGHT_ALLOWANCE`, `HRA`,
-`CONVEYANCE`, `OVERTIME` (note: **no `BASIC` row** — it's never excludable, so it never needed one).
-`pay_component_statutory_mapping` says, per component, whether it's **excluded** from the "wage base" test —
-today, `HRA`/`CONVEYANCE`/`BONUS`/`EL` are all excluded; `NIGHT_ALLOWANCE` is not. This reproduces the
-business spec's fixed rule ("minimum-wage-relevant pay = rate − bonus − EL") as *admin-editable data*
-instead of hardcoded Java logic.
+`legacy_pay_component` (called `pay_component` until payroll redesign step 1b) is a simple catalog of named
+pay pieces: `BONUS`, `EL`, `NIGHT_ALLOWANCE`, `HRA`, `CONVEYANCE`, `OVERTIME` (note: **no `BASIC` row** — it's
+never excludable, so it never needed one). `legacy_pay_component_statutory_mapping` says, per component,
+whether it's **excluded** from the "wage base" test — today, `HRA`/`CONVEYANCE`/`BONUS`/`EL`/`OVERTIME` are
+all excluded; `NIGHT_ALLOWANCE` is not. This reproduces the business spec's fixed rule ("minimum-wage-relevant
+pay = rate − bonus − EL") as data instead of hardcoded Java logic. **Read-only since redesign step 1b:** the
+admin API that edited these rows (`/api/v1/admin/pay-components`) was deleted, so the flags no longer change.
+The credit engine's 50% add-back (§4.6) and the vacancy publish check (§2.5) keep reading them until steps
+1e/1f, and step 1f drops both tables. The new admin screen that replaces them is Pay Structures
+(`docs/payroll-api.md` §6.10).
 
 ### 4.3 Designation-level statutory opt-outs
 
@@ -818,7 +824,10 @@ month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 | `effective_from` / `status` | same shape as `payroll_rate` | |
 | audit columns | | |
 
-#### `pay_component`
+#### `legacy_pay_component` — read-only since redesign step 1b (no admin API), dropped in 1f
+
+Renamed from `pay_component` by `V69`; that name now belongs to the new Pay Structure component identity table
+(`docs/payroll-api.md` §6.10).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -829,14 +838,16 @@ month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 | `status` | VARCHAR(20) default `ACTIVE` | |
 | audit columns | | |
 
-#### `pay_component_statutory_mapping`
+#### `legacy_pay_component_statutory_mapping` — read-only since redesign step 1b (no admin API), dropped in 1f
+
+Renamed from `pay_component_statutory_mapping` by `V69`.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `pay_component_id` | UUID NOT NULL | FK → `pay_component`, `RESTRICT` |
+| `pay_component_id` | UUID NOT NULL | FK → `legacy_pay_component`, `RESTRICT` |
 | `statutory_head` | VARCHAR(30) | only `WAGE_BASE_TEST` today |
-| `excluded` | BOOLEAN | true for HRA/CONVEYANCE/BONUS/EL, false for NIGHT_ALLOWANCE/OVERTIME |
+| `excluded` | BOOLEAN | true for HRA/CONVEYANCE/BONUS/EL/OVERTIME, false for NIGHT_ALLOWANCE |
 | `effective_from` / `status` | versioned, same shape as `payroll_rate` | |
 | UNIQUE (`pay_component_id`, `statutory_head`, `effective_from`) WHERE `status='ACTIVE'` | | |
 | audit columns | | |

@@ -2,8 +2,8 @@
 
 Reference for the admin frontend. Covers the Payroll module: the per-credit computation engine, worker
 deductions, the anomaly worklist, two-step month close, the four Sec 9.4 reports, the statutory
-configuration screens (payroll rates, payroll settings, pay components + their statutory mappings), and the
-first screen of the payroll redesign, Payroll Setup → Statutory Components (§6.9).
+configuration screens (payroll rates, payroll settings), and the first screens of the payroll redesign,
+Payroll Setup → Statutory Components (§6.9) and Pay Structures (§6.10).
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -48,8 +48,9 @@ Every response uses the same wrapper used across this backend. On success, `erro
 ```
 
 `fieldErrors` is present for a Bean Validation failure, and for a `BUSINESS_RULE_VIOLATION` that reports
-several rule problems at once (the Statutory screen, §6.9: one entry per problem, `field` being a request path
-such as `rows[2].ratePercent`); otherwise it is omitted (`null`).
+rule problems (the Statutory screen, §6.9, and Pay Structures, §6.10: one entry per problem, `field` being a
+request path such as `rows[2].ratePercent` or `startsAfterHours.defaultHours`, or `null`); otherwise it is
+omitted (`null`).
 
 ### Centrally-produced error codes
 
@@ -65,13 +66,13 @@ almost every endpoint below can realistically surface them:
 | `SESSION_REVOKED` | 401 | `AdminSessionPolicyFilter` | The token's baked-in security version no longer matches the admin's current one (password changed/reset elsewhere), or the admin is no longer `ACTIVE` |
 | `ACCESS_DENIED` | 403 | `GlobalExceptionHandler` | Authenticated, but missing the specific permission code this endpoint requires, and not a super-admin |
 | `MUST_CHANGE_PASSWORD` | 403 | `AdminSessionPolicyFilter` | The token is flagged `must_change_password`, and this path isn't the change-password/`account/me` exemption |
-| `RESOURCE_NOT_FOUND` | 404 | `GlobalExceptionHandler` | A business entity (credit, deduction, anomaly, rate, setting, pay component, mapping, company, month-close row) doesn't exist |
+| `RESOURCE_NOT_FOUND` | 404 | `GlobalExceptionHandler` | A business entity (credit, deduction, anomaly, rate, setting, pay structure, pay structure version or component, company, month-close row) doesn't exist |
 | `NOT_FOUND` | 404 | `GlobalExceptionHandler` | No controller mapping for this URL at all (typo'd path) — distinct from `RESOURCE_NOT_FOUND` |
 | `METHOD_NOT_ALLOWED` | 405 | `GlobalExceptionHandler` | Wrong HTTP verb for an otherwise-real path |
 | `CONFLICT` | 409 | `GlobalExceptionHandler` | A uniqueness rule was violated — either caught explicitly in Java (`ConflictException`) or only at the database (`DataIntegrityViolationException`/`ObjectOptimisticLockingFailureException`) |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | `GlobalExceptionHandler` | Wrong `Content-Type` on a body-carrying request |
 | `BUSINESS_RULE_VIOLATION` | 422 | `GlobalExceptionHandler` | Input is syntactically valid but violates a business rule (`BusinessRuleException`) |
-| `INTERNAL_ERROR` | 500 | `GlobalExceptionHandler` | Generic catch-all — includes two **deliberate** cases documented per-endpoint below (a month-close state-machine guard, and a missing-not-malformed required query parameter) |
+| `INTERNAL_ERROR` | 500 | `GlobalExceptionHandler` | Generic catch-all — includes one **deliberate** case documented per-endpoint below (a month-close state-machine guard). A **missing** required query parameter is a `400 VALIDATION_ERROR` (`Missing parameter '{name}'`) since step 1b, no longer a 500 |
 
 `RATE_LIMITED` (429) exists in this codebase but is **not reachable on any endpoint in this document** — the
 rate limiter (`AuthRateLimitFilter`) only ever runs against the paths listed in `AdminAuthPaths.RATE_LIMITED`
@@ -94,12 +95,13 @@ endpoint, on top of the always-possible `UNAUTHENTICATED` / `SESSION_REVOKED` / 
   `SUPER_ADMIN`) bypasses every permission check on every endpoint in this document — confirmed directly in
   `shared/security/PermissionChecker.java`. That class checks only the literal string `SUPER_ADMIN`; there is
   no `"*"` wildcard check anywhere in it (see Open Questions).
-- None of this module's 21 permission codes (see §8's catalog table) are auto-granted to any role by their
+- None of this module's 15 permission codes (see §8's catalog table) are auto-granted to any role by their
   migrations — every one must be explicitly assigned to a staff role via the Roles screen before a
   non-super-admin can use it.
 - **Exception — Super Admin only:** every statutory change (§6.9: create a category, preview, change from a
-  date, cancel) is checked with `@authz.isSuperAdmin()`. No permission code grants it; `payroll.setup_view`
-  only allows reading.
+  date, cancel) and every Pay Structure draft action (§6.10: start, copy, add, save, validate, delete, order,
+  switch row, status, activation check, activate, discard) is checked with `@authz.isSuperAdmin()`. No
+  permission code grants it; `payroll.setup_view` only allows reading (and Pay Structures' Try it).
 - `AdminSessionPolicyFilter` runs on every one of these paths (none of them start with `/admin/auth/`) and
   can reject a request before any payroll controller code runs at all — see `SESSION_REVOKED` and
   `MUST_CHANGE_PASSWORD` above.
@@ -609,13 +611,12 @@ JSON array (the other three) — this is safe only because each query is natural
 one company's one month of credits. **None of the four filter by `PayrollCreditStatus`** — they sum every
 credit in the date range regardless of status, including `HELD` and `FORFEITED` (see §4 and Open Questions).
 
-> **A real, confirmed gap, common to all four:** `workerId`/`month`/`companyId` are all **required** query
-> params with no `required = false`. Spring's `MissingServletRequestParameterException` (omitting one
-> entirely) has **no dedicated handler** in `GlobalExceptionHandler`, so it falls through to the generic
-> catch-all and returns `INTERNAL_ERROR` (500), **not** `VALIDATION_ERROR` (400). A **malformed** value
-> (bad UUID, bad `yyyy-MM`) correctly 400s via `MethodArgumentTypeMismatchException` — only a fully
-> **missing** parameter hits this gap. This is a pre-existing, codebase-wide gap, not unique to this
-> controller.
+> **Missing or malformed parameters, common to all four:** `workerId`/`month`/`companyId` are all
+> **required** query params with no `required = false`. Omitting one gives `VALIDATION_ERROR` (400)
+> `Missing parameter '{name}'` (`GlobalExceptionHandler` handles Spring's
+> `MissingServletRequestParameterException` since step 1b; before that it fell through to a 500). A
+> **malformed** value (bad UUID, bad `yyyy-MM`) gives 400 `Invalid value for parameter '{name}'` via
+> `MethodArgumentTypeMismatchException`.
 
 #### `GET /payslip`
 **Permission:** `payroll.view_reports`
@@ -643,8 +644,8 @@ Business rules:
 - No credits for this worker+month is **not** an error — `200` with every total `"0.00"` and an empty
   `lineItems`.
 
-Errors: `RESOURCE_NOT_FOUND` (unknown/soft-deleted `workerId`), `VALIDATION_ERROR` (malformed `workerId`/
-`month`), `INTERNAL_ERROR` (missing — not malformed — `workerId` or `month`, see the gap noted above).
+Errors: `RESOURCE_NOT_FOUND` (unknown/soft-deleted `workerId`), `VALIDATION_ERROR` (malformed or
+missing `workerId`/`month`, see the note above).
 
 #### `GET /earning-calendar`
 **Permission:** `payroll.view_reports`
@@ -676,8 +677,7 @@ Business rules:
   unknown/mistyped worker simply yields an empty array, `200`, never a 404. This is a confirmed asymmetry
   with the payslip endpoint on the same parameter.
 
-Errors: `VALIDATION_ERROR` (malformed `workerId`/`month`), `INTERNAL_ERROR` (missing param, see the gap
-above). No `RESOURCE_NOT_FOUND` case exists on this endpoint.
+Errors: `VALIDATION_ERROR` (malformed or missing `workerId`/`month`, see the note above). No `RESOURCE_NOT_FOUND` case exists on this endpoint.
 
 #### `GET /salary-sheet`
 **Permission:** `payroll.view_reports`
@@ -706,8 +706,8 @@ Business rules:
 - A worker who no longer resolves (soft-deleted/deleted) does **not** fail the request — falls back to
   `workerCode: "Unknown"`, `workerName: "Unknown worker"`.
 
-Errors: `RESOURCE_NOT_FOUND` (`companyId` doesn't exist), `VALIDATION_ERROR` (malformed params),
-`INTERNAL_ERROR` (missing param). Zero credits this month is `200` with an empty array, not an error.
+Errors: `RESOURCE_NOT_FOUND` (`companyId` doesn't exist), `VALIDATION_ERROR` (malformed or
+missing params). Zero credits this month is `200` with an empty array, not an error.
 
 #### `GET /ecr-esic-file`
 **Permission:** `payroll.view_reports`
@@ -740,7 +740,7 @@ Business rules:
   status-blind aggregation as salary-sheet.
 
 Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` doesn't exist),
-`VALIDATION_ERROR`, `INTERNAL_ERROR` (missing param).
+`VALIDATION_ERROR` (malformed or missing params).
 
 ---
 
@@ -836,55 +836,18 @@ Errors: `VALIDATION_ERROR` (bad sort field; blank/oversized `settingValue`; miss
 
 ---
 
-### 6.8 Pay components & statutory mappings — `/api/v1/admin/pay-components`
+### 6.8 Pay components & statutory mappings (removed in redesign step 1b)
 
-One controller, **two independent permission families** (`pay_component.*` for the catalog,
-`pay_component_statutory_mapping.*` for the mapping) — a staff role could be granted one half without the
-other.
+The old `/api/v1/admin/pay-components` API (the pay component catalog and its statutory mappings) and its six
+permission codes (`pay_component.view` / `.create` / `.toggle_status` and
+`pay_component_statutory_mapping.view` / `.create` / `.toggle_status`) were deleted in step 1b (`V69`); any
+role grants went with them. **Pay Structures (§6.10) replace them.**
 
-**Pay component catalog** — a simple, **not** effective-dated reference list (a component either exists or
-it doesn't). Seeded codes (two migrations): `BONUS`, `EL`, `NIGHT_ALLOWANCE`, then `HRA`, `CONVEYANCE`,
-`OVERTIME` — **there is no `BASIC` row**, since Basic always counts toward the statutory wage base and never
-needed an exclusion-flag row. This catalog's whole purpose is to drive the statutory-mapping/wage-base-
-exclusion data below — it is not a complete payslip line-item master.
-
-| Method & path | Permission | Request | Notes |
-|---|---|---|---|
-| `GET /` | `pay_component.view` | query: `statuses`, `search` (free text, case-insensitive over `code` OR `name`), Pageable | Default sort `displayOrder,ASC`. Allowed `sort`: `code`, `name`, `displayOrder`, `status`, `createdAt`. |
-| `GET /{id}` | `pay_component.view` | path `id` | `RESOURCE_NOT_FOUND` if unknown. |
-| `POST /` | `pay_component.create` | `{code (<=40, unique), name (<=100), displayOrder (>=0)}` | `code` is a **permanent** identity — the DB unique constraint is **not** scoped to `ACTIVE` rows (unlike every effective-dated table below), so a deactivated component's code can never be reused. |
-| `POST /{id}/status` | `pay_component.toggle_status` | `{status}` | **No** rename/reorder endpoint exists anywhere — create and status-toggle are the only two mutations. |
-| `POST /bulk-status` | `pay_component.toggle_status` | `{ids, status}` | Partial success — check `data.failures`. |
-
-Errors (catalog): `VALIDATION_ERROR` (bad sort; blank/oversized `code`/`name`; missing/negative
-`displayOrder`), `RESOURCE_NOT_FOUND`, `CONFLICT` ("A pay component with code '…' already exists.", checked
-in Java, backstopped by a DB unique constraint).
-
-**Statutory mappings** — versioned/effective-dated, immutable once created, same shape as §6.6/§6.7. Each
-row's `excluded` flag says whether one pay component counts toward a named statutory test's base. Only one
-`StatutoryHead` exists this phase, `WAGE_BASE_TEST` — the minimum-wage comparison base ("rate minus every
-`excluded: true` component"). Seed data: `BONUS`/`EL`/`HRA`/`CONVEYANCE`/`OVERTIME` are `excluded: true`;
-`NIGHT_ALLOWANCE` is `excluded: false` — reproducing the governing spec's fixed exclusion list as
-admin-editable data instead of hardcoded logic.
-
-| Method & path | Permission | Request | Notes |
-|---|---|---|---|
-| `GET /statutory-mappings` | `pay_component_statutory_mapping.view` | query: `payComponentIds`, `statutoryHeads`, `statuses`, Pageable | Full version history of every (component, head) pair. Default sort `effectiveFrom,DESC`. Allowed `sort`: `payComponentId`, `statutoryHead`, `effectiveFrom`, `excluded`, `status`, `createdAt`. Response carries the raw `payComponentId` UUID — the frontend must join against the catalog list for a human-readable label. |
-| `GET /statutory-mappings/current` | `pay_component_statutory_mapping.view` | query: `payComponentIds`, `statutoryHeads`, `asOf`, Pageable | One row per (component, head) pair — same "latest ACTIVE as-of" resolution `PayComponentLookupService.wageBaseExcludedComponentCodes` uses internally. |
-| `GET /statutory-mappings/{id}` | `pay_component_statutory_mapping.view` | path `id` | `RESOURCE_NOT_FOUND` if unknown. |
-| `POST /statutory-mappings` | `pay_component_statutory_mapping.create` | `{payComponentId, statutoryHead, excluded, effectiveFrom}` | See below. |
-| `POST /statutory-mappings/{id}/status` | `pay_component_statutory_mapping.toggle_status` | `{status}` | Explicit target, only retraction mechanism. |
-| `POST /statutory-mappings/bulk-status` | `pay_component_statutory_mapping.toggle_status` | `{ids, status}` | Partial success. |
-
-Business rules (create): `payComponentId` existence is checked (`RESOURCE_NOT_FOUND` if unknown) — but
-**not** whether that component is currently `ACTIVE`; a mapping can legally be created against an
-already-deactivated pay component. Rejects (`CONFLICT`) a duplicate `ACTIVE` row for the exact same
-`(payComponentId, statutoryHead, effectiveFrom)`. Same no-pre-check-on-reactivation caveat as §6.6/§6.7.
-Changing a mapping never alters an already-computed credit — only future resolutions.
-
-Errors (mappings): `VALIDATION_ERROR` (bad sort; missing fields), `RESOURCE_NOT_FOUND` (unknown
-`payComponentId` on create, or unknown mapping `id`), `CONFLICT` (duplicate active mapping, or reactivation
-collision).
+The old rows stay, read-only and with no API, in `legacy_pay_component` and
+`legacy_pay_component_statutory_mapping`, because two old calculations still read their wage-base exclusions
+(`BONUS`, `EL`, `HRA`, `CONVEYANCE` and `OVERTIME` excluded; `NIGHT_ALLOWANCE` not): the credit engine's 50%
+add-back (Open Question 12) and the vacancy publish minimum-wage check, where only `BONUS` and `EL` change
+the figure. Steps 1e and 1f move both onto the new engine; step 1f drops the legacy tables.
 
 ---
 
@@ -1004,9 +967,591 @@ two Super Admins saving at once are checked one after the other; `CONFLICT` is o
 
 ---
 
+### 6.10 Pay Structures (payroll redesign, step 1b) — `/api/v1/admin/payroll/pay-structures`
+
+> **New, and no pay uses it yet.** No vacancy and no payroll credit reads a Pay Structure until redesign step 1e
+> (vacancy pay options, cost preview, lock at publish) and step 1f (credits on the new engine). Today only Try it
+> (#16) and Activate's sample run (#13, #14) calculate with it, so activating a version changes nobody's pay.
+> Plan: `docs/payroll-redesign-plan.md` §4.1, §6, §9.2, §10, §11.
+
+**ONE global Pay Structure per vacancy type** (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`). It splits the pay
+rate into the **Pay Rate Breakup** (Basic Pay, allowances, and the Balance of Pay Rate, which takes whatever is
+left), adds **Benefits** (Statutory Bonus, Earned Leave, other benefits; each one Included inside the rate or on
+top), and pays **Extra Pay** per event (Overtime, Night Allowance, Week-off Work, Festival, Cancellation
+Compensation, other extra pay). Each structure is seeded with **v1, `ACTIVE` from 01-Jan-2026** (note `Seeded
+from the spec (§2.1, §2.3, §3.1)`): 9 built-ins (Piece Rate 8, it has no Overtime Pay) plus House Rent
+Allowance. Every component has a stable identity, **`componentId`**, the same in every version (the plan's
+`{rowId}`), so a rename never breaks a base list, a company value or a report.
+
+Every change goes through the structure's **one `DRAFT`**: start it (a copy of the latest activated version),
+edit it, then activate it from a date. An activated version is **read-only forever**. Reads and Try it need
+`payroll.setup_view`; every draft action, validate and the activation check included, is **Super Admin only**.
+
+| # | Method & path | Who | Request | Response `data` |
+|---|---|---|---|---|
+| 1 | `GET /` | `payroll.setup_view` | — | `PayStructureSummaryResponse[]` in type order: Salary, Daily, Hourly, Piece Rate |
+| 2 | `GET /form-rules` | `payroll.setup_view` | query `vacancyType` (required: `SALARY`, `DAILY`, `HOURLY` or `PIECE_RATE`) | `PayStructureFormRulesResponse` |
+| 3 | `GET /{id}/versions` | `payroll.setup_view` | — | `PayStructureVersionSummaryResponse[]`, newest first (the draft too; discarded drafts are not kept) |
+| 4 | `GET /{id}/versions/{versionId}` | `payroll.setup_view` | — | `PayStructureVersionResponse` |
+| 5 | `POST /{id}/draft` | **Super Admin** | `{expectedRevision}` | `PayStructureDraftResponse` |
+| 6 | `POST /{id}/draft/copy-from/{sourceStructureId}` | **Super Admin** | `{expectedRevision}` | `PayStructureDraftResponse` |
+| 7 | `POST /{id}/draft/components` | **Super Admin** | `AddPayComponentRequest` | `PayStructureDraftResponse`; `componentId` = the new component |
+| 8 | `PUT /{id}/draft/components/{componentId}` | **Super Admin** | `UpdatePayComponentRequest` | `PayStructureDraftResponse` |
+| 9 | `POST /{id}/draft/components/validate` | **Super Admin** | `ValidatePayComponentRequest` | `PayComponentValidationResponse`, **saves nothing** |
+| 10 | `DELETE /{id}/draft/components/{componentId}` | **Super Admin** | query `expectedRevision` (required) | `PayStructureDraftResponse` |
+| 11 | `PUT /{id}/draft/order` | **Super Admin** | `{allowanceIds, expectedRevision}` | `PayStructureDraftResponse` |
+| 12 | `PUT /{id}/draft/statutory-categories` | **Super Admin** | `{categories: [{statutoryCategoryId, enabled}], expectedRevision}` | `PayStructureDraftResponse` |
+| 13 | `POST /{id}/draft/activation-check` | **Super Admin** | `{effectiveFrom}` (a body is required; the date may be null) | `PayStructureActivationCheckResponse`, **saves nothing** |
+| 14 | `POST /{id}/draft/activate` | **Super Admin** | `{effectiveFrom, note, expectedRevision}` | `PayStructureDraftResponse` (the version, now `ACTIVE`) |
+| 15 | `DELETE /{id}/draft` | **Super Admin** | query `expectedRevision` (required) | `PayStructureSummaryResponse` with `message` `Draft discarded.` |
+| 16 | `POST /versions/{versionId}/try` | `payroll.setup_view` | `TryPayStructureRequest` | `PayStructureTryResponse`, **saves nothing** |
+| 17 | `PATCH /{id}/draft/components/{componentId}/status` | **Super Admin** | `{active, expectedRevision}` | `PayStructureDraftResponse` |
+
+`{id}` is the Pay Structure id from #1. Every draft write (#5-#8, #10-#12, #14, #17) answers
+`PayStructureDraftResponse`: `draft` (the draft after the change as a `PayStructureVersionResponse`, with the new
+`revision`; after #14, the version just activated), `componentId` (#7 only), `message` (the toast) and
+`warnings` (rule problems that never refuse the change).
+
+**Null fields are left out of the JSON** (`spring.jackson.default-property-inclusion=non_null`), so a missing
+field means `null`: for example `checks` on an activated version, `draft` when a structure has none, the
+balance's `calculationMethod`, or the form rules' `cancellation` (always null in 1b). `false` and empty lists
+are still sent.
+
+#### 6.10.1 The revision rule (409)
+
+Each structure has a **`revision`**, a lock token (the seeds start at `0`). Every draft write sends it back as
+**`expectedRevision`** (a body field; on the two `DELETE`s a required query parameter), and every successful
+draft write moves it by one: start, copy, add, save, delete, order, switch row, status, activate and discard.
+The write first locks the structure row, so two Super Admins changing the same structure are handled one after
+the other. A stale `expectedRevision` gives **409 `CONFLICT`** `Someone else changed this draft just now.
+Reload it and try again.`, and nothing changes. A refused write (any 4xx) leaves `revision` where it was. The
+bump also sets the list row's `lastChangedAt` and `lastChangedBy`.
+
+Where to read it: each row of #1, the form rules (#2), every version response (`data.draft.revision` after a
+write), the discard response, and validate (#9) and the activation check (#13), which return the current value
+and never move it. **On a 409 the screen reloads** the list (or the form rules) and the open version, shows what
+the other admin changed, and lets the admin redo the change with the new `revision`. It never retries blindly.
+
+#### 6.10.2 Errors, and the shape of a 422
+
+| HTTP | `code` | When, with the exact `message` |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | A missing required body field (`expectedRevision`, #7's `section`, #14's `effectiveFrom`, #11's `allowanceIds`, #12's `categories`, #17's `active`) or an oversized list or text: `Request validation failed`, with `fieldErrors`. A bad UUID, enum or number in the path or query: `Invalid value for parameter '{name}'`. A **missing** required query parameter (`expectedRevision` on #10 and #15, `vacancyType` on #2): `Missing parameter '{name}'`. A number with more than 15 digits before the decimal point or more than 20 after it, in any body field (the component form's `value`, `companyMin`, `companyMax`, `startsAfterHours.*`; every Try it number, `companyValues` included): `Request validation failed`, with the field error `Must have at most 15 digits before the decimal point and 20 after it.` This is only a size guard against numbers like `1E+10000000` that would tie up the server; the business limits (4 decimals, the method's maximum, …) are far inside it and stay 422s. #9 for a new component without `section`: `Pick the section of the new component.` |
+| 400 | `MALFORMED_REQUEST` | No body, invalid JSON, or an unknown enum token in the body: `Request body is missing or malformed` |
+| 404 | `RESOURCE_NOT_FOUND` | `Pay Structure not found.` · `Pay Structure version not found.` (also a version of another structure) · `This Pay Structure has no draft. Start one first.` · `Pay Structure component not found.` (the draft has no such component) |
+| 409 | `CONFLICT` | `Someone else changed this draft just now. Reload it and try again.` (stale `expectedRevision`) · `This Pay Structure already has a draft. Open it, or discard it first.` (#5) |
+| 422 | `BUSINESS_RULE_VIOLATION` | A rule refuses the change; the texts are listed with each endpoint below |
+
+**A 422 lists every problem in `fieldErrors`**, one `{field, message}` entry each. `field` is the request
+property to highlight (`name`, `value`, `companyMin`, `baseComponentIds`, `startsAfterHours.defaultHours`,
+`allowanceIds`, `categories`, Try it's `payRate` or `companyValues[<componentId>]`), or `null` when the problem
+has no field (every Activate line). The top-level `message` is the problem's own text when there is **one**
+problem; with **several** it is the headline `The change has N problems. Fix them and try again.` (Try it:
+`The Try it inputs have N problems. Fix them and try again.`). Show the texts verbatim. A 422 carries no rule
+code; call validate (#9) when the screen needs codes.
+
+**Rule problems** (the draft's `checks`, every `warnings` list, validate's `problems`) are `RuleProblemResponse`:
+
+| Field | Meaning |
+|---|---|
+| `code` | Stable code the screen may key on, never renamed, e.g. `BASE_MISSING`, `GAP`, `OT_BELOW_MIN`. The full list is `RuleCodes` (`payroll/paystructure/application/RuleCodes.java`) |
+| `severity` | `BLOCK` (Activate refuses until it is fixed) or `WARN` (allowed) |
+| `componentId` | The component it is about, if any. Absent for a component that is not added yet (validate) |
+| `field` | The request property it concerns, if any |
+| `detailId` | A second id it names, if any: the base item, the other component with the same name, the statutory category |
+| `message` | The text to show, verbatim |
+
+#### 6.10.3 Reads (#1-#4)
+
+**#1 `PayStructureSummaryResponse`**: `id`, `vacancyType`, `label` (`Salary`, `Daily`, `Hourly`, `Piece Rate`),
+`name`, `rateUnit` (`month`, `day`, `hour` or `piece`), `revision`, `lastChangedAt`, `lastChangedBy` (an
+`ActorRef`; "System" for the starting data), `inForce` (`{versionId, versionNo, effectiveFrom}` of the version
+in force today), `upcoming` (activated versions that start later, earliest first), `draft` (`{versionId,
+versionNo, createdAt, createdBy}`, if there is one) and `message` (only on the discard response).
+
+**#2 Form rules** (`?vacancyType=DAILY`): everything the component dialog and Try it need, so the screen
+hardcodes no rule.
+
+- `asOf` (today), `vacancyType`, `label`, `rateUnit`, `structureId` and `revision` (for #5 and #6).
+- `sections`: `code`, `title`, `shortTitle`, `addLabel`, `description`, `plainKind`, `valueLabel`,
+  `hasCompanyLimits`, `hasInsideChoice`, `showsPctBar`, `namePlaceholder`.
+- `kinds`: `kind`, `label`, `section`, `builtIn`, `availableForType`, `hasMethod`, `methodsNotIncluded` /
+  `methodsIncluded` with `defaultMethodNotIncluded` / `defaultMethodIncluded`, `fixedEvent`, `canBeInactive` and
+  `cannotBeInactiveTitle`, `hasCompanyLimits`, `hasCeilingTick` and `ceilingLabel`, `hasPaidWhen`,
+  `hasStartsAfter`, `ticksLocked`, `rule`, `ruleShort`, `baseHint`.
+- `methods`: `code`, `label`, `unit`, `unitWords`, `needsBase`, `percent`, `valueMin`, `valueMax`.
+- `events`: `code`, `label`, `unit`, `pickable`, `owningKind`, `twinExample`.
+- `legalLimits` (table below) and `fieldLimits`: `nameMaxLength` and `payslipNameMaxLength` 100, `valueMin` 0,
+  `valueMaxDecimals` 4, `valueMax` per method (`PCT_OF_PAY_RATE` 100, `PCT_OF_COMPONENTS` 1000,
+  `MULTIPLE_OF_RATE` 10, `FLAT_AMOUNT` 1000000, `DAYS_OF_PAY` 31), `companyLimitMin` 0, `startsAfterMinHours` 0,
+  `startsAfterMaxHours` 24, `startsAfterWholeHours` true, `startsAfterDefaults` `{defaultHours: 1, minHours: 0,
+  maxHours: 4}` (the dialog's reset values).
+- `statutoryCategories` (the tick columns and the switch row): `statutoryCategoryId`, `code`, `name`,
+  `displayOrder`, `activeInLawToday`, `activeFrom`, `canBeSwitchedOn`.
+- `tryIt`: `fields` and `assumptions` (§6.10.6).
+- `draft`, when there is one: `versionId`, `versionNo`, and the "Of which components?" tick boxes per
+  component (`components[]`) and per section for a new component (`newComponents[]`, no `componentId`). Each set
+  has `candidates` (Pay Rate Breakup and Extra Pay) or `included` and `notIncluded` (Benefits, by the Included
+  choice); each box is `{componentId, name, extraPay, label}`.
+
+`legalLimits`, read as of today, each `{key, label, unit, value, effectiveFrom, nextValue, nextEffectiveFrom}`
+(`next…` = the next scheduled change, if any). They are `payroll_rate` rows (§6.6, §7); step 1c moves them into
+Payroll Settings.
+
+| `key` | `label` | `unit` | Seed (from 01-Jan-2026) | Used for |
+|---|---|---|---|---|
+| `STATUTORY_MIN_BONUS_PERCENT` | Bonus legal minimum | `%` | 8.33 | Activate blocks a Statutory Bonus whose lower limit is below it |
+| `BONUS_BASE_CEILING` | Bonus base ceiling | `₹` | 7,000 | The bonus government ceiling, used by the engine (Try it, Activate's sample) and in the Bonus rule text |
+| `STATUTORY_MIN_OVERTIME_MULTIPLIER` | Overtime legal minimum multiplier | `×` | 2 | Activate warns (never blocks) when Overtime's lower limit is below it |
+| `STATUTORY_MIN_EL_DAYS_SALARY` | EL floor (Salary) | `days a month` | 1.25 | Activate blocks a Salary Earned Leave on Days of Pay whose lower limit is below it |
+
+**#3 History**, newest first: `versionId`, `versionNo`, `state` (`DRAFT` or `ACTIVE`), `effectiveFrom`,
+`inForce`, `upcoming`, `activatedAt`, `activatedBy` ("System" for the seeds; absent on the draft), `note`,
+`createdAt`, `createdBy`.
+
+**#4 One version** (`PayStructureVersionResponse`, also the `draft` of every write response):
+
+- header: `structureId`, `vacancyType`, `label`, `rateUnit`, `versionId`, `versionNo`, `state`,
+  `effectiveFrom`, `inForce`, `upcoming`, `activatedAt`, `activatedBy`, `note`, `revision`;
+- `checks`, drafts only: `{blocks, warnings}`, both lists of rule problems, the full rule check. Activate refuses
+  while `blocks` is not empty;
+- `sections[]`, in the order Pay Rate Breakup, Benefits, Extra Pay: `code`, `title` (e.g. `1) Pay Rate
+  Breakup`), `pctUse` (Breakup and Benefits only) and `components[]`;
+- `fixedValuesNote` (values hidden from companies because the lower limit equals the upper one, if any),
+  `statutoryCategories[]` (the switch row: `statutoryCategoryId`, `code`, `name`, `enabled`, `activeInLaw`),
+  `statutoryHeading` (e.g. `Statutory in words, for Daily`) and `statutoryText[]` (`statutoryCategoryId`,
+  `text`, `allOn`).
+
+Each component: `componentId`, `kind`, `builtIn`, `name`, `payslipName`, `active`, `displayOrder`,
+`calculationMethod` and `methodLabel`, `value` and `unitText` (e.g. `(%)`, `(×)`, `(₹ per night shift)`),
+`insidePayRate`, `companyMin`, `companyMax`, `countsAsWages`, `statutoryCategoryIds` (in tab order),
+`baseComponents[]` (`{componentId, name}` in calculation order; a dangling id shows `(missing component)`),
+`applyBonusCeiling`, `paidWhen`, `event` (`{code, label, unit}`, Extra Pay), `startsAfterHours`
+(`{defaultHours, minHours, maxHours}`, Overtime Pay), `formulaText` (e.g. `50% of Pay Rate, never below minimum
+wage`), `limitsText` ("Company can choose", e.g. `1× – 3× · default 2× · starts after 0–4 h (default 1)`),
+`ruleShort`, `rowNote` (the gap note of an allowance missing from a base that holds the balance),
+`canBeInactive`, and on drafts `canDelete` and `draftChange`.
+
+**`draftChange`** (drafts only) compares the row with the **latest activated version** (the one with the highest
+number). It is `NEW` when that version does not have the component; `CHANGED` when a setting other than the
+display order differs, or when the row's position among the components of its section that both versions have
+has changed (a real reorder); otherwise it is absent. So adding or deleting a row, which renumbers the others,
+never marks them.
+
+**`pctUse`** (the 100% check): `used` and `balance` (exact percentages of the pay rate; `balance` = 100 −
+`used`), `over` (`used` above 100, never saveable), `balanceComponentId`, `balanceName`, `rows[]` (`componentId`,
+`name`, `pct`, `load`, `insideShare`: each Breakup row's share and the Included benefits loaded on it), `barText`
+(e.g. `Used 81.665% · balance gets 18.335% (Conveyance Allowance)` on the Hourly seed) and `rowsText`.
+
+#### 6.10.4 Draft lifecycle (#5, #6, #13, #14, #15)
+
+**#5 Start a draft.** A copy of the activated version with the highest number, even one that starts in the
+future: the same components, settings, base lists, ticks and statutory switches, numbered one above the highest
+version. Message `Draft v{N} started as a copy of v{M}.` 409 when a draft already exists; 422 `This Pay
+Structure has no active version to copy.` (not possible with the seeds).
+
+**#6 Copy another vacancy type into the draft.** `{id}` is the target, `{sourceStructureId}` the type to copy
+from. Copies every component and its settings from the source's activated version with the highest number (even
+a future one). It creates the draft when there is none, otherwise it replaces the draft's content, and the draft
+note becomes `Copied from {source label}`.
+
+- Matching components keep the target's own identity (built-ins by kind, the others by name in the same
+  section, ignoring case and spaces), so company values and reports stay linked. The target's other plain
+  components are dropped from the draft.
+- Overtime Pay is never copied into Piece Rate. A built-in the target has but the source lacks is kept, with the
+  target's settings. The statutory switch row becomes the source's.
+- A base item that has no place in the target (in practice Overtime Pay into Piece Rate) is removed and reported
+  in `warnings`: `WARN` `BASE_OTHER_STRUCTURE`, `field` `baseComponentIds`, `detailId` = the source item, text
+  `{name}: {item} is not copied into {Type}, so it was removed from its base.`
+- **Copy never refuses on rule problems.** The draft's `checks` lists them, and Activate blocks until they are
+  fixed.
+
+Message: `Copied {Source} into the {Target} draft. Review it, then Activate.`, plus ` The rule checker found {n}
+thing(s) to fix first: Activate… lists them.` when `checks` has blocks ("thing" when n is 1). Errors: 422 `Pick
+another vacancy type to copy from.` (source = target; checked before the lock, so `revision` does not move), 422
+`This Pay Structure has no active version to copy.` (a source with no activated version; not possible with the
+seeds), 404 `Pay Structure not found.` for an unknown target or source.
+
+**#13 Activation check** `{effectiveFrom}`: the Activate dialog's list, ✅ lines included, read-only and without
+the lock. Legal limits, the law and the settings are read as of the date. With no date ("not chosen yet") they
+are read as of today, the dated texts below name today (e.g. `No value for “GST” on 21-Dec-2026.`), and the
+date line blocks. Response: `items[]` (`status` `OK` / `WARN` / `BLOCK`, `text`,
+`code` (absent on OK lines), `componentIds[]`), `canActivate` (no BLOCK line), `blockCount`, `warnCount` and
+`revision` (send it with #14). 404 for an unknown structure, or when there is no draft. The lines, in order:
+
+1. `Basic Pay is there (built in, always active)` or ⛔ `Needs its built-in Basic Pay`.
+2. `Balance of Pay Rate is there ({name}): last, active, no method` or ⛔ `Needs its built-in Balance of Pay
+   Rate`; then ⛔ `Needs its built-in {kind}` for any other missing built-in.
+3. `Each built-in appears once` or ⛔ `A built-in can appear only once: {kinds}`.
+4. Every other problem of the rule check (methods, base lists, the 100% check, gap and twin warnings, names used
+   in other versions, field rules), with its own severity and text.
+5. `Every method is allowed where it sits (inside the rate: % only)`, only when no method problem blocks.
+6. `Every “Of which components?” list uses only components worked out before it`, only when no base problem
+   blocks.
+7. `Inside the pay rate uses {used}% (100% or less); the balance gets {balance}%`, only when the 100% check
+   passes.
+8. The engine sample: 9 runs (company values at the defaults, at every lower limit and at every upper limit),
+   each at ₹283 × 1, × 1.5 and × 3: `No line below 0 at sample pay rates (minimum wage, 1.5×, 3×)` or ⛔ `Some
+   line goes below 0 at sample pay rates`. A setting with no value on the date gives ⛔ `No value for “{label}”
+   on {dd-MMM-yyyy}.` instead (`Normal working-day hours`, `Bonus base ceiling`, `GST`). The line is left out
+   when the engine can't run (line 1 or 2 already blocks).
+9. Bonus: ⚠️ `Bonus is inactive. The Bonus Act may still require it (CA to confirm).`, ⛔ `Bonus lower limit
+   {x}% is below the legal minimum {y}%`, or `Bonus limits respect the legal minimum ({y}%)`.
+10. Earned Leave: ⚠️ `Earned Leave is inactive. The law may still require it (CA to confirm).`, or, for a Salary
+    Earned Leave on Days of Pay only, ⛔ `EL lower limit {x} days is below the EL floor {y} days`.
+11. Overtime: ⚠️ `Overtime lower limit {x}× is below the legal minimum {y}×. Allowed, but companies will see a
+    warning (§2.5).`
+12. ⛔ `Default outside the company limits: {names}`.
+13. `Names are unique` or ⛔ `Duplicate names: {names}`.
+14. `Effective date {dd-MMM-yyyy} is not in the past` or ⛔ `Effective date must be today or later`; ⛔
+    `Effective date must be after {dd-MMM-yyyy}, when v{N} starts.` (the date must be after every activated
+    version's date); ⛔ `{category} is switched on, but it is inactive in the law on {date}. Switch it off in
+    this draft, or pick a date when it is active.`
+
+In lines 9-11 a legal limit with no value on the date gives ⛔ `The legal limit “{label}” has no value on
+{dd-MMM-yyyy}.`, only where that line compares with it (so a missing EL floor never blocks a Daily draft).
+
+**#14 Activate** `{effectiveFrom (required), note (optional, at most 500), expectedRevision}`. Runs #13 again
+under the lock. Any ⛔ line gives 422: every block line is a `fieldErrors` entry with `field` null, and
+`message` is the line's text when there is one, else `The change has N problems. Fix them and try again.`
+Otherwise the draft becomes `ACTIVE` from that date, read-only forever: `activatedAt` now, `activatedBy` the
+caller, `note` the typed note (trimmed) or, when it is blank, the draft's note. The ⚠️ lines come back in
+`warnings` (`severity` `WARN`, `componentId` = the line's first component). Message: `{Type} v{N} activated from
+{dd-MMM-yyyy}. Running vacancies keep their version: use “Vacancy pay terms → Move” to move them.` (that screen
+is not built yet; plan §10 "Vacancy pay terms").
+
+**#15 Discard** `?expectedRevision=`. Deletes the draft, its rows and every component created only in it;
+activated versions are not touched. The next draft reuses the number, and names used only in the discarded
+draft are free again. Returns the structure's list row with `message` `Draft discarded.` and the new
+`revision`.
+
+#### 6.10.5 Editing the draft (#7-#12, #17)
+
+**The component form.** Add (#7), save (#8) and validate (#9) take the same properties, flat in the request, so
+a 422 `field` is exactly the property to highlight. Apart from #7's `section` and the `expectedRevision`, Bean
+Validation only checks sizes: numbers are decimals and no form field is required by the JSON shape, so "5
+decimals", "1.5 hours" or an empty box reach the rule checker and get its own text (a 422 on save, a `problems`
+entry on validate) instead of a generic 400.
+
+| Field | Type | Rules |
+|---|---|---|
+| `section` | `PAY_RATE_BREAKUP`, `BENEFITS` or `EXTRA_PAY` | #7: required. #9: required for a new component. Not on #8. It decides the kind: Allowance, Other Benefit, Other Extra Pay (built-ins can't be added) |
+| `expectedRevision` | long | #7 and #8: required. Not on #9 |
+| `componentId` | UUID | #9 only: the component being edited; absent = a new one |
+| `requestId` | string, at most 100 | #9 only: echoed back, so the screen can ignore answers to older keystrokes |
+| `name` | string (at most 1000 accepted) | Trimmed, inner spaces collapsed to one; 1-100 characters after that; unique in the structure ignoring case and spaces, and never the name another component had in an activated version |
+| `payslipName` | string | Empty = the name; at most 100 characters after cleaning |
+| `calculationMethod` | `PCT_OF_PAY_RATE`, `PCT_OF_COMPONENTS`, `FLAT_AMOUNT`, `DAYS_OF_PAY` or `MULTIPLE_OF_RATE` | One the kind allows (form rules `methodsNotIncluded` / `methodsIncluded`; an Included benefit: % only). Not for the balance or Cancellation Compensation |
+| `value` | number | 0 or more, at most 4 decimals, at most the method's `valueMax` (100, 1000, 10,00,000, 31 or 10) |
+| `insidePayRate` | boolean | Benefits only: Included or not (absent = Not included). Ignored elsewhere: the Breakup is always inside, Extra Pay never |
+| `companyMin`, `companyMax` | number | Benefits and Extra Pay only (dropped in the Breakup). Empty = the value. 0 or more, the value's bound and decimals, lower ≤ default ≤ upper |
+| `countsAsWages` | boolean | |
+| `statutoryCategoryIds` | UUID[], at most 100 | The statutory ticks; an unknown id is refused |
+| `baseComponentIds` | UUID[], at most 100 | "Of which components?", only for a method that needs a base, and only from the offered boxes (form rules `draft`, or validate's `baseCandidates`) |
+| `applyBonusCeiling` | boolean | Statutory Bonus only |
+| `paidWhen` | `EVERY_SHIFT`, `NIGHT_SHIFT`, `WEEK_OFF_WORKED` or `FESTIVAL_WORKED` | Other Extra Pay only, and required there |
+| `startsAfterHours` | `{defaultHours, minHours, maxHours}` | Overtime Pay only: all three required, whole hours 0-24, lower ≤ default ≤ upper |
+
+**Saved exactly as the checker cleaned it:** an empty payslip name becomes the name and an empty company limit
+the value; company limits are dropped in the Breakup; "Included" follows the section; fields a kind does not use
+are ignored (the ceiling tick except on Statutory Bonus, `paidWhen` except on Other Extra Pay, `startsAfterHours`
+except on Overtime Pay, the base when the method needs none). The balance and Cancellation Compensation take
+only the name, payslip name, ticks and "counts as wages".
+
+**#7 Add.** The new component is Active and goes at the end of its section; an allowance goes last before the
+balance, and the Breakup is renumbered 1..n, so the balance's `displayOrder` moves up by one. Message `Added
+{name} in the draft.`
+
+**#8 Save** (send the whole form, as the dialog shows it). Message `Saved changes to {name} in the draft.` When
+the saved allowance is missing from a base that holds the balance, both toasts add ` ⚠️ It is not in the base of
+{names}, so that pay goes down (it takes its share from the balance). Tick it there if it should count.` 404
+`Pay Structure component not found.`
+
+**What a save refuses: "had vs added".** A save is judged on what it changes, not on what the draft already
+had wrong. It is refused with:
+
+- every problem of **the component being saved**: its name, method, value, limits, "starts after" hours,
+  ticks, and each item of its own "Of which components?" list, even an old one; plus the 100% check of the draft
+  after the save;
+- every **new block it causes on another component**: one that the draft's check did not have before the save.
+  Problems are compared by rule code, component and named item, never by their text, so a rename can't hide one.
+
+Problems that other components **already had** never refuse a save. A draft that Copy left with several problems
+can be fixed one save at a time, and Activate still blocks until all are fixed. The 100% check and duplicate
+names are reported once, on the saved component, the only one whose numbers and name a save changes. Validate
+(#9) returns exactly this refusal set as `problems`.
+
+The saved component's own problems, in the order they are reported (code, `field`, text):
+
+| Code | `field` | Text |
+|---|---|---|
+| `NAME_REQUIRED` | `name` | `Name is required.` |
+| `NAME_TOO_LONG` | `name` | `Name can be at most 100 characters.` |
+| `NAME_TAKEN_HERE` | `name` | `“{name}” already exists in this Pay Structure (names ignore capital letters and spaces).` |
+| `NAME_TAKEN_OTHER_VERSION` | `name` | `“{name}” was the name of another component in v{N}. A name belongs to one component for good, so reports never mix two components. Pick another name.` |
+| `PAYSLIP_NAME_TOO_LONG` | `payslipName` | `Payslip name can be at most 100 characters.` |
+| `NOT_APPLICABLE` | the property sent | `{name} has no method or value.` (a method, value, limit or base sent for the balance or Cancellation Compensation) |
+| `NOT_WAGES` | `statutoryCategoryIds` or `countsAsWages` | `Cancellation Compensation is not wages, so it can’t be ticked or count as wages.` |
+| `METHOD_REQUIRED` | `calculationMethod` | `Pick a method.` |
+| `METHOD_NOT_ALLOWED` | `calculationMethod` | `“{method}” is not allowed here.`, plus ` An Included benefit sits inside the pay rate, so it may use % only.` for an Included benefit |
+| `VALUE_INVALID` | `value` | `Enter a value of 0 or more.` |
+| `VALUE_OUT_OF_RANGE` | `value` | `Value must be between 0 and {max} for “{method}”.` (e.g. `Value must be between 0 and 10,00,000 for “Flat Amount”.`) or `Value can have at most 4 decimals.` |
+| `BASE_EMPTY` | `baseComponentIds` | `Tick at least one component under “Of which components?”.`, plus ` Without a base, overtime would pay ₹0 an hour.` on Overtime Pay |
+| `BASE_INACTIVE` | `baseComponentIds` | `{name} uses {item}, which is inactive. Make {item} active first, or untick it.` |
+| `BASE_MISSING`, `BASE_NOT_WAGES`, `BASE_NOT_BREAKUP`, `BASE_IS_BALANCE`, `BASE_LATER`, `BASE_OTHER_BENEFIT`, `BASE_NOT_OFFERED` | `baseComponentIds` (`detailId` = the item) | `{name}: a component in its base no longer exists.` · `{name} uses {item}, which is not wages.` · `… which is not in the Pay Rate Breakup.` · `… which is the balance, so it is worked out last.` (an Included benefit: `… which is the balance: an Included benefit sits inside the rate, so it can’t use the balance (that would go round in a circle).`) · `… which is worked out after it.` · `… which is another benefit.` · `… which is not offered here.` |
+| `COMPANY_MIN_NEGATIVE` | `companyMin` or `companyMax` | `Company limits must be 0 or more.` |
+| `LIMITS_OUT_OF_RANGE` | `companyMin` or `companyMax` | `Company limits must be between 0 and {max} for “{method}”.` or `Company limits can have at most 4 decimals.` |
+| `LIMITS_ORDER` | `companyMin` | `Company limits must be: lower ≤ default ≤ upper (all in the same unit).` |
+| `PAID_WHEN_INVALID` | `paidWhen` | `Pick when it is paid.` |
+| `STARTS_AFTER_REQUIRED` | `startsAfterHours.defaultHours`, `.minHours` or `.maxHours` | `Enter the “Starts after” hours: default, lower and upper.` |
+| `STARTS_AFTER_NOT_WHOLE` | the same | `“Starts after” hours must be whole hours from 0 to 24.` |
+| `STARTS_AFTER_ORDER` | `startsAfterHours.defaultHours` | `“Starts after” hours must be: lower ≤ default ≤ upper.` |
+| `CATEGORY_UNKNOWN` | `statutoryCategoryIds` | `Unknown statutory category.` |
+| `PCT_OVER_100` | `value` | `This save would make the inside of the pay rate {used}%, so nothing would be left for the balance. It must be 100% or less: lower a %, or set a benefit to Not included.` |
+
+A new block on another component keeps the rule check's own text (the same text `checks` shows). The save's
+`warnings` hold every new gap warning (`GAP`, for any allowance), an inactive base item of the saved component
+(a `WARN` `BASE_INACTIVE`), the twin hint (`TWIN`: `{item} already pays on “{event}”. Use this item only for a
+second, separate amount, for example {example}.`) and the `BASE_NOT_OFFERED` notice `Not offered here (not
+allowed, or inactive), so saving removes them: {names}.`
+
+**#9 Validate**: "what would Save say?" for the form as typed. Read-only: no lock, nothing written, `revision`
+unchanged. It runs the same evaluation as Save (one shared method), against today's law, names and legal limits,
+and rule problems never make it a 422. Response:
+
+- `requestId` (echoed), `revision` (current), `ok` (Save would accept: `problems` is empty);
+- `problems`: exactly what Save would refuse with, the same texts and fields. For a new component,
+  `componentId` (and a `detailId` that would name it) is absent;
+- `warnings`: allowed, but worth knowing (the list above);
+- `checks`: the full rule check of the draft as it would be after the save (`{blocks, warnings}`);
+- `pctUse` after the save; `methods` (the ones the form may offer; empty for the balance and Cancellation
+  Compensation); `effectiveMethod` (the typed one when allowed, else the first of `methods`); `unitLabel` (e.g.
+  `(%)`); `baseCandidates` (the tick boxes for this form) and `droppedBaseItems` (saved base items this form no
+  longer offers, which saving removes), both `{componentId, name, extraPay, label}`;
+- `formulaText` and `limitsText` for the form as it would be saved; absent when the form can't be saved as typed
+  (Overtime Pay without its "starts after" hours).
+
+Errors: 404 (unknown structure or component, no draft), 400 `Pick the section of the new component.`
+
+**#10 Delete** `?expectedRevision=`: only a plain component that is in no activated version and in no other
+component's base (the approved screen makes rows inactive instead; `canDelete` says in advance). Its identity
+goes too. Refusals (422), every reason that applies: `{name} is a built-in, so it can’t be deleted. Make it
+inactive instead.` (alone), `{name} is in an activated version, so it can’t be deleted. Make it inactive
+instead.`, `{name} is in the base of {names}. Untick it there first.` Message `Deleted {name} from the draft.`
+
+**#11 Order** `{allowanceIds (at most 100), expectedRevision}`: every allowance of the draft exactly once,
+inactive ones included, top to bottom. Basic Pay stays first, the balance last, and the Breakup is renumbered
+1..n. Refusals (422): `The order must list every allowance of this draft exactly once.` (`allowanceIds`); an order
+that adds a block, in practice an allowance that uses one now worked out after it, is refused with every such
+block, each prefixed `Can’t use this order: `, e.g. `Can’t use this order: Shift Allowance uses House Rent
+Allowance, which is worked out after it.` (`baseComponentIds`). Message `Saved the new allowance order in the
+draft.`
+
+**#12 Switch row** `{categories (1-50 entries, each {statutoryCategoryId, enabled}, both required),
+expectedRevision}`. Changes only the listed categories; the others keep their value, and a category listed twice
+keeps its last value. Switching on is refused for a category that is inactive in the law with no scheduled change
+that makes it active: `{name} is inactive in the law, so it can’t be switched on.` A category whose first version
+starts later can be switched on, to prepare the draft. Switching off is always allowed. An unknown id: `Unknown
+statutory category.` (both refusals: `field` `categories`, `detailId` = the category). Message: one sentence per
+listed category, joined by a space, e.g. `EPF switched off for Daily in the draft.` A new statutory category
+starts OFF in every Pay Structure (§6.9).
+
+**#17 Status** `{active, expectedRevision}`: status is saved per version, in the draft. Refused (422) only for:
+
+- Basic Pay made inactive: `Basic Pay is always needed, so it can’t be made inactive.`
+- the balance made inactive: `{name} is the Balance of Pay Rate. It is always needed, so the parts add up to the
+  rate.`
+- a Pay Rate Breakup or Benefits row made active again when the inside of the rate would go over 100%:
+  `Switching {name} back on would make the inside of the pay rate {used}%. Lower a % first: it must be 100% or
+  less.`
+
+Anything else the change causes (for example a base item that now counts as ₹0, or a new gap) comes back in
+`warnings` with its own severity. A `BLOCK` there does not refuse the change, but Activate blocks on it until it
+is fixed. Message `{name} is now active in the draft.` or `{name} is now inactive in the draft.`
+
+#### 6.10.6 Try it (#16)
+
+`POST /versions/{versionId}/try`: one sample credit for a draft or an activated version, worked out by the new
+engine (`payroll/engine`). Saves nothing. Amounts are exact, with 6 decimals; show them as they come (the "never
+recompute" rule at the top applies).
+
+| Field | Type | Used by | Default | Range, and its 422 text |
+|---|---|---|---|---|
+| `payRate` | number | every type (Piece Rate: the rate per piece) | **required** | 0 or more: `Enter a pay rate of 0 or more.` |
+| `units` | number | Piece Rate | **required** there | 0 or more: `Enter the pieces made: 0 or more.` |
+| `minimumDailyWage` | number | every type (an example value) | **required** | 0 or more: `Enter a daily minimum wage of 0 or more.` |
+| `hours` | number | Daily, Hourly, Piece Rate | 8 (Daily, Piece Rate), 1 (Hourly) | above 0, at most 24: `Hours must be above 0 and at most 24.` |
+| `daysInMonth` | integer | every type | 30 | 28-31: `Days in this month must be from 28 to 31.` |
+| `workedShifts` | integer | Salary | 26 | 0-31: `Worked shifts must be from 0 to 31.` |
+| `workerAge` | integer | every type | 30 | 0-120: `Worker age must be from 0 to 120.` |
+| `esicEligible` | boolean | every type | true | |
+| `nightShift` | boolean | every type | false | |
+| `employeePfAlreadyThisMonth` | number | every type | 0 | 0 or more: `Employee PF already deducted must be 0 or more.` |
+| `companyValues` | object, `componentId` → number (at most 100) | every type | each choice's default | below |
+| `serviceFeePercent` | number | every type | 8 | 0-100, at most 4 decimals: `Service fee must be between 0 and 100, with at most 4 decimals.` |
+| `asOf` | date | every type | below | |
+
+A field a type does not use is ignored, even when out of range. **`companyValues`** may name only the version's
+**company choices**: Active Benefits and Extra Pay items whose lower limit is below the upper one, each within
+its limits, with at most 4 decimals. A missing entry, or a null value, uses the default. Field
+`companyValues[<componentId>]`; texts `{componentId} is not a company choice in this version.`, `{name} can
+have at most 4 decimals.`, `{name} must be between {min} and {max}.` (e.g. `Overtime Pay must be between 1× and
+3×.`).
+
+**`asOf`** is the date the law (statutory versions) and the settings are read for. Default: today (IST) for a
+draft; for an activated version, its own date when that is after today (a version that starts next month is
+tried with next month's law and settings), otherwise today. A value sent wins.
+
+**Checks, in order.** Each step answers 422 on its own, with every problem it finds:
+
+1. the sample fields, the company values and the fee (the table above);
+2. every setting the engine needs on `asOf`: `No value for “{label}” on {dd-MMM-yyyy}.` (`Normal working-day
+   hours`, `Bonus base ceiling`, `GST`; working-day hours of 0 or less count as missing), `field` null;
+3. the engine: `This version needs its built-in Basic Pay.` or `This version needs its built-in Balance of Pay
+   Rate (it takes whatever is left of the rate).`, `field` null.
+
+One problem is the `message` itself; several give `The Try it inputs have N problems. Fix them and try again.`
+404 `Pay Structure version not found.` A base item that the rule check blocks counts as ₹0, and `notes` says so
+(`{problem} That part counts as ₹0 here, and Activate will block it.`), so a draft with problems can still be
+tried.
+
+**Assumptions** (the same four in the form rules' `tryIt.assumptions` and in the response), each `{label,
+value, note}`: `Minimum-wage top-up for Piece Rate` = `Off`; `Bonus & EL payout, Daily / Hourly / Piece` =
+`With each credit`; `Bonus & EL payout, Salary` = `Into the fund` (these three with the note `Payroll Settings
+arrive in step 1c: starting value used`); then `Service fee {fee}% (billing, example slab)` = `{fee}%`, no note.
+
+**The form's fields** (`tryIt.fields` in the form rules, in screen order, each `{key, label, inputType
+(NUMBER or CHECKBOX), defaultValue, defaultChecked}`). Their defaults are sample values for the screen; the
+API's own defaults (the table above) apply only to fields left out of the request.
+
+| Type | Fields, label: sample default |
+|---|---|
+| Salary | `payRate` "Monthly salary (₹)": 20000 · `daysInMonth` "Days in this month": 30 · `workedShifts` "Worked shifts in this month (for per-shift Extra Pay)": 26 |
+| Daily | `payRate` "Day rate (₹)": 1000 · `hours` "Shift hours": 8 · `daysInMonth` "Days in this month": 30 |
+| Hourly | `payRate` "Hourly rate (₹)": 100 · `hours` "Hours worked": 1 · `daysInMonth` "Days in this month": 30 |
+| Piece Rate | `units` "Pieces made": 70 · `payRate` "Rate per piece (₹)": 3 · `hours` "Hours worked": 8 · `daysInMonth` "Days in this month": 30 |
+| then every type | `minimumDailyWage` "Daily minimum wage (₹, example)": 283 · `workerAge` "Worker age": 30 · `employeePfAlreadyThisMonth` "Employee PF already deducted this month, all companies (₹)": 0 · checkbox `esicEligible` "ESIC eligible this half-year": on · checkbox `nightShift` "Night shift (adds Night Allowance)" (Salary: "Night shifts (every worked shift touches the night window)"): off |
+
+**The response** (`PayStructureTryResponse`, flat):
+
+| Part | Fields |
+|---|---|
+| What was tried | `structureId`, `vacancyType`, `versionId`, `versionNo`, `state`, `asOf` |
+| `inputsUsed` | The sample after the defaults: `payRate`, `hours` (absent on Salary), `units` (Piece Rate only), `daysInMonth`, `workedShifts` (Salary only), `minimumDailyWage`, `workerAge`, `esicEligible`, `nightShift`, `employeePfAlreadyThisMonth`, `companyValues` (every company choice with the value used) |
+| Assumptions | `assumptions[]`, `serviceFeePercent`, `gstPercent` |
+| `statutoryVersionsUsed[]` | The statutory versions applied (categories active in the law on `asOf` **and** switched on in this version): `statutoryCategoryId`, `code`, `name`, `versionId`, `effectiveFrom` |
+| The day | `earning` (the pay rate; × hours on Hourly, × units on Piece Rate), `minimumWageFloor`, `minWageTopUp` (billed to the company; 0 when none), `lowDay` (Basic was squeezed so Basic and the Included benefits fit the earning), `belowZero` (some line is below 0; Activate blocks such a version), `benefitPayout` (`WITH_EACH_CREDIT` or `INTO_FUND`) and `benefitPayoutLabel` |
+| `lines[]` | The earning lines (Breakup, then Benefits, then the Extra Pay in the sample): `componentId`, `name`, `payslipName`, `section`, `kind`, `amount`, `formulaText`, `insidePayRate`, `countsAsWages`, `goesTo` (`WALLET`, or `FUND` for a Benefit held in its fund), `extraPayPart` (the on-top Bonus part on Extra Pay in an Included benefit's base) |
+| `statutoryRows[]` | Every applied row, worker and company: `statutoryCategoryId`, `categoryCode`, `categoryName`, `statutoryComponentId` (the row's `componentId` in §6.9), `name`, `paidBy`, `base`, `ratePercent`, `amount`, `note` |
+| `totals` | `total` (gross for the worker), `wages`, `addBack` (the 50% rule's add-back to every statutory base), `workerStatutory`, `companyStatutory`, `fund`, `wallet` (net to wallet), `companyCost`, `fee`, `beforeGst` (company cost + fee), `gst`, `grandTotal` (the bill) |
+| `overtime` | `componentId`, `perHour`, `multiplier`, `baseNames`, `startsAfterHours`; absent when the version has no active Overtime Pay |
+| `paidPerEvent[]` | Each Extra Pay item: `componentId`, `name`, `event`, `eventLabel`, `unit`, `inSample` (already in the sample above rather than its own credit), `amount` per event (absent for Cancellation Compensation, which comes from Payroll Settings), `how` |
+| `notes[]` | `{kind, text}` (`WARN` or `NOTE`), verbatim |
+
+#### 6.10.7 Worked example: plan Example 1 (Hourly seed, ₹100)
+
+```http
+POST /api/v1/admin/payroll/pay-structures/versions/{Hourly v1 versionId}/try
+
+{ "payRate": 100, "minimumDailyWage": 283 }
+```
+
+Response `data`. Ids are shortened, and `…` stands for fields left out here. The values are the ones
+`PayStructureTryIntegrationTest.example1_hourly100_oneHour_withEveryDefaultEchoed` asserts; the first three
+`assumptions` and `belowZero` come straight from the code. Numbers that are not money may carry trailing zeros
+in the JSON (e.g. `2.0000`).
+
+```jsonc
+{
+  "structureId": "…", "vacancyType": "HOURLY", "versionId": "…", "versionNo": 1, "state": "ACTIVE",
+  "asOf": "2026-12-21",                            // today: v1 started on 01-Jan-2026
+  "inputsUsed": {
+    "payRate": 100, "hours": 1, "daysInMonth": 30, "minimumDailyWage": 283, "workerAge": 30,
+    "esicEligible": true, "nightShift": false, "employeePfAlreadyThisMonth": 0,
+    "companyValues": { "<Overtime Pay id>": 2, "<Festival Pay id>": 2 }   // the two company choices, at their defaults
+  },                                               // units and workedShifts are null, so left out
+  "assumptions": [
+    { "label": "Minimum-wage top-up for Piece Rate", "value": "Off", "note": "Payroll Settings arrive in step 1c: starting value used" },
+    { "label": "Bonus & EL payout, Daily / Hourly / Piece", "value": "With each credit", "note": "…" },
+    { "label": "Bonus & EL payout, Salary", "value": "Into the fund", "note": "…" },
+    { "label": "Service fee 8% (billing, example slab)", "value": "8%" }
+  ],
+  "serviceFeePercent": 8, "gstPercent": 18,
+  "statutoryVersionsUsed": [
+    { "code": "EPF", "effectiveFrom": "2026-01-01", … },
+    { "code": "ESIC", "effectiveFrom": "2026-01-01", … },
+    { "code": "GRATUITY", "effectiveFrom": "2026-01-01", … }
+  ],
+  "earning": 100.000000, "minimumWageFloor": 35.375000, "minWageTopUp": 0.000000,
+  "lowDay": false, "belowZero": false,
+  "benefitPayout": "WITH_EACH_CREDIT", "benefitPayoutLabel": "With each credit",
+  "lines": [                                       // every line: "extraPayPart": false
+    { "name": "Basic Pay", "section": "PAY_RATE_BREAKUP", "amount": 50.000000,
+      "formulaText": "50% of Pay Rate, never below minimum wage", … },
+    { "name": "House Rent Allowance", "section": "PAY_RATE_BREAKUP", "amount": 25.000000,
+      "formulaText": "50% of Basic Pay, limited to what is left", … },
+    { "name": "Conveyance Allowance", "section": "PAY_RATE_BREAKUP", "amount": 18.335000,
+      "formulaText": "Whatever is left of the Pay Rate (always last)", … },
+    { "name": "Bonus", "section": "BENEFITS", "insidePayRate": true, "amount": 4.165000,
+      "formulaText": "8.33% of Basic Pay (inside the rate) + 8.33% of Week-off Work Pay + Festival Pay (on top, when paid)", … },
+    { "name": "Earned Leave", "section": "BENEFITS", "insidePayRate": true, "amount": 2.500000,
+      "formulaText": "5% of Basic Pay", … }
+  ],
+  "statutoryRows": [                               // every "base": 50.000000
+    { "categoryCode": "EPF", "name": "Employee PF", "amount": 6.000000, … },
+    { "categoryCode": "EPF", "name": "Employer EPF", "amount": 1.835000, … },
+    { "categoryCode": "EPF", "name": "Employer EPS", "amount": 4.165000, … },
+    { "categoryCode": "EPF", "name": "EDLI", "amount": 0.250000, … },
+    { "categoryCode": "EPF", "name": "Admin Charges", "amount": 0.250000, … },
+    { "categoryCode": "ESIC", "name": "Employee ESIC", "amount": 0.375000, … },
+    { "categoryCode": "ESIC", "name": "Employer ESIC", "amount": 1.625000, … },
+    { "categoryCode": "GRATUITY", "name": "Gratuity", "amount": 2.405000, … }
+  ],
+  "totals": {
+    "total": 100.000000, "wages": 50.000000, "addBack": 0.000000,
+    "workerStatutory": 6.375000, "companyStatutory": 10.530000, "fund": 0.000000, "wallet": 93.625000,
+    "companyCost": 110.530000, "fee": 8.000000, "beforeGst": 118.530000, "gst": 21.335400,
+    "grandTotal": 139.865400
+  },
+  "overtime": { "componentId": "<Overtime Pay id>", "perHour": 100.000000, "multiplier": 2,
+                "baseNames": "Basic Pay", "startsAfterHours": 1 },
+  "paidPerEvent": [
+    { "name": "Overtime Pay", "event": "OVERTIME_HOURS", "eventLabel": "Approved overtime hours",
+      "unit": "overtime hour", "inSample": false, "amount": 100.000000,
+      "how": "2 × hourly rate of Basic Pay, after 1 h", … },
+    { "name": "Night Allowance", "event": "NIGHT_SHIFT", "eventLabel": "Night shift", "unit": "night shift",
+      "inSample": true, "amount": 0.000000, "how": "₹0 per night shift", … },
+    { "name": "Week-off Work Pay", "event": "WEEK_OFF_WORKED", "eventLabel": "Week-off worked",
+      "unit": "week-off day", "inSample": false, "amount": 93.335000,
+      "how": "1 × day pay (Basic Pay + House Rent Allowance + Conveyance Allowance), per week-off day", … },
+    { "name": "Festival Pay", "inSample": false, "amount": 93.335000,
+      "how": "(multiplier 2 − 1) × day pay, on top of that day’s pay", … },
+    { "name": "Cancellation Compensation", "inSample": false,
+      "how": "from Payroll Settings → Cancellation", … }                  // no amount
+  ],
+  "notes": []
+}
+```
+
+How it adds up: Basic Pay ₹50 (50% of ₹100), House Rent Allowance ₹25, and the Included Bonus ₹4.165 and Earned
+Leave ₹2.50 leave ₹18.335 for the balance (Conveyance Allowance), so the lines total the ₹100 earned. Only Basic
+Pay counts as wages, so every statutory base is ₹50 and no 50% add-back applies. The worker's wallet gets ₹100 −
+₹6.375 (Employee PF ₹6 + Employee ESIC ₹0.375) = ₹93.625. The company pays ₹100 + ₹10.53 of statutory = ₹110.53,
+plus the 8% service fee on the ₹100 gross (₹8) and 18% GST on ₹118.53 (₹21.3354): ₹139.8654 in all. The
+minimum-wage floor, ₹283 ÷ 8 normal hours × 1 hour = ₹35.375, is below the earning, so there is no top-up.
+Daily ₹1,000 (8 hours) gives ten times the lines, statutory rows and totals (wallet ₹936.25, bill ₹1,398.654),
+with a floor of ₹283, overtime at ₹125 an hour, and Week-off and Festival Pay at ₹933.35 (Example 13). The same
+test class also covers Examples 2, 3 and 12.
+
+**Not in 1b:** an activated version that starts in the future can't be cancelled (there is no endpoint; the
+statutory screen has one), and the collections in `postman/` have no Pay Structure requests yet (the same as
+§6.9).
+
+---
+
 ## 7. Configuration reference
 
-### `PayrollRateType` (23 values, all platform-wide, all seeded with an `ACTIVE` row from day one)
+### `PayrollRateType` (25 values, all platform-wide, all seeded with an `ACTIVE` row from day one)
 
 | Value | What it is |
 |---|---|
@@ -1033,18 +1578,14 @@ two Super Admins saving at once are checked one after the other; `CONFLICT` is o
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | Min days before a vacancy's `endDate` for an auto-refill signal to be worth raising (vacancy module) |
 | `DEFAULT_BONUS_PERCENT` | Bonus % a `DAILY`/`HOURLY`/`PIECE_RATE` credit's split uses — **never** read for `SALARY` credits, which instead use the company-chosen `Vacancy.bonusPercent` |
 | `DEFAULT_EL_PERCENT` | EL % (of basic) a `DAILY`/`HOURLY`/`PIECE_RATE` credit's split uses — the non-SALARY counterpart of `Vacancy.elAmount` |
+| `STATUTORY_MIN_OVERTIME_MULTIPLIER` | Overtime legal minimum multiplier, seeded `2.0000` from 2026-01-01 by `V69`. A Pay Structure whose Overtime lower limit is below it gets an Activate **warning** (§6.10) |
+| `STATUTORY_MIN_EL_DAYS_SALARY` | EL floor for Salary, in days a month, seeded `1.2500` from 2026-01-01 by `V69`. A Salary Earned Leave on Days of Pay whose lower limit is below it **blocks** Activate (§6.10) |
 
 ### `PayrollSettingKey`
 
 | Value | Allowed values | Meaning |
 |---|---|---|
 | `GROSS_PAY_CAP_ENFORCEMENT` | `WARN`, `BLOCK` | Whether exceeding the gross-pay cap during a payroll run only warns or blocks it. Seeded `WARN`. Read by the vacancy module when projecting a new vacancy's pay structure. |
-
-### `StatutoryHead`
-
-| Value | Meaning |
-|---|---|
-| `WAGE_BASE_TEST` | The minimum-wage comparison base: "pay rate minus every component this mapping flags `excluded: true` for". |
 
 ### `DeductionType` / `DeductionApprovalStatus`
 
@@ -1053,18 +1594,18 @@ See §6.2 — `FOOD`/`ACCOMMODATION`/`TRAVEL`/`CUSTOM`, and `NOT_REQUIRED`/`PEND
 
 ### `ActiveStatus`
 
-`ACTIVE`/`INACTIVE` — shared by `payroll_rate`, `payroll_setting`, `pay_component`, and
-`pay_component_statutory_mapping`. Always an **explicit target value** on the status-update endpoints, never
+`ACTIVE`/`INACTIVE` — shared by `payroll_rate` and `payroll_setting`. Always an **explicit target value** on
+the status-update endpoints, never
 a blind toggle, specifically so two concurrent calls cannot race into an unpredictable end state. Setting a
 row to the status it already has succeeds silently (no-op, still `200`).
 
-### How a rate/setting/mapping change interacts with time
+### How a rate/setting change interacts with time
 
 Confirmed directly from the real call sites (not assumed): callers pass different kinds of "as of" dates.
 The vacancy module passes **today** when projecting a *new* vacancy's pay structure — naturally
 forward-looking. The credit engine (§6.1), however, passes the actual **`creditDate`** being computed, which
-can itself be in the past relative to when the attendance sweep finally processes it. None of the three
-`effectiveFrom` fields across §6.6/§6.7/§6.8 carry a `@Future`/`@FutureOrPresent` constraint, so an admin
+can itself be in the past relative to when the attendance sweep finally processes it. Neither of the two
+`effectiveFrom` fields across §6.6/§6.7 carries a `@Future`/`@FutureOrPresent` constraint, so an admin
 **can** backdate a correction. The precise rule: a new version changes the answer for every **future
 resolution** (every lookup made from the moment the row is saved onward), for any business date on/after its
 own `effectiveFrom` — including a past business date whose payroll hasn't actually been computed yet. What it
@@ -1087,9 +1628,7 @@ can **never** do is reach back and change a result that has already been compute
 | `deduction.approve` | Decide a pending `CUSTOM` deduction (§6.2) |
 | `payroll_rate.view` / `.create` / `.toggle_status` | Payroll rates (§6.6) |
 | `payroll_setting.view` / `.create` / `.toggle_status` | Payroll settings (§6.7) |
-| `pay_component.view` / `.create` / `.toggle_status` | Pay component catalog (§6.8) |
-| `pay_component_statutory_mapping.view` / `.create` / `.toggle_status` | Statutory mappings (§6.8) — independent from the `pay_component.*` family above |
-| `payroll.setup_view` | Read Payroll Setup: statutory categories and their history (§6.9); pay structures and settings use it too once they are built. Seeded by `V68`. Statutory **changes** need Super Admin — no code grants them |
+| `payroll.setup_view` | Read Payroll Setup: statutory categories and their history (§6.9); Pay Structures (§6.10) use it from step 1b (reads and Try it), settings from 1c. Seeded by `V68`. Statutory changes and Pay Structure draft actions need Super Admin — no code grants them |
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).
@@ -1155,11 +1694,11 @@ because it may not be what the business actually wants.
    rather than asserting either way. (§2)
 
 9. **Bulk-status endpoints are not truly all-or-nothing-safe nor truly independent.** Every bulk-status
-   action across this module (rates, settings, pay components, mappings) runs its whole id loop inside
+   action across this module (rates, settings) runs its whole id loop inside
    **one single transaction**, catching only `ResourceNotFoundException` per item into `failures`. Any other
    failure mid-batch (e.g. the documented reactivation-uniqueness collision, or a concurrent-edit
    optimistic-lock conflict) would silently roll back every id's update in that call, not just the offending
-   one — only partially matching each endpoint's own "partial success is normal" description. (§6.6–§6.8)
+   one — only partially matching each endpoint's own "partial success is normal" description. (§6.6–§6.7)
 
 10. **`PayrollSplitCalculator.splitLowEarning`'s own code comment says it is "NOT wired into the live sweep
     (PIECE_RATE credit generation is deferred)"** — this is stale. `PayrollCreditService` demonstrably calls
@@ -1168,11 +1707,12 @@ because it may not be what the business actually wants.
     the one stale method comment — flagged so nobody relies on the comment instead of the verified behavior.
     (§5)
 
-11. **Missing (not malformed) required query parameters on all four report endpoints produce `INTERNAL_ERROR`
-    (500) instead of `VALIDATION_ERROR` (400)**, because `GlobalExceptionHandler` has no handler for Spring's
-    `MissingServletRequestParameterException`. This is a pre-existing, codebase-wide gap (not unique to
-    payroll), surfaced here because every report endpoint has two always-required parameters with no
-    defaults. (§6.5)
+11. **Resolved in step 1b: missing required query parameters now give `VALIDATION_ERROR` (400)**
+    `Missing parameter '{name}'`, not `INTERNAL_ERROR` (500). `GlobalExceptionHandler` now handles Spring's
+    `MissingServletRequestParameterException`, so this holds for every endpoint in the codebase (the four
+    report endpoints, the Pay Structure DELETEs and form-rules, and the attendance and leave endpoints). A
+    missing **multipart part** (attendance check-in/check-out's `file`) is still a 500; see
+    attendance-api.md §7. (§6.5)
 
 12. **The statutory base used for every PF/ESIC/gratuity calculation is "Basic only" (plus the Sec 2.4
     50%-wage-test add-back)** — the credit engine's own code comment states this reading was hardcoded

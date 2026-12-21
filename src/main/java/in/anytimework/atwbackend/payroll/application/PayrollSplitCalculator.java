@@ -19,14 +19,15 @@ import java.util.Set;
  * rounding) would silently reintroduce the drift Sec 9.1 explicitly forbids - see {@code PayrollCredit}'s
  * own Javadoc for the same point made at the column-precision level.</p>
  *
- * <p><strong>Sec 2.4's "admin matrix" of wage-excluded components is NOT a new mechanism</strong> - this
+ * <p><strong>Sec 2.4's matrix of wage-excluded components is NOT a new mechanism</strong> - this
  * class reuses the EXISTING {@code payroll.application.lookup.PayComponentLookupService#wageBaseExcludedComponentCodes}
  * (already built in an earlier phase for the minimum-wage hourly-equivalent check, V49) via
  * {@link #statutoryBase}'s {@code excludedComponentCodes} parameter - the same component catalog
- * ({@code HRA}/{@code CONVEYANCE}/{@code BONUS}/{@code EL}/{@code OVERTIME}, extended this phase - see
+ * ({@code HRA}/{@code CONVEYANCE}/{@code BONUS}/{@code EL}/{@code OVERTIME}, extended in V57 - see
  * V57's migration comment) answers BOTH the minimum-wage test and this statutory-base test, rather than
  * inventing a second, parallel constants mechanism for what Sec 3.1's own corrupted table would otherwise
- * have specified.</p>
+ * have specified. Since payroll redesign step 1b that catalog is legacy and read-only ({@code legacy_*} tables,
+ * no admin API), so the codes are fixed; step 1f replaces this calculator with the Pay Structure engine.</p>
  */
 final class PayrollSplitCalculator {
 
@@ -145,7 +146,8 @@ final class PayrollSplitCalculator {
 
     /**
      * Sec 2.4's 50%-wage-test add-back: if the components {@code excludedComponentCodes} flags (resolved
-     * by {@code PayComponentLookupService#wageBaseExcludedComponentCodes} - see class Javadoc) sum to MORE
+     * by {@code PayComponentLookupService#wageBaseExcludedComponentCodes} from the legacy, read-only catalog -
+     * see class Javadoc) sum to MORE
      * than 50% of this credit's own total remuneration, the excess is added back onto {@code Basic} to
      * form the actual statutory base PF/ESIC/gratuity/bonus-base-ceiling are computed against - never
      * Basic alone once this test bites. Returns {@code split.basic()} unchanged when the wall is not

@@ -1,9 +1,9 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
-import in.anytimework.atwbackend.payroll.domain.PayComponent;
-import in.anytimework.atwbackend.payroll.domain.PayComponentRepository;
-import in.anytimework.atwbackend.payroll.domain.PayComponentStatutoryMapping;
-import in.anytimework.atwbackend.payroll.domain.PayComponentStatutoryMappingRepository;
+import in.anytimework.atwbackend.payroll.domain.LegacyPayComponent;
+import in.anytimework.atwbackend.payroll.domain.LegacyPayComponentRepository;
+import in.anytimework.atwbackend.payroll.domain.LegacyPayComponentStatutoryMapping;
+import in.anytimework.atwbackend.payroll.domain.LegacyPayComponentStatutoryMappingRepository;
 import in.anytimework.atwbackend.payroll.domain.StatutoryHead;
 import org.junit.jupiter.api.Test;
 
@@ -33,8 +33,8 @@ class PayComponentLookupServiceImplTest {
     private static final Clock IST_CLOCK =
             Clock.fixed(Instant.parse("2026-03-31T20:00:00Z"), ZoneId.of("Asia/Kolkata")); // 2026-04-01 IST
 
-    private final PayComponentStatutoryMappingRepository mappings = mock(PayComponentStatutoryMappingRepository.class);
-    private final PayComponentRepository components = mock(PayComponentRepository.class);
+    private final LegacyPayComponentStatutoryMappingRepository mappings = mock(LegacyPayComponentStatutoryMappingRepository.class);
+    private final LegacyPayComponentRepository components = mock(LegacyPayComponentRepository.class);
     private final PayComponentLookupServiceImpl service = new PayComponentLookupServiceImpl(mappings, components, IST_CLOCK);
 
     @Test
@@ -56,12 +56,12 @@ class PayComponentLookupServiceImplTest {
         UUID mappingId3 = UUID.randomUUID();
         when(mappings.findCurrentMappingIds(any())).thenReturn(List.of(mappingId1, mappingId2, mappingId3));
         when(mappings.findAllById(List.of(mappingId1, mappingId2, mappingId3))).thenReturn(List.of(
-                new PayComponentStatutoryMapping(bonusId, StatutoryHead.WAGE_BASE_TEST, true, LocalDate.of(2026, 1, 1)),
-                new PayComponentStatutoryMapping(elId, StatutoryHead.WAGE_BASE_TEST, true, LocalDate.of(2026, 1, 1)),
-                new PayComponentStatutoryMapping(nightAllowanceId, StatutoryHead.WAGE_BASE_TEST, false, LocalDate.of(2026, 1, 1))));
+                new LegacyPayComponentStatutoryMapping(bonusId, StatutoryHead.WAGE_BASE_TEST, true, LocalDate.of(2026, 1, 1)),
+                new LegacyPayComponentStatutoryMapping(elId, StatutoryHead.WAGE_BASE_TEST, true, LocalDate.of(2026, 1, 1)),
+                new LegacyPayComponentStatutoryMapping(nightAllowanceId, StatutoryHead.WAGE_BASE_TEST, false, LocalDate.of(2026, 1, 1))));
         when(components.findAllById(Set.of(bonusId, elId))).thenReturn(List.of(
-                new PayComponent("BONUS", "Bonus", 1),
-                new PayComponent("EL", "EL Allowance", 2)));
+                new LegacyPayComponent("BONUS", "Bonus", 1),
+                new LegacyPayComponent("EL", "EL Allowance", 2)));
 
         Set<String> result = service.wageBaseExcludedComponentCodes(LocalDate.of(2026, 6, 1));
 
@@ -74,7 +74,7 @@ class PayComponentLookupServiceImplTest {
         UUID mappingId = UUID.randomUUID();
         when(mappings.findCurrentMappingIds(any())).thenReturn(List.of(mappingId));
         when(mappings.findAllById(List.of(mappingId))).thenReturn(List.of(
-                new PayComponentStatutoryMapping(nightAllowanceId, StatutoryHead.WAGE_BASE_TEST, false, LocalDate.of(2026, 1, 1))));
+                new LegacyPayComponentStatutoryMapping(nightAllowanceId, StatutoryHead.WAGE_BASE_TEST, false, LocalDate.of(2026, 1, 1))));
 
         Set<String> result = service.wageBaseExcludedComponentCodes(LocalDate.of(2026, 6, 1));
 

@@ -115,5 +115,23 @@ public enum PayrollRateType {
      * {@link #DEFAULT_BONUS_PERCENT}'s own Javadoc for why this reads from here, not {@code Vacancy}, for
      * those three types. Seeded at 5 (the governing spec's own Sec 2.1 worked-example percentage).
      */
-    DEFAULT_EL_PERCENT
+    DEFAULT_EL_PERCENT,
+
+    /**
+     * The legal minimum overtime multiplier (plan §4.4 "Legal limits", spec §2.5), stored as a plain
+     * multiplier: 2 means 2×. Read by the Pay Structure activation check (payroll redesign step 1b): an
+     * Overtime Pay lower limit below it is allowed, but Activate warns that companies will see a warning.
+     * Seeded at 2 from 01-Jan-2026 by V69. It is a dated row like every other constant here, so a change in
+     * the law is a new row from a date, never an edit. Step 1c moves it into the new Payroll Settings as
+     * "Overtime legal minimum multiplier".
+     */
+    STATUTORY_MIN_OVERTIME_MULTIPLIER,
+
+    /**
+     * The Salary Earned Leave floor, in days of pay a month (plan §4.4 "Legal limits", spec §2.3). Read by
+     * the Pay Structure activation check (payroll redesign step 1b): a Salary Earned Leave on "Days of Pay"
+     * whose company lower limit is below it blocks Activate. Seeded at 1.25 from 01-Jan-2026 by V69. Step 1c
+     * moves it into the new Payroll Settings as "EL floor (Salary)".
+     */
+    STATUTORY_MIN_EL_DAYS_SALARY
 }
