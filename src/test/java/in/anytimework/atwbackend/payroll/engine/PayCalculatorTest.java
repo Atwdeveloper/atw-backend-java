@@ -13,6 +13,7 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
 import in.anytimework.atwbackend.payroll.paystructure.domain.StartsAfter;
+import in.anytimework.atwbackend.payroll.settings.domain.CancellationWindow;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -263,17 +264,17 @@ class PayCalculatorTest {
     }
 
     @Test
-    void theEligibleCheckbox_appliesToEveryWageLimitCategory_withItsOwnPeriod() {
+    void notEligibleCategories_skipOnlyTheNamedWageLimitCategories_withTheirOwnPeriod() {
         UUID other = UUID.nameUUIDFromBytes("OTHER".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         StatutoryLaw.Category monthly = new StatutoryLaw.Category(other, "MWL", "Monthly Fund", true, true, false,
                 EligibilityRule.WAGE_LIMIT, EligibilityPeriod.MONTH, List.of(
                 row(UUID.randomUUID(), "Employee MWL", PaidBy.WORKER, "1.0000", null, null, null)));
         StatutoryLaw law = new StatutoryLaw(List.of(epf(true), esic(true), gratuity(true), monthly));
 
-        PayResult r = PayCalculator.calculate(new PayInput(daily(), sample().rate("1000").esic(false).build(), Map.of(),
-                law, settings(), List.of()));
+        // EPF is named too, but an EVERYONE category ignores the set (Try it names every WAGE_LIMIT category).
+        PayResult r = PayCalculator.calculate(new PayInput(daily(), sample().rate("1000").notEligible(ESIC, other, EPF)
+                .build(), Map.of(), law, settings(), List.of()));
 
-        // EPF and Gratuity are EVERYONE categories: the checkbox does not touch them.
         assertThat(r.statutoryRows()).extracting(PayResult.StatutoryRow::categoryId).containsOnly(EPF, GRATUITY);
         assertThat(notes(r)).containsExactly(
                 "NOTE: ESIC: the worker is not eligible this half-year, so there is no ESIC.",
@@ -2043,13 +2044,14 @@ class PayCalculatorTest {
     private static final String ENGINE = PayCalculator.class.getPackageName();
     /**
      * The only types the engine may use from outside {@code java.*} and its own package: the enums and spec records of
-     * {@code paystructure.domain}, and step 1a's three pure statutory enums, which {@link StatutoryLaw} reuses rather
-     * than copies. Never an entity, a repository, a service or Spring.
+     * {@code paystructure.domain}, step 1a's three pure statutory enums, which {@link StatutoryLaw} reuses rather
+     * than copies, and step 1c's cancellation-window record (step 1d, {@link CancellationCompensation}). Never an
+     * entity, a repository, a service or Spring.
      */
     private static final DescribedPredicate<JavaClass> PURE_DOMAIN_TYPE = JavaClass.Predicates.belongToAnyOf(
             ComponentSpec.class, PayStructureSpec.class, StartsAfter.class, CalculationMethod.class, ComponentKind.class,
             PayEvent.class, PaySection.class, PayStructureType.class, PaidBy.class, EligibilityRule.class,
-            EligibilityPeriod.class);
+            EligibilityPeriod.class, CancellationWindow.class);
 
     @Test
     void theEngineUsesOnlyJava_andThePureEnumsAndSpecRecordsOfTheDomain() {

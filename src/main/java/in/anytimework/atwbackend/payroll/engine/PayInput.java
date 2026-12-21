@@ -5,13 +5,15 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * Everything one engine run needs (design §7.1): the version, one sample credit, the company's choices, the law, the
+ * Everything one engine run needs (design §7.1): the version, one credit, the company's choices, the law, the
  * settings, and the caller's structure notes. The engine reads nothing else (no database, no clock, no Spring), so
  * the same input always gives the same {@link PayResult}.
  *
@@ -32,7 +34,7 @@ import java.util.UUID;
  */
 public record PayInput(
         PayStructureSpec spec,
-        Sample sample,
+        Credit credit,
         Map<UUID, BigDecimal> companyValues,
         StatutoryLaw law,
         PaySettings settings,
@@ -40,18 +42,18 @@ public record PayInput(
 
     public PayInput {
         Objects.requireNonNull(spec, "spec");
-        Objects.requireNonNull(sample, "sample");
+        Objects.requireNonNull(credit, "credit");
         Objects.requireNonNull(law, "law");
         Objects.requireNonNull(settings, "settings");
-        companyValues = copyChoices(companyValues);
+        companyValues = copyAmounts(companyValues);
         structureNotes = structureNotes == null ? List.of() : List.copyOf(structureNotes);
     }
 
-    private static Map<UUID, BigDecimal> copyChoices(Map<UUID, BigDecimal> values) {
+    /** A copy without {@code null} keys or values (a null value means "nothing", the mockup's empty box). */
+    private static Map<UUID, BigDecimal> copyAmounts(Map<UUID, BigDecimal> values) {
         if (values == null || values.isEmpty()) {
             return Map.of();
         }
-        // A null value means "no choice" (the mockup's empty box); dropping it keeps the engine's lookups simple.
         Map<UUID, BigDecimal> copy = new LinkedHashMap<>();
         values.forEach((id, value) -> {
             if (id != null && value != null) {
@@ -62,32 +64,45 @@ public record PayInput(
     }
 
     /**
-     * The Try-it sample: one credit (mockup {@code readTry} 976-984). A Daily, Hourly or Piece Rate sample is one
-     * worked day; a Salary sample is one whole month with full attendance.
+     * One credit (plan §5 step 2). Try it sends a {@link CreditKind#DAY} for Daily, Hourly and Piece Rate, and a
+     * {@link CreditKind#SALARY_MONTH} for Salary (mockup {@code readTry} 976-984); real payroll sends one credit per
+     * worked day, per Salary employed day and per Extra Pay event.
      *
-     * <p>Fields a type does not use may be {@code null} ({@code hours} on Salary, {@code units} off Piece Rate); the
-     * engine checks the ones it needs when it runs. Ranges (hours ≤ 24, age ≤ 120 ...) are the Try service's job; the
-     * engine only refuses values it can't compute with, such as 0 days in the month.</p>
+     * <p>Fields a credit does not use may be {@code null} ({@code hours} on Salary, {@code units} off Piece Rate,
+     * {@code overtimeHours} off {@link CreditKind#OVERTIME}); the engine checks the ones it needs when it runs. Ranges
+     * (hours ≤ 24, age ≤ 120 ...) are the caller's job; the record only refuses values nothing can compute with, such
+     * as 0 days in the month.</p>
      *
-     * @param payRate                    Salary: the month's salary; Daily: the day's rate; Hourly: the rate per hour;
-     *                                   Piece Rate: the rate per piece
-     * @param hours                      the paid hours of the day credit (Daily, Hourly, Piece Rate; above 0);
-     *                                   unused on Salary
-     * @param units                      the pieces made (Piece Rate only; 0 or more)
-     * @param daysInMonth                the days in the credit's month (above 0); Salary divides by it, and the bonus
-     *                                   ceiling uses it for every type
-     * @param workedShifts               Salary only: the worked shifts in the sample month (each one pays the
-     *                                   every-shift and night-shift Extra Pay); every other type is one shift
-     * @param minimumDailyWage           the minimum wage for one normal working day (a sample input, design §8.4)
-     * @param workerAge                  in whole years, for the statutory age rules (EPS from 58)
-     * @param esicEligible               the sample's "eligible" checkbox, applied to every category whose eligibility
-     *                                   rule is {@code WAGE_LIMIT} (design D13, R3)
-     * @param nightShift                 whether the shift(s) touch the night window, which pays the night-shift Extra
-     *                                   Pay
-     * @param employeePfAlreadyThisMonth what Worker rows with a wage ceiling already deducted this month (all
-     *                                   companies), for the ceiling cap
+     * <p>An Extra Pay credit carries the same pay fields as its day credit (rate, paid hours, units, days in month,
+     * minimum wage), because Week-off Work Pay, Festival Pay and Overtime Pay are worked out on that day's pay.</p>
+     *
+     * @param kind                   what is worked out; must fit the structure's type ({@link CreditKind#fits})
+     * @param payRate                Salary: the month's salary; Daily: the day's rate; Hourly: the rate per hour;
+     *                               Piece Rate: the rate per piece
+     * @param hours                  the paid hours of the day (Daily, Hourly, Piece Rate; above 0); unused on Salary
+     * @param units                  the pieces made that day (Piece Rate only; 0 or more)
+     * @param daysInMonth            the real days in the credit's month (above 0): a Salary day is salary ÷ this, and
+     *                               the bonus ceiling and Days of Pay use it for every type
+     * @param workedShifts           {@link CreditKind#SALARY_MONTH}: the worked shifts in the month;
+     *                               {@link CreditKind#SALARY_DAY}: 1 when the worker worked that day, 0 on a week-off,
+     *                               festival or other paid day without a shift. Each shift pays the every-shift and
+     *                               night-shift Extra Pay. Ignored by the other kinds: a {@link CreditKind#DAY} is one
+     *                               shift, an Extra Pay credit pays only its own event
+     * @param minimumDailyWage       the minimum wage for one normal working day on the credit date
+     * @param workerAge              the worker's age for the statutory age rules (EPS from 58) on the credit date:
+     *                               {@link StatutoryAge#forRules} in real payroll, the typed-in age in Try it
+     * @param notEligibleCategoryIds the statutory categories with a {@code WAGE_LIMIT} rule the worker is NOT eligible
+     *                               for in this period (ESIC half-year, {@link StatutoryEligibility}); {@code null}
+     *                               means none. Try it puts every such category here when its "eligible" box is off
+     * @param nightShift             whether the shift touches the night window, which pays the night-shift Extra Pay
+     * @param alreadyThisMonth       per statutory component id ({@code StatutoryLaw.Row.componentId}): what that row
+     *                               already took this month for this worker (all companies). A row with a wage
+     *                               ceiling pays at most {@code ceiling × rate ÷ 100} a month less this. {@code null}
+     *                               means nothing yet
+     * @param overtimeHours          {@link CreditKind#OVERTIME} only: the approved overtime hours (0 or more)
      */
-    public record Sample(
+    public record Credit(
+            CreditKind kind,
             BigDecimal payRate,
             BigDecimal hours,
             BigDecimal units,
@@ -95,20 +110,37 @@ public record PayInput(
             int workedShifts,
             BigDecimal minimumDailyWage,
             int workerAge,
-            boolean esicEligible,
+            Set<UUID> notEligibleCategoryIds,
             boolean nightShift,
-            BigDecimal employeePfAlreadyThisMonth) {
+            Map<UUID, BigDecimal> alreadyThisMonth,
+            BigDecimal overtimeHours) {
 
-        public Sample {
+        public Credit {
+            Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(payRate, "payRate");
             Objects.requireNonNull(minimumDailyWage, "minimumDailyWage");
-            Objects.requireNonNull(employeePfAlreadyThisMonth, "employeePfAlreadyThisMonth");
             if (daysInMonth <= 0) {
                 throw new IllegalArgumentException("daysInMonth must be above 0, not " + daysInMonth);
             }
             if (workedShifts < 0) {
                 throw new IllegalArgumentException("workedShifts must be 0 or more, not " + workedShifts);
             }
+            if (kind == CreditKind.SALARY_DAY && workedShifts > 1) {
+                throw new IllegalArgumentException("A Salary day has 0 or 1 worked shift, not " + workedShifts);
+            }
+            if (kind == CreditKind.OVERTIME && (overtimeHours == null || overtimeHours.signum() < 0)) {
+                throw new IllegalArgumentException("An overtime credit needs its hours (0 or more)");
+            }
+            notEligibleCategoryIds = notEligibleCategoryIds == null || notEligibleCategoryIds.isEmpty()
+                    ? Set.of()
+                    : Collections.unmodifiableSet(new LinkedHashSet<>(notEligibleCategoryIds.stream()
+                            .filter(Objects::nonNull).toList()));
+            alreadyThisMonth = copyAmounts(alreadyThisMonth);
+        }
+
+        /** What {@code rowId} already took this month (0 when nothing). */
+        public BigDecimal alreadyThisMonth(UUID rowId) {
+            return alreadyThisMonth.getOrDefault(rowId, BigDecimal.ZERO);
         }
     }
 }

@@ -127,6 +127,17 @@ public final class PayFormulaText {
     }
 
     /**
+     * An overtime credit's line: {@code 2 × hourly rate of Basic Pay (₹125.00 an hour) × 1.5 h}.
+     *
+     * @param baseText the base names as {@link #baseText} gives them
+     */
+    public static String overtimeCreditText(BigDecimal multiplier, String baseText, BigDecimal perHour,
+                                            BigDecimal overtimeHours) {
+        return PayText.fmtv(multiplier) + " × hourly rate of " + baseText + " (" + PayText.inr(perHour)
+                + " an hour) × " + PayText.fmtv(overtimeHours) + " h";
+    }
+
+    /**
      * Festival Pay's "how" (mockup L784): {@code (multiplier 2 − 1) × day pay, on top of that day’s pay}: the worker
      * already gets the day's own pay, so the event pays the multiplier minus one.
      */

@@ -174,12 +174,12 @@ final class EngineFixtures {
 
     /** Runs on this law instead of {@link #law(PayStructureSpec)}: default settings, no company values, no notes. */
     static PayResult run(PayStructureSpec spec, SampleBuilder sample, StatutoryLaw law) {
-        return PayCalculator.calculate(new PayInput(spec, sample.build(), Map.of(), law, settings(), List.of()));
+        return PayCalculator.calculate(new PayInput(spec, sample.build(spec.type()), Map.of(), law, settings(), List.of()));
     }
 
     static PayInput input(PayStructureSpec spec, SampleBuilder sample, Map<UUID, BigDecimal> companyValues,
                           PaySettings settings, List<String> structureNotes) {
-        return new PayInput(spec, sample.build(), companyValues, law(spec), settings, structureNotes);
+        return new PayInput(spec, sample.build(spec.type()), companyValues, law(spec), settings, structureNotes);
     }
 
     // ---- compact views of a result, for exact assertions --------------------------------------------------------
@@ -252,8 +252,12 @@ final class EngineFixtures {
 
     // ---- builders -----------------------------------------------------------------------------------------------
 
-    /** Builds a {@link PayInput.Sample}; amounts are strings so 0.1 really is 0.1. */
+    /**
+     * Builds a {@link PayInput.Credit}; amounts are strings so 0.1 really is 0.1. Without {@link #kind} it is Try it's
+     * credit: a Salary month for Salary ({@link #build(PayStructureType)}), else one worked day.
+     */
     static final class SampleBuilder {
+        private CreditKind kind;
         private BigDecimal rate = BigDecimal.ZERO;
         private BigDecimal hours = new BigDecimal("8");
         private BigDecimal units = BigDecimal.ZERO;
@@ -261,9 +265,15 @@ final class EngineFixtures {
         private int shifts = 1;
         private BigDecimal minDay = new BigDecimal("283");
         private int age = 30;
-        private boolean esic = true;
+        private final Set<UUID> notEligible = new LinkedHashSet<>();
         private boolean night;
-        private BigDecimal pfSoFar = BigDecimal.ZERO;
+        private final Map<UUID, BigDecimal> already = new LinkedHashMap<>();
+        private BigDecimal otHours;
+
+        SampleBuilder kind(CreditKind value) {
+            kind = value;
+            return this;
+        }
 
         SampleBuilder rate(String value) {
             rate = new BigDecimal(value);
@@ -300,8 +310,18 @@ final class EngineFixtures {
             return this;
         }
 
+        /** Not eligible for ESIC this period ({@code false}), as Try it's box maps it for the seeded law. */
         SampleBuilder esic(boolean value) {
-            esic = value;
+            if (value) {
+                notEligible.remove(PayStructureSeedSpecs.ESIC);
+            } else {
+                notEligible.add(PayStructureSeedSpecs.ESIC);
+            }
+            return this;
+        }
+
+        SampleBuilder notEligible(UUID... categoryIds) {
+            notEligible.addAll(List.of(categoryIds));
             return this;
         }
 
@@ -310,13 +330,33 @@ final class EngineFixtures {
             return this;
         }
 
+        /** Employee PF already deducted this month (all companies). */
         SampleBuilder pfSoFar(String value) {
-            pfSoFar = new BigDecimal(value);
+            return already(EMPLOYEE_PF, value);
+        }
+
+        /** What one statutory row already took this month (all companies). */
+        SampleBuilder already(UUID rowId, String value) {
+            already.put(rowId, new BigDecimal(value));
             return this;
         }
 
-        PayInput.Sample build() {
-            return new PayInput.Sample(rate, hours, units, dim, shifts, minDay, age, esic, night, pfSoFar);
+        SampleBuilder otHours(String value) {
+            otHours = new BigDecimal(value);
+            return this;
+        }
+
+        /** The credit, a worked day unless {@link #kind} says otherwise. */
+        PayInput.Credit build() {
+            return build(null);
+        }
+
+        /** The credit for a structure of {@code type}: without {@link #kind}, Try it's (Salary month or one day). */
+        PayInput.Credit build(PayStructureType type) {
+            CreditKind k = kind != null ? kind
+                    : type == PayStructureType.SALARY ? CreditKind.SALARY_MONTH : CreditKind.DAY;
+            return new PayInput.Credit(k, rate, hours, units, dim, shifts, minDay, age, notEligible, night, already,
+                    otHours);
         }
     }
 

@@ -25,12 +25,16 @@ import java.util.UUID;
  * {@code minimumWageFloor} are still filled in, as the mockup computes them before it checks.</p>
  *
  * @param error            {@code null}, or the reason nothing could be worked out (shown as-is, e.g. a 422 message)
- * @param earning          E: what the credit earns before any top-up (Salary/Daily: the rate; Hourly: rate × hours;
- *                         Piece Rate: rate × units)
- * @param minimumWageFloor the minimum wage Basic Pay may not go below for this credit
+ * @param earning          E: what the credit earns before any top-up (Try it's Salary month / Daily: the rate; a
+ *                         Salary day: salary ÷ days in month; Hourly: rate × hours; Piece Rate: rate × units). An Extra
+ *                         Pay credit ({@link CreditKind#extraPayCredit()}): the Extra Pay it pays for its event
+ * @param minimumWageFloor the minimum wage Basic Pay may not go below for this credit (an Extra Pay credit: that of
+ *                         its day, whose pay it is worked out on)
  * @param minWageTopUp     the Minimum-wage top-up added to the earning and billed to the company (0 when none); the
- *                         lines already include it
- * @param lowDay           a Piece Rate credit below minimum wage while the top-up switch is Off (the RM's list)
+ *                         lines already include it. Always 0 on an Extra Pay credit: the top-up belongs to the day
+ *                         credit, though the day pay it uses is the topped-up day
+ * @param lowDay           a Piece Rate day credit below minimum wage while the top-up switch is Off (the RM's list);
+ *                         never set on an Extra Pay credit
  * @param belowZero        whether any earning line (an Extra Pay part included) or any "Paid per event" amount is
  *                         below −{@link PayCalculator#EPSILON} (−0.000000001) <b>before rounding</b>: the activation
  *                         sample's {@code Some line goes below 0 at sample pay rates} test (design D10, rules
@@ -40,8 +44,9 @@ import java.util.UUID;
  *                         and totals are not part of it (the mockup checks earning lines only)
  * @param benefitPayout    the payout setting used for this structure type
  * @param lines            the earning lines in the order the mockup shows them: the Pay Rate Breakup, the Included
- *                         benefits, the Extra Pay paid in this sample, the Extra Pay parts of Included benefits, then
- *                         the Not-included benefits
+ *                         benefits, the Extra Pay paid in this credit, the Extra Pay parts of Included benefits, then
+ *                         the Not-included benefits. An Extra Pay credit has no Breakup or Included lines (it is never
+ *                         split), and its Not-included benefits are only the % ones that come to more than ₹0
  * @param overtime         overtime per hour, or {@code null} when there is no active Overtime Pay (or on error)
  * @param eventRows        one row per active Extra Pay item, in display order ("Paid per event")
  * @param notes            verbatim, in the mockup's order

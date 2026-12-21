@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
+import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.PayCalculator;
 import in.anytimework.atwbackend.payroll.engine.PayInput;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
@@ -13,6 +14,8 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersion;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureVersionRepository;
+import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
+import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryCategoryView;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryService;
 import in.anytimework.atwbackend.shared.api.ApiError;
@@ -27,7 +30,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Payroll Setup → Pay Structures → Try it (#16, design §8.4): works out one sample credit for a DRAFT or an ACTIVE
@@ -117,7 +122,7 @@ public class PayStructureTryService {
 
         // 1. The sample: defaults, ranges and company choices, every problem at once.
         List<ApiError.FieldError> problems = new ArrayList<>();
-        PayInput.Sample sample = sample(type, command, problems);
+        TrySample sample = sample(type, command, problems);
         Map<UUID, BigDecimal> chosen = new LinkedHashMap<>();
         Map<UUID, BigDecimal> used = companyValues(spec, command.companyValues(), chosen, problems);
         BigDecimal fee = command.serviceFeePercent() != null ? command.serviceFeePercent()
@@ -142,8 +147,8 @@ public class PayStructureTryService {
         StatutoryLaw law = StatutoryLawMapper.toLaw(prepared.sanitizedSpec(), categories);
 
         // 4. The engine. Its error (no Basic Pay, no balance) is the answer, verbatim.
-        PayResult result = PayCalculator.calculate(new PayInput(prepared.sanitizedSpec(), sample, chosen, law,
-                engineSettings.settings(), prepared.structureNotes()));
+        PayResult result = PayCalculator.calculate(new PayInput(prepared.sanitizedSpec(), credit(type, sample, law),
+                chosen, law, engineSettings.settings(), prepared.structureNotes()));
         if (result.hasError()) {
             PayStructureRefusals.throwIfAny(List.of(new ApiError.FieldError(null, result.error())),
                     PayStructureTryService::severalProblems);
@@ -174,8 +179,8 @@ public class PayStructureTryService {
      * hours on Salary, units outside Piece Rate, worked shifts outside Salary. Every problem is added to
      * {@code problems}; when there is one, the returned sample only carries placeholders and is never used.
      */
-    private static PayInput.Sample sample(PayStructureType type, TryPayStructureCommand c,
-                                          List<ApiError.FieldError> problems) {
+    private static TrySample sample(PayStructureType type, TryPayStructureCommand c,
+                                    List<ApiError.FieldError> problems) {
         BigDecimal payRate = c.payRate();
         if (payRate == null || payRate.signum() < 0) {
             problems.add(new ApiError.FieldError("payRate", PAY_RATE_INVALID));
@@ -221,8 +226,34 @@ public class PayStructureTryService {
         if (!problems.isEmpty()) {
             return null;
         }
-        return new PayInput.Sample(payRate, hours, units, daysInMonth, workedShifts, minimumDailyWage, workerAge,
+        return new TrySample(payRate, hours, units, daysInMonth, workedShifts, minimumDailyWage, workerAge,
                 c.esicEligible() == null || c.esicEligible(), Boolean.TRUE.equals(c.nightShift()), pfSoFar);
+    }
+
+    /**
+     * The engine's credit for the sample (design D13, R3): a Salary month for Salary, else one worked day. The
+     * "eligible" box applies to every category whose rule is {@code WAGE_LIMIT}, and "Employee PF already this month"
+     * to every Worker row with a wage ceiling, as Try it has always shown them.
+     */
+    private static PayInput.Credit credit(PayStructureType type, TrySample sample, StatutoryLaw law) {
+        Set<UUID> notEligible = sample.esicEligible() ? Set.of() : law.categories().stream()
+                .filter(c -> c.eligibilityRule() == EligibilityRule.WAGE_LIMIT)
+                .map(StatutoryLaw.Category::id)
+                .collect(Collectors.toUnmodifiableSet());
+        Map<UUID, BigDecimal> already = new LinkedHashMap<>();
+        law.categories().forEach(c -> c.rows().stream()
+                .filter(r -> r.paidBy() == PaidBy.WORKER && r.wageCeiling() != null)
+                .forEach(r -> already.put(r.componentId(), sample.employeePfAlreadyThisMonth())));
+        CreditKind kind = type == PayStructureType.SALARY ? CreditKind.SALARY_MONTH : CreditKind.DAY;
+        return new PayInput.Credit(kind, sample.payRate(), sample.hours(), sample.units(), sample.daysInMonth(),
+                sample.workedShifts(), sample.minimumDailyWage(), sample.workerAge(), notEligible, sample.nightShift(),
+                already, null);
+    }
+
+    /** The Try-it form's values after the defaults (design §8.4), as {@code inputsUsed} echoes them. */
+    private record TrySample(BigDecimal payRate, BigDecimal hours, BigDecimal units, int daysInMonth,
+                             int workedShifts, BigDecimal minimumDailyWage, int workerAge, boolean esicEligible,
+                             boolean nightShift, BigDecimal employeePfAlreadyThisMonth) {
     }
 
     /** Design §8.4: 8 paid hours on a Daily or Piece Rate day, 1 on Hourly (the form rules' sample defaults). */

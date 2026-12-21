@@ -1,7 +1,9 @@
 package in.anytimework.atwbackend.payroll.settings.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.engine.CancellationCompensation;
 import in.anytimework.atwbackend.payroll.engine.PayText;
+import in.anytimework.atwbackend.payroll.engine.SalaryMonth;
 import in.anytimework.atwbackend.payroll.settings.domain.CancellationWindow;
 import in.anytimework.atwbackend.payroll.settings.domain.MonthDays;
 import in.anytimework.atwbackend.payroll.settings.domain.MonthDaysMode;
@@ -21,7 +23,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -62,7 +63,6 @@ public class PayrollSettingService {
 
     private static final Set<PayrollSettingKey> GRACE = EnumSet.of(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES,
             PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES, PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES);
-    private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     private final PayrollSettingRepository settings;
     private final PayrollSettingValues values;
@@ -298,33 +298,30 @@ public class PayrollSettingService {
     }
 
     /**
-     * Mockup {@code monthCalc} for a full 31-day month: salary − absences × salary ÷ M, never below 0, where M is 31
-     * (Calendar) or N (Fixed). {@code null} (no value) prints as —.
+     * Mockup {@code monthCalc} for a full 31-day month with 2 unpaid absences, through the engine's Salary month formula
+     * (plan Example 4): salary − absences × salary ÷ M, never below 0, where M is 31 (Calendar) or N (Fixed).
+     * {@code null} (no value) prints as —.
      */
     private static BigDecimal monthExample(SettingValue value) {
         if (!(value instanceof MonthDaysValue(MonthDays monthDays))) {
             return null;
         }
-        BigDecimal salary = new BigDecimal("20000");
-        BigDecimal m = BigDecimal.valueOf(monthDays.mode() == MonthDaysMode.FIXED ? monthDays.days() : 31);
-        BigDecimal cut = salary.multiply(BigDecimal.valueOf(2)).divide(m, 10, RoundingMode.HALF_UP);
-        return salary.subtract(cut).max(BigDecimal.ZERO);
+        int days = 31;
+        int m = monthDays.mode() == MonthDaysMode.FIXED ? monthDays.days() : days;
+        return SalaryMonth.calculate(new BigDecimal("20000"), days, days, 2, m).monthTotal();
     }
 
-    /** Mockup {@code cancelComp}: one-day wage × the window's % for {@code hoursLeft} × booked workers. */
+    /**
+     * Mockup {@code cancelComp}, through the engine's Cancellation Compensation arithmetic (plan Example 14): one-day
+     * wage × the window's % for {@code hoursLeft} × booked workers.
+     */
     private static BigDecimal cancelExample(SettingValue windowsValue, BigDecimal oneDayWage, int workers,
                                             BigDecimal hoursLeft) {
         if (!(windowsValue instanceof CancellationWindowsValue(List<CancellationWindow> windows)) || oneDayWage == null) {
             return null;
         }
-        BigDecimal percent = windows.get(0).percent();
-        for (int i = windows.size() - 1; i >= 1; i--) {
-            if (hoursLeft.compareTo(windows.get(i).withinHours()) <= 0) {
-                percent = windows.get(i).percent();
-                break;
-            }
-        }
-        return oneDayWage.multiply(percent).multiply(BigDecimal.valueOf(workers)).divide(HUNDRED, 10, RoundingMode.HALF_UP);
+        BigDecimal percent = CancellationCompensation.windowPercent(windows, hoursLeft);
+        return CancellationCompensation.share(oneDayWage, percent).multiply(BigDecimal.valueOf(workers));
     }
 
     private static BigDecimal number(SettingValue value) {

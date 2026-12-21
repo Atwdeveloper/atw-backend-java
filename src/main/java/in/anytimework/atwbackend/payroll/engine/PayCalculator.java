@@ -32,14 +32,24 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The Try-it pay engine: one sample credit in, earning lines, statutory rows and the company bill out. A pure port of
- * the approved mockup's {@code calc} (586-745), {@code overtimePerHour} (747-758) and {@code eventPayRows} (774-788),
- * step by step as {@code mockup-engine.md} §2 describes them, so the server shows exactly what the admin saw in the
- * mockup (design §7, D13).
+ * The pay engine: one credit in, earning lines, statutory rows and the company bill out (plan §5). Try it, the
+ * activation sample and real payroll all call it, so "preview = payroll" holds by construction. Its core is a pure port
+ * of the approved mockup's {@code calc} (586-745), {@code overtimePerHour} (747-758) and {@code eventPayRows}
+ * (774-788), step by step as {@code mockup-engine.md} §2 describes them, so the server shows exactly what the admin saw
+ * in the mockup (design §7, D13).
+ *
+ * <p><b>Credit kinds (step 1d).</b> Try it works out a {@link CreditKind#DAY} or a {@link CreditKind#SALARY_MONTH};
+ * real payroll also works out a {@link CreditKind#SALARY_DAY} (salary ÷ days in month, for every employed day: the
+ * week-off fix) and the Extra Pay credits {@link CreditKind#OVERTIME}, {@link CreditKind#WEEK_OFF_WORK} and
+ * {@link CreditKind#FESTIVAL_WORK}. An Extra Pay credit is never split: the engine splits the same day only to know
+ * its day pay, then pays just the Extra Pay of the credit's own event, the Included benefits' Extra Pay part (decision
+ * F) and the % benefits on top whose base holds that Extra Pay. Statutory caps use the worker's running monthly total
+ * per statutory row ({@link PayInput.Credit#alreadyThisMonth()}), and eligibility and the age rule come in already
+ * decided ({@link StatutoryEligibility}, {@link StatutoryAge}).</p>
  *
  * <p><b>Pure and stateless:</b> no Spring, no database, no clock. Everything comes in through {@link PayInput}, so
- * the Try service, the activation sample (design D10) and the unit tests call the same method and get the same
- * answer.</p>
+ * the Try service, the activation sample (design D10), payroll and the unit tests call the same method and get the
+ * same answer.</p>
  *
  * <p><b>Precision (design D12, policy A):</b> {@link BigDecimal} only, never {@code double}; every operation uses
  * {@link #MC} (34 significant digits, HALF_UP), and a multiplication comes before a division wherever the mockup
@@ -51,12 +61,14 @@ import java.util.UUID;
  *
  * <p><b>What it never does:</b> validate the company's choices against their limits (the Try service does that),
  * run the rule checker (the caller passes a sanitized spec and the structure notes), round statutory amounts to
- * rupees (mockup-engine D20: Try it shows them unrounded), or throw on an odd structure (see
- * {@link PayResult#error()}). It throws {@link IllegalArgumentException} only for a sample it can't compute with:
- * no hours on a day credit, or no units on Piece Rate.</p>
+ * rupees (mockup-engine D20: Try it shows them unrounded; payroll rounds once per worker at month end), or throw on an
+ * odd structure (see {@link PayResult#error()}). It throws {@link IllegalArgumentException} only for a credit it can't
+ * compute with: a kind that does not fit the structure's type, no hours on a Daily, Hourly or Piece Rate credit, or no
+ * units on Piece Rate.</p>
  *
  * <p>Money-model questions the mockup answers one way (design D13: D1, D2, D5-D8, D11, D17, D23) are copied as they
- * are and marked {@code TODO(1b-question)} where they matter.</p>
+ * are and marked {@code TODO(1b-question)} where they matter; the ones step 1d answered for real credits are marked
+ * {@code TODO(1d-question)} (plan §18 AG).</p>
  */
 public final class PayCalculator {
 
@@ -88,10 +100,11 @@ public final class PayCalculator {
     }
 
     /**
-     * Works out one sample credit.
+     * Works out one credit.
      *
-     * @throws IllegalArgumentException when the sample lacks a value the type needs (hours above 0 on Daily, Hourly
-     *                                  and Piece Rate; units on Piece Rate)
+     * @throws IllegalArgumentException when the credit's kind does not fit the structure's type, or the credit lacks a
+     *                                  value the type needs (hours above 0 on Daily, Hourly and Piece Rate; units on
+     *                                  Piece Rate)
      */
     public static PayResult calculate(PayInput input) {
         Objects.requireNonNull(input, "input");
@@ -103,7 +116,8 @@ public final class PayCalculator {
 
         private final PayStructureSpec spec;
         private final PayStructureType type;
-        private final PayInput.Sample sample;
+        private final PayInput.Credit credit;
+        private final CreditKind kind;
         private final Map<UUID, BigDecimal> companyValues;
         private final StatutoryLaw law;
         private final PaySettings settings;
@@ -118,6 +132,12 @@ public final class PayCalculator {
         private final List<WorkLine> lines = new ArrayList<>();
         /** Amount paid so far per component id (mockup {@code R.byId}): later items read it for their base. */
         private final Map<UUID, BigDecimal> byId = new HashMap<>();
+        /**
+         * An Extra Pay credit's day pay: the split of the same day (Breakup rows and Included benefits), which is never
+         * paid in this credit but is the base of its Extra Pay. {@code null} on a day credit, whose day pay is
+         * {@link #byId} itself.
+         */
+        private Map<UUID, BigDecimal> dayPay;
         /** Benefits whose base the government ceiling capped, in the order it happened (mockup {@code cappedIds}). */
         private final Set<UUID> cappedIds = new LinkedHashSet<>();
         /**
@@ -136,39 +156,53 @@ public final class PayCalculator {
         Run(PayInput input) {
             this.spec = input.spec();
             this.type = spec.type();
-            this.sample = input.sample();
+            this.credit = input.credit();
+            this.kind = credit.kind();
             this.companyValues = input.companyValues();
             this.law = input.law();
             this.settings = input.settings();
             this.structureNotes = input.structureNotes();
-            this.dim = BigDecimal.valueOf(sample.daysInMonth());
-            this.hours = sample.hours();
-            // A Salary sample is a whole month of worked shifts; every other sample is one day credit (readTry L981).
-            this.shifts = type == PayStructureType.SALARY ? sample.workedShifts() : 1;
-            this.nights = sample.nightShift() ? shifts : 0;
-            checkSample();
+            this.dim = BigDecimal.valueOf(credit.daysInMonth());
+            this.hours = credit.hours();
+            // Try it's Salary month has its worked shifts and a Salary day 0 or 1 (readTry L981); any other day credit
+            // is one shift. An Extra Pay credit pays only its own event, never the shift events.
+            this.shifts = switch (kind) {
+                case SALARY_MONTH, SALARY_DAY -> credit.workedShifts();
+                case DAY -> 1;
+                case OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK -> 0;
+            };
+            this.nights = credit.nightShift() ? shifts : 0;
+            checkCredit();
         }
 
-        private void checkSample() {
+        private void checkCredit() {
+            if (!kind.fits(type)) {
+                throw new IllegalArgumentException("A " + kind + " credit does not fit a " + type.label()
+                        + " Pay Structure");
+            }
             if (type != PayStructureType.SALARY && (hours == null || hours.signum() <= 0)) {
                 throw new IllegalArgumentException(type.label() + " needs the paid hours (above 0)");
             }
-            if (type == PayStructureType.PIECE_RATE && sample.units() == null) {
+            if (type == PayStructureType.PIECE_RATE && credit.units() == null) {
                 throw new IllegalArgumentException("Piece Rate needs the units");
             }
         }
 
         PayResult calculate() {
-            // Step 2: what the credit earns; step 3 needs the minimum-wage floor for Basic.
-            BigDecimal minDay = sample.minimumDailyWage();
+            // Step 2: what the day (or Try it's Salary month) earns; step 3 needs the minimum-wage floor for Basic. A
+            // Salary day is salary ÷ days in month with one day's minimum wage as its floor, so 30 Salary days add up to
+            // exactly the month (everything below is linear in the earning).
+            BigDecimal minDay = credit.minimumDailyWage();
             BigDecimal earning = switch (type) {
-                case SALARY, DAILY -> sample.payRate();
-                case HOURLY -> sample.payRate().multiply(hours, MC);
-                case PIECE_RATE -> sample.payRate().multiply(sample.units(), MC);
+                case SALARY -> kind == CreditKind.SALARY_MONTH ? credit.payRate() : credit.payRate().divide(dim, MC);
+                case DAILY -> credit.payRate();
+                case HOURLY -> credit.payRate().multiply(hours, MC);
+                case PIECE_RATE -> credit.payRate().multiply(credit.units(), MC);
             };
-            floor = type == PayStructureType.SALARY
-                    ? minDay.multiply(dim, MC)
-                    : minDay.multiply(hours, MC).divide(settings.normalHours(), MC);
+            floor = switch (type) {
+                case SALARY -> kind == CreditKind.SALARY_MONTH ? minDay.multiply(dim, MC) : minDay;
+                case DAILY, HOURLY, PIECE_RATE -> minDay.multiply(hours, MC).divide(settings.normalHours(), MC);
+            };
 
             breakup = active(spec.breakupInOrder());
             List<ComponentSpec> benefits = active(spec.section(PaySection.BENEFITS));
@@ -196,7 +230,7 @@ public final class PayCalculator {
             // day credit gets one day's share of the monthly cap.
             // TODO(1b-question): how the monthly cap spreads over day credits is on the CA list (mockup L614); copied.
             BigDecimal capMonth = settings.bonusCeiling().max(minDay.multiply(dim, MC));
-            capThis = type == PayStructureType.SALARY ? capMonth : capMonth.divide(dim, MC);
+            capThis = kind == CreditKind.SALARY_MONTH ? capMonth : capMonth.divide(dim, MC);
 
             // The "load" of a Breakup row = the Included % benefits worked out on it, as a fraction of the row.
             load = new HashMap<>();
@@ -213,19 +247,23 @@ public final class PayCalculator {
             Split sp = split(earning, basicC, balC);
             BigDecimal topUp = BigDecimal.ZERO;
             boolean lowDay = false;
-            // Step 9: the minimum-wage top-up, except for Piece Rate while its switch is Off.
+            boolean dayCredit = !kind.extraPayCredit();
+            // Step 9: the minimum-wage top-up, except for Piece Rate while its switch is Off. An Extra Pay credit's day
+            // pay is the topped-up day too, but the top-up itself and its notes belong to the day credit.
             if (sp.low() && (type != PayStructureType.PIECE_RATE || settings.pieceRateTopUp())) {
                 BigDecimal need = floor.multiply(BigDecimal.ONE.add(sp.basicLoad(), MC), MC).subtract(earning, MC);
                 if (need.compareTo(EPSILON) > 0) {
                     // TODO(1b-question): the exact top-up formula (and whether it is its own line) is on the CA list
                     // (Q2; mockup note "exact top-up formula: CA to confirm"); copied from the mockup.
-                    topUp = need;
                     sp = split(earning.add(need, MC), basicC, balC);
-                    notes.add(new Note(NoteKind.WARN, "The pay rate can’t cover minimum wage, so a Minimum-wage"
-                            + " top-up of " + PayText.inr(need) + " is added and billed to the company, and an alert"
-                            + " goes to admin and the company (exact top-up formula: CA to confirm)."));
+                    if (dayCredit) {
+                        topUp = need;
+                        notes.add(new Note(NoteKind.WARN, "The pay rate can’t cover minimum wage, so a Minimum-wage"
+                                + " top-up of " + PayText.inr(need) + " is added and billed to the company, and an"
+                                + " alert goes to admin and the company (exact top-up formula: CA to confirm)."));
+                    }
                 }
-            } else if (sp.low()) {
+            } else if (sp.low() && dayCredit) {
                 lowDay = true;
                 notes.add(new Note(NoteKind.WARN, "Low-earning day (§2.2): Basic is squeezed to "
                         + PayText.inr(sp.amounts().get(basicC.componentId())) + " so that Basic + inside Benefits fit"
@@ -234,16 +272,23 @@ public final class PayCalculator {
             }
 
             Map<UUID, BigDecimal> amt = sp.amounts();
-            for (ComponentSpec c : breakup) {
-                push(c, PaySection.PAY_RATE_BREAKUP, amountOf(amt, c), formula(c), true, false);
-            }
-            for (ComponentSpec b : inside) {
-                push(b, PaySection.BENEFITS, amountOf(amt, b), formula(b), true, false);
-            }
-
-            payExtraPay(extra);
-            if (nights > 0 && extra.stream().noneMatch(c -> c.kind() == ComponentKind.NIGHT_ALLOWANCE)) {
-                notes.add(new Note(NoteKind.NOTE, "Night shift, but this Pay Structure has no active Night Allowance."));
+            if (dayCredit) {
+                for (ComponentSpec c : breakup) {
+                    push(c, PaySection.PAY_RATE_BREAKUP, amountOf(amt, c), formula(c), true, false);
+                }
+                for (ComponentSpec b : inside) {
+                    push(b, PaySection.BENEFITS, amountOf(amt, b), formula(b), true, false);
+                }
+                payExtraPay(extra);
+                if (nights > 0 && extra.stream().noneMatch(c -> c.kind() == ComponentKind.NIGHT_ALLOWANCE)) {
+                    notes.add(new Note(NoteKind.NOTE, "Night shift, but this Pay Structure has no active Night"
+                            + " Allowance."));
+                }
+            } else {
+                // Steps 3-6 are skipped: the split only gives the day pay this credit's Extra Pay is worked out on.
+                dayPay = amt;
+                payEventExtraPay(extra);
+                earning = sum(lines.stream().map(WorkLine::amount).toList());
             }
             payExtraPayParts();
             payOnTopBenefits(onTop, earning);
@@ -256,7 +301,10 @@ public final class PayCalculator {
             BigDecimal total = sum(lines.stream().map(WorkLine::amount).toList());
             BigDecimal wages = sum(lines.stream().filter(l -> l.component().countsAsWages()).map(WorkLine::amount).toList());
             BigDecimal nonWage = total.subtract(wages, MC);
-            BigDecimal addBack = total.signum() > 0
+            // Spec §2.5: overtime is "a separate lump-sum credit, no component split, no statutory step at all"
+            // (today's credits do the same), so an overtime credit gets no add-back; only a line ticked for a category
+            // can bring statutory to it. Whether the 50% rule should rather work per month is CA list item 8.
+            BigDecimal addBack = total.signum() > 0 && kind != CreditKind.OVERTIME
                     ? nonWage.subtract(total.divide(TWO, MC), MC).max(BigDecimal.ZERO)
                     : BigDecimal.ZERO;
             if (addBack.compareTo(NOTE_EPSILON) > 0) {
@@ -370,6 +418,47 @@ public final class PayCalculator {
         }
 
         /**
+         * Step 7 for an Extra Pay credit: every active Extra Pay item set to the credit's own event, on the day pay
+         * ({@link #dayPay}), exactly as the "Paid per event" table shows it (plan Example 13). Overtime Pay = one hour's
+         * pay × the approved hours; Festival Pay = (multiplier − 1) × day pay, because the worker already gets the
+         * day's own credit (plan Example 8: "2 days in total, never 3"); every other item pays one event.
+         */
+        private void payEventExtraPay(List<ComponentSpec> extra) {
+            PayEvent event = kind.event();
+            for (ComponentSpec c : extra) {
+                if (PayUnits.eventOf(c) != event) {
+                    continue;
+                }
+                BigDecimal amount;
+                String text;
+                switch (c.kind()) {
+                    case OVERTIME_PAY -> {
+                        BigDecimal perHour = perHour(c);
+                        amount = perHour.multiply(credit.overtimeHours(), MC);
+                        text = PayFormulaText.overtimeCreditText(val(c),
+                                PayFormulaText.baseText(c.baseComponentIds(), spec), perHour, credit.overtimeHours());
+                    }
+                    case FESTIVAL_PAY -> {
+                        amount = festivalPay(c);
+                        text = PayFormulaText.festivalHow(val(c)) + " (" + PayFormulaText.baseText(c.baseComponentIds(),
+                                spec) + ")";
+                    }
+                    default -> {
+                        amount = extraAmount(c, sumOf(dayBase(), c.baseComponentIds()), 1);
+                        text = formula(c);
+                    }
+                }
+                push(c, PaySection.EXTRA_PAY, amount, text, false, false);
+            }
+        }
+
+        /** Festival Pay for one worked festival: (multiplier − 1) × day pay ÷ the day divisor. */
+        private BigDecimal festivalPay(ComponentSpec c) {
+            return val(c).subtract(BigDecimal.ONE, MC)
+                    .multiply(sumOf(dayBase(), c.baseComponentIds()), MC).divide(dayDivisor(), MC);
+        }
+
+        /**
          * Decision F (plan §18 F): an Included benefit whose base holds Extra Pay paid in this credit gets that part
          * on top, as a second line, because Extra Pay is never part of the pay rate.
          */
@@ -394,29 +483,48 @@ public final class PayCalculator {
         }
 
         /**
-         * Step 8: the Not-included benefits, on top. A % works on its base as paid so far; Days of Pay on the
-         * original earning; a Flat Amount is in the pay rate's own unit (Salary per month, Daily per day, Hourly ×
-         * paid hours, Piece Rate × pieces).
+         * Step 8: the Not-included benefits, on top. A % works on its base as paid so far in this credit; Days of Pay
+         * on the original earning; a Flat Amount is in the pay rate's own unit (Salary per month, Daily per day,
+         * Hourly × paid hours, Piece Rate × pieces). A Salary day pays its share of a monthly Flat Amount
+         * (÷ days in month), so a full month pays it once.
+         *
+         * <p>An Extra Pay credit has no pay-rate units and no day earning of its own, so only a % benefit whose base
+         * holds the paid Extra Pay pays on it, and benefits that come to ₹0 get no line.</p>
          */
         private void payOnTopBenefits(List<ComponentSpec> onTop, BigDecimal earning) {
-            BigDecimal flatUnits = switch (type) {
-                case HOURLY -> hours;
-                case PIECE_RATE -> sample.units();
-                case SALARY, DAILY -> BigDecimal.ONE;
-            };
+            boolean extraPayCredit = kind.extraPayCredit();
             for (ComponentSpec b : onTop) {
                 BigDecimal a = BigDecimal.ZERO;
                 if (isPct(b)) {
                     a = capped(b, sumOf(byId, b.baseComponentIds())).multiply(val(b), MC).divide(HUNDRED, MC);
+                } else if (extraPayCredit) {
+                    // TODO(1d-question): Days of Pay and Flat Amount pay nothing on an Extra Pay credit (they are per
+                    // pay-rate unit and per employed day); plan §18 AG.
+                    continue;
                 } else if (b.method() == CalculationMethod.DAYS_OF_PAY) {
                     // TODO(1b-question): Days of Pay uses the earning BEFORE any top-up, and also applies to day
                     // credits (mockup-engine D2, D7); copied from the mockup.
                     a = val(b).multiply(earning, MC).divide(dim, MC);
                 } else if (b.method() == CalculationMethod.FLAT_AMOUNT) {
-                    a = val(b).multiply(flatUnits, MC);
+                    a = flatAmount(b);
+                }
+                if (extraPayCredit && a.abs().compareTo(EPSILON) <= 0) {
+                    continue;
                 }
                 push(b, PaySection.BENEFITS, a, formula(b), false, false);
             }
+        }
+
+        /** A Flat Amount benefit × the pay rate's units in this credit. */
+        private BigDecimal flatAmount(ComponentSpec b) {
+            return switch (type) {
+                case HOURLY -> val(b).multiply(hours, MC);
+                case PIECE_RATE -> val(b).multiply(credit.units(), MC);
+                case DAILY -> val(b);
+                // TODO(1d-question): a monthly Flat Amount is spread over the Salary days, so absences cut it pro rata;
+                // plan §18 AG.
+                case SALARY -> kind == CreditKind.SALARY_MONTH ? val(b) : val(b).divide(dim, MC);
+            };
         }
 
         /**
@@ -434,7 +542,8 @@ public final class PayCalculator {
                     notes.add(new Note(NoteKind.NOTE, cat.name() + " is switched off for this vacancy type."));
                     continue;
                 }
-                if (cat.eligibilityRule() == EligibilityRule.WAGE_LIMIT && !sample.esicEligible()) {
+                if (cat.eligibilityRule() == EligibilityRule.WAGE_LIMIT
+                        && credit.notEligibleCategoryIds().contains(cat.id())) {
                     // Design D13 / R3: the mockup's ESIC text, generalised to any wage-limit category.
                     notes.add(new Note(NoteKind.NOTE, cat.name() + ": the worker is not eligible this "
                             + periodWord(cat.eligibilityPeriod()) + ", so there is no " + cat.name() + "."));
@@ -459,11 +568,14 @@ public final class PayCalculator {
             return all;
         }
 
-        /** The age rule (mockup L715-721): from {@code stopAtAge} the row's amount moves to another row. */
+        /**
+         * The age rule (mockup L715-721): from {@code stopAtAge} the row's amount moves to another row. The credit's
+         * age is already the age for this rule on the credit date ({@link StatutoryAge#forRules}).
+         */
         private void moveAtAge(StatutoryLaw.Category cat, List<WorkRow> rows) {
             for (WorkRow r : rows) {
                 Integer age = r.row.stopAtAge();
-                if (age == null || age <= 0 || sample.workerAge() < age) {
+                if (age == null || age <= 0 || credit.workerAge() < age) {
                     continue;
                 }
                 WorkRow target = rows.stream()
@@ -479,8 +591,10 @@ public final class PayCalculator {
         }
 
         /**
-         * The wage-ceiling cap (mockup L722-729): a row with a ceiling pays at most {@code ceiling × rate ÷ 100} a
-         * month; a Worker row also counts what was already deducted this month (all companies).
+         * The wage-ceiling cap (mockup L722-729, spec §3.3): a row with a ceiling pays at most
+         * {@code ceiling × rate ÷ 100} a month, less what that row already took this month for this worker (all
+         * companies: the worker's running total, plan §9.5). Try it passes its "Employee PF already this month" for the
+         * Worker rows only.
          */
         private void capAtCeiling(List<WorkRow> rows) {
             for (WorkRow r : rows) {
@@ -489,9 +603,7 @@ public final class PayCalculator {
                     continue;
                 }
                 BigDecimal maxAmount = ceiling.multiply(r.row.ratePercent(), MC).divide(HUNDRED, MC);
-                BigDecimal already = r.row.paidBy() == PaidBy.WORKER
-                        ? sample.employeePfAlreadyThisMonth()
-                        : BigDecimal.ZERO;
+                BigDecimal already = credit.alreadyThisMonth(r.row.componentId());
                 BigDecimal headroom = maxAmount.subtract(already, MC).max(BigDecimal.ZERO);
                 if (r.amount.compareTo(headroom.add(EPSILON, MC)) > 0) {
                     r.note = "capped: " + PayText.inr(already) + " already this month (all companies), max "
@@ -517,13 +629,16 @@ public final class PayCalculator {
                     PayFormulaText.baseText(ot.baseComponentIds(), spec), after);
         }
 
-        /** One overtime hour's pay, exact (rounded only where it is output). */
+        /**
+         * One overtime hour's pay, exact (rounded only where it is output): Try it's Salary month ÷ (days in month ×
+         * normal hours); a Salary day ÷ normal hours; a Daily, Hourly or Piece Rate day ÷ its paid hours.
+         */
         private BigDecimal perHour(ComponentSpec ot) {
-            BigDecimal multiplier = val(ot);
-            BigDecimal baseAmount = sumOf(byId, ot.baseComponentIds());
-            return type == PayStructureType.SALARY
-                    ? baseAmount.multiply(multiplier, MC).divide(dim.multiply(settings.normalHours(), MC), MC)
-                    : baseAmount.multiply(multiplier, MC).divide(hours, MC);
+            BigDecimal amount = sumOf(dayBase(), ot.baseComponentIds()).multiply(val(ot), MC);
+            if (kind == CreditKind.SALARY_MONTH) {
+                return amount.divide(dim.multiply(settings.normalHours(), MC), MC);
+            }
+            return amount.divide(type == PayStructureType.SALARY ? settings.normalHours() : hours, MC);
         }
 
         /**
@@ -550,14 +665,13 @@ public final class PayCalculator {
                     }
                     case FESTIVAL_PAY -> {
                         // The worker already gets the day's own pay, so the festival pays (multiplier − 1) × day pay.
-                        amount = val(c).subtract(BigDecimal.ONE, MC)
-                                .multiply(sumOf(byId, c.baseComponentIds()), MC).divide(dayDivisor(), MC);
+                        amount = festivalPay(c);
                         how = PayFormulaText.festivalHow(val(c));
                     }
                     default -> {
                         // TODO(1b-question): the day pay of Week-off / Festival on Hourly and Piece Rate is this one
                         // sample credit's pay (design Q5); copied from the mockup.
-                        amount = extraAmount(c, sumOf(byId, c.baseComponentIds()), 1);
+                        amount = extraAmount(c, sumOf(dayBase(), c.baseComponentIds()), 1);
                         how = formula(c);
                     }
                 }
@@ -585,9 +699,17 @@ public final class PayCalculator {
             return base.multiply(v, MC).multiply(n, MC).divide(HUNDRED.multiply(dayDivisor(), MC), MC);
         }
 
-        /** A Salary sample is a month, so one day's pay is the month's base ÷ days in month; a day credit is a day. */
+        /**
+         * Try it's Salary month is a month, so one day's pay is the month's base ÷ days in month; every other credit's
+         * split is already one day (a Salary day is salary ÷ days in month).
+         */
         private BigDecimal dayDivisor() {
-            return type == PayStructureType.SALARY ? dim : BigDecimal.ONE;
+            return kind == CreditKind.SALARY_MONTH ? dim : BigDecimal.ONE;
+        }
+
+        /** The day pay that Extra Pay is worked out on: an Extra Pay credit's {@link #dayPay}, else what is paid. */
+        private Map<UUID, BigDecimal> dayBase() {
+            return dayPay != null ? dayPay : byId;
         }
 
         /** Mockup {@code capped}: the government ceiling, only on a Statutory Bonus with the tick. */

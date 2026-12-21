@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
 import in.anytimework.atwbackend.payroll.engine.BenefitPayout;
+import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.PayInput;
 import in.anytimework.atwbackend.payroll.engine.PaySettings;
 import in.anytimework.atwbackend.payroll.paystructure.PayStructureSeedSpecs;
@@ -126,20 +127,21 @@ class PayStructureActivationSamplerTest {
             assertThat(inputs.get(i).law().categories()).isEmpty();
         }
         // Each value set runs at the sample minimum wage × 1, 1.5 and 3.
-        List<BigDecimal> rates = inputs.stream().map(in -> in.sample().payRate()).toList();
+        List<BigDecimal> rates = inputs.stream().map(in -> in.credit().payRate()).toList();
         assertThat(rates).usingElementComparator(BigDecimal::compareTo).containsExactly(
                 dec("283"), dec("424.5"), dec("849"), dec("283"), dec("424.5"), dec("849"),
                 dec("283"), dec("424.5"), dec("849"));
-        PayInput.Sample sample = inputs.get(0).sample();
+        PayInput.Credit sample = inputs.get(0).credit();
         assertThat(sample.hours()).isEqualByComparingTo("8");
         assertThat(sample.units()).isEqualByComparingTo("1");
         assertThat(sample.daysInMonth()).isEqualTo(30);
         assertThat(sample.workedShifts()).isEqualTo(1);
         assertThat(sample.minimumDailyWage()).isEqualByComparingTo("283");
         assertThat(sample.workerAge()).isEqualTo(30);
-        assertThat(sample.esicEligible()).isTrue();
+        assertThat(sample.notEligibleCategoryIds()).isEmpty();
         assertThat(sample.nightShift()).isFalse();
-        assertThat(sample.employeePfAlreadyThisMonth()).isEqualByComparingTo("0");
+        assertThat(sample.alreadyThisMonth()).isEmpty();
+        assertThat(sample.kind()).isEqualTo(CreditKind.DAY);
     }
 
     @Test
@@ -148,25 +150,26 @@ class PayStructureActivationSamplerTest {
         PaySettings tenHours = settings("10");
         List<PayInput> inputs = sampler.sampleInputs(hourly(), tenHours);
 
-        assertThat(inputs.subList(0, 3)).extracting(in -> in.sample().payRate())
+        assertThat(inputs.subList(0, 3)).extracting(in -> in.credit().payRate())
                 .usingElementComparator((a, b) -> ((BigDecimal) a).compareTo((BigDecimal) b))
                 .containsExactly(dec("28.3"), dec("42.45"), dec("84.9"));
-        assertThat(inputs).allSatisfy(in -> assertThat(in.sample().hours()).isEqualByComparingTo("1"));
+        assertThat(inputs).allSatisfy(in -> assertThat(in.credit().hours()).isEqualByComparingTo("1"));
         assertThat(sampler.sample(hourly(), complete(tenHours))).isEqualTo(SampleOutcome.passed());
     }
 
     @Test
     void salaryAndPieceRateSamplesFollowTheMockup() {
-        PayInput.Sample salary = PayStructureActivationSampler.sampleFor(PayStructureType.SALARY, dec("1.5"), dec("8"));
+        PayInput.Credit salary = PayStructureActivationSampler.sampleFor(PayStructureType.SALARY, dec("1.5"), dec("8"));
         assertThat(salary.payRate()).isEqualByComparingTo("12735");
+        assertThat(salary.kind()).isEqualTo(CreditKind.SALARY_MONTH);
         assertThat(salary.hours()).isEqualByComparingTo("8");
 
-        PayInput.Sample piece = PayStructureActivationSampler.sampleFor(PayStructureType.PIECE_RATE, dec("3"), dec("9"));
+        PayInput.Credit piece = PayStructureActivationSampler.sampleFor(PayStructureType.PIECE_RATE, dec("3"), dec("9"));
         assertThat(piece.payRate()).isEqualByComparingTo("849");
         assertThat(piece.hours()).isEqualByComparingTo("9");
         assertThat(piece.units()).isEqualByComparingTo("1");
 
-        PayInput.Sample hourlyOne = PayStructureActivationSampler.sampleFor(HOURLY, BigDecimal.ONE, dec("8"));
+        PayInput.Credit hourlyOne = PayStructureActivationSampler.sampleFor(HOURLY, BigDecimal.ONE, dec("8"));
         assertThat(hourlyOne.payRate()).isEqualByComparingTo("35.375");
     }
 

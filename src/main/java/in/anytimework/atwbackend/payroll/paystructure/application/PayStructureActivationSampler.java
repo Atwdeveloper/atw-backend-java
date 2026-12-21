@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
+import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.PayCalculator;
 import in.anytimework.atwbackend.payroll.engine.PayInput;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
@@ -16,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -92,7 +94,7 @@ public class PayStructureActivationSampler {
     }
 
     /** The sample credit of one type at one multiplier of the sample minimum wage. */
-    static PayInput.Sample sampleFor(PayStructureType type, BigDecimal multiplier, BigDecimal normalHours) {
+    static PayInput.Credit sampleFor(PayStructureType type, BigDecimal multiplier, BigDecimal normalHours) {
         BigDecimal dayWage = SAMPLE_MIN_DAILY_WAGE.multiply(multiplier, PayCalculator.MC);
         BigDecimal payRate;
         BigDecimal hours;
@@ -112,8 +114,9 @@ public class PayStructureActivationSampler {
             }
             default -> throw new IllegalArgumentException("Unknown type " + type);
         }
-        return new PayInput.Sample(payRate, hours, BigDecimal.ONE, SAMPLE_DAYS_IN_MONTH, SAMPLE_WORKED_SHIFTS,
-                SAMPLE_MIN_DAILY_WAGE, SAMPLE_WORKER_AGE, true, false, BigDecimal.ZERO);
+        CreditKind kind = type == PayStructureType.SALARY ? CreditKind.SALARY_MONTH : CreditKind.DAY;
+        return new PayInput.Credit(kind, payRate, hours, BigDecimal.ONE, SAMPLE_DAYS_IN_MONTH, SAMPLE_WORKED_SHIFTS,
+                SAMPLE_MIN_DAILY_WAGE, SAMPLE_WORKER_AGE, Set.of(), false, Map.of(), null);
     }
 
     private static Map<UUID, BigDecimal> lowerLimits(PayStructureSpec spec) {

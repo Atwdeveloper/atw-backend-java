@@ -1,6 +1,6 @@
 # Payroll Redesign: Plan
 
-> **Status:** Phase 1 in progress. **Step 1a (statutory) is built and tested (19 Dec). Step 1b (Pay Structures) is built and tested (21 Dec). Step 1c (settings rework, deduction types, designation switches) is built and tested (21 Dec)**; steps 1d to 1f are not started. Review rounds 1 to 5 are applied (see the boxes below). §18 A to AD are decided; §18 AE and AF list the routine choices made while building 1b and 1c, for your review. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
+> **Status:** Phase 1 in progress. **Step 1a (statutory) is built and tested (19 Dec). Step 1b (Pay Structures) is built and tested (21 Dec). Step 1c (settings rework, deduction types, designation switches) is built and tested (21 Dec). Step 1d (the engine for real credits + the golden spec tests) is built and tested (21 Dec)**; steps 1e and 1f are not started. Review rounds 1 to 5 are applied (see the boxes below). §18 A to AD are decided; §18 AE, AF and AG list the routine choices made while building 1b, 1c and 1d, for your review. §17 still waits for the CA and the lawyer. **19 Dec:** the clean-up before Phase 1 is done (V67), and old payroll code is deleted step by step as the new code replaces it (§13, §18 AD).
 > **Date:** 21 Dec 2026 (first written 17 Dec 2026) · **Branch:** `feature-rahul`
 > **Clickable mockup:** [`payroll-redesign-mockup.html`](payroll-redesign-mockup.html), v3.2. Open it in any browser. Add `?selftest` to the address to run its 105 built-in checks.
 > **Rule source:** *ATW Master Development Specification v2.0* ("the spec"). Section numbers like **§2.1** point to it.
@@ -754,7 +754,7 @@ Formula: **salary × employed days ÷ days in month − unpaid absences × salar
 - **Salary** ₹31,000 in a 31-day month, so a day is worth ₹1,000, and the company's festival multiplier is 2.
   - Absent on the festival: ₹1,000 (already in the salary).
   - Works on the festival: ₹1,000 + Festival Pay ₹1,000 = **2 days in total, never 3**.
-- **Daily** ₹800 with multiplier 2: works = ₹800 + Festival Pay ₹800 = ₹1,600; absent = ₹0.
+- **Daily** ₹800 with multiplier 2: works = ₹800 + Festival Pay on the day pay; absent = ₹0. *(Step 1d: the day pay is the Breakup rows, as in Example 13, so with the seeds Festival Pay is ₹746.68 and the day totals ₹1,546.68. It is ₹800, a total of ₹1,600, only when no benefit is Included.)*
 - Festival Pay counts for PF / ESIC / Gratuity because it is ticked.
 
 ### Example 9: Late government notice → arrears (imaginary numbers)
@@ -1296,7 +1296,7 @@ Tests are reported as passed only after they have actually run.
 | 1a | Statutory tables, seeds, APIs | Categories, versions and rows work through the API, with tests. **Done 19 Dec:** V68, `payroll/statutory/`, 82 tests; API in `docs/payroll-api.md` §6.9. Nothing reads the new tables until 1c |
 | 1b | Pay Structures: tables, seeds, the rule checker (incl. the 100% check) + form-rules and validate APIs, draft / activate, copy, Try it with the "Paid per event" table | All 4 structures seeded; Try it matches Examples 1–3, 12 and 13; Save, Copy and Activate give the same rule results; the old pay-components API is deleted. **Done 21 Dec:** V69, `payroll/paystructure/` and `payroll/engine/`, 538 tests there (full run on 21 Dec after the final review fixes: 1,746 tests, 0 failures); API in `docs/payroll-api.md` §6.10. The old pay-components API and its 6 permission codes are deleted, and the old tables are renamed `legacy_*`. Routine build choices: §18 AE. Nothing but Try it and Activate's sample reads the new tables until 1e |
 | 1c | Settings rework, deduction types, designation switches | Attendance and vacancy still read their settings; deductions use type ids; `payroll_rate`, the old rates and settings APIs, the deduction enum, the designation booleans and the hardcoded night window are deleted. **Done 21 Dec:** V70 (`payroll/settings/`, 26 keys), V71 (`payroll/deduction/`), V72 (`payroll/statutory/` switches); APIs in `docs/payroll-api.md` §6.6, §6.7, §6.11. Today's engine and the vacancy cost read the statutory rates from the Statutory screen (U3), the deduction walls, night window and every other number from Payroll Settings, and the switches per date. Full run on 21 Dec: 1,798 tests, 1 error in an unrelated company test (a random GST number already in the test database; it passes on rerun). Routine build choices and the 1c decisions U1–U3: §18 AF |
-| 1d | Engine + golden spec tests | Every §6 example passes |
+| 1d | Engine + golden spec tests | Every §6 example passes. **Done 21 Dec:** `payroll/engine/` works out real credits (Salary day, overtime, week-off work, festival work), statutory caps from per-row running totals, and comes with pure helpers for the age rule, ESIC half-years, the Salary month formula, Cancellation Compensation and arrears. `PayrollSpecExamplesTest` checks Examples 1–10, 12–14 (Example 11 is about saving credits: 1f). Try it is unchanged. No database or API change. Routine build choices: §18 AG |
 | 1e | Vacancy: pay options, cost preview, lock at publish, minimum-wage check via engine, backfill | Publishing locks terms; preview = engine; the old cost calculator and vacancy pay columns are deleted |
 | 1f | Credits on the new engine: lines, running totals, salary month formula + week-off fix, versions saved | A full test-mode month runs end to end on dev; the old payroll code and tables are deleted |
 
@@ -1364,9 +1364,9 @@ The engine will do what the screens say, so these answers change **data, not cod
 
 ---
 
-## 18. Decisions made while writing (A–AD decided; AE made while building step 1b)
+## 18. Decisions made while writing (A–AD decided; AE–AG made while building steps 1b–1d)
 
-These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. A to AD are decided. 21 Dec: AE lists the routine choices made while building step 1b; they wait for your review.)*
+These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. A to AD are decided. 21 Dec: AE, AF and AG list the routine choices made while building steps 1b, 1c and 1d; they wait for your review.)*
 
 | # | My choice | Why |
 |---|---|---|
@@ -1402,6 +1402,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 | AD | *(**decided by you, 19 Dec, before Phase 1**)* **Delete as we replace.** Each Phase 1 step deletes the old code, API and tables it replaces, in the same commit (§13, §14), instead of keeping everything until one clean-up in Phase 2. The truly unused leftovers went first, before Phase 1 (V67). | You asked to remove the old payroll before Phase 1. Apart from the V67 leftovers, all of it is still used today (vacancy publish and cost preview, attendance grace period and auto-exit, refill signals, trial limits, credits), so deleting it all first would have broken dev for weeks. This way nothing breaks, and nothing old is left behind. |
 | AE | *(21 Dec, **for your review**)* **Step 1b's build choices** (the design's D1–D27 and its later additions), one line each in the list below this table. None changes an agreed rule; they fill gaps the plan and the mockup left open. | Each one is the simplest safe reading of the plan, the mockup and the spec. The API docs (`docs/payroll-api.md` §6.10) show how each one behaves. |
 | AF | *(21 Dec)* **Step 1c**: your three decisions U1–U3 and the build choices **for your review**, one line each in the list below AE's. | The API docs (`docs/payroll-api.md` §6.6, §6.7, §6.11) show how each one behaves. |
+| AG | *(21 Dec, **for your review**)* **Step 1d**: how the engine works out real credits, one line each in the list below AF's. Two are money-model gaps the plan left open, marked `TODO(1d-question)` in the code. | Each follows the plan's §5 and §6 where they speak, and the spec or today's credits where they don't. `PayrollSpecExamplesTest` and `PayCalculatorCreditTest` show each one. |
 
 **AE, one line each:**
 
@@ -1456,6 +1457,23 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 - **Switch backfill:** V72 writes only the Off switches, from 01-Jan-2026 (no row = On). Switch changes are future-only, Super Admin.
 - **Gross pay cap** stays on the designation, set with masterdata's new `PUT /designations/{id}/gross-pay-cap` (Super Admin), which replaces `/statutory-settings`. `DesignationResponse` and `DesignationSummary` (seen in the skill-category and worker filter-options responses) lose `pfEnabled` / `esicEnabled` / `gratuityEnabled`.
 - **Not tested against Postgres:** saving a `worker_deduction` with a type id (worker fixtures are heavy). The schema was checked by a V71 dry run and Hibernate validation; the service is unit-tested.
+
+**AG, step 1d (21 Dec).** Build choices **for your review**:
+
+- **One engine, six credit kinds:** a worked day (Daily, Hourly, Piece Rate), a Salary day, Try it's Salary month, overtime, week-off work and festival work. Try it and the activation sample still send what they sent before, so every 1b number is unchanged.
+- **Salary day:** salary ÷ days in month, with one day's minimum wage as its floor and the monthly bonus cap ÷ days in month. 30 Salary days add up to Try it's Salary month line by line (checked to the 6th decimal). A day without a shift (week-off, festival not worked) pays the day share but no every-shift or night Extra Pay.
+- **Extra Pay credits are never split:** the engine splits the same day only to know the day pay, then pays the event's own Extra Pay items, the Included benefits' Extra Pay part (§18 F) and the Not-included % benefits whose base holds that Extra Pay. Benefit lines of ₹0 are left out on these credits. Festival Pay is (multiplier − 1) × day pay; an Other Extra Pay set to "festival worked" pays its full value. Piece Rate has no Overtime Pay, so its overtime credit pays nothing.
+- **`TODO(1d-question)` Days of Pay and Flat Amount on Extra Pay credits:** they pay nothing there, because they are per pay-rate unit and per employed day. *(The other reading, EL as days of pay on overtime pay, gives tiny odd amounts.)*
+- **`TODO(1d-question)` A Salary Flat Amount benefit** (a monthly ₹ amount) is spread over the Salary days (÷ days in month), so an absence cuts it like the salary, and a full month pays it once.
+- **Overtime and the 50% rule:** an overtime credit gets no add-back, because spec §2.5 says overtime has "no statutory step at all" and today's credits do the same. A line the admin ticks for a category still gets that category. Whether the 50% rule should work per month is still CA item 8.
+- **Top-up on an Extra Pay credit:** its day pay is the topped-up day, but the top-up line, the low-day flag and their notes stay on the day credit.
+- **Running totals:** the engine takes, per statutory row, what that row already took this month (all companies), and caps every row with a wage ceiling with it, company rows too. The seeds have a ceiling only on Employee PF (CA item 4). Try it still applies its one "Employee PF already this month" figure to Worker rows only. The bonus base cap stays per credit (CA item 25), so the `BONUS_BASE` running total of §9.5 is needed only if the CA says "per month".
+- **Age rule:** the age that counts is the age reached by the last day of the previous month, so a stop age applies from the 1st of the month after the birthday (Example 6, CA item 6). A birthday on the 1st also waits for the next month.
+- **Eligibility:** half-years run 1 April – 30 September and 1 October – 31 March; "wages up to ₹21,000" includes ₹21,000. The engine takes the categories the worker is **not** eligible for, per category, instead of one ESIC box; Try it's box still means "every wage-limit category". Which wage figure decides it for Daily and Hourly workers stays CA item 3, for 1f's caller.
+- **Salary month formula:** the credits' total, the Fixed-mode adjustment and the month total, never below 0. An N above the days in the month (Fixed 30 in February) gives a positive adjustment, as the formula says. The settings preview's Month days example now uses it.
+- **Cancellation and arrears arithmetic** are small pure helpers now (window %, one-day wage per type, share; base × rate difference). The settings preview's cancellation examples use the first. Their flows (quote and confirm, correction credits, and how a correction meets a wage ceiling, CA item 16) are Phase 2.
+- **What 1d deleted:** the settings preview's own copies of the month and cancellation arithmetic. Today's credit calculator (`PayrollSplitCalculator`) stays until 1f, which rebuilds credit saving on the engine: deleting it now would stop attendance credits with nothing in their place for longer than needed.
+- **Example 8, Daily:** with the seeds the day pay is the Breakup rows (Example 13), so Daily ₹800 festival work pays ₹800 + ₹746.68. The example's text is corrected.
 
 ---
 
