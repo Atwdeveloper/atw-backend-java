@@ -5,30 +5,29 @@ import in.anytimework.atwbackend.vacancy.api.admin.dto.CompanyRef;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.DesignationRef;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyRequest;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyTypeFieldConfigRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyCostPreviewResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyPayValueRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyStatusHistoryResponse;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeFieldConfigResponse;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeRuleResponse;
 import in.anytimework.atwbackend.vacancy.application.CreateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.UpdateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.VacancyCostPreviewView;
 import in.anytimework.atwbackend.vacancy.application.VacancySearchCriteria;
 import in.anytimework.atwbackend.vacancy.application.VacancyService;
 import in.anytimework.atwbackend.vacancy.application.VacancyStatusHistoryView;
-import in.anytimework.atwbackend.vacancy.application.VacancyTypeFieldConfigService;
-import in.anytimework.atwbackend.vacancy.application.VacancyTypeFieldConfigUpsertCommand;
-import in.anytimework.atwbackend.vacancy.application.VacancyTypeFieldConfigView;
+import in.anytimework.atwbackend.vacancy.application.VacancyTypeRuleService;
 import in.anytimework.atwbackend.vacancy.application.VacancyView;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.VacancyTypeFieldKey;
 import in.anytimework.atwbackend.shared.api.ApiResponse;
 import in.anytimework.atwbackend.shared.api.ApiVersions;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
@@ -53,12 +52,12 @@ import java.util.function.Function;
 
 /**
  * Vacancy CRUD, the draft-to-published lifecycle action, its status-history audit trail, a live
- * cost-preview read, and the vacancy-type dynamic-field-config sub-resource - the ATW-admin-facing side
+ * cost-preview read, and the read-only per-type rules (plan §18 AJ-2) - the ATW-admin-facing side
  * of the vacancy module. Every mutating AND read endpoint requires the matching {@code vacancy.*}
  * permission, checked server-side via {@code @PreAuthorize("@authz.has(...)")}, mirroring
  * {@code AdminCompanyController}'s own precedent exactly - this class performs no authorization logic of
  * its own beyond that annotation, and no business logic beyond building/unwrapping
- * {@code VacancyService}/{@code VacancyTypeFieldConfigService}'s own Command/View types.
+ * {@code VacancyService}/{@code VacancyTypeRuleService}'s own Command/View types.
  *
  * <p><strong>Deliberately NOT in this controller / this round</strong> (confirmed out of scope - see the
  * workflow brief this module was built from): cancellation and lock-override actions (the
@@ -78,18 +77,115 @@ import java.util.function.Function;
  */
 @Tag(name = "Admin - Vacancies", description = "Vacancy CRUD, the DRAFT -> PUBLISHED lifecycle action (a "
         + "fail-closed gate: payroll checks and locks the pay terms), its status-history audit "
-        + "trail, a live cost-preview read, and the vacancy-type dynamic-field-config sub-resource. Every "
-        + "endpoint - read or write - requires the matching vacancy.* permission.")
+        + "trail, a live cost-preview read, and the read-only per-type rules. Every endpoint - read or write - "
+        + "requires the matching vacancy.* permission.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/vacancies")
 public class AdminVacancyController {
 
-    private final VacancyService vacancyService;
-    private final VacancyTypeFieldConfigService fieldConfigService;
+    // Swagger UI's request examples, one per trial unit: a body built from the field examples would send both units,
+    // which every type refuses (step 1g). The ids are placeholders.
+    private static final String CREATE_DAILY_EXAMPLE = """
+            {
+              "companyId": "11111111-1111-4111-8111-111111111111",
+              "companyAddressId": "22222222-2222-4222-8222-222222222222",
+              "designationId": "33333333-3333-4333-8333-333333333333",
+              "vacancyType": "DAILY",
+              "headcountRequired": 5,
+              "payRate": 650.00,
+              "startDate": "2027-01-04",
+              "endDate": "2027-05-31",
+              "shiftStartTime": "09:00:00",
+              "shiftEndTime": "18:00:00",
+              "lunchDurationMinutes": 30,
+              "lunchPaid": false,
+              "foodProvided": true,
+              "weekOffDays": ["SUNDAY"],
+              "overtimeAllowed": false,
+              "payValues": [],
+              "transportSafetyConfirmed": false,
+              "trialPeriodHours": 4,
+              "trialPeriodPaid": false,
+              "autoRefillEnabled": true,
+              "minimumRating": 3.5
+            }""";
+    private static final String CREATE_SALARY_EXAMPLE = """
+            {
+              "companyId": "11111111-1111-4111-8111-111111111111",
+              "companyAddressId": "22222222-2222-4222-8222-222222222222",
+              "designationId": "33333333-3333-4333-8333-333333333333",
+              "vacancyType": "SALARY",
+              "headcountRequired": 2,
+              "payRate": 18000.00,
+              "startDate": "2027-01-04",
+              "endDate": "2027-12-31",
+              "shiftStartTime": "09:00:00",
+              "shiftEndTime": "18:00:00",
+              "lunchDurationMinutes": 30,
+              "lunchPaid": false,
+              "foodProvided": false,
+              "weekOffDays": ["SUNDAY"],
+              "overtimeAllowed": false,
+              "payValues": [],
+              "transportSafetyConfirmed": false,
+              "trialPeriodDays": 2,
+              "trialPeriodPaid": false,
+              "autoRefillEnabled": false,
+              "minimumRating": null
+            }""";
+    private static final String UPDATE_DAILY_EXAMPLE = """
+            {
+              "designationId": "33333333-3333-4333-8333-333333333333",
+              "companyAddressId": "22222222-2222-4222-8222-222222222222",
+              "vacancyType": "DAILY",
+              "shiftStartTime": "09:00:00",
+              "shiftEndTime": "18:00:00",
+              "lunchDurationMinutes": 30,
+              "lunchPaid": false,
+              "foodProvided": true,
+              "weekOffDays": ["SUNDAY"],
+              "overtimeAllowed": false,
+              "payValues": [],
+              "transportSafetyConfirmed": false,
+              "startDate": "2027-01-04",
+              "trialPeriodHours": 4,
+              "trialPeriodPaid": false,
+              "autoRefillEnabled": true,
+              "minimumRating": 3.5,
+              "payRate": 700.00,
+              "headcountRequired": 6,
+              "endDate": "2027-06-30"
+            }""";
+    private static final String UPDATE_SALARY_EXAMPLE = """
+            {
+              "designationId": "33333333-3333-4333-8333-333333333333",
+              "companyAddressId": "22222222-2222-4222-8222-222222222222",
+              "vacancyType": "SALARY",
+              "shiftStartTime": "09:00:00",
+              "shiftEndTime": "18:00:00",
+              "lunchDurationMinutes": 30,
+              "lunchPaid": false,
+              "foodProvided": false,
+              "weekOffDays": ["SUNDAY"],
+              "overtimeAllowed": false,
+              "payValues": [],
+              "transportSafetyConfirmed": false,
+              "startDate": "2027-01-04",
+              "trialPeriodDays": 2,
+              "trialPeriodPaid": false,
+              "autoRefillEnabled": false,
+              "minimumRating": null,
+              "payRate": 19000.00,
+              "headcountRequired": 3,
+              "endDate": "2027-12-31"
+            }""";
 
-    public AdminVacancyController(VacancyService vacancyService, VacancyTypeFieldConfigService fieldConfigService) {
+    private final VacancyService vacancyService;
+    private final VacancyTypeRuleService typeRuleService;
+
+    public AdminVacancyController(VacancyService vacancyService, VacancyTypeRuleService typeRuleService) {
         this.vacancyService = vacancyService;
-        this.fieldConfigService = fieldConfigService;
+        this.typeRuleService = typeRuleService;
     }
 
     @Operation(summary = "List vacancies", description = """
@@ -148,7 +244,19 @@ public class AdminVacancyController {
             positive. `weekOffDays`, when given, must name real days of the week (enforced by this \
             field's type). `payValues`: each must be a company choice of the vacancy type's Pay Structure \
             version in force today (see GET /api/v1/admin/payroll/pay-options), at most once, inside its \
-            limits - a 422 with one `fieldErrors` entry (`payValues[i].value` etc.) per problem.""")
+            limits; `overtimeAllowed` may be true only when that version has an active Overtime Pay (never for \
+            Piece Rate) - a 422 with one `fieldErrors` entry (`payValues[i].value`, `overtimeAllowed`) per \
+            problem. Trial: a Salary trial is in days (`trialPeriodDays`, up to the "trial max days (Salary)" \
+            setting), every other type's in hours (`trialPeriodHours`, up to "trial max hours"); the other \
+            unit must be omitted (400).
+
+            `payoutFrequency` is not part of the request: the server copies it from the vacancy type's rule \
+            (GET /api/v1/admin/vacancies/type-rules).""")
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = CreateVacancyRequest.class), examples = {
+                    @ExampleObject(name = "DAILY", summary = "Daily (any type but Salary): the trial is in hours",
+                            value = CREATE_DAILY_EXAMPLE),
+                    @ExampleObject(name = "SALARY", summary = "Salary: the trial is in days", value = CREATE_SALARY_EXAMPLE)}))
     @PostMapping
     @PreAuthorize("@authz.has('vacancy.create')")
     public ApiResponse<VacancyResponse> create(@Valid @RequestBody CreateVacancyRequest request) {
@@ -166,20 +274,29 @@ public class AdminVacancyController {
             - **While `DRAFT`:** every field below is freely, bidirectionally editable.
             - **Tier 1 - locked forever the instant status first becomes `PUBLISHED`:** `designationId`, \
               `companyAddressId`, `vacancyType`, shift times, lunch terms, `weekOffDays` (compared as an \
-              order-independent set), `overtimeAllowed`, `payoutFrequency`, `payValues` (compared as a \
-              set; payroll locks the complete values at publish), `transportSafetyConfirmed`.
+              order-independent set), `overtimeAllowed`, `payValues` (compared as a set; payroll locks the \
+              complete values at publish), `transportSafetyConfirmed`, and the trial \
+              (`trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid`; spec §6.4).
             - **Tier 2 - locked only once `PUBLISHED` *and* a worker has already joined \
-              (`firstApplicantAt` is set):** `startDate`, trial-period terms (including \
-              `trialPeriodHours`), `autoRefillEnabled`, `minimumRating`.
+              (`firstApplicantAt` is set):** `startDate`, `autoRefillEnabled`, `minimumRating`. Until then a \
+              published vacancy's `startDate` may move, but a start moved later (past the old start and \
+              today) must still leave its trial room to be passed, exactly as Publish checks it (422 \
+              otherwise; extending `endDate` in the same request counts).
             - **Directional once `PUBLISHED` (freely bidirectional while `DRAFT`):** `payRate` \
               (increase-only), `headcountRequired` (increase-only, and never below the number of workers \
               already filled, in every status), `endDate` (extend-only, never moved earlier).
 
-            While `DRAFT`, `payValues` are checked against the (submitted) vacancy type's Pay Structure \
-            exactly as on Create. A submitted value equal to the vacancy's current value for a locked field \
+            While `DRAFT`, `payValues`, `overtimeAllowed` and the trial are checked against the (submitted) \
+            vacancy type exactly as on Create, and `payoutFrequency` follows the type's rule; from publish on \
+            it never changes. A submitted value equal to the vacancy's current value for a locked field \
             always succeeds as a no-op - only an ACTUAL change to a locked field is rejected (422). `companyId` can never be \
             changed at all (no field for it here); status/publish have their own dedicated actions below.""")
     @Parameter(name = "id", description = "Vacancy id.")
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = UpdateVacancyRequest.class), examples = {
+                    @ExampleObject(name = "DAILY", summary = "Daily (any type but Salary): the trial is in hours",
+                            value = UPDATE_DAILY_EXAMPLE),
+                    @ExampleObject(name = "SALARY", summary = "Salary: the trial is in days", value = UPDATE_SALARY_EXAMPLE)}))
     @PutMapping("/{id}")
     @PreAuthorize("@authz.has('vacancy.edit')")
     public ApiResponse<VacancyResponse> update(@PathVariable UUID id, @Valid @RequestBody UpdateVacancyRequest request) {
@@ -201,13 +318,21 @@ public class AdminVacancyController {
                designation's skill category, and every setting the engine needs must exist; the pay rate \
                after the Benefits inside it must reach the minimum wage (Daily/Hourly on one shift, Salary \
                on a month of the "salary minimum-wage check: days" setting; Piece Rate is not checked); \
-               Bonus must reach its legal minimum and Salary EL (days of pay) its floor. Every problem comes \
-               back in one 422 (`fieldErrors`). Overtime below the legal multiplier only warns.
-            4. **Gross-pay cap, SALARY/DAILY only**: the quote's gross pay per day (pay rate plus the \
+               Bonus must reach its legal minimum and Salary EL (days of pay) its floor; `overtimeAllowed` \
+               needs an active Overtime Pay. Every problem comes back in one 422 (`fieldErrors`). Overtime \
+               below the legal multiplier only warns.
+            4. **The trial**: within today's cap (the "trial max days (Salary)" / "trial max hours" setting; \
+               the draft may have been saved under a higher one), and it **must fit** inside the working days a \
+               worker can still join for: from the later of `startDate` and today to `endDate`, minus \
+               `weekOffDays`. A worker passes a trial only by working longer than it, so the vacancy must offer \
+               more: more working days than a Salary trial's days, or, for another type, more paid time \
+               (working days x the shift's paid time, the quote's `payableHours`, compared in whole minutes) \
+               than the trial's hours. A trial no worker could ever pass is refused (422).
+            5. **Gross-pay cap, SALARY/DAILY only**: the quote's gross pay per day (pay rate plus the \
                Benefits paid on top; Salary divided by the check days) against the designation's daily cap. \
                When set and exceeded: `WARN` allows publishing with a warning in `warnings`; `BLOCK` \
                rejects.
-            5. On success: payroll **locks** the Pay Structure version, the complete values (every active \
+            6. On success: payroll **locks** the Pay Structure version, the complete values (every active \
                Benefit and Extra Pay component) and the quote (see GET \
                /api/v1/admin/payroll/vacancies/{id}/pay-terms), `publishedAt` is stamped, and the transition \
                is recorded in the status-history audit trail below. A later Pay Structure change never \
@@ -263,37 +388,20 @@ public class AdminVacancyController {
         return ApiResponse.ok();
     }
 
-    @Operation(summary = "List vacancy-type field configuration", description = """
-            **Permission:** `vacancy.manage_field_config`.
+    @Operation(summary = "List the vacancy type rules", description = """
+            **Permission:** `vacancy.view`.
 
-            All 20 rows (4 vacancy types x 5 configurable fields), ordered by `vacancyType` then \
-            `fieldKey` - effectively already grouped by type. Unpaginated: this table can never grow past \
-            20 rows (no create/delete endpoint exists for it). Purely descriptive of the vacancy \
-            create/edit FORM for the frontend - whether a field should be shown, and what to pre-fill when \
-            it is hidden. The backend never enforces `visible` as a validation rule; a hidden field's \
-            submitted value on Create/Update is still accepted.""")
-    @GetMapping("/type-field-config")
-    @PreAuthorize("@authz.has('vacancy.manage_field_config')")
-    public ApiResponse<List<VacancyTypeFieldConfigResponse>> listFieldConfig() {
-        return ApiResponse.ok(fieldConfigService.list().stream().map(AdminVacancyController::toFieldConfigResponse).toList());
-    }
-
-    @Operation(summary = "Update one vacancy-type field's configuration", description = """
-            **Permission:** `vacancy.manage_field_config`.
-
-            Every (`vacancyType`, `fieldKey`) pair always has exactly one existing row (all 20 are seeded \
-            upfront), so this is always an in-place update of `visible`/`defaultValue` - never a true \
-            insert. Returns 404 in the should-never-happen case the pair is somehow missing, rather than \
-            silently creating a new row.""")
-    @Parameter(name = "vacancyType", description = "Vacancy type half of the pair to update.")
-    @Parameter(name = "fieldKey", description = "Field half of the pair to update.")
-    @PutMapping("/type-field-config/{vacancyType}/{fieldKey}")
-    @PreAuthorize("@authz.has('vacancy.manage_field_config')")
-    public ApiResponse<VacancyTypeFieldConfigResponse> updateFieldConfig(@PathVariable VacancyType vacancyType,
-            @PathVariable VacancyTypeFieldKey fieldKey, @Valid @RequestBody UpdateVacancyTypeFieldConfigRequest request) {
-        VacancyTypeFieldConfigUpsertCommand command = new VacancyTypeFieldConfigUpsertCommand(vacancyType, fieldKey,
-                request.visible(), request.defaultValue());
-        return ApiResponse.ok(toFieldConfigResponse(fieldConfigService.upsert(command)));
+            One row per vacancy type (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`, in that order) with the \
+            rules the server applies to every vacancy of that type. Today: `payoutFrequency` (Salary \
+            `MONTHLY`; Daily, Hourly and Piece Rate `DAILY`), which the server copies into the vacancy on \
+            Create and Update - the form shows it read-only. Changed only by a database migration; there is \
+            no endpoint to edit them. The pay fields of the form come from GET \
+            /api/v1/admin/payroll/pay-options; lunch, trial and week-off days are on the form for every type.""")
+    @GetMapping("/type-rules")
+    @PreAuthorize("@authz.has('vacancy.view')")
+    public ApiResponse<List<VacancyTypeRuleResponse>> typeRules() {
+        return ApiResponse.ok(typeRuleService.list().stream()
+                .map(r -> new VacancyTypeRuleResponse(r.vacancyType(), r.payoutFrequency())).toList());
     }
 
     private static CreateVacancyCommand toCreateCommand(CreateVacancyRequest request) {
@@ -301,7 +409,7 @@ public class AdminVacancyController {
                 request.vacancyType(), request.headcountRequired(), request.payRate(), request.startDate(),
                 request.endDate(), request.shiftStartTime(), request.shiftEndTime(), request.lunchDurationMinutes(),
                 request.lunchPaid(), request.foodProvided(), toWeekOffDayNames(request.weekOffDays()),
-                request.overtimeAllowed(), request.payoutFrequency(), toPayValues(request.payValues()),
+                request.overtimeAllowed(), toPayValues(request.payValues()),
                 request.transportSafetyConfirmed(), request.trialPeriodDays(), request.trialPeriodHours(),
                 request.trialPeriodPaid(), request.autoRefillEnabled(), request.minimumRating());
     }
@@ -309,8 +417,7 @@ public class AdminVacancyController {
     private static UpdateVacancyCommand toUpdateCommand(UpdateVacancyRequest request) {
         return new UpdateVacancyCommand(request.designationId(), request.companyAddressId(), request.vacancyType(),
                 request.shiftStartTime(), request.shiftEndTime(), request.lunchDurationMinutes(), request.lunchPaid(),
-                request.foodProvided(), toWeekOffDayNames(request.weekOffDays()), request.overtimeAllowed(),
-                request.payoutFrequency(), toPayValues(request.payValues()), request.transportSafetyConfirmed(),
+                request.foodProvided(), toWeekOffDayNames(request.weekOffDays()), request.overtimeAllowed(), toPayValues(request.payValues()), request.transportSafetyConfirmed(),
                 request.startDate(), request.trialPeriodDays(), request.trialPeriodHours(), request.trialPeriodPaid(),
                 request.autoRefillEnabled(), request.minimumRating(), request.payRate(),
                 request.headcountRequired(), request.endDate());
@@ -348,11 +455,6 @@ public class AdminVacancyController {
     private static VacancyStatusHistoryResponse toHistoryResponse(VacancyStatusHistoryView view) {
         return new VacancyStatusHistoryResponse(view.id(), view.fromStatus(), view.toStatus(), view.reason(),
                 view.changedBy(), view.changedAt());
-    }
-
-    private static VacancyTypeFieldConfigResponse toFieldConfigResponse(VacancyTypeFieldConfigView view) {
-        return new VacancyTypeFieldConfigResponse(view.id(), view.vacancyType(), view.fieldKey(), view.visible(),
-                view.defaultValue());
     }
 
     /** No {@code PageResponse.map(...)} exists on purpose (it is a plain transport record, not a functor) - mirrors {@code AdminCompanyController}'s identical helper, reconstructing one with its content mapped and every paging field intact. */

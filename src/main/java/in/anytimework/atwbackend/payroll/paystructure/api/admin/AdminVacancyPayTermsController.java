@@ -56,7 +56,9 @@ public class AdminVacancyPayTermsController {
             `editable` is true (lower below upper); otherwise the fixed value is used. Overtime Pay also has its \
             base as read-only text (`baseText`, set by admin) and its `startsAfter` hours. `legalMinimum` is the \
             law's floor in force today for Bonus, Salary EL and Overtime: a Bonus below it blocks publish, an \
-            Overtime below it only warns.""")
+            Overtime below it only warns. `overtimeOffered` is true when the version has an active Overtime Pay \
+            with a value: show the vacancy's "Overtime allowed" switch only then (a vacancy that allows overtime \
+            without it is refused with a `fieldErrors` entry on `overtimeAllowed`).""")
     @Parameter(name = "vacancyType", description = "SALARY, DAILY, HOURLY or PIECE_RATE.")
     @GetMapping("/pay-options")
     @PreAuthorize("@authz.has('vacancy.view')")

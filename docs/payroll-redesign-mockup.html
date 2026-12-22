@@ -95,7 +95,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example numbers only. Nothing here is live or saved. Refresh the page to start again.</span>
-  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.2 (after review rounds 2 to 5) · "Today" in this mockup = 18-Dec-2026</span>
+  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.3 (after review rounds 2 to 5; 22 Dec: Bonus and EL always active) · "Today" in this mockup = 18-Dec-2026</span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
@@ -208,8 +208,8 @@ const RULE = {
   'Basic Pay': 'Never below the minimum-wage floor. On a low-earning day it shrinks so that Basic + the Included benefits on it fit (§2.2). % of Pay Rate only. It is always needed, so it can’t be made inactive.',
   [BAL]: 'Takes whatever is left of the pay rate after Basic, the allowances and the Included benefits, so the parts always add up to the rate. It has no method and no value. It is always last and always active. You can rename it (it starts as “Conveyance Allowance”).',
   'Allowance': 'A plain allowance, % only. It is limited to what is left, in display order (use ↑ ↓ to reorder).',
-  'Statutory Bonus': 'The company value can never go below the legal minimum (a dated setting). Tick “Apply the government ceiling” to cap the base at max(₹7,000, minimum wage × days in month) (§3.6; the ₹ amount is in Payroll Settings → Legal limits). If you make it inactive, Activate warns you, because the Bonus Act may still require it.',
-  'Earned Leave': 'Can’t go below the EL floor (a dated setting). A salary EL leave day is paid from the EL fund. If you make it inactive, Activate warns you.',
+  'Statutory Bonus': 'The company value can never go below the legal minimum (a dated setting). Tick “Apply the government ceiling” to cap the base at max(₹7,000, minimum wage × days in month) (§3.6; the ₹ amount is in Payroll Settings → Legal limits). It is always paid, so it can’t be made inactive.',
+  'Earned Leave': 'Can’t go below the EL floor (a dated setting). A salary EL leave day is paid from the EL fund. It is always paid, so it can’t be made inactive.',
   'Other Benefit': 'A plain benefit. Included: % only. Not included: %, Days of Pay, or a Flat Amount in the pay rate’s own unit (Salary per month, Daily per day, Hourly per hour, Piece Rate per piece).',
   'Overtime Pay': 'Paid per approved overtime hour (approval: Auto by default, the company may switch to Manual). The admin sets the base (tick boxes); the company picks the multiplier and the “starts after” hours; below the legal minimum multiplier it sees a warning (§2.5).',
   'Night Allowance': 'Paid per night shift: a shift that touches the night window (a setting).',
@@ -915,8 +915,9 @@ function sectionCard(sec, data, editable) {
     h += '<td class="c">' + (c.wages ? '<span class="tick">✓</span>' : '<span class="muted">·</span>') + '</td>';
     h += '<td>' + (c.status === 'Active' ? '<span class="badge b-green">Active</span>' : '<span class="badge b-grey">Inactive</span>') + '</td>';
     if (editable) {
-      const noOff = c.status === 'Active' && (c.kind === 'Basic Pay' || bal);
-      const why = c.kind === 'Basic Pay' ? 'Basic Pay is always needed' : 'The balance is always needed, so the parts add up to the rate';
+      const alwaysPaid = c.kind === 'Statutory Bonus' || c.kind === 'Earned Leave';
+      const noOff = c.status === 'Active' && (c.kind === 'Basic Pay' || bal || alwaysPaid);
+      const why = c.kind === 'Basic Pay' ? 'Basic Pay is always needed' : alwaysPaid ? (c.kind === 'Statutory Bonus' ? 'Bonus' : 'Earned Leave') + ' is always paid' : 'The balance is always needed, so the parts add up to the rate';
       h += '<td style="white-space:nowrap"><button class="btn sm" data-act="edit" data-sec="' + sec + '" data-id="' + c.id + '">Edit</button> <button class="btn sm" data-act="toggle" data-sec="' + sec + '" data-id="' + c.id + '"' + (noOff ? ' disabled title="' + esc(why) + '"' : '') + '>' + (c.status === 'Active' ? 'Make inactive' : 'Make active') + '</button>';
       const mi = movable.indexOf(c);
       if (mi >= 0) h += ' <button class="btn sm" data-act="mvup" data-id="' + c.id + '" title="Move up"' + (mi === 0 ? ' disabled' : '') + '>↑</button><button class="btn sm" data-act="mvdown" data-id="' + c.id + '" title="Move down"' + (mi === movable.length - 1 ? ' disabled' : '') + '>↓</button>';
@@ -1058,11 +1059,11 @@ function activationChecks(t, data, date) {
   });
   if (!err) res.push(neg ? {k: 'block', m: 'Some line goes below 0 at sample pay rates'} : {k: 'ok', m: 'No line below 0 at sample pay rates (minimum wage, 1.5×, 3×)'});
   const bonus = all.find(c => c.kind === 'Statutory Bonus');
-  if (!bonus) res.push({k: 'warn', m: 'Bonus is inactive. The Bonus Act may still require it (CA to confirm).'});
+  if (!bonus) res.push({k: 'block', m: 'Bonus is inactive. Make it active: every vacancy pays Bonus.'});
   else if (bonus.min != null && bonus.min < +S('BONUS_MIN')) res.push({k: 'block', m: 'Bonus lower limit ' + fmtv(bonus.min) + '% is below the legal minimum ' + S('BONUS_MIN') + '%'});
   else res.push({k: 'ok', m: 'Bonus limits respect the legal minimum (' + S('BONUS_MIN') + '%)'});
   const el = all.find(c => c.kind === 'Earned Leave');
-  if (!el) res.push({k: 'warn', m: 'Earned Leave is inactive. The law may still require it (CA to confirm).'});
+  if (!el) res.push({k: 'block', m: 'Earned Leave is inactive. Make it active: every vacancy pays Earned Leave.'});
   else if (el.method === 'Days of Pay' && t === 'SALARY' && el.min != null && el.min < +S('EL_FLOOR')) res.push({k: 'block', m: 'EL lower limit ' + fmtv(el.min) + ' days is below the EL floor ' + S('EL_FLOOR') + ' days'});
   const ot = all.find(c => c.kind === 'Overtime Pay');
   if (ot && ot.min != null && ot.min < +S('OT_MIN_MULT')) res.push({k: 'warn', m: 'Overtime lower limit ' + fmtv(ot.min) + '× is below the legal minimum ' + S('OT_MIN_MULT') + '×. Allowed, but companies will see a warning (§2.5).'});
@@ -1722,6 +1723,7 @@ const ACTIONS = {
     const data = draftV().data, c = data[d.sec].find(x => x.id === d.id);
     if (c.kind === 'Basic Pay') return toast('Basic Pay is always needed, so it can’t be made inactive.');
     if (isBal(c)) return toast(c.name + ' is the Balance of Pay Rate. It is always needed, so the parts add up to the rate.');
+    if (c.status === 'Active' && (c.kind === 'Statutory Bonus' || c.kind === 'Earned Leave')) return toast(c.name + ' is always paid, so it can’t be made inactive.');
     if (c.status !== 'Active' && d.sec !== 'extra') {
       // Switching a part back on must still fit inside the rate (the same 100% check as Save).
       const test = clone(data); test[d.sec].find(x => x.id === d.id).status = 'Active';
@@ -2174,6 +2176,13 @@ function selftest() {
     ACTIONS.toggle({sec: 'breakup', id: basic.id});
     return btn && btn.disabled && basic.status === 'Active' ? true : 'disabled=' + (btn && btn.disabled) + ' status=' + basic.status;
   });
+  flow('Flow: Bonus can never be made inactive (button disabled, action refused)', () => {
+    toDaily();
+    const bonus = findKind(draftV('DAILY').data, 'Statutory Bonus');
+    const btn = $('button[data-act=toggle][data-id="' + bonus.id + '"]');
+    ACTIONS.toggle({sec: 'benefits', id: bonus.id});
+    return btn && btn.disabled && bonus.status === 'Active' ? true : 'disabled=' + (btn && btn.disabled) + ' status=' + bonus.status;
+  });
   flow('Flow: “Of which components?” offers only components worked out before (HRA: Basic; Included Bonus: Breakup rows except the balance + Extra Pay; Salary Not-included Bonus: Breakup rows with the balance + Extra Pay; new allowance: Basic + allowances above)', () => {
     const dd = draftV('DAILY').data, names = list => list.map(c => c.name).join(', ');
     const a = names(baseCandidates('breakup', dd, findByName(dd, 'House Rent Allowance'), null));
@@ -2593,15 +2602,16 @@ function selftest() {
     ACTIONS.discard(); ACTIONS.mconfirm();
     return noOT && sameBasic && !R.error ? true : JSON.stringify({noOT: noOT, sameBasic: sameBasic, err: R.error});
   });
-  flow('Flow: Salary draft, switch ESIC off and make Earned Leave inactive (Activate warns about EL)', () => {
+  flow('Flow: Salary draft, switch ESIC off; Earned Leave can never be made inactive (button disabled, action refused)', () => {
     state.screen = 'ps'; state.type = 'SALARY'; render();
     ACTIONS.startdraft();
     const cb = $('input[data-chg=statsw][data-cat=ESIC]'); cb.checked = false; cb.dispatchEvent(new Event('change', {bubbles: true}));
     const el = findKind(draftV('SALARY').data, 'Earned Leave');
+    const btn = $('button[data-act=toggle][data-id="' + el.id + '"]');
     ACTIONS.toggle({sec: 'benefits', id: el.id});
     const R = calc(draftV('SALARY').data, 'SALARY', Object.assign({}, base, {rate: 20000, dim: 30}));
-    const warned = activationChecks('SALARY', draftV('SALARY').data, TOMORROW).some(x => x.k === 'warn' && /Earned Leave is inactive/.test(x.m));
-    return draftV('SALARY').data.stat.ESIC === false && el.status === 'Inactive' && !R.statBy['Employee ESIC'] && !R.by['Earned Leave'] && warned ? true : 'state wrong (warned=' + warned + ')';
+    const noElLine = !activationChecks('SALARY', draftV('SALARY').data, TOMORROW).some(x => /Earned Leave is inactive/.test(x.m));
+    return draftV('SALARY').data.stat.ESIC === false && el.status === 'Active' && btn && btn.disabled && !R.statBy['Employee ESIC'] && R.by['Earned Leave'] > 0 && noElLine ? true : 'state wrong (disabled=' + (btn && btn.disabled) + ' status=' + el.status + ')';
   });
   flow('Flow: publish with bonus below 8.33% shows the red block popup (Salary)', () => {
     state.screen = 'vac'; state.vacType = 'SALARY'; render();

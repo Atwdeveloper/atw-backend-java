@@ -190,7 +190,8 @@ public class PayStructureComponentService {
     /**
      * #10 Deletes a component from the draft (design D8): only a plain component that is in no activated version and
      * in no other component's base. Its identity goes too, since nothing else uses it. Anything else is refused with
-     * every reason, and the admin makes it inactive instead.
+     * every reason; the admin makes it inactive instead where that is possible (never Basic Pay, the balance, Bonus or
+     * Earned Leave: {@link PayStructureRules#canBeInactive}).
      */
     @Transactional
     public PayStructureDraftResult deleteComponent(UUID structureId, UUID componentId, long expectedRevision) {
@@ -269,8 +270,8 @@ public class PayStructureComponentService {
 
     /**
      * #17 Makes a component active or inactive (design D23, rules §7.7). Refused only for Basic Pay and the balance
-     * (always needed), and when switching a Breakup or Benefits row back ON would put the inside of the rate over
-     * 100%. Switching OFF is never refused otherwise; any other problem the change adds (say, a base item that now
+     * (always needed), Statutory Bonus and Earned Leave (always paid, since step 1g: plan §18 AJ-4), and when switching
+     * a Breakup or Benefits row back ON would put the inside of the rate over 100%. Switching OFF is never refused otherwise; any other problem the change adds (say, a base item that now
      * counts as ₹0) comes back in {@code warnings}, and Activate blocks later if it must.
      */
     @Transactional

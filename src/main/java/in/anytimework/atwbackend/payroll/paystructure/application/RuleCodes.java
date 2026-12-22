@@ -107,9 +107,9 @@ public final class RuleCodes {
     public static final String EL_BELOW_FLOOR = "EL_BELOW_FLOOR";
     /** Rule 6: the Overtime lower limit is below the legal minimum multiplier (WARN). */
     public static final String OT_BELOW_MIN = "OT_BELOW_MIN";
-    /** No active Statutory Bonus (WARN). */
+    /** No active Statutory Bonus (BLOCK since step 1g, plan §18 AJ-4: Bonus can't be made inactive; only an old version's Copy can bring it). */
     public static final String BONUS_INACTIVE = "BONUS_INACTIVE";
-    /** No active Earned Leave (WARN). */
+    /** No active Earned Leave (BLOCK since step 1g, plan §18 AJ-4: as {@link #BONUS_INACTIVE}). */
     public static final String EL_INACTIVE = "EL_INACTIVE";
     /** D2: a legal limit the activation compares with has no value on the effective date. */
     public static final String LEGAL_LIMIT_MISSING = "LEGAL_LIMIT_MISSING";
@@ -123,7 +123,7 @@ public final class RuleCodes {
     public static final String CATEGORY_INACTIVE_IN_LAW = "CATEGORY_INACTIVE_IN_LAW";
 
     // ---- other actions (D8, D23, reorder)
-    /** D23 / rules §7.7: Basic Pay and the balance can't be made inactive. New in 1b (proposed). */
+    /** D23 / rules §7.7: Basic Pay and the balance can't be made inactive; since step 1g (plan §18 AJ-4) neither can Bonus and Earned Leave. */
     public static final String ALWAYS_ACTIVE = "ALWAYS_ACTIVE";
     /** Reorder: the list is not exactly the draft's allowances. New in 1b (proposed). */
     public static final String ORDER_INVALID = "ORDER_INVALID";

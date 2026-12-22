@@ -67,7 +67,7 @@ class VacancyAssignmentLookupServiceImplTest {
         Vacancy vacancy = new Vacancy("VAC0000001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
                 false, null, null, false, true, null);
         vacancy.incrementHeadcountFilled();
         vacancy.publish(clock.instant());
@@ -125,7 +125,7 @@ class VacancyAssignmentLookupServiceImplTest {
         return new Vacancy("VAC0000002", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY,
                 5, new BigDecimal("600.00"), startDate, endDate,
                 LocalTime.of(9, 0), LocalTime.of(17, 0), lunchDurationMinutes, lunchPaid, false,
-                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
                 false, null, null, false, true, null);
     }
 

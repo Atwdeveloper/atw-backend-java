@@ -312,7 +312,7 @@ final class CreditTestFixture {
         LocalDate today = LocalDate.now(IST);
         VacancyView draft = vacancyService.create(new CreateVacancyCommand(company.id(), company.addressId(),
                 designationId, type, 1, payRate, today.plusDays(7), today.plusDays(37), SHIFT_START, SHIFT_END,
-                LUNCH_MINUTES, false, false, List.of(DayOfWeek.SUNDAY.name()), overtimeAllowed, payoutFrequencyOf(type),
+                LUNCH_MINUTES, false, false, List.of(DayOfWeek.SUNDAY.name()), overtimeAllowed,
                 List.of(), false, trialPeriodDays, trialPeriodHours, trialPeriodPaid, false, null));
         vacancyIds.add(draft.id());
         vacancyService.publish(draft.id());
@@ -333,8 +333,7 @@ final class CreditTestFixture {
         VacancyView v = vacancyService.get(vacancyId);
         vacancyService.update(vacancyId, new UpdateVacancyCommand(v.designationId(), v.companyAddressId(),
                 v.vacancyType(), v.shiftStartTime(), v.shiftEndTime(), v.lunchDurationMinutes(), v.lunchPaid(),
-                v.foodProvided(), v.weekOffDays().stream().map(DayOfWeek::name).toList(), v.overtimeAllowed(),
-                v.payoutFrequency(), v.payValues(), v.transportSafetyConfirmed(), v.startDate(), v.trialPeriodDays(),
+                v.foodProvided(), v.weekOffDays().stream().map(DayOfWeek::name).toList(), v.overtimeAllowed(), v.payValues(), v.transportSafetyConfirmed(), v.startDate(), v.trialPeriodDays(),
                 v.trialPeriodHours(), v.trialPeriodPaid(), v.autoRefillEnabled(), v.minimumRating(), v.payRate(),
                 v.headcountRequired(), newEndDate));
     }
@@ -638,8 +637,7 @@ final class CreditTestFixture {
     private static PayoutFrequency payoutFrequencyOf(VacancyType type) {
         return switch (type) {
             case SALARY -> PayoutFrequency.MONTHLY;
-            case DAILY, PIECE_RATE -> PayoutFrequency.DAILY;
-            case HOURLY -> PayoutFrequency.WEEKLY;
+            case DAILY, HOURLY, PIECE_RATE -> PayoutFrequency.DAILY;
         };
     }
 

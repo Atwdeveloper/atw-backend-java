@@ -55,7 +55,7 @@ class VacancyRefillSignalServiceTest {
         Vacancy vacancy = new Vacancy("VAC0000001", companyId, UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY,
                 headcountRequired, new BigDecimal("600.00"), LocalDate.of(2026, 11, 1), endDate,
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
                 false, null, null, false, autoRefillEnabled, null);
         org.springframework.test.util.ReflectionTestUtils.setField(vacancy, "id", vacancyId);
         for (int i = 0; i < headcountFilled; i++) {

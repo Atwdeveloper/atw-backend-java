@@ -5,7 +5,7 @@ who knows the business (from the old Laravel app) but is still learning Spring B
 module does, why it behaves the way it does, the full request→database flow, the complete database schema
 (every table, every column, with example rows), and how the three modules talk to each other.
 
-Everything here was read directly out of the real Flyway migrations (`V45`–`V75`) and the real service
+Everything here was read directly out of the real Flyway migrations (`V45`–`V77`) and the real service
 classes (`VacancyService`, `VacancyApplicationService`, `AttendanceService`, `ManualAttendanceService`,
 `LeaveApplicationService`, `PayrollCreditSweepService`, the new credit engine's `PayrollCreditService` in
 `payroll/credit/application`, `PayrollMonthCloseService`, `DeductionService`) — not guessed. Where the code
@@ -45,6 +45,23 @@ those.
 >
 > §4.2–§4.11, §5 and §6 below are updated. API changes: `docs/payroll-api.md` ("Breaking changes in step 1f")
 > and `docs/attendance-api.md` §4.6. All build choices: `docs/payroll-redesign-plan.md` §18 AI.
+
+> **Payroll redesign step 1g (22 Dec 2026) — fixed vacancy form rules.** What changed, in short:
+> - **Field Config is gone.** `V76` drops the `vacancy_type_field_config` table and the
+>   `vacancy.manage_field_config` permission; its two endpoints are deleted. Lunch, trial and week-off days are
+>   on the form for every type, and the pay fields follow the type's Pay Structure (pay options).
+> - **Payout frequency is fixed per type** in the new read-only table `vacancy_type_rule` (Salary `MONTHLY`;
+>   Daily, Hourly and Piece Rate `DAILY`; `WEEKLY` is gone). The server copies it into the vacancy; the request
+>   field is gone.
+> - **Trial:** Salary in days, the other types in hours (the other unit is refused, and since `V77` a database
+>   CHECK `chk_vacancy_trial_unit` enforces it too). The trial now locks at publish (Tier 1), and publish refuses a
+>   trial no worker could pass.
+> - **Overtime:** a vacancy may allow overtime only when its type's Pay Structure has an active Overtime Pay
+>   (never Piece Rate).
+> - **Bonus and Earned Leave** can't be made inactive in a Pay Structure any more.
+>
+> §2.3–§2.6, §2.9 (the `vacancy` table and the new `vacancy_type_rule` table), §3.6, §4.2, §4.9, §5 and §6 below
+> are updated. All build choices: `docs/payroll-redesign-plan.md` §18 AJ-1 to AJ-6.
 
 ---
 
@@ -107,8 +124,8 @@ once. This is probably the single most important architectural fact to remember 
 
 A **vacancy** is one job posting: "Security Guard, Pune Plant 1, ₹700/day, 2 openings, Jan–Jun 2026." A
 company doesn't hire workers directly — they post a vacancy, and an admin assigns real workers into its
-open slots. The vacancy record is also where every pay-structure decision lives (pay rate, bonus, EL,
-overtime rules, trial period) — this is why it's the single most "locked down" entity in the whole backend:
+open slots. The vacancy record is also where every pay term lives (the pay rate, the company's pay picks within its
+type's Pay Structure, the overtime switch, the trial) — this is why it's the single most "locked down" entity in the whole backend:
 once workers are relying on these terms, they can't be silently changed.
 
 ### 2.2 Lifecycle: DRAFT → PUBLISHED → (CANCELLED / COMPLETED)
@@ -140,11 +157,22 @@ future work ("Phase 2", not built).
 | `PIECE_RATE` | ₹ per **piece/unit completed** | as Daily, no Overtime Pay | hours |
 
 The admin can change a Pay Structure (Payroll Setup); the company sees which values it may change from
-`GET /api/v1/admin/payroll/pay-options?vacancyType=`.
+`GET /api/v1/admin/payroll/pay-options?vacancyType=`. Since step 1g the form shows only the values the company
+may change (`editable`); a fixed value is used silently and shown read-only in the cost preview.
+
+**Overtime switch (step 1g).** The pay options' `overtimeOffered` is `true` when the type's Pay Structure in
+force has an active Overtime Pay with a value (seeded: Salary, Daily and Hourly — not Piece Rate). Only then does
+the form offer the vacancy's "Overtime allowed" switch, and only then may `overtime_allowed` be true. Otherwise
+saving a draft is refused with a 422 and a `fieldErrors` entry on `overtimeAllowed` (*"Overtime can’t be allowed:
+the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off."*, naming the vacancy's
+type), and the same text blocks publish (§2.5). The check is payroll's (`VacancyPayTermsService.checkDraftPayTerms`,
+which used to be `checkPayValues`), so it comes back together with any problems in the pay picks.
 
 This single field quietly changes dozens of downstream formulas — minimum-wage comparisons, bonus-base
-ceilings, the component split, the trial-pass calculation, even which admin form fields are shown at all
-(see `vacancy_type_field_config` below). It is a **Tier 1 locked field** — can never change after publish.
+ceilings, the component split, the trial-pass calculation — and, since step 1g, three fixed rules: the trial's
+unit (days for `SALARY`, hours for the rest, §2.4), whether overtime can be allowed (above), and the **payout
+frequency** (`SALARY` monthly, every other type daily; the read-only `vacancy_type_rule` table, §2.9). It is a
+**Tier 1 locked field** — can never change after publish.
 
 ### 2.4 Field locking — the single most important rule in this module
 
@@ -156,14 +184,36 @@ freshly row-locked copy of the vacancy (so two concurrent edits can never both "
 posting):
 `vacancy_type`, `designation_id`, `company_address_id`, `shift_start_time`, `shift_end_time`,
 `lunch_duration_minutes`, `lunch_paid`, `food_provided`, `week_off_days`, `overtime_allowed`,
-`payout_frequency`, the pay picks (`vacancy_pay_value`, compared as a set), `transport_safety_confirmed`.
+`payout_frequency` (set by the server, never by the request — see below), the pay picks (`vacancy_pay_value`,
+compared as a set), `transport_safety_confirmed`, and since step 1g the trial: `trial_period_days`,
+`trial_period_hours`, `trial_period_paid`.
 
 **Tier 2 — locked only once PUBLISHED *and* at least one worker has ever joined** (`first_applicant_at` is
-set): `start_date`, `trial_period_days`, `trial_period_hours`, `trial_period_paid`, `auto_refill_enabled`,
-`minimum_rating`.
+set): `start_date`, `auto_refill_enabled`, `minimum_rating`. (The trial was here too until step 1g.)
 
 *Why the two-step Tier 2 gate?* Before anyone has joined, there's no one to protect from a changed deal, so
-these fields can still move. The moment the first worker is actually placed, freezing them too.
+these fields can still move. The moment the first worker is actually placed, freezing them too. One catch since
+step 1g: the trial is Tier 1 but `start_date` is Tier 2, so a published vacancy's start moved **later** (past the
+old start and today) re-runs publish's trial-fit check on the new dates (`VacancyService.update`); a start that
+leaves the trial no room is refused, since the trial itself can no longer shrink.
+
+*Why is the trial Tier 1 now?* Step 1g follows the spec (§6.4): the trial locks the moment the vacancy is
+published, whether or not a worker has joined — like the pay terms.
+
+**The trial's rules (step 1g, `VacancyService.validateTrial`).** A `SALARY` vacancy's trial is in days
+(`trial_period_days`), every other type's in paid hours (`trial_period_hours`). Sending the other unit is refused
+with `400 VALIDATION_ERROR`: *"'trialPeriodHours' is not used by a SALARY vacancy: its trial is set in days
+(trialPeriodDays). Leave trialPeriodHours empty."* or *"'trialPeriodDays' is only for a SALARY vacancy: a DAILY
+vacancy's trial is set in hours (trialPeriodHours). Leave trialPeriodDays empty."* (the text names the vacancy's
+own type). The value must stay within its Payroll Settings cap (`TRIAL_MAX_DAYS_SALARY` /
+`TRIAL_MAX_HOURS_OTHER`, §4.2), else 422. These checks run on create, on every update while DRAFT, and once more
+at publish against the cap in force that day (§2.5). Once the vacancy is published the trial can't change, so they
+don't run again: resubmitting the same trial is a no-op, even if a cap was lowered since. Publish also checks that
+the trial fits inside the vacancy (§2.5).
+
+**Payout frequency (step 1g)** is no longer a request field. `VacancyService` copies it from the type's row in
+`vacancy_type_rule` (§2.9) on create and on every update while DRAFT, so changing `vacancy_type` on a draft
+changes it too. From publish on it stays as it was, even if the rule changes later.
 
 **Directional only (can move one way forever, once published):**
 * `pay_rate` — can only go **up**.
@@ -200,13 +250,30 @@ anywhere leaves the vacancy `DRAFT` with nothing locked.
      passing rate;
    * Bonus % below the legal minimum, or Salary EL days below the floor (Overtime below the legal multiplier only
      **warns**).
+   * `overtime_allowed` = true while the version has no active Overtime Pay (step 1g, §2.3).
    Otherwise it saves `vacancy_pay_structure` (the version, effective today) and `vacancy_pay_component_value`
    (**every** value in force, the fixed ones too), with the quote as JSON.
-4. **Only for `SALARY`/`DAILY`**: if the designation has a `max_daily_gross_pay_cap` and the quote's gross pay
+4. **The trial** (step 1g). First the cap in force **today** (`validateTrial` again: a draft saved under a higher
+   cap is refused, because the trial can't change after publish). Then it **must fit**
+   (`VacancyService.checkTrialFits`) inside the **working days** a worker can still join for: from the later of
+   `start_date` and today (nobody can join before publish) to `end_date`, both included, minus the week-off days (an
+   overnight shift counts on the day it starts). A worker passes a trial only by working **longer** than it (§3.6),
+   so the vacancy must offer more than the trial: a `SALARY` trial needs more working days than its days; any other
+   type needs more paid time (working days × the shift's paid time — the quote's `payableHours`, the shift minus an
+   unpaid lunch) than its trial hours, compared in whole minutes. No trial (empty or 0) means nothing to check.
+   Otherwise it rejects, e.g. *"The trial (4 hours) doesn't fit this vacancy: on 2026-12-01 it has 3 h of paid work
+   (1 working day x 3 h), and a worker passes a trial only by working longer than it. Shorten the trial or extend
+   the vacancy."* A 2-day Salary trial is refused on a vacancy with 2 working days and accepted on one with 3. A
+   vacancy whose end date has passed gets *"... its end date (2026-11-26) has already passed, so no worker can work
+   it. Extend the vacancy."*; a shift with no paid hours *"The trial (4 hours) can't be passed: this vacancy's shift
+   has no paid hours."* The refusal rolls back step 3's lock too. The fit is checked again by `update` when a
+   published vacancy's start date moves later (§2.4), with the paid minutes from payroll's lookup
+   (`VacancyPayTermsService.paidMinutesPerShift`, the same formula the quote uses).
+5. **Only for `SALARY`/`DAILY`**: if the designation has a `max_daily_gross_pay_cap` and the quote's gross pay
    per day (the rate plus the Benefits paid on top) exceeds it, resolve the `GROSS_PAY_CAP_ENFORCEMENT` setting
    — `WARN` publishes anyway with a warning on the response; `BLOCK` rejects outright (and the lock is rolled
    back).
-5. Stamp `status = PUBLISHED`, `published_at`, and write a status-history row. The answer to "what was this
+6. Stamp `status = PUBLISHED`, `published_at`, and write a status-history row. The answer to "what was this
    vacancy's pay at the moment it went live?" is now the lock: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms`.
 
 ### 2.6 Cost preview — "what will this actually cost the company?"
@@ -215,7 +282,8 @@ A live, on-demand quote from payroll's engine (`GET` cost preview): one worker f
 month), with the platform fee and GST, plus `totalForHeadcount` = the grand total × the **current**
 `headcount_required` (headcount can increase after publish). A DRAFT is quoted on today's Pay Structure version
 with its picks (exactly what publish would do, blocks included); a PUBLISHED vacancy on its **locked** version
-and values, with today's law, settings and minimum wage and its current `pay_rate`.
+and values, with today's law, settings and minimum wage and its current `pay_rate`. The trial-fit check (§2.5
+step 4) is the vacancy's own check, not a block of the quote, so the preview doesn't show it.
 
 ### 2.7 Assigning and removing workers
 
@@ -276,12 +344,12 @@ list and manually direct-assign a replacement, which automatically closes the si
 | `lunch_duration_minutes` | INT default 0 | Tier 1 |
 | `lunch_paid` / `food_provided` | BOOLEAN default false | Tier 1 |
 | `week_off_days` | VARCHAR(10)[] default `{}` | native Postgres text array of day names, e.g. `{SUNDAY}` — Tier 1 |
-| `overtime_allowed` | BOOLEAN default false | Tier 1 |
-| `payout_frequency` | VARCHAR(20) nullable | `DAILY`/`WEEKLY`/`MONTHLY` — Tier 1 |
+| `overtime_allowed` | BOOLEAN default false | true only when the type's Pay Structure has an active Overtime Pay (step 1g, §2.3) — Tier 1 |
+| `payout_frequency` | VARCHAR(20) NOT NULL | `DAILY`/`MONTHLY` (CHECK; `V76` dropped `WEEKLY`, reset every existing row from its type's rule and made the column NOT NULL). Never sent by the client: copied from `vacancy_type_rule` on every save while DRAFT, fixed from publish on — Tier 1 |
 | `transport_safety_confirmed` | BOOLEAN default false | Tier 1 |
-| `trial_period_days` | INT nullable | SALARY trials — Tier 2 |
-| `trial_period_hours` | INT nullable | non-SALARY trials — Tier 2 (added V51) |
-| `trial_period_paid` | BOOLEAN default false | Tier 2 |
+| `trial_period_days` | INT nullable | SALARY trials only (refused on the other types; CHECK `chk_vacancy_trial_unit`, `V77`) — Tier 1 since step 1g (was Tier 2) |
+| `trial_period_hours` | INT nullable | DAILY/HOURLY/PIECE_RATE trials only (refused on SALARY; same CHECK) — Tier 1 since step 1g (added V51) |
+| `trial_period_paid` | BOOLEAN default false | Tier 1 since step 1g |
 | `auto_refill_enabled` | BOOLEAN default true | Tier 2 (added V51) |
 | `minimum_rating` | NUMERIC(2,1) nullable | Tier 2 |
 | `first_applicant_at` | TIMESTAMPTZ nullable | set on first ever assignment; gates Tier 2 |
@@ -322,20 +390,39 @@ with that version's **default** values (`quote_snapshot = {"backfilled": true}`)
 
 **Example rows** for `vac-0001`: `(null → DRAFT)` on creation, `(DRAFT → PUBLISHED)` on publish.
 
-#### `vacancy_type_field_config` — tells the frontend which fields to show per vacancy type
+#### `vacancy_type_rule` — each vacancy type's fixed rules (read-only, `V76`)
 
 | Column | Type | Notes |
 |---|---|---|
-| `id` | UUID PK | |
-| `vacancy_type` | VARCHAR(20) | |
-| `field_key` | VARCHAR(30) | one of 5: `OVERTIME_TERMS`, `PAYOUT_FREQUENCY`, `TRIAL_PERIOD`, `WEEK_OFF_DAYS`, `LUNCH_TERMS` (`V73` deleted `BONUS_PERCENT`, `EL_AMOUNT`, `NIGHT_ALLOWANCE`) |
-| `visible` | BOOLEAN default true | |
-| `default_value` | VARCHAR(255) nullable | pre-fill value when hidden |
-| UNIQUE (`vacancy_type`, `field_key`) | | |
+| `vacancy_type` | VARCHAR(20) PK | `SALARY` / `DAILY` / `HOURLY` / `PIECE_RATE` (CHECK) |
+| `payout_frequency` | VARCHAR(20) NOT NULL | `DAILY` / `MONTHLY` (CHECK) — every vacancy of this type is paid out at this frequency |
 
-20 rows total (4 types × 5 keys). The backend **never enforces this as validation** — a hidden field's
-submitted value is still accepted; it only controls what the frontend *shows*. Example: `WEEK_OFF_DAYS` only
-shows for `SALARY`; `LUNCH_TERMS` only shows for `HOURLY`. The pay fields come from the Pay Structure instead.
+Exactly 4 rows, seeded by `V76`:
+
+| vacancy_type | payout_frequency |
+|---|---|
+| `SALARY` | `MONTHLY` |
+| `DAILY` | `DAILY` |
+| `HOURLY` | `DAILY` |
+| `PIECE_RATE` | `DAILY` |
+
+It is **read-only on purpose**: the rules are part of the product, not an admin setting. The entity
+(`VacancyTypeRule`) is `@Immutable`, its repository only reads, and there is no API to change it — a new rule is a
+new Flyway migration. The table has no audit columns. `VacancyTypeRuleService` gives `VacancyService` the
+type's payout frequency on every save while DRAFT (one primary-key read, no cache); a missing row is a broken
+migration, so the save fails loudly (500) instead of saving a vacancy without one. A published vacancy keeps the
+value it had at publish, so a later rule change never touches it.
+
+`GET /api/v1/admin/vacancies/type-rules` (permission `vacancy.view`) returns the rows as
+`ApiResponse<List<VacancyTypeRuleResponse>>` — `{vacancyType, payoutFrequency}`, a plain list (not paged) in the
+order `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`. The vacancy form shows the payout frequency read-only from it.
+
+This table replaced `vacancy_type_field_config` (V45, V51, V73: 20 rows saying, per type, whether five form
+fields were shown and what to pre-fill when hidden — never enforced by the backend). `V76` dropped it together
+with the `vacancy.manage_field_config` permission (its role grants went with it: `admin_role_permission`
+cascades on delete), and the `GET /type-field-config` and `PUT /type-field-config/{vacancyType}/{fieldKey}`
+endpoints were deleted. Now lunch, trial and week-off days are on the form for every type, the pay fields come
+from the type's Pay Structure (pay options, §2.3), and the payout frequency comes from this table.
 
 #### `vacancy_application` — one worker's application-or-assignment against one vacancy
 
@@ -506,7 +593,9 @@ vacancy's trial is expressed in **days** (interpreted as that many equivalent sh
 every other type expresses it directly in **hours**. The trial is "passed" only once worked time is
 *strictly greater* than the threshold (per the business spec's own worked example: exactly 4h00m is "not
 yet passed," only 4h01m+ is). This is re-evaluated fresh every time it's asked — it never gets written down
-as a one-time flag.
+as a one-time flag. Since step 1g the unit is enforced when the vacancy is saved (the other unit is refused,
+§2.4), and publish uses this same "strictly greater" rule to refuse a trial no worker could pass inside the
+vacancy's working days (§2.5 step 4).
 
 ### 3.7 Database tables — Attendance module
 
@@ -645,7 +734,10 @@ each vacancy's Pay Structure.
 say how a pay rate splits into Basic, allowances, benefits and Extra Pay, and which lines count for the statutory
 base. Publishing a vacancy locks its version and values (§2.5); every credit reads that lock. The old
 `legacy_pay_component` / `legacy_pay_component_statutory_mapping` tables (the fixed "wage base" exclusions) were
-dropped in step 1f.
+dropped in step 1f. Since step 1g **Bonus and Earned Leave are always active**, like Basic Pay and the balance:
+making either inactive is refused (*"Bonus is always paid, so it can’t be made inactive."*, with the component's
+name), and Activate blocks a version in which either is inactive (`BONUS_INACTIVE` / `EL_INACTIVE`, which only
+warned before). Every vacancy pays Bonus and EL (CA to confirm, plan §17 item 29).
 
 ### 4.3 Designation-level statutory switches
 
@@ -846,7 +938,8 @@ throughout; `trial = true` is just a label for reporting.
 ### 4.9 Overtime, and the anomaly worklist
 
 **Overtime** is always a **separate credit** (`credit_type = OVERTIME`), made only when the vacancy allows
-overtime. Attendance records the overtime minutes at check-out (overtime starts after the locked Overtime Pay
+overtime (since step 1g a vacancy may allow it only when its type's Pay Structure has an active Overtime Pay,
+§2.3). Attendance records the overtime minutes at check-out (overtime starts after the locked Overtime Pay
 "starts after" hours in force on that date); payroll pays those minutes, but never more than the time from the
 **scheduled shift end** to the check-out. An overtime credit is never split into Basic/HRA/... and gets no 50%
 add-back; with the seeded Pay Structures it has no statutory lines (example: one hour = ₹125.00, §4.5).
@@ -1080,11 +1173,13 @@ vacancy:
   vacancy_type = DAILY, status = DRAFT → PUBLISHED (2026-01-02)
   pay_rate = 700.00/day, headcount_required = 2, headcount_filled = 0
   trial_period_hours = 4, trial_period_paid = true
+  payout_frequency = DAILY     ← copied by the server from the DAILY row of vacancy_type_rule
 ```
 
 Admin publishes it on 2026-01-02 — night shift (09:00–18:00, not a night shift, no transport-safety needed),
 then payroll quotes it on the Daily Pay Structure: minimum wage (passes), legal limits (pass), statutory for
 Security Guard (all switched on). Payroll locks the pay terms (version, every value, the quote) from 2026-01-02.
+The 4-hour trial fits easily (step 1g check): the vacancy offers months of 9-hour paid shifts.
 
 **2. Worker assigned (Vacancy module)**
 
@@ -1176,9 +1271,11 @@ confirmation — collected here in one place since you asked to be told about an
    ESIC on basic assumes HRA and conveyance are excluded components"* (plan §17 items 1, 2 and 8). It underlies
    every PF/ESIC/gratuity figure platform-wide; per the project charter it needs explicit CA/business sign-off
    before it's trusted in production. Fixing it, once answered, is a data change on the Pay Structure screen.
-   Step 1f also made build choices that wait for your review, with eight open questions (e.g. no "sandwich"
-   rule for week-offs inside absences; a vacancy shorter than its unpaid trial forfeits all trial pay; which
-   wage decides ESIC eligibility): `docs/payroll-redesign-plan.md` §18 AI.
+   Step 1f also made build choices that wait for your review; its open questions were answered on 22 Dec
+   (`docs/payroll-redesign-plan.md` §18 AJ: e.g. no "sandwich" rule for week-offs inside absences; a vacancy
+   shorter than its unpaid trial forfeits all trial pay — since step 1g publish refuses a vacancy whose working
+   time can't fit its trial, §2.5; which wage decides ESIC eligibility stays with the CA). The choices are in
+   §18 AI.
 2. **No worker/company self-service portal exists anywhere yet.** Every "application," "leave request," and
    "direct assign" is recorded by an **admin acting on the worker/company's behalf** — there is no worker
    login, no company-owner login. The `WORKER_APPLIED` application source and the "company owner must

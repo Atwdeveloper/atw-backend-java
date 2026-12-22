@@ -55,10 +55,10 @@ class PayStructureTextsTest {
         assertThat(PayStructureTexts.rule(STATUTORY_BONUS, dec("7000"))).isEqualTo("The company value can never go "
                 + "below the legal minimum (a dated setting). Tick “Apply the government ceiling” to cap the base at "
                 + "max(₹7,000, minimum wage × days in month) (§3.6; the ₹ amount is in Payroll Settings → Legal "
-                + "limits). If you make it inactive, Activate warns you, because the Bonus Act may still require it.");
+                + "limits). It is always paid, so it can’t be made inactive.");
         assertThat(PayStructureTexts.rule(EARNED_LEAVE, null)).isEqualTo("Can’t go below the EL floor (a dated "
-                + "setting). A salary EL leave day is paid from the EL fund. If you make it inactive, Activate warns "
-                + "you.");
+                + "setting). A salary EL leave day is paid from the EL fund. It is always paid, so it can’t be made "
+                + "inactive.");
         assertThat(PayStructureTexts.rule(OTHER_BENEFIT, null)).isEqualTo("A plain benefit. Included: % only. Not "
                 + "included: %, Days of Pay, or a Flat Amount in the pay rate’s own unit (Salary per month, Daily per "
                 + "day, Hourly per hour, Piece Rate per piece).");
@@ -121,6 +121,10 @@ class PayStructureTextsTest {
     @Test
     void statusTexts_ofBasicAndTheBalance() {
         assertThat(PayStructureTexts.cannotBeInactiveTitle(BASIC_PAY)).isEqualTo("Basic Pay is always needed");
+        assertThat(PayStructureTexts.cannotBeInactiveTitle(STATUTORY_BONUS)).isEqualTo("Bonus is always paid");
+        assertThat(PayStructureTexts.cannotBeInactiveTitle(EARNED_LEAVE)).isEqualTo("Earned Leave is always paid");
+        assertThat(PayStructureTexts.alwaysPaid("Earned Leave"))
+                .isEqualTo("Earned Leave is always paid, so it can’t be made inactive.");
         assertThat(PayStructureTexts.cannotBeInactiveTitle(BALANCE_OF_PAY_RATE))
                 .isEqualTo("The balance is always needed, so the parts add up to the rate");
         assertThat(PayStructureTexts.cannotBeInactiveTitle(ALLOWANCE)).isNull();

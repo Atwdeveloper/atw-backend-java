@@ -52,12 +52,14 @@ public record VacancyResponse(
         boolean foodProvided,
         @Schema(description = "Days this vacancy's shift does NOT run.") Set<DayOfWeek> weekOffDays,
         boolean overtimeAllowed,
-        @Schema(nullable = true) PayoutFrequency payoutFrequency,
+        @Schema(description = "Set by the server from the vacancy type's rule (GET /admin/vacancies/type-rules); "
+                + "fixed from publish on.") PayoutFrequency payoutFrequency,
         @Schema(description = "The company's picks for the Pay Structure's Benefits and Extra Pay, ordered by "
                 + "componentId. A component not listed uses its default.") List<PayValue> payValues,
         boolean transportSafetyConfirmed,
-        @Schema(nullable = true) Integer trialPeriodDays,
-        @Schema(nullable = true, description = "Hour-based alternative to trialPeriodDays.") Integer trialPeriodHours,
+        @Schema(nullable = true, description = "SALARY only: the trial in days.") Integer trialPeriodDays,
+        @Schema(nullable = true, description = "DAILY, HOURLY and PIECE_RATE only: the trial in paid hours.")
+        Integer trialPeriodHours,
         boolean trialPeriodPaid,
         @Schema(description = "Whether this vacancy automatically keeps seeking a replacement when a worker who joined later leaves a filled slot.")
         boolean autoRefillEnabled,

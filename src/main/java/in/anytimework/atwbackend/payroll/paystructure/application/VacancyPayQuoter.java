@@ -82,6 +82,21 @@ final class VacancyPayQuoter {
         return c.companyMin().compareTo(c.companyMax()) < 0 || startsAfterEditable(c);
     }
 
+    /**
+     * Whether the version offers overtime (plan §18 AJ-5): it has an active Overtime Pay with a value. Piece Rate's
+     * Pay Structure has no Overtime Pay at all. A vacancy may allow overtime only when this is true.
+     */
+    static boolean overtimeOffered(PayStructureSpec spec) {
+        return spec.calculationOrder().stream()
+                .anyMatch(c -> c.kind() == ComponentKind.OVERTIME_PAY && c.active() && c.value() != null);
+    }
+
+    /** The refusal when a vacancy allows overtime its type's version doesn't offer: on save and as a publish block. */
+    static String overtimeNotOffered(PayStructureType type) {
+        return "Overtime can’t be allowed: the " + type.label() + " Pay Structure in force has no active Overtime Pay."
+                + " Turn overtime off.";
+    }
+
     static boolean valueEditable(ComponentSpec c) {
         return c.companyMin() != null && c.companyMax() != null && c.companyMin().compareTo(c.companyMax()) < 0;
     }
@@ -183,10 +198,10 @@ final class VacancyPayQuoter {
     // =================================================================================================================
 
     /**
-     * The shift's paid hours: start to end (an end at or before the start is the next day) minus the lunch break when
-     * it is unpaid, exact to the minute. Can be 0 or less for a nonsense shift; the caller refuses that.
+     * The shift's paid time in whole minutes (plan §18 AJ-7): start to end (an end at or before the start is the next
+     * day) minus the lunch break when it is unpaid. Can be 0 or less for a nonsense shift; the caller refuses that.
      */
-    static BigDecimal payableHours(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
+    static long paidMinutes(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
         long minutes = Duration.between(start, end).toMinutes();
         if (minutes <= 0) {
             minutes += 24 * 60;
@@ -194,7 +209,13 @@ final class VacancyPayQuoter {
         if (!lunchPaid) {
             minutes -= Math.max(0, lunchMinutes);
         }
-        return BigDecimal.valueOf(minutes).divide(SIXTY, PayCalculator.MC).stripTrailingZeros();
+        return minutes;
+    }
+
+    /** {@link #paidMinutes} as hours (to {@link PayCalculator#MC}'s 34 digits: 7 h 40 min is 7.666…7). */
+    static BigDecimal payableHours(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
+        return BigDecimal.valueOf(paidMinutes(start, end, lunchMinutes, lunchPaid)).divide(SIXTY, PayCalculator.MC)
+                .stripTrailingZeros();
     }
 
     // =================================================================================================================
@@ -251,9 +272,14 @@ final class VacancyPayQuoter {
         }
         VacancyPayQuote.MinimumWageCheck minimumWage = minimumWage(ctx, check, checkHours);
 
+        InForce overtimeValue = ctx.values().stream()
+                .filter(v -> v.component().kind() == ComponentKind.OVERTIME_PAY).findFirst().orElse(null);
         List<String> blocks = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
         legalChecks(ctx, blocks, warnings);
+        if (facts.overtimeAllowed() && overtimeValue == null) {
+            blocks.add(overtimeNotOffered(type));
+        }
         if (minimumWage.applies() && !minimumWage.passed()) {
             blocks.add(minimumWage.message());
         }
@@ -264,8 +290,6 @@ final class VacancyPayQuoter {
             case HOURLY, PIECE_RATE -> null;
         };
 
-        InForce overtimeValue = ctx.values().stream()
-                .filter(v -> v.component().kind() == ComponentKind.OVERTIME_PAY).findFirst().orElse(null);
         VacancyPayQuote.Overtime overtime = null;
         if (facts.overtimeAllowed() && result.overtime() != null && overtimeValue != null) {
             PayResult.Overtime o = result.overtime();

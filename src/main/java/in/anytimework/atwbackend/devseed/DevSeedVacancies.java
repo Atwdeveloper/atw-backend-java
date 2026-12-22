@@ -10,7 +10,6 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.WorkerRemovalReason;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -122,8 +121,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 10, 1), SEEDED_VACANCIES_END,
                 LocalTime.of(22, 0), LocalTime.of(6, 0),
                 30, true, false,
-                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, true, List.of(), // payValues: every Pay Structure default
                 true, // transportSafetyConfirmed - required, this shift crosses the 22:00-06:00 night window
                 null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "security_guard_night", command);
@@ -147,8 +145,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 11, 1), SEEDED_VACANCIES_END,
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 60, false, true,
-                SUNDAY_OFF, true, PayoutFrequency.WEEKLY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, true, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, false, null);
         UUID vacancyId = createAndPublish(ctx, "housekeeping", command);
 
@@ -166,8 +163,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 10, 15), SEEDED_VACANCIES_END,
                 LocalTime.of(8, 0), LocalTime.of(17, 0),
                 45, true, false,
-                SUNDAY_OFF, false, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, false, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, false, null);
         UUID vacancyId = createAndPublish(ctx, "mason_labourer", command);
 
@@ -199,7 +195,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 9, 15), SEEDED_VACANCIES_END,
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 60, false, false,
-                SUNDAY_OFF, false, PayoutFrequency.MONTHLY, List.of(), // payValues: every Pay Structure default
+                SUNDAY_OFF, false, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "site_supervisor", command);
 
@@ -216,7 +212,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 11, 16), SEEDED_VACANCIES_END,
                 LocalTime.of(9, 0), LocalTime.of(18, 0),
                 30, true, true,
-                SUNDAY_OFF, false, PayoutFrequency.MONTHLY, List.of(), // payValues: every Pay Structure default
+                SUNDAY_OFF, false, List.of(), // payValues: every Pay Structure default
                 false,
                 2, null, false, // trialPeriodDays=2, UNPAID - drives the HELD/release/forfeit story
                 true, null);
@@ -241,8 +237,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2027, 1, 15), LocalDate.of(2027, 7, 14),
                 LocalTime.of(9, 0), LocalTime.of(17, 0),
                 30, true, false,
-                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, true, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, false, null);
         VacancyView created = vacancyService.create(command);
         ctx.vacancies.put("delivery_helper_draft", created.id());
@@ -258,8 +253,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 12, 1), SEEDED_VACANCIES_END,
                 LocalTime.of(9, 0), LocalTime.of(17, 0),
                 30, false, false,
-                SUNDAY_OFF, false, PayoutFrequency.WEEKLY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, false, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "warehouse_packer", command);
 
@@ -279,8 +273,7 @@ public class DevSeedVacancies {
                 LocalDate.of(2026, 11, 23), SEEDED_VACANCIES_END,
                 LocalTime.of(8, 0), LocalTime.of(17, 0),
                 30, true, false,
-                SUNDAY_OFF, true, PayoutFrequency.DAILY, List.of(), // payValues: every Pay Structure default
-                
+                SUNDAY_OFF, true, List.of(), // payValues: every Pay Structure default
                 false, null, null, false, true, null);
         UUID vacancyId = createAndPublish(ctx, "loader", command);
 

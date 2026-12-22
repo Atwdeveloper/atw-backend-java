@@ -35,6 +35,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -116,7 +117,7 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                     legalMinimum(c, type, limits)));
         }
         return new VacancyPayOptionsView(type, version.getId(), version.getVersionNo(), version.getEffectiveFrom(),
-                options);
+                VacancyPayQuoter.overtimeOffered(spec), options);
     }
 
     private static BigDecimal legalMinimum(ComponentSpec c, PayStructureType type, LegalLimits limits) {
@@ -135,15 +136,20 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
 
     @Override
     @Transactional(readOnly = true)
-    public void checkPayValues(PayStructureType vacancyType, List<VacancyPayValue> payValues) {
+    public void checkDraftPayTerms(PayStructureType vacancyType, List<VacancyPayValue> payValues,
+                                   boolean overtimeAllowed) {
         Objects.requireNonNull(vacancyType, "vacancyType");
         List<VacancyPayValue> values = payValues == null ? List.of() : payValues;
-        if (values.isEmpty()) {
+        if (values.isEmpty() && !overtimeAllowed) {
             return;
         }
         PayStructureVersion version = versionInForce(vacancyType, loader.today());
         PayStructureSpec spec = loader.loadSpec(version.getId(), vacancyType);
-        refuse(VacancyPayQuoter.valueProblems(spec, values));
+        List<ApiError.FieldError> problems = new ArrayList<>(VacancyPayQuoter.valueProblems(spec, values));
+        if (overtimeAllowed && !VacancyPayQuoter.overtimeOffered(spec)) {
+            problems.add(new ApiError.FieldError("overtimeAllowed", VacancyPayQuoter.overtimeNotOffered(vacancyType)));
+        }
+        refuse(problems);
     }
 
     @Override
@@ -205,6 +211,14 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                 .flatMap(p -> periodValues.findByVacancyPayStructureId(p.getId()).stream()
                         .map(VacancyPayComponentValue::getStartsAfterHours).filter(Objects::nonNull).findFirst())
                 .map(OptionalInt::of).orElseGet(OptionalInt::empty);
+    }
+
+    @Override
+    public long paidMinutesPerShift(LocalTime shiftStartTime, LocalTime shiftEndTime, int lunchDurationMinutes,
+                                    boolean lunchPaid) {
+        Objects.requireNonNull(shiftStartTime, "shiftStartTime");
+        Objects.requireNonNull(shiftEndTime, "shiftEndTime");
+        return VacancyPayQuoter.paidMinutes(shiftStartTime, shiftEndTime, lunchDurationMinutes, lunchPaid);
     }
 
     // =================================================================================================================

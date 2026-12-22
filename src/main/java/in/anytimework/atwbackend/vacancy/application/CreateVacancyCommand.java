@@ -1,7 +1,6 @@
 package in.anytimework.atwbackend.vacancy.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 
 import java.math.BigDecimal;
@@ -17,7 +16,8 @@ import java.util.UUID;
  * always starts {@code DRAFT}, {@code headcountFilled} always starts 0, and
  * {@code firstApplicantAt}/{@code publishedAt} stay {@code null} until
  * {@link in.anytimework.atwbackend.vacancy.domain.Vacancy#publish}). {@code payValues} are the company's picks for
- * the Pay Structure's Benefits and Extra Pay, checked by payroll's {@code VacancyPayTermsService.checkPayValues}.
+ * the Pay Structure's Benefits and Extra Pay, checked by payroll's {@code VacancyPayTermsService.checkDraftPayTerms}
+ * (with {@code overtimeAllowed}). There is no payout frequency: the service copies it from the type's rule.
  *
  * <p>Deliberately lighter validation than {@link UpdateVacancyCommand}: while {@code DRAFT}, no lock
  * tier applies at all - see {@code VacancyService.create}'s Javadoc for the exact, small set of checks
@@ -51,7 +51,6 @@ public record CreateVacancyCommand(
         boolean foodProvided,
         List<String> weekOffDays,
         boolean overtimeAllowed,
-        PayoutFrequency payoutFrequency,
         List<VacancyPayValue> payValues,
         boolean transportSafetyConfirmed,
         Integer trialPeriodDays,

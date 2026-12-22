@@ -245,8 +245,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
         // engine check): 9 paid hours at 650.00 per 8 h = 81.25/h; 800.00 would leave about 80.50/h.
         CreateVacancyRequest createRequest = new CreateVacancyRequest(company.companyId(), company.addressId(), designationId,
                 VacancyType.DAILY, headcountRequired, new BigDecimal("1200.00"), startDate, startDate.plusMonths(6),
-                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false,
-                null, List.of(), false, null, null, false, true, null);
+                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
         VacancyResponse draft = vacancyController.create(createRequest).data();
         VacancyResponse published = vacancyController.publish(draft.id()).data();
         return new PublishedVacancyFixture(published, designationId);
@@ -258,8 +257,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
         LocalDate startDate = LocalDate.now().plusDays(7);
         CreateVacancyRequest createRequest = new CreateVacancyRequest(company.companyId(), company.addressId(), designationId,
                 VacancyType.DAILY, 5, new BigDecimal("700.00"), startDate, startDate.plusMonths(6),
-                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false,
-                null, List.of(), false, null, null, false, true, null);
+                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
         return vacancyController.create(createRequest).data();
     }
 
@@ -498,7 +496,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
         return new UpdateVacancyCommand(current.designation().id(), current.companyAddressId(), current.vacancyType(),
                 current.shiftStartTime(), current.shiftEndTime(), current.lunchDurationMinutes(), current.lunchPaid(),
                 current.foodProvided(), current.weekOffDays().stream().map(DayOfWeek::name).toList(),
-                current.overtimeAllowed(), current.payoutFrequency(),
+                current.overtimeAllowed(),
                 current.payValues().stream()
                         .map(p -> new VacancyPayValue(p.componentId(), p.value(), p.startsAfterHours())).toList(),
                 current.transportSafetyConfirmed(), current.startDate(), current.trialPeriodDays(),

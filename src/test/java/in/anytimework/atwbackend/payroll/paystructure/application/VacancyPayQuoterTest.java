@@ -65,7 +65,12 @@ class VacancyPayQuoterTest {
 
     private static VacancyPayQuote quote(VacancyPayFacts facts, BigDecimal minimumDailyWage, LegalLimits limits,
                                          boolean nightShift) {
-        PayStructureSpec seeded = PayStructureSeedSpecs.of(facts.vacancyType());
+        return quoteOn(PayStructureSeedSpecs.of(facts.vacancyType()), facts, minimumDailyWage, limits, nightShift);
+    }
+
+    /** Like {@link #quote(VacancyPayFacts, BigDecimal, LegalLimits, boolean)} on a changed copy of the seed. */
+    private static VacancyPayQuote quoteOn(PayStructureSpec seeded, VacancyPayFacts facts, BigDecimal minimumDailyWage,
+                                           LegalLimits limits, boolean nightShift) {
         EnginePreparation prepared = PayStructureRules.prepareForEngine(seeded);
         PayStructureSpec spec = prepared.sanitizedSpec();
         BigDecimal hours = VacancyPayQuoter.payableHours(facts.shiftStartTime(), facts.shiftEndTime(),
@@ -264,6 +269,33 @@ class VacancyPayQuoterTest {
     }
 
     @Test
+    @DisplayName("§18 AJ-5: a vacancy may allow overtime only when its version has an active Overtime Pay")
+    void overtime_allowedWithoutAnActiveOvertimePay_blocks_pieceRateNeverOffersIt() {
+        assertThat(java.util.Arrays.stream(PayStructureType.values())
+                .filter(t -> VacancyPayQuoter.overtimeOffered(PayStructureSeedSpecs.of(t))))
+                .containsExactly(PayStructureType.SALARY, PayStructureType.DAILY, PayStructureType.HOURLY);
+
+        VacancyPayFacts pieceWithOvertime = facts(PayStructureType.PIECE_RATE, "25", LocalTime.of(9, 0),
+                LocalTime.of(17, 0), 0, true, Set.of(DayOfWeek.SUNDAY), true, List.of());
+        VacancyPayFacts pieceWithout = facts(PayStructureType.PIECE_RATE, "25", LocalTime.of(9, 0),
+                LocalTime.of(17, 0), 0, true, Set.of(DayOfWeek.SUNDAY), false, List.of());
+        assertThat(quote(pieceWithOvertime, MIN_DAY_283_04).blocks()).containsExactly("Overtime can’t be allowed: the "
+                + "Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.");
+        assertThat(quote(pieceWithout, MIN_DAY_283_04).blocks()).isEmpty();
+
+        PayStructureSpec daily = PayStructureSeedSpecs.of(PayStructureType.DAILY);
+        PayStructureSpec dailyOvertimeOff = daily.withComponent(
+                daily.byId(id(PayStructureType.DAILY, OVERTIME_PAY)).orElseThrow().withActive(false));
+        VacancyPayFacts dailyWithOvertime = facts(PayStructureType.DAILY, "1000", LocalTime.of(9, 0),
+                LocalTime.of(17, 0), 0, true, Set.of(DayOfWeek.SUNDAY), true, List.of());
+        assertThat(VacancyPayQuoter.overtimeOffered(dailyOvertimeOff)).isFalse();
+        assertThat(quoteOn(dailyOvertimeOff, dailyWithOvertime, MIN_DAY_283_04, LIMITS, false).blocks())
+                .containsExactly("Overtime can’t be allowed: the Daily Pay Structure in force has no active Overtime "
+                        + "Pay. Turn overtime off.");
+        assertThat(quote(dailyWithOvertime, MIN_DAY_283_04).blocks()).as("the seed's Overtime Pay is active").isEmpty();
+    }
+
+    @Test
     void legal_missingLimits_blockWithTheSettingName() {
         VacancyPayQuote q = quote(facts(PayStructureType.SALARY, "20000", LocalTime.of(9, 0), LocalTime.of(18, 0), 0,
                 true, Set.of(DayOfWeek.SUNDAY), true, List.of()), MIN_DAY_283_04, LegalLimits.none(), false);
@@ -360,5 +392,17 @@ class VacancyPayQuoterTest {
                 .isEqualByComparingTo("24");
         assertThat(VacancyPayQuoter.payableHours(LocalTime.of(9, 0), LocalTime.of(9, 20), 45, false))
                 .isNegative();
+    }
+
+    @Test
+    void paidMinutes_areTheWholeMinutesThePayableHoursAreBuiltFrom() {
+        // The vacancy's trial-fit check compares these exactly; 7 h 40 min in hours is 7.666...667 (rounded up).
+        assertThat(VacancyPayQuoter.paidMinutes(LocalTime.of(9, 0), LocalTime.of(17, 10), 30, false)).isEqualTo(460);
+        assertThat(VacancyPayQuoter.payableHours(LocalTime.of(9, 0), LocalTime.of(17, 10), 30, false))
+                .isEqualByComparingTo("7.666666666666666666666666666666667");
+        assertThat(VacancyPayQuoter.paidMinutes(LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true)).isEqualTo(480);
+        assertThat(VacancyPayQuoter.paidMinutes(LocalTime.of(22, 0), LocalTime.of(6, 0), 30, false)).isEqualTo(450);
+        assertThat(VacancyPayQuoter.paidMinutes(LocalTime.of(9, 0), LocalTime.of(9, 0), 0, true)).isEqualTo(1440);
+        assertThat(VacancyPayQuoter.paidMinutes(LocalTime.of(9, 0), LocalTime.of(9, 20), 45, false)).isEqualTo(-25);
     }
 }

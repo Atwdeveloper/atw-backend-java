@@ -66,7 +66,9 @@ public record PayStructureFormRulesView(
      * @param methodsNotIncluded      the methods when Not included (every section but Benefits ignores the choice)
      * @param methodsIncluded         the methods when Included (% only); the same list outside Benefits
      * @param fixedEvent              a built-in Extra Pay's event; {@code null} otherwise
-     * @param cannotBeInactiveTitle   the disabled status button's title (Basic, balance), or {@code null}
+     * @param cannotBeInactiveTitle   the status button's title while the row is active (Basic, balance, Bonus, Earned
+     *                                Leave: it can't be switched off; an inactive row can still be made active), or
+     *                                {@code null}
      * @param hasCompanyLimits        Benefits and Extra Pay, except Cancellation Compensation
      * @param hasCeilingTick          Statutory Bonus only
      * @param ceilingLabel            the ceiling tick's label (Statutory Bonus only), built from the dated setting

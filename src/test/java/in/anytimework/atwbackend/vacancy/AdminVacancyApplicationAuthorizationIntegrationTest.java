@@ -212,7 +212,7 @@ class AdminVacancyApplicationAuthorizationIntegrationTest {
             // engine check): 9 paid hours at 650.00 per 8 h = 81.25/h; 800.00 would leave about 80.50/h.
             CreateVacancyRequest createRequest = new CreateVacancyRequest(company.id(), addressId, designationId,
                     VacancyType.DAILY, headcountRequired, new BigDecimal("1200.00"), startDate, startDate.plusMonths(6),
-                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, null, List.of(), false, null, null, false, true, null);
+                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
             VacancyResponse draft = vacancyController.create(createRequest).data();
             VacancyResponse published = vacancyController.publish(draft.id()).data();
             return new PublishedVacancyFixture(published, designationId);

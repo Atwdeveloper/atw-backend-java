@@ -427,6 +427,10 @@ class PayStructureQueryIntegrationTest {
         assertThat(kinds.get(BALANCE_OF_PAY_RATE).methodsNotIncluded()).isEmpty();
         assertThat(kinds.get(BASIC_PAY).canBeInactive()).isFalse();
         assertThat(kinds.get(BASIC_PAY).cannotBeInactiveTitle()).isEqualTo("Basic Pay is always needed");
+        assertThat(kinds.get(STATUTORY_BONUS).canBeInactive()).as("§18 AJ-4").isFalse();
+        assertThat(kinds.get(STATUTORY_BONUS).cannotBeInactiveTitle()).isEqualTo("Bonus is always paid");
+        assertThat(kinds.get(EARNED_LEAVE).canBeInactive()).as("§18 AJ-4").isFalse();
+        assertThat(kinds.get(EARNED_LEAVE).cannotBeInactiveTitle()).isEqualTo("Earned Leave is always paid");
         assertThat(kinds.get(STATUTORY_BONUS).ceilingLabel()).contains("max(₹7,000, minimum wage × days in month)");
         assertThat(kinds.get(OVERTIME_PAY).availableForType()).isEqualTo(type != PIECE_RATE);
         assertThat(kinds.get(OVERTIME_PAY).hasStartsAfter()).isTrue();

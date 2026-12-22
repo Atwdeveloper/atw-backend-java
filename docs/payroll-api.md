@@ -6,7 +6,9 @@ Payroll Setup screens: Statutory Components (§6.9), Pay Structures (§6.10), Pa
 Types (§6.7) and Designation statutory switches (§6.11). The old payroll rates / payroll settings screens were
 deleted in step 1c. Since **step 1f (21 Dec 2026)** every credit is worked out by the new engine and saved as
 **lines** (one earning line per Pay Structure component, one statutory line per statutory row); the old fixed
-split is gone. Read the "Breaking changes in step 1f" box below first.
+split is gone. **Step 1g (22 Dec 2026)** adds vacancy form rules: a vacancy may allow overtime only when its type's
+Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no longer be made inactive. Read the
+"Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -16,6 +18,27 @@ split is gone. Read the "Breaking changes in step 1f" box below first.
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Breaking changes in step 1g (22 Dec 2026)
+>
+> Vacancy form rules (plan `docs/payroll-redesign-plan.md` §18 AJ-1 to AJ-6). If your screen reads pay options,
+> saves vacancies or edits Pay Structures, change it as follows:
+>
+> 1. **Pay options: new `overtimeOffered`.** `GET /api/v1/admin/payroll/pay-options` now answers a boolean
+>    `overtimeOffered`: show the vacancy form's "Overtime allowed" switch only when it is `true` (the type's Pay
+>    Structure in force has an active Overtime Pay with a value). Seeds: `true` for Salary, Daily and Hourly,
+>    `false` for Piece Rate, which has no Overtime Pay. (§6.12)
+> 2. **Overtime only where the type offers it.** `overtimeAllowed: true` without an active Overtime Pay is refused
+>    when a vacancy is created or updated while DRAFT (422, a `fieldErrors` entry on `overtimeAllowed`, in the same
+>    response as any `payValues` problems). The cost preview lists the same text in `blocks`, so publish refuses it
+>    too (422). (§6.12)
+> 3. **Bonus and Earned Leave can't be made inactive**, like Basic Pay and the balance: `canBeInactive` is `false`
+>    and `cannotBeInactiveTitle` is set, the status change (#17) answers 422 when they are switched off, and the
+>    activation check's `BONUS_INACTIVE` and `EL_INACTIVE` lines are now ⛔ `BLOCK` (they were ⚠️ `WARN`). (§6.10)
+> 4. **The vacancy side is in `docs/vacancy-api.md`:** Field Config is deleted; the server sets each vacancy's
+>    payout frequency from its type's rule (`GET /api/v1/admin/vacancies/type-rules`), and the request field is
+>    gone; a Salary trial is set in days only and the other types' in hours only; the trial is locked at publish,
+>    and publish refuses a trial no worker could pass inside the vacancy's working days.
 
 > ## Breaking changes in step 1f (21 Dec 2026)
 >
@@ -1331,9 +1354,11 @@ rate into the **Pay Rate Breakup** (Basic Pay, allowances, and the Balance of Pa
 left), adds **Benefits** (Statutory Bonus, Earned Leave, other benefits; each one Included inside the rate or on
 top), and pays **Extra Pay** per event (Overtime, Night Allowance, Week-off Work, Festival, Cancellation
 Compensation, other extra pay). Each structure is seeded with **v1, `ACTIVE` from 01-Jan-2026** (note `Seeded
-from the spec (§2.1, §2.3, §3.1)`): 9 built-ins (Piece Rate 8, it has no Overtime Pay) plus House Rent
-Allowance. Every component has a stable identity, **`componentId`**, the same in every version (the plan's
-`{rowId}`), so a rename never breaks a base list, a company value or a report.
+from the spec (§2.1, §2.3, §3.1)`): 9 built-ins (Piece Rate 8: it has no Overtime Pay, so a Piece Rate vacancy
+can't allow overtime, §6.12) plus House Rent Allowance. Basic Pay, the balance and, since step 1g, Statutory
+Bonus and Earned Leave can't be made inactive (#17). Every component has a stable identity, **`componentId`**,
+the same in every version (the plan's `{rowId}`), so a rename never breaks a base list, a company value or a
+report.
 
 Every change goes through the structure's **one `DRAFT`**: start it (a copy of the latest activated version),
 edit it, then activate it from a date. An activated version is **read-only forever**. Reads and Try it need
@@ -1430,7 +1455,13 @@ hardcodes no rule.
 - `kinds`: `kind`, `label`, `section`, `builtIn`, `availableForType`, `hasMethod`, `methodsNotIncluded` /
   `methodsIncluded` with `defaultMethodNotIncluded` / `defaultMethodIncluded`, `fixedEvent`, `canBeInactive` and
   `cannotBeInactiveTitle`, `hasCompanyLimits`, `hasCeilingTick` and `ceilingLabel`, `hasPaidWhen`,
-  `hasStartsAfter`, `ticksLocked`, `rule`, `ruleShort`, `baseHint`.
+  `hasStartsAfter`, `ticksLocked`, `rule`, `ruleShort`, `baseHint`. `canBeInactive` is `false` for four kinds,
+  which then carry `cannotBeInactiveTitle`, the status button's title while the row is active (it can't be
+  switched off; an inactive row can still be made active, as #17 allows): Basic Pay (`Basic Pay is
+  always needed`), the balance (`The balance is always needed, so the parts add up to the rate`) and, since step
+  1g, Statutory Bonus (`Bonus is always paid`) and Earned Leave (`Earned Leave is always paid`). The `rule` of
+  Bonus and Earned Leave now ends with `It is always paid, so it can’t be made inactive.` (it used to say that
+  Activate warns).
 - `methods`: `code`, `label`, `unit`, `unitWords`, `needsBase`, `percent`, `valueMin`, `valueMax`.
 - `events`: `code`, `label`, `unit`, `pickable`, `owningKind`, `twinExample`.
 - `legalLimits` (table below) and `fieldLimits`: `nameMaxLength` and `payslipNameMaxLength` 100, `valueMin` 0,
@@ -1481,7 +1512,8 @@ Each component: `componentId`, `kind`, `builtIn`, `name`, `payslipName`, `active
 (`{defaultHours, minHours, maxHours}`, Overtime Pay), `formulaText` (e.g. `50% of Pay Rate, never below minimum
 wage`), `limitsText` ("Company can choose", e.g. `1× – 3× · default 2× · starts after 0–4 h (default 1)`),
 `ruleShort`, `rowNote` (the gap note of an allowance missing from a base that holds the balance),
-`canBeInactive`, and on drafts `canDelete` and `draftChange`.
+`canBeInactive` (`false` for Basic Pay, the balance, Statutory Bonus and Earned Leave), and on drafts `canDelete`
+and `draftChange`.
 
 **`draftChange`** (drafts only) compares the row with the **latest activated version** (the one with the highest
 number). It is `NEW` when that version does not have the component; `CHANGED` when a setting other than the
@@ -1546,10 +1578,12 @@ date line blocks. Response: `items[]` (`status` `OK` / `WARN` / `BLOCK`, `text`,
    line goes below 0 at sample pay rates`. A setting with no value on the date gives ⛔ `No value for “{label}”
    on {dd-MMM-yyyy}.` instead (`Normal working-day hours`, `Bonus base ceiling`, `GST`). The line is left out
    when the engine can't run (line 1 or 2 already blocks).
-9. Bonus: ⚠️ `Bonus is inactive. The Bonus Act may still require it (CA to confirm).`, ⛔ `Bonus lower limit
-   {x}% is below the legal minimum {y}%`, or `Bonus limits respect the legal minimum ({y}%)`.
-10. Earned Leave: ⚠️ `Earned Leave is inactive. The law may still require it (CA to confirm).`, or, for a Salary
-    Earned Leave on Days of Pay only, ⛔ `EL lower limit {x} days is below the EL floor {y} days`.
+9. Bonus: ⛔ `Bonus is inactive. Make it active: every vacancy pays Bonus.` (`BONUS_INACTIVE`, a block since step
+   1g; it was a warning), ⛔ `Bonus lower limit {x}% is below the legal minimum {y}%`, or `Bonus limits respect
+   the legal minimum ({y}%)`.
+10. Earned Leave: ⛔ `Earned Leave is inactive. Make it active: every vacancy pays Earned Leave.` (`EL_INACTIVE`,
+    a block since step 1g; it was a warning), or, for a Salary Earned Leave on Days of Pay only, ⛔ `EL lower
+    limit {x} days is below the EL floor {y} days`.
 11. Overtime: ⚠️ `Overtime lower limit {x}× is below the legal minimum {y}×. Allowed, but companies will see a
     warning (§2.5).`
 12. ⛔ `Default outside the company limits: {names}`.
@@ -1561,6 +1595,10 @@ date line blocks. Response: `items[]` (`status` `OK` / `WARN` / `BLOCK`, `text`,
 
 In lines 9-11 a legal limit with no value on the date gives ⛔ `The legal limit “{label}” has no value on
 {dd-MMM-yyyy}.`, only where that line compares with it (so a missing EL floor never blocks a Daily draft).
+
+From step 1g on, #17 refuses to switch Bonus or Earned Leave off, so the "is inactive" lines of 9 and 10 only show
+for a draft that still has one of them inactive from before step 1g (started or copied from a version that was
+activated with it inactive). Make it active with #17.
 
 **#14 Activate** `{effectiveFrom (required), note (optional, at most 500), expectedRevision}`. Runs #13 again
 under the lock. Any ⛔ line gives 422: every block line is a `fieldErrors` entry with `field` null, and
@@ -1686,9 +1724,11 @@ Errors: 404 (unknown structure or component, no draft), 400 `Pick the section of
 
 **#10 Delete** `?expectedRevision=`: only a plain component that is in no activated version and in no other
 component's base (the approved screen makes rows inactive instead; `canDelete` says in advance). Its identity
-goes too. Refusals (422), every reason that applies: `{name} is a built-in, so it can’t be deleted. Make it
-inactive instead.` (alone), `{name} is in an activated version, so it can’t be deleted. Make it inactive
-instead.`, `{name} is in the base of {names}. Untick it there first.` Message `Deleted {name} from the draft.`
+goes too. Refusals (422), every reason that applies: `{name} is a built-in, so it can’t be deleted.` (alone;
+since step 1g it adds ` Make it inactive instead.` only for a built-in that can be made inactive, so never for
+Basic Pay, the balance, Statutory Bonus or Earned Leave), `{name} is in an activated version, so it can’t be
+deleted. Make it inactive instead.`, `{name} is in the base of {names}. Untick it there first.` Message `Deleted
+{name} from the draft.`
 
 **#11 Order** `{allowanceIds (at most 100), expectedRevision}`: every allowance of the draft exactly once,
 inactive ones included, top to bottom. Basic Pay stays first, the balance last, and the Breakup is renumbered
@@ -1707,11 +1747,15 @@ statutory category.` (both refusals: `field` `categories`, `detailId` = the cate
 listed category, joined by a space, e.g. `EPF switched off for Daily in the draft.` A new statutory category
 starts OFF in every Pay Structure (§6.9).
 
-**#17 Status** `{active, expectedRevision}`: status is saved per version, in the draft. Refused (422) only for:
+**#17 Status** `{active, expectedRevision}`: status is saved per version, in the draft. Refused (422, `field`
+null) only for:
 
 - Basic Pay made inactive: `Basic Pay is always needed, so it can’t be made inactive.`
 - the balance made inactive: `{name} is the Balance of Pay Rate. It is always needed, so the parts add up to the
   rate.`
+- Statutory Bonus or Earned Leave made inactive (since step 1g: every vacancy pays them): `{name} is always paid,
+  so it can’t be made inactive.`, e.g. `Bonus is always paid, so it can’t be made inactive.` or `Earned Leave is
+  always paid, so it can’t be made inactive.`
 - a Pay Rate Breakup or Benefits row made active again when the inside of the rate would go over 100%:
   `Switching {name} back on would make the inside of the pay rate {used}%. Lower a % first: it must be 100% or
   less.`
@@ -1953,7 +1997,23 @@ left open (a component whose company lower limit is below its upper limit, and O
 hours when its range allows). Those picks go in the vacancy's `payValues` (see `docs/vacancy-api.md`): free while
 the vacancy is DRAFT, frozen once it is published. **Publishing locks the pay terms in payroll**: the version, the
 complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote. From
-then on the lock is what payroll and attendance use.
+then on the lock is what payroll and attendance use. When the vacancy module refuses the publish after the lock
+(step 1g's trial checks: today's trial cap, then the fit; or a gross pay cap set to `BLOCK`; see
+`docs/vacancy-api.md`), the whole publish is rolled back, the lock included.
+
+**Saving a vacancy** (create, or update while DRAFT) runs payroll's draft check on the version in force today:
+every `payValues` pick (the same pick problems as the cost preview's refusals below) and, **since step 1g**,
+`overtimeAllowed`. `overtimeAllowed: true` needs an active Overtime Pay with a value in that version (pay options'
+`overtimeOffered`); the seeded Piece Rate has none. Every problem comes back in one 422 `BUSINESS_RULE_VIOLATION`,
+one `fieldErrors` entry each; the message is the problem itself when there is one, else `The vacancy's pay has N
+problems. Fix them and try again.` The overtime entry names the vacancy type's label (`Salary`, `Daily`, `Hourly`
+or `Piece Rate`):
+
+```json
+{ "field": "overtimeAllowed", "message": "Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off." }
+```
+
+The minimum wage and the legal limits are not checked on save; they wait for publish (the quote's `blocks`).
 
 As in §6.10, **null fields are left out of the JSON**: where a table below says a field is `null`, the key is
 missing from the real response (the examples show it for completeness).
@@ -1969,8 +2029,17 @@ today's version and its picks; published: its locked version and values) plus `t
 
 #### `GET /pay-options?vacancyType=DAILY`
 
-`VacancyPayOptionsView`: `{vacancyType, payStructureVersionId, versionNo, effectiveFrom, options: [...]}`, one
-option per active Benefit and Extra Pay component that has a value, in calculation order:
+`VacancyPayOptionsView`: `{vacancyType, payStructureVersionId, versionNo, effectiveFrom, overtimeOffered,
+options: [...]}`.
+
+**`overtimeOffered`** (boolean, new in step 1g) is `true` when the version has an active Overtime Pay with a
+value, which is exactly when `options` lists Overtime Pay. Show the vacancy form's "Overtime allowed" switch only
+when it is `true`; when it is `false`, send `overtimeAllowed: false`, because saving a vacancy that allows overtime
+is then refused (see above). It is `true` even when Overtime Pay's values are all fixed (no editable field). With
+the seeds: `true` for Salary, Daily and Hourly, `false` for Piece Rate (its Pay Structure has no Overtime Pay).
+
+`options` has one entry per active Benefit and Extra Pay component that has a value, in calculation order (an
+inactive component is not listed and not paid):
 
 | Field | Meaning |
 |---|---|
@@ -1979,8 +2048,8 @@ option per active Benefit and Extra Pay component that has a value, in calculati
 | `paidWhen` | Extra Pay only: the event, e.g. `Approved overtime hours`. |
 | `baseText` | The base, e.g. `Basic Pay`; `null` when none. |
 | `defaultValue`, `lowerLimit`, `upperLimit` | The default and the company limits. |
-| `editable` | `true` when the company may pick a value (lower < upper). Show the others read-only. |
-| `startsAfter` | Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`. |
+| `editable` | `true` when the company may pick a value (lower < upper): show the field only then. A fixed one (`false`) is not shown on the form; its value is used as it is, and the cost preview lists it read-only in `valuesUsed`. |
+| `startsAfter` | Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`. Show the hours field only when its own `editable` is `true`. |
 | `legalMinimum` | Bonus %, Salary EL days and Overtime multiplier: the legal minimum today, else `null`. |
 
 422 `No Daily Pay Structure version is in force on 21-Dec-2026.` (or `There is no Daily Pay Structure.`) should never happen after V69.
@@ -2009,8 +2078,9 @@ there is one, else a count):
 - a missing Payroll Setting the quote needs (normal hours, service fee, GST, the Salary check days, the night
   window).
 
-The **blocks** a publish would refuse (minimum wage, a legal limit) are **not** refusals here: the quote returns
-them in `blocks`, so the form can show them next to the numbers.
+The **blocks** a publish would refuse (minimum wage, a legal limit and, since step 1g, `overtimeAllowed: true`
+without an active Overtime Pay) are **not** refusals here: the quote returns them in `blocks`, so the form can
+show them next to the numbers. (Saving the vacancy does refuse `overtimeAllowed`, see above.)
 
 **Response: `VacancyPayQuote`** (also inside the vacancy cost preview and saved as the lock's `quoteSnapshot`):
 
@@ -2026,10 +2096,10 @@ them in `blocks`, so the form can show them next to the numbers.
 | `lines` | The pay lines: `{componentId, name, section, amount, how, extraPayPart}`. |
 | `statutoryRows` | `{categoryCode, name, paidBy, base, ratePercent, amount, note}`. |
 | `totals` | `{total, wages, addBack, workerStatutory, companyStatutory, fund, wallet, companyCost, fee, beforeGst, gst, grandTotal}`: the same numbers as Try it (§6.10.6). Amounts are exact (up to 6 decimals); round for display. |
-| `overtime` | When overtime is allowed: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`. |
+| `overtime` | When overtime is allowed and the version has an active Overtime Pay: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`. |
 | `paidPerEvent` | Try it's "Paid per event" rows, `{componentId, name, event, amount, how, used, note}`. `used: false` with a note when the vacancy can't have the event (no week-off days, overtime not allowed, not a night shift). |
 | `valuesUsed` | Every value in force: `{componentId, name, value, unitLabel, startsAfterHours, chosen}` (`chosen` = the company's pick). |
-| `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting. |
+| `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting and, since step 1g, `overtimeAllowed: true` without an active Overtime Pay (the save check's text: `Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.`). Publish refuses with every block in one 422: one `fieldErrors` entry each, `field` null; the message is the block itself when there is one, else `The vacancy can't be published yet: N problems. Fix them and try again.` |
 | `warnings` | Allowed but worth showing: Overtime below the legal multiplier. |
 | `notes` | The engine's notes, as in Try it. |
 | `statutoryVersions` | `{categoryId, code, name, versionId, effectiveFrom}` of each statutory category applied. |
@@ -2226,18 +2296,20 @@ because it may not be what the business actually wants.
 13. **A designation's daily gross pay cap is not re-checked on each credit.** The cap is enforced once, at
     vacancy publish (`GROSS_PAY_CAP_ENFORCEMENT`), by the vacancy module; the step-1f credit engine does not
     compare a day's `grossAmount` with it (e.g. a `PIECE_RATE` day with many units can earn more than the cap).
-    Still open: it is PO question 2 in `docs/payroll-redesign-plan.md` §18 AI ("Should a single credit's gross
-    pay have a cap?"). Until it is answered, today's behaviour stays. (§6.1)
+    Answered 22 Dec: PO question 2 in `docs/payroll-redesign-plan.md` §18 AI ("Should a single credit's gross
+    pay have a cap?") is "no cap" (§18 AJ), so today's behaviour is final. (§6.1)
 
 14. **Resolved in step 1f: worker-level anomalies are raised once, safely.** A unique partial index
     (`uq_payroll_anomaly_open_worker_level`, `V74`) allows only one unresolved `MISSING_UAN` / `MISSING_ESIC` /
     `MISSING_DOB` row per worker and type, so two sweeps running together can no longer create duplicates.
     (§6.3)
 
-15. **Open product questions from step 1f.** The step-1f build choices (plan §18 AI-1 to AI-32) and eight open
-    questions for the PO are listed in `docs/payroll-redesign-plan.md` §18 AI. Those that change what these
-    endpoints return: a day waiting for approval holds back every later day's credits for that assignment
-    (question 1); no gross pay cap per credit (question 2, see 13 above); week-offs inside a run of absences are
-    paid (no "sandwich" rule, question 6); a vacancy shorter than its unpaid trial forfeits all trial pay at the
-    end (question 7); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which wage counts
-    (question 8). (§4, §5, §6.5)
+15. **Product questions from step 1f, answered 22 Dec.** The step-1f build choices (plan §18 AI-1 to AI-32) and
+    the PO's questions are in `docs/payroll-redesign-plan.md` §18 AI; the answers are in §18 AJ. Those that change
+    what these endpoints return: today a day waiting for approval holds back every later day's credits for that
+    assignment; from step 1h each day stands alone (question 1, AJ-10); no gross pay cap per credit (question 2,
+    see 13 above); week-offs inside a run of absences are paid (no "sandwich" rule, question 6, confirmed); a
+    vacancy shorter than its unpaid trial forfeits all trial pay at the
+    end (question 7; since step 1g publish refuses a trial no worker could pass inside the vacancy's working days,
+    see `docs/vacancy-api.md`); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which
+    wage counts (question 8 stays with the CA). (§4, §5, §6.5)

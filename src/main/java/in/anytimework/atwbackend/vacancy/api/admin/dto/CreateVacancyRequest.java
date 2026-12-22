@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.vacancy.api.admin.dto;
 
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -51,16 +50,19 @@ public record CreateVacancyRequest(
         boolean foodProvided,
         @Schema(description = "Days this vacancy's shift does NOT run. Omit or send empty for none.", nullable = true)
         Set<DayOfWeek> weekOffDays,
-        @Schema(description = "Whether overtime is paid on this vacancy. Its multiplier, base and \"starts "
-                + "after\" hours come from the Pay Structure (payValues).") boolean overtimeAllowed,
-        @Schema(nullable = true) PayoutFrequency payoutFrequency,
+        @Schema(description = "Whether overtime is paid on this vacancy. Allowed only when the type's Pay Structure "
+                + "in force has an active Overtime Pay (never Piece Rate). Its multiplier, base and \"starts after\" "
+                + "hours come from the Pay Structure (payValues).") boolean overtimeAllowed,
         @Schema(description = "The company's picks for the Pay Structure's Benefits and Extra Pay; each component "
                 + "at most once. Omit or send empty to use every default.", nullable = true)
         @Size(max = 50) List<@Valid @NotNull VacancyPayValueRequest> payValues,
         @Schema(description = "Must be true before this vacancy can be published if its shift overlaps the "
                 + "night shift window (a Payroll Setting).") boolean transportSafetyConfirmed,
-        @Schema(example = "30", nullable = true) @PositiveOrZero Integer trialPeriodDays,
-        @Schema(description = "Hour-based alternative to trialPeriodDays.", example = "40", nullable = true)
+        @Schema(description = "SALARY only: the trial in days (up to the \"trial max days (Salary)\" Payroll "
+                + "Setting). Omit for the other types.", example = "2", nullable = true)
+        @PositiveOrZero Integer trialPeriodDays,
+        @Schema(description = "DAILY, HOURLY and PIECE_RATE only: the trial in paid hours (up to the \"trial max "
+                + "hours\" Payroll Setting). Omit for SALARY.", example = "4", nullable = true)
         @PositiveOrZero Integer trialPeriodHours,
         boolean trialPeriodPaid,
         @Schema(description = "Whether this vacancy automatically keeps seeking a replacement when a worker "

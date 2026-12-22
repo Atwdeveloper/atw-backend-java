@@ -127,9 +127,15 @@ public final class PayStructureRules {
         return methods.isEmpty() ? null : methods.get(0);
     }
 
-    /** Whether a kind may be made inactive: everything except Basic Pay and the balance (rules §7.7). */
+    /**
+     * Whether a kind may be made inactive: everything except Basic Pay and the balance (rules §7.7) and, since step 1g,
+     * Statutory Bonus and Earned Leave (plan §18 AJ-4: every vacancy pays them; CA to confirm, §17 item 29).
+     */
     public static boolean canBeInactive(ComponentKind kind) {
-        return kind != ComponentKind.BASIC_PAY && kind != ComponentKind.BALANCE_OF_PAY_RATE;
+        return switch (kind) {
+            case BASIC_PAY, BALANCE_OF_PAY_RATE, STATUTORY_BONUS, EARNED_LEAVE -> false;
+            default -> true;
+        };
     }
 
     /**
@@ -535,7 +541,8 @@ public final class PayStructureRules {
     // =================================================================================================================
 
     /**
-     * The refusals of a status change (design D23, rules §7.7): Basic Pay and the balance can't be switched off, and
+     * The refusals of a status change (design D23, rules §7.7): Basic Pay, the balance, Bonus and Earned Leave (plan
+     * §18 AJ-4) can't be switched off, and
      * switching a Breakup or Benefits row back on is refused when the inside of the rate would go over 100% (Extra Pay
      * is never inside the rate, so it switches on unchecked). Switching off is never refused otherwise.
      */
@@ -548,6 +555,10 @@ public final class PayStructureRules {
         if (!active && c.kind() == ComponentKind.BALANCE_OF_PAY_RATE) {
             return List.of(RuleProblem.block(ALWAYS_ACTIVE, c.componentId(), null, null,
                     PayStructureTexts.balanceAlwaysNeeded(c.name())));
+        }
+        if (!active && (c.kind() == ComponentKind.STATUTORY_BONUS || c.kind() == ComponentKind.EARNED_LEAVE)) {
+            return List.of(RuleProblem.block(ALWAYS_ACTIVE, c.componentId(), null, null,
+                    PayStructureTexts.alwaysPaid(c.name())));
         }
         if (active && !c.active() && c.section() != PaySection.EXTRA_PAY) {
             PctUse use = pctUse(spec.withComponent(c.withActive(true)));
@@ -667,7 +678,9 @@ public final class PayStructureRules {
 
     /**
      * Deletes a component from the draft (design D8): only a plain component that is in no activated version and in
-     * no other component's base. A built-in is refused outright; otherwise every reason is reported.
+     * no other component's base. A built-in is refused outright, with "make it inactive instead" only when it can be
+     * made inactive ({@link #canBeInactive}: not Basic Pay, the balance, Bonus or Earned Leave); otherwise every reason
+     * is reported.
      *
      * @param inActiveVersion the component's identity has a row in an ACTIVE version (the service knows this)
      */
@@ -676,7 +689,8 @@ public final class PayStructureRules {
         List<RuleProblem> refusals = new ArrayList<>();
         if (c.kind().builtIn()) {
             refusals.add(RuleProblem.block(DELETE_BUILT_IN, c.componentId(), null, null,
-                    c.name() + " is a built-in, so it can’t be deleted. Make it inactive instead."));
+                    c.name() + " is a built-in, so it can’t be deleted."
+                            + (canBeInactive(c.kind()) ? " Make it inactive instead." : "")));
         } else {
             if (inActiveVersion) {
                 refusals.add(RuleProblem.block(DELETE_IN_ACTIVE_VERSION, c.componentId(), null, null,
@@ -827,8 +841,9 @@ public final class PayStructureRules {
         // 9: Statutory Bonus
         Optional<ComponentSpec> bonus = firstActive(all, ComponentKind.STATUTORY_BONUS);
         if (bonus.isEmpty()) {
-            items.add(ActivationItem.warn(BONUS_INACTIVE,
-                    "Bonus is inactive. The Bonus Act may still require it (CA to confirm).",
+            // Only an old version's Copy can bring an inactive Bonus: the status change refuses it (plan §18 AJ-4).
+            items.add(ActivationItem.block(BONUS_INACTIVE,
+                    "Bonus is inactive. Make it active: every vacancy pays Bonus.",
                     idsOfKind(spec, ComponentKind.STATUTORY_BONUS)));
         } else if (bonus.get().companyMin() != null && limits.bonusMinPercent() == null) {
             items.add(legalLimitMissing(PayStructureTexts.BONUS_LEGAL_MINIMUM, date, bonus.get()));
@@ -849,8 +864,8 @@ public final class PayStructureRules {
         //  switched to %)? The mockup compares only a Salary Days-of-Pay EL with "EL floor (Salary)"; kept as is.
         Optional<ComponentSpec> el = firstActive(all, ComponentKind.EARNED_LEAVE);
         if (el.isEmpty()) {
-            items.add(ActivationItem.warn(EL_INACTIVE,
-                    "Earned Leave is inactive. The law may still require it (CA to confirm).",
+            items.add(ActivationItem.block(EL_INACTIVE,
+                    "Earned Leave is inactive. Make it active: every vacancy pays Earned Leave.",
                     idsOfKind(spec, ComponentKind.EARNED_LEAVE)));
         } else if (el.get().method() == CalculationMethod.DAYS_OF_PAY && spec.type() == PayStructureType.SALARY
                 && el.get().companyMin() != null) {

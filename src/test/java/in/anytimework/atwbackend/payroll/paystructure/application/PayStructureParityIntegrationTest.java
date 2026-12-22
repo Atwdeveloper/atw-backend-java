@@ -312,9 +312,9 @@ class PayStructureParityIntegrationTest {
      * One Hourly draft state S reached twice: by Copy (from a Daily v2 that holds S) and by Saves (after discarding
      * the copy and starting again). Hourly v2 already has "Shift Allowance", so both ways use the same identities.
      *
-     * <p>S: Shift Allowance = 10% of HRA, ticked for EPF and placed above HRA, which is inactive; Earned Leave
-     * inactive; Night Allowance limits ₹0-100; ESIC switched off and a law category that starts in 10 days switched
-     * on.</p>
+     * <p>S: Shift Allowance = 10% of HRA, ticked for EPF and placed above HRA, which is inactive; Night Allowance
+     * limits ₹0-100; ESIC switched off and a law category that starts in 10 days switched on. (Earned Leave stays
+     * active: since step 1g it can't be made inactive, plan §18 AJ-4.)</p>
      */
     @Test
     void sharedState_reachedByCopyAndBySaves_givesTheSameChecksBothWays() {
@@ -335,7 +335,6 @@ class PayStructureParityIntegrationTest {
                 .base(dailyHra).ticks(epf)).componentId();
         api.status(dailyId, dailyHra, false);
         api.order(dailyId, dailyShift, dailyHra);
-        api.status(dailyId, component(daily, EARNED_LEAVE).componentId(), false);
         api.update(dailyId, component(daily, NIGHT_ALLOWANCE).componentId(),
                 Form.from(component(daily, NIGHT_ALLOWANCE)).limits("0", "100"));
         api.switchRow(dailyId, off(esic), on(scheduled));
@@ -362,7 +361,6 @@ class PayStructureParityIntegrationTest {
         saveEdit(hourlyId, hourlyShift, Form.from(shift).method(PCT_OF_COMPONENTS).value("10").base(hra).ticks(epf));
         api.status(hourlyId, hra, false);
         api.order(hourlyId, hourlyShift, hra);
-        api.status(hourlyId, component(started, EARNED_LEAVE).componentId(), false);
         saveEdit(hourlyId, component(started, NIGHT_ALLOWANCE).componentId(),
                 Form.from(component(started, NIGHT_ALLOWANCE)).limits("0", "100"));
         PayStructureDraftResponse lastSave = api.switchRow(hourlyId, off(esic), on(scheduled));

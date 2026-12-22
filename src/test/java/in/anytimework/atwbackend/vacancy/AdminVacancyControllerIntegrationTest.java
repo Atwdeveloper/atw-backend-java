@@ -38,16 +38,14 @@ import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.vacancy.api.admin.AdminVacancyController;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyRequest;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyTypeFieldConfigRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyCostPreviewResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyPayValueRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyStatusHistoryResponse;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeFieldConfigResponse;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeRuleResponse;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.VacancyTypeFieldKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +57,12 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -74,6 +77,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
@@ -122,6 +126,12 @@ class AdminVacancyControllerIntegrationTest {
     private JwtAuthenticationConverter jwtAuthenticationConverter;
     @Autowired
     private Clock clock;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+    @Autowired
+    private JsonMapper jsonMapper;
     @Autowired
     private DesignationStatutorySettingRepository designationSwitches;
     @Autowired
@@ -217,8 +227,7 @@ class AdminVacancyControllerIntegrationTest {
         LocalDate startDate = LocalDate.now(clock).plusDays(7);
         LocalDate endDate = startDate.plusMonths(6);
         return new CreateVacancyRequest(companyId, addressId, designationId, vacancyType, 5, payRate, startDate, endDate,
-                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false,
-                null, payValues, false, null, null, false, true, null);
+                LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, payValues, false, null, null, false, true, null);
     }
 
     /**
@@ -238,7 +247,7 @@ class AdminVacancyControllerIntegrationTest {
                                                 VacancyType vacancyType, BigDecimal payRate, int headcountRequired, LocalDate endDate) {
         return new UpdateVacancyRequest(designationId, companyAddressId, vacancyType, current.shiftStartTime(),
                 current.shiftEndTime(), current.lunchDurationMinutes(), current.lunchPaid(), current.foodProvided(),
-                current.weekOffDays(), current.overtimeAllowed(), current.payoutFrequency(),
+                current.weekOffDays(), current.overtimeAllowed(),
                 current.payValues().stream().map(v -> new VacancyPayValueRequest(v.componentId(), v.value(),
                         v.startsAfterHours())).toList(),
                 current.transportSafetyConfirmed(), current.startDate(), current.trialPeriodDays(), current.trialPeriodHours(),
@@ -344,22 +353,24 @@ class AdminVacancyControllerIntegrationTest {
         VacancyResponse draft = controller.create(createRequest).data();
         UUID newDesignationId = createDesignation(null);
 
+        // DAILY -> SALARY: the payout frequency follows the type's rule (DAILY -> MONTHLY), and the trial switches unit.
+        assertThat(draft.payoutFrequency()).isEqualTo(PayoutFrequency.DAILY);
         UpdateVacancyRequest changeEverything = new UpdateVacancyRequest(newDesignationId, draft.companyAddressId(),
-                VacancyType.HOURLY, LocalTime.of(10, 0), LocalTime.of(19, 0), 45, false, false,
-                Set.of(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), true, PayoutFrequency.WEEKLY,
-                List.of(), true, draft.startDate(), 15, 3, true, false,
-                new BigDecimal("4.0"), new BigDecimal("400.00"), 3, draft.endDate());
+                VacancyType.SALARY, LocalTime.of(10, 0), LocalTime.of(19, 0), 45, false, false,
+                Set.of(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), true,
+                List.of(), true, draft.startDate(), 2, null, true, false,
+                new BigDecimal("4.0"), new BigDecimal("40000.00"), 3, draft.endDate());
 
         VacancyResponse updated = controller.update(draft.id(), changeEverything).data();
 
         assertThat(updated.designation().id()).isEqualTo(newDesignationId);
-        assertThat(updated.vacancyType()).isEqualTo(VacancyType.HOURLY);
-        assertThat(updated.payRate()).isEqualByComparingTo("400.00");
+        assertThat(updated.vacancyType()).isEqualTo(VacancyType.SALARY);
+        assertThat(updated.payRate()).isEqualByComparingTo("40000.00");
         assertThat(updated.headcountRequired()).isEqualTo(3);
-        assertThat(updated.payoutFrequency()).isEqualTo(PayoutFrequency.WEEKLY);
+        assertThat(updated.payoutFrequency()).isEqualTo(PayoutFrequency.MONTHLY);
         assertThat(updated.weekOffDays()).containsExactlyInAnyOrder(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY);
-        assertThat(updated.trialPeriodDays()).isEqualTo(15);
-        assertThat(updated.trialPeriodHours()).isEqualTo(3);
+        assertThat(updated.trialPeriodDays()).isEqualTo(2);
+        assertThat(updated.trialPeriodHours()).isNull();
         assertThat(updated.overtimeAllowed()).isTrue();
         assertThat(updated.autoRefillEnabled()).isFalse();
         assertThat(updated.status()).isEqualTo(VacancyStatus.DRAFT);
@@ -383,6 +394,34 @@ class AdminVacancyControllerIntegrationTest {
                         .extracting(f -> f.field()).containsExactly("payValues[0].value"));
     }
 
+    // ---- overtime needs an active Overtime Pay (step 1g, plan §18 AJ-5) --------------------------------------------
+
+    @Test
+    void payOptions_offerOvertimeOnlyWhereTheTypeHasAnActiveOvertimePay() {
+        assertThat(payTermsController.payOptions(PayStructureType.DAILY).data().overtimeOffered()).isTrue();
+        assertThat(payTermsController.payOptions(PayStructureType.PIECE_RATE).data().overtimeOffered()).isFalse();
+    }
+
+    @Test
+    void create_pieceRateAllowingOvertime_isRejectedWithAFieldError() {
+        CompanyFixture company = createActiveCompanyWithAddress();
+        UUID designationId = createDesignation(null);
+        CreateVacancyRequest b = draftRequest(company.companyId(), company.addressId(), designationId,
+                VacancyType.PIECE_RATE, new BigDecimal("25.00"), List.of());
+        CreateVacancyRequest withOvertime = new CreateVacancyRequest(b.companyId(), b.companyAddressId(),
+                b.designationId(), b.vacancyType(), b.headcountRequired(), b.payRate(), b.startDate(), b.endDate(),
+                b.shiftStartTime(), b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(),
+                b.weekOffDays(), true, b.payValues(), b.transportSafetyConfirmed(), b.trialPeriodDays(),
+                b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(), b.minimumRating());
+
+        assertThatThrownBy(() -> controller.create(withOvertime))
+                .isInstanceOf(BusinessRuleException.class)
+                .satisfies(e -> assertThat(((BusinessRuleException) e).getFieldErrors())
+                        .extracting(f -> f.field(), f -> f.message())
+                        .containsExactly(tuple("overtimeAllowed", "Overtime can’t be allowed: the Piece Rate Pay "
+                                + "Structure in force has no active Overtime Pay. Turn overtime off.")));
+    }
+
     @Test
     void create_withAnUnknownComponent_isRejected() {
         CompanyFixture company = createActiveCompanyWithAddress();
@@ -400,7 +439,7 @@ class AdminVacancyControllerIntegrationTest {
     private static UpdateVacancyRequest withPayValues(UpdateVacancyRequest b, List<VacancyPayValueRequest> payValues) {
         return new UpdateVacancyRequest(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.payoutFrequency(), payValues, b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), payValues, b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(), b.minimumRating(),
                 b.payRate(), b.headcountRequired(), b.endDate());
     }
@@ -485,6 +524,94 @@ class AdminVacancyControllerIntegrationTest {
     }
 
     @Test
+    void publish_rejectedWhenTheTrialCantFitTheVacancy_andLocksNothing() {
+        // Plan §18 AJ-6 (step 1g): a one-day vacancy with a 3-hour paid shift can never pass a 4-hour trial.
+        DraftFixture fixture = publishableDraft(new BigDecimal("1200.00"), List.of());
+        VacancyResponse d = fixture.draft();
+        LocalDate day = LocalDate.now(clock).plusDays(7);
+        if (day.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            day = day.plusDays(1);
+        }
+        UpdateVacancyRequest shortShiftWithTrial = new UpdateVacancyRequest(fixture.designationId(), d.companyAddressId(),
+                d.vacancyType(), LocalTime.of(9, 0), LocalTime.of(12, 0), 0, false, d.foodProvided(),
+                d.weekOffDays(), d.overtimeAllowed(), List.of(), d.transportSafetyConfirmed(), day, null, 4, false,
+                d.autoRefillEnabled(), d.minimumRating(), d.payRate(), d.headcountRequired(), day);
+        controller.update(d.id(), shortShiftWithTrial);
+
+        assertThatThrownBy(() -> controller.publish(d.id()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: on " + day + " it has 3 h of paid work (1 "
+                        + "working day x 3 h), and a worker passes a trial only by working longer than it. Shorten the "
+                        + "trial or extend the vacancy.");
+        assertThat(controller.get(d.id()).data().status()).isEqualTo(VacancyStatus.DRAFT);
+        assertThatThrownBy(() -> payTermsController.payTerms(d.id()))
+                .as("payroll's lock is rolled back with the refused publish")
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void update_publishedVacancyWhoseStartMovesLater_isRefusedOnceTheTrialNoLongerFits_andKeepsItsStartDate() {
+        // Plan §18 AJ-6 after publish: until the first worker joins the start date may move (Tier 2), but the trial
+        // can't shrink any more (Tier 1). Two shifts of 4 paid hours (09:00-13:30 with an unpaid 30-minute lunch, no
+        // week-off) for a 4-hour trial publish; starting on the second day leaves exactly 4 h. The paid minutes come
+        // from payroll's real lookup, which must take off the unpaid lunch exactly as publish's quote did.
+        DraftFixture fixture = publishableDraft(new BigDecimal("1200.00"), List.of());
+        VacancyResponse d = fixture.draft();
+        LocalDate first = LocalDate.now(clock).plusDays(7);
+        LocalDate second = first.plusDays(1);
+        controller.update(d.id(), shortShiftsWithTrial(fixture, d, first, second));
+        controller.publish(d.id());
+
+        assertThatThrownBy(() -> controller.update(d.id(), shortShiftsWithTrial(fixture, d, second, second)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: on " + second + " it has 4 h of paid work (1 "
+                        + "working day x 4 h), and a worker passes a trial only by working longer than it. Choose an "
+                        + "earlier start date or extend the end date (the trial can't change once published).");
+        assertThat(controller.get(d.id()).data().startDate()).isEqualTo(first);
+
+        // Extending the end date in the same request makes room again: 2 days x 4 h = 8 h.
+        controller.update(d.id(), shortShiftsWithTrial(fixture, d, second, second.plusDays(1)));
+        assertThat(controller.get(d.id()).data().startDate()).isEqualTo(second);
+    }
+
+    /**
+     * {@code d} as a DAILY 09:00-13:30 shift with an unpaid 30-minute lunch (4 paid hours) and no week-off, with a
+     * 4-hour unpaid trial, from {@code start} to {@code end}.
+     */
+    private static UpdateVacancyRequest shortShiftsWithTrial(DraftFixture fixture, VacancyResponse d, LocalDate start,
+                                                             LocalDate end) {
+        return new UpdateVacancyRequest(fixture.designationId(), d.companyAddressId(), d.vacancyType(),
+                LocalTime.of(9, 0), LocalTime.of(13, 30), 30, false, d.foodProvided(), Set.of(), d.overtimeAllowed(),
+                List.of(), d.transportSafetyConfirmed(), start, null, 4, false, d.autoRefillEnabled(),
+                d.minimumRating(), d.payRate(), d.headcountRequired(), end);
+    }
+
+    @Test
+    void database_refusesATrialInTheOtherUnit_whateverWritesTheRow() {
+        // V77 (step 1g, plan §18 AJ-6): a SALARY trial is in days, every other type's in hours. Each write runs in
+        // its own rolled-back transaction, so the draft is left as it was.
+        UUID id = publishableDraft(new BigDecimal("1200.00"), List.of()).draft().id(); // a DAILY draft
+        String set = "UPDATE vacancy SET vacancy_type = ?, trial_period_days = ?, trial_period_hours = ? WHERE id = ?";
+
+        assertThatCode(() -> rolledBack(() -> jdbc.update(set, "DAILY", null, 4, id))).doesNotThrowAnyException();
+        assertThatCode(() -> rolledBack(() -> jdbc.update(set, "SALARY", 2, null, id))).doesNotThrowAnyException();
+        assertThatThrownBy(() -> rolledBack(() -> jdbc.update(set, "DAILY", 2, null, id)))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("chk_vacancy_trial_unit");
+        assertThatThrownBy(() -> rolledBack(() -> jdbc.update(set, "SALARY", null, 4, id)))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("chk_vacancy_trial_unit");
+        VacancyResponse after = controller.get(id).data();
+        assertThat(after.trialPeriodDays()).isNull();
+        assertThat(after.trialPeriodHours()).isNull();
+    }
+
+    private void rolledBack(Runnable work) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            work.run();
+        });
+    }
+
+    @Test
     void publish_rejectedWhenNoMinimumWageIsConfigured() {
         CompanyFixture company = createActiveCompanyWithAddress();
         UUID designationId = createDesignation(createSkillCategory()); // no minimum wage rate for it
@@ -520,7 +647,7 @@ class AdminVacancyControllerIntegrationTest {
                 published.vacancyType(), published.payRate(), published.headcountRequired(), published.endDate());
         UpdateVacancyRequest addsAPick = new UpdateVacancyRequest(base.designationId(), base.companyAddressId(),
                 base.vacancyType(), base.shiftStartTime(), base.shiftEndTime(), base.lunchDurationMinutes(), base.lunchPaid(),
-                base.foodProvided(), base.weekOffDays(), base.overtimeAllowed(), base.payoutFrequency(),
+                base.foodProvided(), base.weekOffDays(), base.overtimeAllowed(),
                 List.of(new VacancyPayValueRequest(option.componentId(), option.defaultValue(), null)),
                 base.transportSafetyConfirmed(), base.startDate(), base.trialPeriodDays(), base.trialPeriodHours(),
                 base.trialPeriodPaid(), base.autoRefillEnabled(), base.minimumRating(), base.payRate(),
@@ -666,67 +793,37 @@ class AdminVacancyControllerIntegrationTest {
                 .hasMessageContaining("published");
     }
 
-    // ---- vacancy-type dynamic field configuration ------------------------------------------------
+    // ---- vacancy type rules (step 1g, plan §18 AJ-2) -----------------------------------------------
 
     @Test
-    void typeFieldConfig_listAndUpsert_roundTrips() {
-        List<VacancyTypeFieldConfigResponse> all = controller.listFieldConfig().data();
-        assertThat(all).hasSize(20); // 4 types x 5 keys (OVERTIME_TERMS, PAYOUT_FREQUENCY, TRIAL_PERIOD,
-        // WEEK_OFF_DAYS, LUNCH_TERMS); V73 deleted BONUS_PERCENT, EL_AMOUNT and NIGHT_ALLOWANCE
+    void createRequest_fromAnOldClientStillSendingPayoutFrequency_isReadWithTheFieldIgnored() {
+        // Step 1g removed payoutFrequency from the request (the server sets it). The application's JSON mapper ignores
+        // a field the request doesn't have, so an old client that still sends one is not refused while it updates.
+        String body = """
+                {"companyId":"%s","companyAddressId":"%s","designationId":"%s","vacancyType":"DAILY",
+                 "headcountRequired":5,"payRate":650.00,"startDate":"2027-01-04","endDate":"2027-02-04",
+                 "shiftStartTime":"09:00","shiftEndTime":"18:00","lunchDurationMinutes":30,"lunchPaid":true,
+                 "foodProvided":true,"weekOffDays":["SUNDAY"],"overtimeAllowed":false,"payValues":[],
+                 "transportSafetyConfirmed":false,"trialPeriodHours":4,"trialPeriodPaid":false,
+                 "autoRefillEnabled":true,"payoutFrequency":"WEEKLY"}
+                """.formatted(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
 
-        // This suite runs against a long-lived, never-reset shared database (see this class's own
-        // Javadoc) - vacancy_type_field_config is migration-seeded reference data the frontend reads,
-        // not a fixture this test owns, so the DAILY/PAYOUT_FREQUENCY row's original visible/defaultValue
-        // must be restored afterward rather than left permanently mutated for every later run.
-        VacancyTypeFieldConfigResponse original = all.stream()
-                .filter(c -> c.vacancyType() == VacancyType.DAILY && c.fieldKey() == VacancyTypeFieldKey.PAYOUT_FREQUENCY)
-                .findFirst().orElseThrow();
-        try {
-            VacancyTypeFieldConfigResponse updated = controller.updateFieldConfig(VacancyType.DAILY, VacancyTypeFieldKey.PAYOUT_FREQUENCY,
-                    new UpdateVacancyTypeFieldConfigRequest(false, "WEEKLY")).data();
-            assertThat(updated.visible()).isFalse();
-            assertThat(updated.defaultValue()).isEqualTo("WEEKLY");
+        CreateVacancyRequest read = jsonMapper.readValue(body, CreateVacancyRequest.class);
 
-            List<VacancyTypeFieldConfigResponse> afterUpdate = controller.listFieldConfig().data();
-            VacancyTypeFieldConfigResponse found = afterUpdate.stream()
-                    .filter(c -> c.vacancyType() == VacancyType.DAILY && c.fieldKey() == VacancyTypeFieldKey.PAYOUT_FREQUENCY)
-                    .findFirst().orElseThrow();
-            assertThat(found.visible()).isFalse();
-            assertThat(found.defaultValue()).isEqualTo("WEEKLY");
-        } finally {
-            controller.updateFieldConfig(VacancyType.DAILY, VacancyTypeFieldKey.PAYOUT_FREQUENCY,
-                    new UpdateVacancyTypeFieldConfigRequest(original.visible(), original.defaultValue()));
-        }
+        assertThat(read.vacancyType()).isEqualTo(VacancyType.DAILY);
+        assertThat(read.trialPeriodHours()).isEqualTo(4);
+        assertThat(read.weekOffDays()).containsExactly(DayOfWeek.SUNDAY);
     }
 
     @Test
-    void typeFieldConfig_payKeysMovedToPayroll_areGone() {
-        assertThat(java.util.Arrays.stream(VacancyTypeFieldKey.values()).map(Enum::name))
-                .doesNotContain("BONUS_PERCENT", "EL_AMOUNT", "NIGHT_ALLOWANCE");
-    }
+    void typeRules_listTheFixedPayoutFrequencyOfEveryType_inTypeOrder() {
+        List<VacancyTypeRuleResponse> rules = controller.typeRules().data();
 
-    @Test
-    void typeFieldConfig_weekOffDays_visibleOnlyForSalary() {
-        List<VacancyTypeFieldConfigResponse> all = controller.listFieldConfig().data();
-
-        assertThat(all.stream().filter(c -> c.fieldKey() == VacancyTypeFieldKey.WEEK_OFF_DAYS))
-                .allSatisfy(c -> assertThat(c.visible()).isEqualTo(c.vacancyType() == VacancyType.SALARY));
-    }
-
-    @Test
-    void typeFieldConfig_overtimeTerms_visibleOnlyForSalaryAndDaily() {
-        List<VacancyTypeFieldConfigResponse> all = controller.listFieldConfig().data();
-
-        assertThat(all.stream().filter(c -> c.fieldKey() == VacancyTypeFieldKey.OVERTIME_TERMS))
-                .allSatisfy(c -> assertThat(c.visible())
-                        .isEqualTo(c.vacancyType() == VacancyType.SALARY || c.vacancyType() == VacancyType.DAILY));
-    }
-
-    @Test
-    void typeFieldConfig_lunchTerms_visibleOnlyForHourly() {
-        List<VacancyTypeFieldConfigResponse> all = controller.listFieldConfig().data();
-
-        assertThat(all.stream().filter(c -> c.fieldKey() == VacancyTypeFieldKey.LUNCH_TERMS))
-                .allSatisfy(c -> assertThat(c.visible()).isEqualTo(c.vacancyType() == VacancyType.HOURLY));
+        assertThat(rules).extracting(VacancyTypeRuleResponse::vacancyType, VacancyTypeRuleResponse::payoutFrequency)
+                .containsExactly(
+                        tuple(VacancyType.SALARY, PayoutFrequency.MONTHLY),
+                        tuple(VacancyType.DAILY, PayoutFrequency.DAILY),
+                        tuple(VacancyType.HOURLY, PayoutFrequency.DAILY),
+                        tuple(VacancyType.PIECE_RATE, PayoutFrequency.DAILY));
     }
 }

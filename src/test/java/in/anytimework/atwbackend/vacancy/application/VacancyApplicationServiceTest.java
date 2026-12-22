@@ -80,7 +80,7 @@ class VacancyApplicationServiceTest {
         return new Vacancy("VAC0000001", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 headcountRequired, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, PayoutFrequency.WEEKLY, List.of(),
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
                 false, null, null, false, true, null);
     }
 

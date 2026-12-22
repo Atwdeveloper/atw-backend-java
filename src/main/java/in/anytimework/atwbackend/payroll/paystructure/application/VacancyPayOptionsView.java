@@ -13,12 +13,17 @@ import java.util.UUID;
 /**
  * The pay part of the company's vacancy form (plan §4.5, §10 {@code GET /pay-options}): every active Benefit and
  * Extra Pay component of the type's Pay Structure version in force today, with its default and limits. The form shows
- * a field only when {@code editable}; otherwise the fixed value is used ("the admin floor applies silently").
+ * a field only when {@code editable} (or, for Overtime Pay, when its {@code startsAfter} is editable); otherwise the
+ * fixed value is used silently and shown read-only in the cost preview (plan §18 AJ-3). An inactive component is not
+ * listed and not paid.
  *
- * @param effectiveFrom the version's start date
+ * @param effectiveFrom   the version's start date
+ * @param overtimeOffered {@code true} when the version has an active Overtime Pay: only then does the form offer the
+ *                        vacancy's "overtime allowed" switch, and only then may a vacancy allow overtime (plan §18
+ *                        AJ-5). Always {@code false} for Piece Rate. Shown even when Overtime Pay's values are fixed
  */
 public record VacancyPayOptionsView(PayStructureType vacancyType, UUID payStructureVersionId, int versionNo,
-                                    LocalDate effectiveFrom, List<Option> options) {
+                                    LocalDate effectiveFrom, boolean overtimeOffered, List<Option> options) {
 
     /**
      * One component.

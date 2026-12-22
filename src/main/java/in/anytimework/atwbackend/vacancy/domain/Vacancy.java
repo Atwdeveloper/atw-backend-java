@@ -50,7 +50,8 @@ import java.util.UUID;
  * <ul>
  *   <li><strong>Tier 1</strong> - locks the instant {@code status} first becomes {@code PUBLISHED}:
  *       {@link #updateRoleAndLocation}, {@link #updateShiftAndAmenities}, {@link #updatePayTerms},
- *       {@link #confirmTransportSafety}.</li>
+ *       {@link #confirmTransportSafety}, {@link #updateTrial} (the trial locks at publish, spec §6.4; plan §18
+ *       AJ-6 - it used to lock at the first join).</li>
  *   <li><strong>Tier 2</strong> - locks only once {@code PUBLISHED} <em>and</em> {@link #getFirstApplicantAt()}
  *       is non-null (i.e. at least one worker has joined): {@link #updateEngagementTerms}. {@code
  *       autoRefillEnabled} is grouped here (not Tier 1) by analogy to the rest of this method's fields -
@@ -75,8 +76,9 @@ import java.util.UUID;
  * {@code null} for any vacancy nothing has ever been assigned to. {@code publishedAt} is stamped exactly once, by
  * {@link #publish}.</p>
  *
- * <p><strong>Pay terms (payroll redesign step 1e).</strong> The vacancy keeps only its pay rate, "overtime allowed"
- * and the company's picks ({@link #getPayValues()}, table {@code vacancy_pay_value}) for the Benefits and Extra Pay
+ * <p><strong>Pay terms (payroll redesign step 1e).</strong> The vacancy keeps only its pay rate, "overtime allowed",
+ * the payout frequency (copied from its type's {@link VacancyTypeRule} by the service, step 1g) and the company's
+ * picks ({@link #getPayValues()}, table {@code vacancy_pay_value}) for the Benefits and Extra Pay
  * of its type's Pay Structure; a component without a pick gets the Pay Structure's default. Payroll owns everything
  * else: it checks the picks, quotes the cost, and at publish locks the version, the complete values and the quote in
  * its own tables ({@code vacancy_pay_structure}, {@code vacancy_pay_component_value}). The old per-vacancy bonus %,
@@ -154,17 +156,19 @@ public class Vacancy extends BaseEntity {
     @Column(name = "overtime_allowed", nullable = false)
     private boolean overtimeAllowed;
 
+    /** Copied from the type's {@link VacancyTypeRule} by the service on every save while DRAFT; Tier 1. */
     @Enumerated(EnumType.STRING)
-    @Column(name = "payout_frequency", length = 20)
+    @Column(name = "payout_frequency", nullable = false, length = 20)
     private PayoutFrequency payoutFrequency;
 
     @Column(name = "transport_safety_confirmed", nullable = false)
     private boolean transportSafetyConfirmed;
 
+    /** Salary only: the trial in days. Tier 1 (see {@link #updateTrial}). */
     @Column(name = "trial_period_days")
     private Integer trialPeriodDays;
 
-    /** Hour-based alternative to {@code trialPeriodDays} - see {@code VacancyTypeFieldKey.TRIAL_PERIOD}'s own Javadoc. */
+    /** Daily, Hourly and Piece Rate only: the trial in paid hours. Tier 1 (see {@link #updateTrial}). */
     @Column(name = "trial_period_hours")
     private Integer trialPeriodHours;
 
@@ -264,7 +268,7 @@ public class Vacancy extends BaseEntity {
         this.weekOffDays = weekOffDays != null ? weekOffDays : new String[0];
     }
 
-    /** How pay beyond the base rate works: overtime allowed, payout frequency and the company's picks. Tier 1 - see class Javadoc. */
+    /** How pay beyond the base rate works: overtime allowed, payout frequency (from the type's rule) and the company's picks. Tier 1 - see class Javadoc. */
     public void updatePayTerms(boolean overtimeAllowed, PayoutFrequency payoutFrequency,
                                Collection<VacancyPayChoice> payValues) {
         this.overtimeAllowed = overtimeAllowed;
@@ -290,15 +294,18 @@ public class Vacancy extends BaseEntity {
         this.transportSafetyConfirmed = transportSafetyConfirmed;
     }
 
-    // ---- Tier 2: locks only once PUBLISHED and firstApplicantAt is non-null ----
-
-    /** Terms that matter once a worker has actually engaged with this vacancy. Tier 2 - see class Javadoc (including why {@code autoRefillEnabled} belongs here). */
-    public void updateEngagementTerms(LocalDate startDate, Integer trialPeriodDays, Integer trialPeriodHours,
-                                      boolean trialPeriodPaid, boolean autoRefillEnabled, BigDecimal minimumRating) {
-        this.startDate = startDate;
+    /** The trial: days for Salary, paid hours for the other types (the service refuses the other unit). Tier 1 - see class Javadoc. */
+    public void updateTrial(Integer trialPeriodDays, Integer trialPeriodHours, boolean trialPeriodPaid) {
         this.trialPeriodDays = trialPeriodDays;
         this.trialPeriodHours = trialPeriodHours;
         this.trialPeriodPaid = trialPeriodPaid;
+    }
+
+    // ---- Tier 2: locks only once PUBLISHED and firstApplicantAt is non-null ----
+
+    /** Terms that matter once a worker has actually engaged with this vacancy. Tier 2 - see class Javadoc (including why {@code autoRefillEnabled} belongs here). */
+    public void updateEngagementTerms(LocalDate startDate, boolean autoRefillEnabled, BigDecimal minimumRating) {
+        this.startDate = startDate;
         this.autoRefillEnabled = autoRefillEnabled;
         this.minimumRating = minimumRating;
     }

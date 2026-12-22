@@ -2,15 +2,15 @@
 
 Reference for the admin frontend. Covers the Vacancy module in full: vacancy CRUD and the
 `DRAFT → PUBLISHED` lifecycle action (a fail-closed gate that locks the pay terms in payroll), the
-per-vacancy cost preview and status-history audit trail, the vacancy-type dynamic-field-config sub-resource, directly
+per-vacancy cost preview and status-history audit trail, the read-only per-type rules (`GET /type-rules`), directly
 assigning/removing a worker on a published vacancy, and the auto-refill signal queue that assignment
 endings feed.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/vacancies/{id}/publish`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
-  spans three Swagger tags: **Admin - Vacancies** (CRUD, publish, cost preview, status history, field
-  config), **Admin - Vacancy Applications** (direct-assign, remove, list applications), and
+  spans three Swagger tags: **Admin - Vacancies** (CRUD, publish, cost preview, status history, type
+  rules), **Admin - Vacancy Applications** (direct-assign, remove, list applications), and
   **Admin - Vacancy Refill Signals** (the read-only auto-refill queue).
 - **Content type:** `application/json` for every request and response in this module (no file uploads here).
 
@@ -20,7 +20,31 @@ endings feed.
 > `nightAllowanceAmount`, `minimumWageRateSnapshot`, `costPfPercentUsed`, `costEsiPercentUsed`,
 > `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`, `hourlyEquivalentWageBase`. Added: `payValues`
 > (the company's picks). The cost preview's shape changed (§4.3), publishing now locks the pay terms in
-> payroll (§5.1), and the field config lost `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` (20 rows).
+> payroll (§5.1), and the field config lost `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` (20 rows) — the
+> whole Field Config is gone since step 1g (below).
+
+> **Payroll redesign step 1g (22 Dec 2026): breaking changes.**
+> - **Field Config removed** (`V76__vacancy_type_rules.sql`): `GET /type-field-config`,
+>   `PUT /type-field-config/{vacancyType}/{fieldKey}`, the permission `vacancy.manage_field_config`, the DTOs
+>   `VacancyTypeFieldConfigResponse` / `UpdateVacancyTypeFieldConfigRequest` and the enum `VacancyTypeFieldKey`.
+>   Lunch, trial and week-off days are now on the form for every type; the pay fields come from the type's Pay
+>   Structure (`GET /api/v1/admin/payroll/pay-options`: show a field when `editable` is `true`).
+> - **New `GET /type-rules`** (permission `vacancy.view`, §5.1): each type's fixed rules, read-only (§4.5).
+> - **`payoutFrequency` is no longer a request field** on Create or Update — stop sending it (an old client that
+>   still sends it is not refused: the field is ignored). The server copies it
+>   from the type's rule (`SALARY` → `MONTHLY`; `DAILY`, `HOURLY`, `PIECE_RATE` → `DAILY`), so it is never `null`
+>   in `VacancyResponse`. `WEEKLY` is gone from `PayoutFrequency`.
+> - **Trial units:** `SALARY` uses `trialPeriodDays` only; `DAILY`, `HOURLY` and `PIECE_RATE` use
+>   `trialPeriodHours` only. Sending the other unit is a `400 VALIDATION_ERROR`, so a vacancy never has both:
+>   `V77__vacancy_trial_unit.sql` cleared old values in the unused unit (no code ever read them) and added a
+>   database CHECK that keeps it that way.
+> - **The trial is Tier 1 now** (locked the moment the vacancy is published, §3.2), and Publish refuses a trial no
+>   worker could pass (§5.1 `POST /{id}/publish`, step 4): it counts from the later of `startDate` and today, and
+>   re-checks the trial cap in force that day. Until the first worker joins, a published vacancy's `startDate` can
+>   still move, but a start moved later must still leave the trial room (§5.1 `PUT /{id}`, item 3).
+> - **`overtimeAllowed: true` needs an active Overtime Pay with a value** in the type's Pay Structure in force
+>   (never Piece Rate): a `422` with a `fieldErrors` entry on `overtimeAllowed` on Create/Update, and a block at
+>   Publish. Pay options have a new `overtimeOffered` flag: show the "Overtime allowed" switch only when it is `true`.
 
 > ## Admin-console-only — there is no worker or company portal yet
 >
@@ -47,13 +71,14 @@ failure, `data` is omitted.
 { "success": false, "error": {
     "code": "BUSINESS_RULE_VIOLATION",
     "message": "The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3). Raise the pay rate to at least ₹634.65 a day.",
-    "fieldErrors": null,
+    "fieldErrors": [ { "message": "The pay rate after the Benefits inside it is ₹62.50 an hour, ..." } ],  // one entry per problem; "field" left out when null
     "timestamp": "2026-12-05T10:15:00Z",
     "traceId": "0f8c...-correlation-id"
 } }
 ```
 
-`fieldErrors` is present only for a Bean Validation failure; otherwise it is omitted (`null`).
+`fieldErrors` is present for a Bean Validation failure and for payroll's pay checks (§5.1: the pay picks and
+`overtimeAllowed` on Create/Update, and what payroll refuses at Publish); otherwise it is omitted (`null`).
 
 ### Centrally-produced error codes
 
@@ -70,7 +95,7 @@ codes specific to that endpoint, on top of this set.
 | `ACCESS_DENIED` | 403 | `GlobalExceptionHandler` | Authenticated, but missing the specific permission code named for that endpoint in §2, and not a super-admin. |
 | `METHOD_NOT_ALLOWED` | 405 | `GlobalExceptionHandler` | Wrong HTTP verb for an otherwise-real path. |
 | `NOT_FOUND` | 404 | `GlobalExceptionHandler` | No controller mapping for this URL at all (a mistyped path) — distinct from the endpoint-specific `RESOURCE_NOT_FOUND` below. |
-| `MALFORMED_REQUEST` | 400 | `GlobalExceptionHandler` | The JSON request body is missing entirely or isn't parseable — including a body that parses as JSON but contains an invalid value for a typed field (an unknown enum literal such as `"vacancyType": "WEEKLY"`, or a bad day-of-week name in `weekOffDays`). Jackson rejects these **before** Bean Validation ever runs, so they surface as this code, not `VALIDATION_ERROR` — see §5.1's Create/Update notes. |
+| `MALFORMED_REQUEST` | 400 | `GlobalExceptionHandler` | The JSON request body is missing entirely or isn't parseable — including a body that parses as JSON but contains an invalid value for a typed field (an unknown enum literal such as `"vacancyType": "CONTRACT"`, or a bad day-of-week name in `weekOffDays`). Jackson rejects these **before** Bean Validation ever runs, so they surface as this code, not `VALIDATION_ERROR` — see §5.1's Create/Update notes. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | `GlobalExceptionHandler` | Wrong `Content-Type` header on a body-carrying request. |
 | `INTERNAL_ERROR` | 500 | `GlobalExceptionHandler` | Generic catch-all for anything unexpected. This module also has one **deliberate, non-generic** 500: `PAYROLL_RATE_NOT_CONFIGURED` (below) — always check `code`, not just the HTTP status, before treating a 500 as "something crashed". |
 
@@ -98,12 +123,11 @@ login/2FA/refresh flow) plus the one specific permission code listed below, enfo
 
 | Code | Label (from the migration) | Guards |
 |---|---|---|
-| `vacancy.view` | View vacancies | `GET /`, `GET /{id}`, `GET /{id}/cost-preview`, `GET /{id}/status-history` |
+| `vacancy.view` | View vacancies | `GET /`, `GET /{id}`, `GET /{id}/cost-preview`, `GET /{id}/status-history`, `GET /type-rules` |
 | `vacancy.create` | Create a draft vacancy | `POST /` |
 | `vacancy.edit` | Edit a vacancy | `PUT /{id}` |
 | `vacancy.delete` | Delete a draft vacancy | `DELETE /{id}` |
 | `vacancy.publish` | Publish a draft vacancy | `POST /{id}/publish` |
-| `vacancy.manage_field_config` | Manage per-vacancy-type dynamic field visibility and defaults | `GET /type-field-config`, `PUT /type-field-config/{vacancyType}/{fieldKey}` |
 | `vacancy_application.view` | View the workers assigned/applied to a vacancy | `GET /{vacancyId}/applications` |
 | `vacancy_application.assign` | Directly assign a worker to a published vacancy | `POST /{vacancyId}/applications/assign` |
 | `vacancy_application.remove` | Remove a worker from a vacancy (company/admin-initiated) | `POST /{vacancyId}/applications/remove` |
@@ -113,7 +137,10 @@ login/2FA/refresh flow) plus the one specific permission code listed below, enfo
 to any endpoint, superseded by `vacancy_application.view`/`vacancy_application.assign` above) were
 deleted by `V67__cleanup_unused_placeholders.sql`, so `GET /api/v1/admin/permissions` no longer lists
 them. `vacancy.cancel` (also seeded by `V47`) stays — it is reserved for the vacancy cancellation flow,
-which has no endpoint anywhere in this codebase yet (see §3.1).
+which has no endpoint anywhere in this codebase yet (see §3.1). `vacancy.manage_field_config` (also seeded by
+`V47`) was deleted in step 1g by `V76__vacancy_type_rules.sql`, together with the Field Config endpoints it
+guarded; its role grants went with it (they cascade on delete). The new read-only `GET /type-rules` needs only
+`vacancy.view`.
 
 ---
 
@@ -142,14 +169,18 @@ stale):
 
 | Tier | Locks when | Fields |
 |---|---|---|
-| **Tier 1** | the instant `status` first becomes `PUBLISHED` — forever, regardless of anything else | `designationId`, `companyAddressId`, `vacancyType`, `shiftStartTime`, `shiftEndTime`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `weekOffDays` (compared as an order-independent set), `overtimeAllowed`, `payoutFrequency`, `payValues` (compared as a set: order and trailing zeros don't matter), `transportSafetyConfirmed` |
-| **Tier 2** | only once `PUBLISHED` **and** a worker has already joined (`firstApplicantAt` is set — see §3.4) | `startDate`, `trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid`, `autoRefillEnabled`, `minimumRating` |
+| **Tier 1** | the instant `status` first becomes `PUBLISHED` — forever, regardless of anything else | `designationId`, `companyAddressId`, `vacancyType`, `shiftStartTime`, `shiftEndTime`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `weekOffDays` (compared as an order-independent set), `overtimeAllowed`, `payValues` (compared as a set: order and trailing zeros don't matter), `transportSafetyConfirmed`, `trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid` (the trial moved here from Tier 2 in step 1g: it locks at publish, whether or not a worker has joined) |
+| **Tier 2** | only once `PUBLISHED` **and** a worker has already joined (`firstApplicantAt` is set — see §3.4) | `startDate` (until it locks, a published vacancy's start moved later must still leave its trial room to be passed — §5.1 `PUT /{id}`, item 3), `autoRefillEnabled`, `minimumRating` |
 | **Directional, forever once `PUBLISHED`** (freely bidirectional while `DRAFT`) | — | `payRate` (increase-only), `headcountRequired` (increase-only, and never below `headcountFilled` **in any status**), `endDate` (extend-only, never moved earlier) |
 | **Never editable via this endpoint** | — | `companyId` (no field for it at all — permanently fixed at creation) |
 
 A submitted value **equal to the field's current persisted value always succeeds as a no-op** — only an
 *actual* change to a locked field is rejected with `422 BUSINESS_RULE_VIOLATION`. `weekOffDays` is compared
 as a set, so re-ordering the same days is a no-op, not a rejection.
+
+`payoutFrequency` is not in this table because it is no longer a request field (step 1g): the server copies it
+from the vacancy type's rule (§4.5) on every save while `DRAFT` — so changing a draft's `vacancyType` changes it
+too — and from publish on it never changes, even if the type's rule is changed later.
 
 ### 3.3 One row is both "the application" and "the assignment" — `status` vs. `assignmentEndedAt`
 
@@ -251,13 +282,13 @@ Returned by **five** different endpoints in §5.1 (list, get, create, update, pu
   "shiftStartTime": "09:00:00", "shiftEndTime": "18:00:00",
   "lunchDurationMinutes": 30, "lunchPaid": false, "foodProvided": false,
   "weekOffDays": ["SUNDAY"],
-  "overtimeAllowed": true,
-  "payoutFrequency": "WEEKLY",
+  "overtimeAllowed": true,           // true only with an active Overtime Pay in the type's Pay Structure (§5.1)
+  "payoutFrequency": "DAILY",        // DAILY | MONTHLY — set by the server from the type's rule (§4.5), never null
   "payValues": [                     // the company's picks; [] = every Pay Structure default
     { "componentId": "uuid", "value": 2.5, "startsAfterHours": 2 }
   ],
   "transportSafetyConfirmed": false,
-  "trialPeriodDays": null, "trialPeriodHours": 40, "trialPeriodPaid": false,
+  "trialPeriodDays": null, "trialPeriodHours": 4, "trialPeriodPaid": false,  // DAILY: hours only (SALARY: days only)
   "autoRefillEnabled": true,
   "minimumRating": 3.5,
   "firstApplicantAt": null,          // stamped only by POST .../applications/assign, §5.2 — see §3.4
@@ -273,6 +304,10 @@ after publish (all of them, defaults included, with the version and the quote) a
 terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). The vacancy
 keeps no cost snapshot of its own any more. `warnings` is transient and informational-only, populated
 **only** on the response to `POST /{id}/publish`; every other endpoint that returns this DTO leaves it `[]`.
+
+`payoutFrequency` is always set (no longer nullable since step 1g): the server copies it from the vacancy type's
+rule (§4.5) — while `DRAFT` it follows the type, and from publish on it is fixed. A vacancy uses one trial unit:
+`trialPeriodDays` for `SALARY`, `trialPeriodHours` for the other types (Create/Update refuse the other one, §5.1).
 
 ### 4.3 `VacancyCostPreviewResponse`
 
@@ -309,19 +344,17 @@ by the vacancy's **current** `headcountRequired`, so a headcount increase after 
 `null` today** — neither transition this module implements (creation's `null → DRAFT`, publish's
 `DRAFT → PUBLISHED`) ever passes one.
 
-### 4.5 `VacancyTypeFieldConfigResponse` / `UpdateVacancyTypeFieldConfigRequest`
+### 4.5 `VacancyTypeRuleResponse`
 
 ```jsonc
-// VacancyTypeFieldConfigResponse
-{ "id": "uuid", "vacancyType": "SALARY", "fieldKey": "TRIAL_PERIOD", "visible": true, "defaultValue": null }
-
-// UpdateVacancyTypeFieldConfigRequest — body of the PUT; the (vacancyType, fieldKey) pair itself is in the URL path
-{ "visible": false, "defaultValue": "08:00" }
+// VacancyTypeRuleResponse — one row per vacancy type, returned by GET /type-rules (§5.1)
+{ "vacancyType": "SALARY", "payoutFrequency": "MONTHLY" }   // payoutFrequency: DAILY | MONTHLY
 ```
 
-Purely descriptive of the vacancy create/edit **form** — whether a field should be shown, and what to
-pre-fill when it's hidden. **Never enforced as a backend validation rule:** a hidden field's submitted
-value on Create/Update is still accepted as-is.
+One vacancy type's **fixed rules** — today only its `payoutFrequency` (`SALARY` → `MONTHLY`; `DAILY`, `HOURLY`
+and `PIECE_RATE` → `DAILY`). The server copies it into every vacancy of that type on Create, and on Update while
+`DRAFT` (§3.2), so the form shows it **read-only**. Changed only by a database migration; no endpoint edits it.
+(Step 1g: this replaced the deleted `VacancyTypeFieldConfigResponse` / `UpdateVacancyTypeFieldConfigRequest`.)
 
 ### 4.6 `VacancyApplicationResponse`
 
@@ -377,7 +410,7 @@ value on Create/Update is still accepted as-is.
 Standard paginated envelope used by every paginated list endpoint in this module (`GET /`,
 `GET /{id}/status-history`, `GET /{vacancyId}/applications`, `GET /refill-signals`). Pagination follows
 this backend's **application-wide** default (`spring.data.web.pageable.*`): `default-page-size=100`,
-`max-page-size=500` — not specific to this module. `GET /type-field-config` (§5.1) is the one exception: it
+`max-page-size=500` — not specific to this module. `GET /type-rules` (§5.1) is the one exception: it
 returns a **plain, unpaginated `List`**, never a `PageResponse` (see that endpoint's own notes for why).
 
 ---
@@ -447,13 +480,13 @@ Request body `CreateVacancyRequest`:
 | `lunchDurationMinutes` | int | yes | `@PositiveOrZero` (>= 0). |
 | `lunchPaid` / `foodProvided` | boolean | yes | — |
 | `weekOffDays` | `Set<DayOfWeek>` | no | Omit or send `[]` for none; defaults to empty. |
-| `overtimeAllowed` | boolean | yes | — |
-| `payoutFrequency` | enum | no | `DAILY` \| `WEEKLY` \| `MONTHLY` (no `FORTNIGHTLY`). |
+| `overtimeAllowed` | boolean | yes | May be `true` only when the type's Pay Structure in force has an **active Overtime Pay with a value** (never `PIECE_RATE`) — else `422` with a `fieldErrors` entry on `overtimeAllowed` (see below). Show the switch only when pay options' `overtimeOffered` is `true` (even if Overtime Pay's own values are fixed). |
+| `payoutFrequency` | — | — | **Removed in step 1g — don't send it** (if an old client still does, the field is ignored, not refused). The server sets it from the type's rule (§4.5, §3.2). |
 | `payValues` | list | no | The company's pay picks, at most 50: `[{componentId, value, startsAfterHours}]`. Omit or send `[]` for every Pay Structure default. `componentId` and `value` (up to 10 integer + 4 fraction digits) required; `startsAfterHours` 0–24, Overtime Pay only. **Checked here** by payroll against the vacancy type's Pay Structure in force today (see below). Build the form from `GET /api/v1/admin/payroll/pay-options?vacancyType=` (`docs/payroll-api.md` §6.12). |
 | `transportSafetyConfirmed` | boolean | yes | Must be `true` before publish if the shift overlaps the night window — Payroll Setting `NIGHT_SHIFT_WINDOW`, 22:00–06:00 from 01-Jan-2026 (checked at Publish, not here). |
-| `trialPeriodDays` | int | no | `@PositiveOrZero`. Checked against a global cap **here** (see below) when `vacancyType=SALARY`. |
-| `trialPeriodHours` | int | no | `@PositiveOrZero`. Checked against a global cap **here** when `vacancyType != SALARY`. |
-| `trialPeriodPaid` | boolean | yes | — |
+| `trialPeriodDays` | int | no | **`SALARY` only** — the trial in days. `@PositiveOrZero`, at most the `TRIAL_MAX_DAYS_SALARY` Payroll Setting (starting value 2), checked **here** (see below). Sent for any other type: `400`. Tier 1 once published (§3.2). |
+| `trialPeriodHours` | int | no | **`DAILY`/`HOURLY`/`PIECE_RATE` only** — the trial in paid hours. `@PositiveOrZero`, at most the `TRIAL_MAX_HOURS_OTHER` Payroll Setting (starting value 4), checked **here**. Sent for `SALARY`: `400`. Tier 1 once published. |
+| `trialPeriodPaid` | boolean | yes | Tier 1 once published (§3.2). |
 | `autoRefillEnabled` | boolean | yes | — |
 | `minimumRating` | decimal | no | `0.0`–`9.9` (1 integer + 1 fraction digit). |
 
@@ -463,31 +496,40 @@ from a dedicated Postgres sequence) and returned in the response.
 **Response:** `ApiResponse<VacancyResponse>` (§4.2) — the same shared DTO as list/get (see §7).
 **Status: 200 OK.**
 
-1. Created in status `DRAFT`; `headcountFilled` starts at `0`. Every field is freely re-editable later
-   while it stays `DRAFT` — no lock tier applies yet (§3.2).
-2. **Checks the pay picks** (`payValues`) at once against the Pay Structure in force today: each must be a
-   value the company may change, inside its limits, with at most 4 decimals, sent once; `startsAfterHours`
-   only on Overtime Pay and inside its range. Refused with `422`, one `fieldErrors` entry per problem
-   (`payValues[0].value`: *"Festival Pay must be between 1× and 3×."*, etc.). **Deliberately does not check**
-   the minimum wage, the legal limits or any statutory value here — those are Publish-only (§5.1
-   `POST /{id}/publish`), so an admin can start a draft before every value is configured.
+1. Created in status `DRAFT`; `headcountFilled` starts at `0`; `payoutFrequency` is copied from the type's
+   rule (§4.5). Every field is freely re-editable later while it stays `DRAFT` — no lock tier applies yet (§3.2).
+2. **Checks the pay picks** (`payValues`) **and `overtimeAllowed`** at once against the Pay Structure in force
+   today: each pick must be a value the company may change, inside its limits, with at most 4 decimals, sent
+   once; `startsAfterHours` only on Overtime Pay and inside its range; and (step 1g) `overtimeAllowed: true`
+   needs an active Overtime Pay with a value in that version. Refused with `422`, one `fieldErrors` entry per
+   problem, all in the same response (`payValues[0].value`: *"Festival Pay must be between 1× and 3×."*;
+   `overtimeAllowed`: *"Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime
+   Pay. Turn overtime off."* — the label is the type's: Salary, Daily, Hourly or Piece Rate). With no picks and
+   overtime off nothing is read here, so a draft can be saved before any Pay Structure version is in force.
+   **Deliberately does not check** the minimum wage, the legal limits or any statutory value here — those are
+   Publish-only (§5.1 `POST /{id}/publish`), so an admin can start a draft before every value is configured.
 3. Service-layer checks beyond the table above: `companyId` active, `companyAddressId` belongs to that
    company, `designationId` exists — each a plain `400 VALIDATION_ERROR` with a specific message, not a
    field-level Bean Validation error.
-4. **Trial-period cap, new this session:** if `vacancyType=SALARY` and `trialPeriodDays` is supplied, it
-   must be `<=` the globally-configured `TRIAL_MAX_DAYS_SALARY` Payroll Setting (as of today); if
-   `vacancyType != SALARY` and `trialPeriodHours` is supplied, it must be `<=` `TRIAL_MAX_HOURS_OTHER`.
-   Only **one** of the two is ever checked, selected purely by `vacancyType` — and each check is skipped
-   entirely when its own field is `null`.
+4. **Trial — unit, then cap (step 1g):** runs before the pay check in item 2. The unit follows
+   `vacancyType`: `SALARY` uses `trialPeriodDays` only, every other type `trialPeriodHours` only. The other unit
+   is a `400 VALIDATION_ERROR` — *"'trialPeriodHours' is not used by a SALARY vacancy: its trial is set in days
+   (trialPeriodDays). Leave trialPeriodHours empty."* or *"'trialPeriodDays' is only for a SALARY vacancy: a
+   DAILY vacancy's trial is set in hours (trialPeriodHours). Leave trialPeriodDays empty."* (it names the
+   vacancy's own type). Then the cap: `trialPeriodDays` must be `<=` the `TRIAL_MAX_DAYS_SALARY` Payroll
+   Setting (as of today), `trialPeriodHours` `<=` `TRIAL_MAX_HOURS_OTHER` — else `422`. Each check is skipped
+   when its field is `null`. Publish checks the cap again, against the value in force that day. Whether the trial
+   fits inside the vacancy's working days is checked at Publish (step 4 there), and again when a published
+   vacancy's `startDate` moves later (Update, item 3).
 5. Writes an initial status-history row (`fromStatus: null → toStatus: "DRAFT"`, §4.4).
 
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | A Bean Validation failure from the table above (missing required field, non-positive amount, `endDate` before `startDate`, digit/scale/decimal-min violation) — comes back with `fieldErrors`. |
-| `VALIDATION_ERROR` | 400 | `companyId` unknown or not currently `ACTIVE`; `companyAddressId` doesn't belong to `companyId`; `designationId` unknown. |
-| `MALFORMED_REQUEST` | 400 | An unknown enum literal anywhere in the body (`vacancyType`, `payoutFrequency`, or a `weekOffDays` entry that isn't a real day-of-week name) — Jackson rejects this while deserializing, before Bean Validation runs, so it is this code, not `VALIDATION_ERROR`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | `trialPeriodDays` exceeds `TRIAL_MAX_DAYS_SALARY` (`SALARY` only) or `trialPeriodHours` exceeds `TRIAL_MAX_HOURS_OTHER` (non-`SALARY` only); a pay pick refused by payroll (with `fieldErrors`). The message explains which cap and the exact limit. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The relevant trial-cap Payroll Setting (`TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER`) has **no configured value at all** for today. **Important:** this is reachable from Create (and Update), not only Publish, the moment the matching trial field is supplied — a genuine configuration gap on ATW's own side, not something the caller's input could have avoided. |
+| `VALIDATION_ERROR` | 400 | `companyId` unknown or not currently `ACTIVE`; `companyAddressId` doesn't belong to `companyId`; `designationId` unknown; the trial in the wrong unit (`trialPeriodHours` on `SALARY`, `trialPeriodDays` on any other type — item 4). |
+| `MALFORMED_REQUEST` | 400 | An unknown enum literal anywhere in the body (`vacancyType`, or a `weekOffDays` entry that isn't a real day-of-week name) — Jackson rejects this while deserializing, before Bean Validation runs, so it is this code, not `VALIDATION_ERROR`. |
+| `BUSINESS_RULE_VIOLATION` | 422 | `trialPeriodDays` exceeds `TRIAL_MAX_DAYS_SALARY` (`SALARY` only) or `trialPeriodHours` exceeds `TRIAL_MAX_HOURS_OTHER` (non-`SALARY` only) — the message explains which cap and the exact limit; a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`, item 2). |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The relevant trial-cap Payroll Setting (`TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER`) has **no configured value at all** for today. **Important:** this is reachable from Create (and Update while `DRAFT`), not only Publish, the moment the matching trial field is supplied — a genuine configuration gap on ATW's own side, not something the caller's input could have avoided. |
 
 #### PUT `/{id}`
 
@@ -507,12 +549,21 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
 2. Enforces the Tier 1 / Tier 2 / directional / floor rules exactly as described in §3.2. A submitted
    value equal to the current one is always a silent no-op for a locked field; only an actual change is
    rejected.
-3. The trial-period cap check (item 4 under Create, above) **also re-runs here**, using the *submitted*
-   (not persisted) `vacancyType`/`trialPeriodDays`/`trialPeriodHours`, and runs **before** the Tier 1/Tier
-   2 checks. Concrete consequence: even resubmitting an *unchanged* trial value can now be rejected with
-   `422` if the global cap has been tightened since this vacancy was created or last updated.
-   While `DRAFT`, the **pay picks** are checked by payroll exactly as on Create, against the *submitted*
-   `vacancyType`. Once published they are Tier 1 (§3.2) and payroll is not asked again.
+3. **While `DRAFT` only**, the trial (unit and cap, item 4 under Create), the **pay picks** and
+   **`overtimeAllowed`** (item 2 under Create) are checked exactly as on Create, against the *submitted*
+   `vacancyType`, and `payoutFrequency` is copied again from the submitted type's rule — so changing a draft
+   from `DAILY` to `SALARY` turns `payoutFrequency` from `DAILY` into `MONTHLY`, and its trial must move to
+   `trialPeriodDays`. Once published, all of these are Tier 1 (§3.2) and none of these checks runs again:
+   resubmitting the same trial is a no-op even if the cap has been lowered since, payroll is not asked again,
+   and `payoutFrequency` keeps its publish-time value even if the type's rule has changed. **One exception:** a
+   published vacancy's `startDate` stays open until the first worker joins (Tier 2), and a start moved **later**
+   (past both the old start and today) leaves fewer days for a trial that can no longer shrink. So Publish's
+   trial-fit rule (Publish, step 4) runs again on the new dates, counting an `endDate` extended in the same
+   request. A trial no worker could pass is refused with `422` and nothing changes, e.g. *"The trial (2 days)
+   doesn't fit this vacancy: from 2027-01-07 to 2027-01-08 it has 2 working days (week-off days not counted), and
+   a worker passes a trial only by working longer than it. Choose an earlier start date or extend the end date (the
+   trial can't change once published)."* A start moved earlier, or to a day that is still not after today, is
+   never checked: it takes away no day a worker could still work.
 4. A genuine `endDate` **extension** (only reachable once Tier 1 is locked, since any decrease is already
    rejected) additionally walks every worker currently and actively assigned to this vacancy (§3.3): for
    each one, if they hold another currently-active assignment elsewhere whose own window overlaps the
@@ -527,11 +578,11 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
 
 | Code | HTTP | Why |
 |---|---|---|
-| `VALIDATION_ERROR` | 400 | Bean Validation failures, as Create. |
+| `VALIDATION_ERROR` | 400 | Bean Validation failures, as Create; while `DRAFT`, the trial in the wrong unit (Create, item 4). |
 | `MALFORMED_REQUEST` | 400 | An unknown enum literal in the body, as Create. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
-| `BUSINESS_RULE_VIOLATION` | 422 | An actual change to any Tier 1/Tier 2 field (§3.2), `payValues` included; `payRate` decreased, `headcountRequired` decreased (or set below `headcountFilled`, in any status), or `endDate` moved earlier, once published; trial-period cap exceeded (see Create); a DRAFT's pay pick refused by payroll. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Same trial-cap rate-missing condition as Create. |
+| `BUSINESS_RULE_VIOLATION` | 422 | An actual change to any Tier 1/Tier 2 field (§3.2), `payValues` and the trial included; `payRate` decreased, `headcountRequired` decreased (or set below `headcountFilled`, in any status), or `endDate` moved earlier, once published; once published, a `startDate` moved later that leaves the trial no room (item 3); while `DRAFT`: trial-period cap exceeded (see Create), a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`). |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Same trial-cap rate-missing condition as Create (while `DRAFT` only — on Update a published vacancy's trial is never re-checked against its cap; the fit re-check on a later start reads no setting). |
 | `CONFLICT` | 409 | **Plausible but not runtime-verified in this review:** changing `designationId`/`companyAddressId` to a mismatched pair while `DRAFT` would violate the composite database foreign key; `GlobalExceptionHandler` maps any such `DataIntegrityViolationException` to `409`, but this exact path wasn't exercised against a live database for this document (see §8, Open Question 4). |
 
 #### POST `/{id}/publish`
@@ -554,28 +605,53 @@ populates `warnings`. **Status: 200 OK.**
    Pay Structure version in force today with the company's picks, and refuses with `422` if:
    - a pick is no longer valid for today's version (`fieldErrors` as on Create);
    - the minimum wage can't be found (designation without a skill category, an address without a state, no
-     minimum-wage rate for that state and skill category today), or a Payroll Setting the quote needs is
-     missing;
+     minimum-wage rate for that state and skill category today), a Payroll Setting the quote needs is
+     missing, or the shift has no paid hours;
    - the quote has a **block**: below the minimum wage (`SALARY`/`DAILY`/`HOURLY`; checked as the engine pays,
      with the Benefits inside the rate removed — the message names the lowest passing rate), Bonus % below the
-     legal minimum, Salary EL days below the floor, or a missing legal-limit setting.
+     legal minimum, Salary EL days below the floor, a missing legal-limit setting, or (step 1g)
+     `overtimeAllowed: true` while today's version has no active Overtime Pay (e.g. the Pay Structure changed
+     after the draft was saved; the same text as on Create, but here — like every block — its `fieldErrors`
+     entry has no `field`, i.e. `null`).
    Otherwise it saves the lock: the version, **every** value in force (defaults too) and the quote, effective
    today (IST). A vacancy is locked once; its quote's `warnings` (e.g. Overtime below the legal multiplier)
    become the response's `warnings`.
-4. **Gross-pay cap — `SALARY`/`DAILY` only** (the quote gives no gross pay per day for `HOURLY`/`PIECE_RATE`,
+4. **The trial** (step 1g). First, it must be within the cap **in force today** (Create, item 4: e.g. *"'trialPeriodHours'
+   (5) exceeds the maximum allowed for a non-SALARY vacancy (4 hours)."*): the draft may have been saved under a
+   higher cap, and after publish the trial can't change. Then it **must fit** inside the working days a worker
+   can still join for: from the **later of `startDate` and today** (nobody can join before publish, so days
+   already gone don't count) to `endDate`, both included, without the `weekOffDays` (an overnight shift counts on
+   the day it starts). A worker passes a trial only by working **longer** than it (4h00m of a 4-hour trial is not
+   yet passed, 4h01m is), so the vacancy must offer more than the trial: a `SALARY` vacancy needs more working
+   days than `trialPeriodDays` (a 2-day trial needs 3); any other type needs more paid time than
+   `trialPeriodHours`, counting working days × the shift's paid time per day (the quote's `payableHours`: the
+   shift minus an unpaid lunch), compared in whole minutes (so a 7 h 40 min shift is exact). A trial no worker
+   could pass is refused with `422`, e.g. *"The trial (2 days) doesn't fit this vacancy: from 2026-12-05 to
+   2026-12-07 it has 2 working days (week-off days not counted), and a worker passes a trial only by working
+   longer than it. Shorten the trial or extend the vacancy."* or *"The trial (4 hours) doesn't fit this vacancy:
+   on 2026-12-01 it has 3 h of paid work (1 working day x 3 h), and a worker passes a trial only by working longer
+   than it. Shorten the trial or extend the vacancy."* (paid time reads like `7 h 40 min`). A vacancy whose
+   `endDate` has already passed has no day left: *"The trial (1 day) doesn't fit this vacancy: its end date
+   (2026-11-26) has already passed, so no worker can work it. Extend the vacancy."* A vacancy without a trial
+   (`null` or `0`) skips this step. A shift with no paid hours never gets here — step 3 already refuses it (*"The
+   shift has no paid hours: check the shift times and the unpaid lunch."*); this step's own message for that case
+   (*"The trial (4 hours) can't be passed: this vacancy's shift has no paid hours."*) is only a backstop. The fit
+   is checked again on Update when a published vacancy's `startDate` moves later (Update, item 3). A refusal here
+   also rolls back step 3's lock — nothing changes.
+5. **Gross-pay cap — `SALARY`/`DAILY` only** (the quote gives no gross pay per day for `HOURLY`/`PIECE_RATE`,
    so the designation's cap and the enforcement setting aren't even read for those): the quote's
    `grossPayPerDay` (the pay rate plus the Benefits paid on top, per day) is compared against the
    designation's configured daily cap. If set and exceeded: the admin-configured enforcement setting
    decides — `WARN` (the current platform default) allows publishing with a message appended to
    `warnings`; `BLOCK` rejects with `422` (and the lock from step 3 is rolled back with everything else).
-5. On success: stamps `status=PUBLISHED`, `publishedAt=now` and writes a status-history row
+6. On success: stamps `status=PUBLISHED`, `publishedAt=now` and writes a status-history row
    (`DRAFT → PUBLISHED`, §4.4).
 
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
-| `BUSINESS_RULE_VIOLATION` | 422 | Not currently `DRAFT`; a night shift without `transportSafetyConfirmed`; anything payroll refuses in step 3 (each message names the figure and the threshold, e.g. *"The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3). Raise the pay rate to at least ₹634.65 a day."*); gross-pay cap exceeded under `BLOCK` enforcement. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The night shift window or, when the cap is set and exceeded, the gross-pay-cap enforcement setting has no value for today — a configuration gap on ATW's own side; an admin must configure the missing value first. |
+| `BUSINESS_RULE_VIOLATION` | 422 | Not currently `DRAFT`; a night shift without `transportSafetyConfirmed`; anything payroll refuses in step 3, `overtimeAllowed` without an active Overtime Pay included (each message names the figure and the threshold, e.g. *"The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3). Raise the pay rate to at least ₹634.65 a day."*); a trial over today's cap or one no worker could pass (step 4); gross-pay cap exceeded under `BLOCK` enforcement. |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The night shift window, the trial cap setting of a vacancy with a trial, or, when the cap is set and exceeded, the gross-pay-cap enforcement setting has no value for today — a configuration gap on ATW's own side; an admin must configure the missing value first. |
 
 #### GET `/{id}/cost-preview`
 
@@ -588,7 +664,9 @@ there is no "list of cost previews" to compare it against (§7). **Status: 200 O
    this vacancy's **current** `headcountRequired` — always computed live, so a headcount increase after
    publish is always reflected.
 2. **`DRAFT` vacancy** (`locked: false`): today's Pay Structure version with the company's picks — exactly
-   what Publish would quote right now, `blocks` included, so the form can show them before publishing.
+   what Publish would quote right now, `blocks` included (since step 1g also `overtimeAllowed` without an active
+   Overtime Pay), so the form can show them before publishing. Publish's trial check (step 4) is not part of
+   the quote.
 3. **Published vacancy** (`locked: true`): the **locked** version and values (never re-picked), with today's
    law, Payroll Settings and minimum wage, and the vacancy's **current** `payRate` (it can only have gone up
    since publish).
@@ -641,43 +719,36 @@ entirely, not sent as `null`). **Status: 200 OK.**
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
 | `BUSINESS_RULE_VIOLATION` | 422 | The vacancy is not currently `DRAFT`. |
 
-#### GET `/type-field-config`
+#### GET `/type-rules`
 
-**Permission:** `vacancy.manage_field_config`
+**Permission:** `vacancy.view`
 
-No parameters. **Response:** `ApiResponse<List<VacancyTypeFieldConfigResponse>>` (§4.5) — a **plain
+No parameters. **Response:** `ApiResponse<List<VacancyTypeRuleResponse>>` (§4.5) — a **plain
 `List`, not a `PageResponse`** (the one unpaginated list endpoint in this module). **Status: 200 OK.**
 
-1. Returns **all 20 rows** (4 `VacancyType` values × 5 `VacancyTypeFieldKey` values), ordered by
-   `vacancyType` then `fieldKey` — effectively already grouped by type. `V73` (payroll redesign step 1e)
-   deleted the `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` rows: the pay fields now come from the
-   Pay Structure's pay options (`docs/payroll-api.md` §6.12), not from this table.
-2. Unpaginated by design — this table can never grow past 20 rows (no create/delete endpoint exists for
-   it anywhere).
-3. Purely descriptive of the create/edit **form** — never enforced as a backend validation rule (§4.5).
+```jsonc
+{ "success": true, "data": [
+    { "vacancyType": "SALARY",     "payoutFrequency": "MONTHLY" },
+    { "vacancyType": "DAILY",      "payoutFrequency": "DAILY" },
+    { "vacancyType": "HOURLY",     "payoutFrequency": "DAILY" },
+    { "vacancyType": "PIECE_RATE", "payoutFrequency": "DAILY" }
+] }
+```
+
+New in step 1g (it replaces the deleted `GET /type-field-config` and
+`PUT /type-field-config/{vacancyType}/{fieldKey}`).
+
+1. One row per vacancy type, always in the order `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`, from the read-only
+   table `vacancy_type_rule` seeded by `V76`. Unpaginated by design — it can never hold more than these 4 rows.
+2. Read-only: the rules change only through a database migration; there is no endpoint to edit them. Today the
+   only rule is `payoutFrequency`, which the server copies into the vacancy on Create, and on Update while
+   `DRAFT` (§3.2) — the form shows it **read-only**.
+3. What the old Field Config decided now comes from elsewhere: lunch, trial and week-off days are on the form
+   for **every** type (the trial in days for `SALARY`, in hours for the others — Create, item 4); the pay
+   fields come from `GET /api/v1/admin/payroll/pay-options?vacancyType=` (`docs/payroll-api.md` §6.12: show a
+   field when `editable` is `true`, and the "Overtime allowed" switch only when `overtimeOffered` is `true`).
 
 No endpoint-specific error cases exist for this one beyond the centrally-produced set in §1.
-
-#### PUT `/type-field-config/{vacancyType}/{fieldKey}`
-
-**Permission:** `vacancy.manage_field_config`
-
-Path `vacancyType` + `fieldKey` (both enums, in the URL) + body `UpdateVacancyTypeFieldConfigRequest`
-(§4.5): `visible` (boolean, required), `defaultValue` (string, optional, max 255 chars).
-
-**Response:** `ApiResponse<VacancyTypeFieldConfigResponse>` (§4.5) — same shared shape as the list
-endpoint's rows (§7). **Status: 200 OK.**
-
-1. Every `(vacancyType, fieldKey)` pair always has exactly one existing row (all 20 are seeded upfront) —
-   this is always an **in-place update** of `visible`/`defaultValue`, never a true insert, despite being
-   called "upsert" internally.
-2. Returns `404` only in the should-never-happen case the pair is somehow missing, rather than silently
-   creating an unexpected 21st row.
-
-| Code | HTTP | Why |
-|---|---|---|
-| `RESOURCE_NOT_FOUND` | 404 | The should-never-happen missing `(vacancyType, fieldKey)` row. |
-| `VALIDATION_ERROR` | 400 | `defaultValue` over 255 characters (Bean Validation), or `vacancyType`/`fieldKey` isn't a real enum literal — these are **path** segments, so this is a type-mismatch `400`, not `MALFORMED_REQUEST`. |
 
 ---
 
@@ -831,9 +902,8 @@ controller; there is no single-GET-by-id to compare it against (§7). **Status: 
 | Enum | Values | Where it's used |
 |---|---|---|
 | `VacancyStatus` | `DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED` | `status`. Only `DRAFT → PUBLISHED` is implemented anywhere (§3.1); the other two have no transition method or endpoint at all. |
-| `VacancyType` | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` | `vacancyType`. Picks the Pay Structure (same names as payroll's `PayStructureType`) and so how the quote and the minimum-wage check work (`docs/payroll-api.md` §6.12). Also gates the gross-pay-cap check (`SALARY`/`DAILY` only). Tier 1 locked once published. |
-| `PayoutFrequency` | `DAILY`, `WEEKLY`, `MONTHLY` | `payoutFrequency`. Deliberately no `FORTNIGHTLY`. Tier 1 locked once published. |
-| `VacancyTypeFieldKey` | `OVERTIME_TERMS`, `PAYOUT_FREQUENCY`, `TRIAL_PERIOD`, `WEEK_OFF_DAYS`, `LUNCH_TERMS` | `fieldKey` on `GET/PUT .../type-field-config`. 5 values × 4 `VacancyType` = 20 rows (§5.1). `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` were removed in step 1e. |
+| `VacancyType` | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` | `vacancyType`. Picks the Pay Structure (same names as payroll's `PayStructureType`) and so how the quote and the minimum-wage check work (`docs/payroll-api.md` §6.12). Also gates the gross-pay-cap check (`SALARY`/`DAILY` only), and picks the payout frequency (§4.5) and the trial unit (`SALARY` days, the others hours). Tier 1 locked once published. |
+| `PayoutFrequency` | `DAILY`, `MONTHLY` | `payoutFrequency` on `VacancyResponse` and `VacancyTypeRuleResponse` — never a request field. Set by the server from the type's rule (§4.5: `SALARY` → `MONTHLY`, the others → `DAILY`); fixed from publish on. `WEEKLY` was removed in step 1g (and there is no `FORTNIGHTLY`). |
 | `VacancyApplicationStatus` | `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` | `status` on `VacancyApplicationResponse`. Only `ACCEPTED` is ever written by any endpoint in this document — see §3.6. |
 | `ApplicationSource` | `WORKER_APPLIED`, `ADMIN_ASSIGNED` | `source`. Only `ADMIN_ASSIGNED` is ever produced by any endpoint here. |
 | `AssignmentEndedReason` | `AUTO_EXIT_ABSENCE`, `DAY1_NO_SHOW`, `COMPANY_REMOVAL`, `VACANCY_ENDED`, `VACANCY_CANCELLED`, `EXTENSION_CONFLICT` | `assignmentEndedReason` / refill signal `triggeredReason`. Of the six, this document's own endpoints write exactly two: `COMPANY_REMOVAL` (§5.2 remove) and `EXTENSION_CONFLICT` (§5.1 `PUT /{id}`, end-date extension). `AUTO_EXIT_ABSENCE`/`DAY1_NO_SHOW` are written by the attendance module (out of scope here). `VACANCY_ENDED`/`VACANCY_CANCELLED` have no writer anywhere yet. |
@@ -856,8 +926,8 @@ this module, endpoint by endpoint:
 - **`VacancyApplicationResponse` (§4.6) is shared across *three* endpoints**: `POST .../applications/assign`,
   `POST .../applications/remove`, and `GET .../applications` — the same reasoning (worker/admin names are
   cheap to batch-resolve).
-- **`VacancyTypeFieldConfigResponse` (§4.5) is shared** between `GET /type-field-config` (the list) and
-  `PUT /type-field-config/{vacancyType}/{fieldKey}` (the single-row update's response).
+- **`VacancyTypeRuleResponse` (§4.5)** is a dedicated DTO for `GET /type-rules`, the only endpoint that returns
+  it (a plain list; there is no single-type GET). It replaced the Field Config DTOs deleted in step 1g.
 - **`VacancyCostPreviewResponse` (§4.3) and `VacancyStatusHistoryResponse` (§4.4) are each a dedicated,
   single-purpose DTO**, not a list-vs-view split of anything — neither has a sibling single-GET/list
   endpoint of the same resource to share with in the first place (`GET /{id}/status-history` *is* the
@@ -869,15 +939,15 @@ this module, endpoint by endpoint:
 
 ## 8. Open Questions for the Backend Team
 
-1. *(Resolved in step 1e.)* `VacancyTypeFieldConfigService`'s Javadoc row count is corrected to the real
-   20 rows (5 keys × 4 types, after `V73`).
+1. *(Obsolete since step 1g.)* Was about `VacancyTypeFieldConfigService`'s Javadoc row count (corrected in
+   step 1e); Field Config, that service included, was deleted by `V76`.
 2. **`GET /{id}/status-history`'s `sort` parameter is not run through the same allowlist `GET /` uses**
    (confirmed by reading both service methods side by side). Whether an unknown `sort` property here fails
    cleanly with `400` or falls through to the generic `500 INTERNAL_ERROR` catch-all was not exercised
    against a live database for this document — flagging rather than guessing.
-3. *(Resolved in step 1e.)* The overtime terms now come from the Pay Structure, which always has an
-   Overtime Pay value and "starts after" hours for Salary, Daily and Hourly, so `overtimeAllowed=true` can no
-   longer leave them unset.
+3. *(Resolved in step 1e; tightened in step 1g.)* The overtime terms now come from the Pay Structure's
+   Overtime Pay (its value and "starts after" hours), and since step 1g `overtimeAllowed=true` is refused unless
+   the version in force has an active Overtime Pay with a value (§5.1), so it can no longer leave them unset.
 4. **`PUT /{id}`'s reliance on the database foreign key for a mismatched `designationId`/`companyAddressId`
    pair while `DRAFT`** is architecturally consistent with how `GlobalExceptionHandler` maps
    `DataIntegrityViolationException` to `409 CONFLICT`, but this specific path was not traced through an

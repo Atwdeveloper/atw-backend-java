@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.vacancy.api.admin.dto;
 
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -50,8 +49,8 @@ public record UpdateVacancyRequest(
         @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean foodProvided,
         @Schema(description = "Tier 1 - locked once PUBLISHED (compared as an order-independent set). Omit "
                 + "or send empty for none.", nullable = true) Set<DayOfWeek> weekOffDays,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean overtimeAllowed,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.", nullable = true) PayoutFrequency payoutFrequency,
+        @Schema(description = "Tier 1 - locked once PUBLISHED. Allowed only when the type's Pay Structure in force "
+                + "has an active Overtime Pay (never Piece Rate).") boolean overtimeAllowed,
         @Schema(description = "Tier 1 - locked once PUBLISHED (payroll then locks the complete values). The "
                 + "company's picks for the Pay Structure's Benefits and Extra Pay; send the full set every time "
                 + "(order doesn't matter).", nullable = true)
@@ -59,11 +58,13 @@ public record UpdateVacancyRequest(
         @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean transportSafetyConfirmed,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "2026-12-01")
         @NotNull LocalDate startDate,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "30", nullable = true)
+        @Schema(description = "Tier 1 - locked once PUBLISHED. SALARY only: the trial in days; omit for the other "
+                + "types.", example = "2", nullable = true)
         @PositiveOrZero Integer trialPeriodDays,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "40", nullable = true)
+        @Schema(description = "Tier 1 - locked once PUBLISHED. DAILY, HOURLY and PIECE_RATE only: the trial in paid "
+                + "hours; omit for SALARY.", example = "4", nullable = true)
         @PositiveOrZero Integer trialPeriodHours,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.") boolean trialPeriodPaid,
+        @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean trialPeriodPaid,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.") boolean autoRefillEnabled,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined. 0.0-9.9 "
                 + "(1 integer and 1 fraction digit).", example = "3.5", nullable = true)

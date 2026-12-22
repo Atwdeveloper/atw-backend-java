@@ -211,7 +211,9 @@ class PayStructureRulesTest {
     void f02_basicPay_cantBeMadeInactive() {
         assertThat(PayStructureRules.canBeInactive(BASIC_PAY)).isFalse();
         assertThat(PayStructureRules.canBeInactive(ALLOWANCE)).isTrue();
-        assertThat(PayStructureRules.canBeInactive(STATUTORY_BONUS)).isTrue();
+        assertThat(PayStructureRules.canBeInactive(STATUTORY_BONUS)).as("plan §18 AJ-4").isFalse();
+        assertThat(PayStructureRules.canBeInactive(EARNED_LEAVE)).as("plan §18 AJ-4").isFalse();
+        assertThat(PayStructureRules.canBeInactive(NIGHT_ALLOWANCE)).isTrue();
 
         StatusChangeEvaluation off = PayStructureRules.evaluateStatusChange(daily(), D_BASIC, false, ctx());
 
@@ -220,6 +222,24 @@ class PayStructureRulesTest {
         assertThat(comp(off.after(), D_BASIC).active()).isTrue();
         assertThat(off.warnings()).isEmpty();
         assertThat(off.ok()).isFalse();
+    }
+
+    @Test
+    void aj4_bonusAndEarnedLeave_cantBeMadeInactive() {
+        PayStructureSpec seed = daily();
+
+        StatusChangeEvaluation bonusOff = PayStructureRules.evaluateStatusChange(seed, D_BONUS, false, ctx());
+        StatusChangeEvaluation elOff = PayStructureRules.evaluateStatusChange(seed, D_EL, false, ctx());
+
+        assertThat(bonusOff.refusals()).extracting(RuleProblem::code, RuleProblem::message)
+                .containsExactly(tuple(ALWAYS_ACTIVE, comp(seed, D_BONUS).name()
+                        + " is always paid, so it can’t be made inactive."));
+        assertThat(elOff.refusals()).extracting(RuleProblem::code, RuleProblem::message)
+                .containsExactly(tuple(ALWAYS_ACTIVE, "Earned Leave is always paid, so it can’t be made inactive."));
+        assertThat(comp(bonusOff.after(), D_BONUS).active()).isTrue();
+        assertThat(comp(elOff.after(), D_EL).active()).isTrue();
+        assertThat(PayStructureRules.evaluateStatusChange(seed, D_BONUS, true, ctx()).refusals())
+                .as("switching an active Bonus on again is a no-op, not a refusal").isEmpty();
     }
 
     @Test
@@ -1179,8 +1199,18 @@ class PayStructureRulesTest {
 
         DeleteEvaluation builtIn = PayStructureRules.evaluateDelete(seed, D_BASIC, false);
         assertThat(builtIn.refusals()).extracting(RuleProblem::code, RuleProblem::message).containsExactly(
-                tuple(DELETE_BUILT_IN, "Basic Pay is a built-in, so it can’t be deleted. Make it inactive instead."));
+                tuple(DELETE_BUILT_IN, "Basic Pay is a built-in, so it can’t be deleted."));
         assertThat(builtIn.after()).isEqualTo(seed);
+        // "Make it inactive instead" only where that is possible: never for Basic Pay, the balance, Bonus or EL.
+        assertThat(PayStructureRules.evaluateDelete(seed, D_BONUS, false).refusals())
+                .extracting(RuleProblem::code, RuleProblem::message)
+                .containsExactly(tuple(DELETE_BUILT_IN, comp(seed, D_BONUS).name() + " is a built-in, so it can’t be deleted."));
+        assertThat(PayStructureRules.evaluateDelete(seed, D_EL, false).refusals())
+                .extracting(RuleProblem::message)
+                .containsExactly(comp(seed, D_EL).name() + " is a built-in, so it can’t be deleted.");
+        assertThat(PayStructureRules.evaluateDelete(seed, D_OT, false).refusals())
+                .extracting(RuleProblem::message)
+                .containsExactly(comp(seed, D_OT).name() + " is a built-in, so it can’t be deleted. Make it inactive instead.");
 
         DeleteEvaluation hra = PayStructureRules.evaluateDelete(seed, D_HRA, true);
         assertThat(hra.refusals()).extracting(RuleProblem::code, RuleProblem::message).containsExactly(
@@ -1371,8 +1401,8 @@ class PayStructureRulesTest {
                         tuple(OK, null, "Inside the pay rate uses 80.165% (100% or less); the balance gets 19.835%"),
                         tuple(OK, null, "No line below 0 at sample pay rates (minimum wage, 1.5×, 3×)"),
                         tuple(OK, null, "Bonus limits respect the legal minimum (8.33%)"),
-                        tuple(WARN, EL_INACTIVE, "Earned Leave is inactive. The law may still require it (CA to "
-                                + "confirm)."),
+                        tuple(BLOCK, EL_INACTIVE, "Earned Leave is inactive. Make it active: every vacancy pays "
+                                + "Earned Leave."),
                         tuple(WARN, OT_BELOW_MIN, "Overtime lower limit 1× is below the legal minimum 2×. Allowed, but "
                                 + "companies will see a warning (§2.5)."),
                         tuple(BLOCK, LIMITS_ORDER, "Default outside the company limits: Festival Pay"),
@@ -1526,9 +1556,8 @@ class PayStructureRulesTest {
                 .filteredOn(i -> BONUS_INACTIVE.equals(i.code()) || EL_INACTIVE.equals(i.code()))
                 .extracting(ActivationItem::status, ActivationItem::text, ActivationItem::componentIds)
                 .containsExactly(
-                        tuple(WARN, "Bonus is inactive. The Bonus Act may still require it (CA to confirm).",
-                                List.of(D_BONUS)),
-                        tuple(WARN, "Earned Leave is inactive. The law may still require it (CA to confirm).",
+                        tuple(BLOCK, "Bonus is inactive. Make it active: every vacancy pays Bonus.", List.of(D_BONUS)),
+                        tuple(BLOCK, "Earned Leave is inactive. Make it active: every vacancy pays Earned Leave.",
                                 List.of(D_EL)));
 
         PayStructureSpec atMinimum = seed.withComponent(withNumbers(comp(seed, D_OT), "2", "2", "3"));

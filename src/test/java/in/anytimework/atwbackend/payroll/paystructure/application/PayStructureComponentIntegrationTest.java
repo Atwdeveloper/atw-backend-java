@@ -81,6 +81,7 @@ import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKin
 import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind.NIGHT_ALLOWANCE;
 import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind.OVERTIME_PAY;
 import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind.STATUTORY_BONUS;
+import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind.EARNED_LEAVE;
 import static in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind.WEEK_OFF_WORK_PAY;
 import static in.anytimework.atwbackend.payroll.paystructure.domain.PaySection.BENEFITS;
 import static in.anytimework.atwbackend.payroll.paystructure.domain.PaySection.EXTRA_PAY;
@@ -933,7 +934,10 @@ class PayStructureComponentIntegrationTest {
         PayStructureVersionResponse.Component hra = component(draft, ALLOWANCE);
 
         assertOneProblem(refused(() -> controller.deleteComponent(dailyId, basic.componentId(), revision(dailyId))),
-                null, "Basic Pay is a built-in, so it can’t be deleted. Make it inactive instead.");
+                null, "Basic Pay is a built-in, so it can’t be deleted.");
+        PayStructureVersionResponse.Component overtime = component(draft, OVERTIME_PAY);
+        assertOneProblem(refused(() -> controller.deleteComponent(dailyId, overtime.componentId(), revision(dailyId))),
+                null, overtime.name() + " is a built-in, so it can’t be deleted. Make it inactive instead.");
 
         BusinessRuleException both = refused(() -> controller.deleteComponent(dailyId, hra.componentId(),
                 revision(dailyId)));
@@ -996,6 +1000,27 @@ class PayStructureComponentIntegrationTest {
                         new PayComponentStatusRequest(false, revision(dailyId)))),
                 null, "Basic Pay is always needed, so it can’t be made inactive.");
         assertThat(component(draftOf(dailyId), BASIC_PAY).active()).isTrue();
+    }
+
+    @Test
+    void d23_bonusAndEarnedLeaveCantBeMadeInactive() {
+        // Plan §18 AJ-4 (step 1g): every vacancy pays Bonus and Earned Leave.
+        UUID salaryId = structure(SALARY).id();
+        PayStructureVersionResponse draft = start(salaryId);
+        UUID bonus = component(draft, STATUTORY_BONUS).componentId();
+        UUID el = component(draft, EARNED_LEAVE).componentId();
+
+        assertOneProblem(refused(() -> controller.changeStatus(salaryId, bonus,
+                        new PayComponentStatusRequest(false, revision(salaryId)))),
+                null, "Bonus is always paid, so it can’t be made inactive.");
+        assertOneProblem(refused(() -> controller.changeStatus(salaryId, el,
+                        new PayComponentStatusRequest(false, revision(salaryId)))),
+                null, "Earned Leave is always paid, so it can’t be made inactive.");
+        PayStructureVersionResponse after = draftOf(salaryId);
+        assertThat(component(after, STATUTORY_BONUS).active()).isTrue();
+        assertThat(component(after, EARNED_LEAVE).active()).isTrue();
+        assertThat(component(after, STATUTORY_BONUS).canBeInactive()).isFalse();
+        assertThat(component(after, EARNED_LEAVE).canBeInactive()).isFalse();
     }
 
     @Test

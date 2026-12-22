@@ -283,8 +283,10 @@ public class AdminPayStructureController {
             **Super Admin only.**
 
             Only a component added in this draft and used in no other component's "Of which components?" list can \
-            be deleted. A built-in, or a component that is in an activated version, is refused (make it inactive \
-            instead); every reason comes back as a 422 `fieldErrors` entry.""")
+            be deleted. A built-in is refused (the message adds "Make it inactive instead." only when it can be \
+            made inactive: never for Basic Pay, the balance, Statutory Bonus or Earned Leave), and so is a \
+            component that is in an activated version (make it inactive instead); every reason comes back as a \
+            422 `fieldErrors` entry.""")
     public ApiResponse<PayStructureDraftResponse> deleteComponent(
             @PathVariable UUID id, @PathVariable UUID componentId,
             @Parameter(description = "The structure's `revision` (design D16).") @RequestParam long expectedRevision) {
@@ -327,10 +329,11 @@ public class AdminPayStructureController {
     @Operation(summary = "Make a component active or inactive", description = """
             **Super Admin only.**
 
-            Basic Pay and the balance can never be made inactive. Making a Pay Rate Breakup or Benefits row active \
-            again is refused when the inside of the pay rate would go over 100%. Making a component inactive is \
-            otherwise never refused: what it affects (for example a base item that now counts as ₹0) comes back in \
-            `warnings`, and Activate blocks later if it must.""")
+            Basic Pay and the balance (always needed) and, since step 1g, Statutory Bonus and Earned Leave (always \
+            paid) can never be made inactive: a 422 whose `fieldErrors` entry has no `field`. Making a Pay Rate \
+            Breakup or Benefits row active again is refused when the inside of the pay rate would go over 100%. \
+            Making a component inactive is otherwise never refused: what it affects (for example a base item that \
+            now counts as ₹0) comes back in `warnings`, and Activate blocks later if it must.""")
     public ApiResponse<PayStructureDraftResponse> changeStatus(
             @PathVariable UUID id, @PathVariable UUID componentId,
             @Valid @RequestBody PayComponentStatusRequest request) {

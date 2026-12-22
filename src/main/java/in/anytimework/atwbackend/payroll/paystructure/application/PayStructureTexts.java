@@ -84,10 +84,10 @@ public final class PayStructureTexts {
                     + "reorder).";
             case STATUTORY_BONUS -> "The company value can never go below the legal minimum (a dated setting). Tick "
                     + "“Apply the government ceiling” to cap the base at max(" + ceilingAmount(bonusBaseCeiling)
-                    + ", minimum wage × days in month) (§3.6; the ₹ amount is in Payroll Settings → Legal limits). If "
-                    + "you make it inactive, Activate warns you, because the Bonus Act may still require it.";
+                    + ", minimum wage × days in month) (§3.6; the ₹ amount is in Payroll Settings → Legal limits). It "
+                    + "is always paid, so it can’t be made inactive.";
             case EARNED_LEAVE -> "Can’t go below the EL floor (a dated setting). A salary EL leave day is paid from "
-                    + "the EL fund. If you make it inactive, Activate warns you.";
+                    + "the EL fund. It is always paid, so it can’t be made inactive.";
             case OTHER_BENEFIT -> "A plain benefit. Included: % only. Not included: %, Days of Pay, or a Flat Amount "
                     + "in the pay rate’s own unit (Salary per month, Daily per day, Hourly per hour, Piece Rate per "
                     + "piece).";
@@ -147,6 +147,8 @@ public final class PayStructureTexts {
         return switch (kind) {
             case BASIC_PAY -> "Basic Pay is always needed";
             case BALANCE_OF_PAY_RATE -> "The balance is always needed, so the parts add up to the rate";
+            case STATUTORY_BONUS -> "Bonus is always paid";
+            case EARNED_LEAVE -> "Earned Leave is always paid";
             default -> null;
         };
     }
@@ -335,6 +337,11 @@ public final class PayStructureTexts {
     /** The refusal when Basic Pay is switched off. */
     public static String basicAlwaysNeeded() {
         return "Basic Pay is always needed, so it can’t be made inactive.";
+    }
+
+    /** The refusal when Bonus or Earned Leave is switched off (plan §18 AJ-4). */
+    public static String alwaysPaid(String name) {
+        return name + " is always paid, so it can’t be made inactive.";
     }
 
     /** The refusal when the balance is switched off. */

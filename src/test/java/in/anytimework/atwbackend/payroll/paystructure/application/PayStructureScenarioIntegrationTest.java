@@ -630,30 +630,31 @@ class PayStructureScenarioIntegrationTest {
     // ================================================================================================== F20
 
     @Test
-    void f20_esicSwitchedOff_andEarnedLeaveInactive_inTryIt_andActivateWarnsAboutEl() {
+    void f20_esicSwitchedOff_inTryIt_andEarnedLeaveCantBeMadeInactive() {
         UUID salaryId = api.structure(SALARY).id();
         PayStructureVersionResponse draft = api.start(salaryId).draft();
         UUID esic = category(draft, "ESIC");
         UUID el = component(draft, EARNED_LEAVE).componentId();
 
         PayStructureDraftResponse switched = api.switchRow(salaryId, off(esic));
-        PayStructureDraftResponse inactive = api.status(salaryId, el, false);
+        // Plan §18 AJ-4 (step 1g): Earned Leave is always paid, so the status change is refused.
+        BusinessRuleException refused = api.refused(BusinessRuleException.class, () -> controller.changeStatus(
+                salaryId, el, new PayComponentStatusRequest(false, api.revision(salaryId))));
 
         assertThat(switched.message()).isEqualTo("ESIC switched off for Salary in the draft.");
-        assertThat(inactive.message()).isEqualTo("Earned Leave is now inactive in the draft.");
-        assertThat(inactive.draft().statutoryCategories()).filteredOn(s -> s.statutoryCategoryId().equals(esic))
+        assertThat(switched.draft().statutoryCategories()).filteredOn(s -> s.statutoryCategoryId().equals(esic))
                 .extracting(PayStructureVersionResponse.StatutorySwitch::enabled).containsExactly(false);
-        assertThat(PayStructureTestClient.byId(inactive.draft(), el).active()).isFalse();
+        assertThat(refused).hasMessage("Earned Leave is always paid, so it can’t be made inactive.");
+        assertThat(refused.getStatus().value()).isEqualTo(422);
+        assertThat(component(api.draftOf(salaryId), EARNED_LEAVE).active()).isTrue();
+        assertThat(component(api.draftOf(salaryId), EARNED_LEAVE).canBeInactive()).isFalse();
         PayStructureTryResponse tried = api.tryIt(draft.versionId(), sample("20000", null));
-        assertThat(tried.lines()).extracting(PayStructureTryResponse.Line::name)
-                .containsExactly("Basic Pay", "House Rent Allowance", "Conveyance Allowance", "Bonus");
         assertThat(tried.statutoryRows()).extracting(PayStructureTryResponse.StatutoryRow::categoryCode)
                 .doesNotContain("ESIC");
         assertThat(notes(tried)).contains("NOTE: ESIC is switched off for this vacancy type.");
         PayStructureActivationCheckResponse check = api.check(salaryId, today().plusDays(1));
-        assertThat(check.items()).contains(new PayStructureActivationCheckResponse.Item(ActivationItem.Status.WARN,
-                "Earned Leave is inactive. The law may still require it (CA to confirm).", RuleCodes.EL_INACTIVE,
-                List.of(el)));
+        assertThat(check.items()).extracting(PayStructureActivationCheckResponse.Item::code)
+                .doesNotContain(RuleCodes.EL_INACTIVE, RuleCodes.BONUS_INACTIVE);
         assertThat(check.canActivate()).isTrue();
     }
 

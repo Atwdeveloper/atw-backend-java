@@ -211,7 +211,7 @@ class AdminAttendanceControllerIntegrationTest {
             LocalDate startDate = LocalDate.now().plusDays(7);
             CreateVacancyRequest createRequest = new CreateVacancyRequest(company.id(), addressId, designationId,
                     VacancyType.SALARY, 5, new BigDecimal("20000.00"), startDate, startDate.plusMonths(6),
-                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, null, List.of(), false, null, null, false, true, null);
+                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
             VacancyResponse draft = vacancyController.create(createRequest).data();
             VacancyResponse published = vacancyController.publish(draft.id()).data();
 

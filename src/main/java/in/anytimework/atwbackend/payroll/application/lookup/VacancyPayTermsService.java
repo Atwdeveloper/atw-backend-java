@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.payroll.application.lookup;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -19,9 +20,12 @@ public interface VacancyPayTermsService {
 
     /**
      * The draft check run when a vacancy is saved: every value must be a company choice of the version in force
-     * today, inside its limits. Field names are {@code payValues[i].value} / {@code payValues[i].startsAfterHours}.
+     * today, inside its limits, and {@code overtimeAllowed} needs an active Overtime Pay in that version (plan §18
+     * AJ-5; Piece Rate has none). Field names are {@code payValues[i].value} / {@code payValues[i].startsAfterHours} /
+     * {@code overtimeAllowed}. With no values and overtime off nothing is read, so a draft can be saved before any
+     * Pay Structure version is in force.
      */
-    void checkPayValues(PayStructureType vacancyType, List<VacancyPayValue> payValues);
+    void checkDraftPayTerms(PayStructureType vacancyType, List<VacancyPayValue> payValues, boolean overtimeAllowed);
 
     /** A quote on the version, settings and law in force today, without saving anything. */
     VacancyPayQuote preview(VacancyPayFacts facts);
@@ -45,4 +49,12 @@ public interface VacancyPayTermsService {
      * that date or its locked version has no active Overtime Pay (Piece Rate).
      */
     OptionalInt overtimeStartsAfterHours(UUID vacancyId, LocalDate date);
+
+    /**
+     * One shift's paid time in whole minutes (plan §18 AJ-7): start to end (an end at or before the start is the next
+     * day) minus the lunch break when it is unpaid. Every Daily, Hourly and Piece Rate quote's {@code payableHours} is
+     * this figure in hours (a Salary quote's is {@code null}). It reads no setting, rate or version, so it never fails;
+     * it is 0 or less for a nonsense shift (the caller refuses that).
+     */
+    long paidMinutesPerShift(LocalTime shiftStartTime, LocalTime shiftEndTime, int lunchDurationMinutes, boolean lunchPaid);
 }
