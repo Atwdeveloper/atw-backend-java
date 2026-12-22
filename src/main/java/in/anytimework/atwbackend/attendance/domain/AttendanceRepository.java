@@ -37,7 +37,7 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     Optional<Attendance> findByVacancyApplicationIdAndAttendanceDateForUpdate(
             @Param("vacancyApplicationId") UUID vacancyApplicationId, @Param("attendanceDate") LocalDate attendanceDate);
 
-    /** Locked single-row read for {@code approveAttendance}/{@code markForgottenCheckout} - both read-then-write an EXISTING row, same "serialize concurrent approvals of the same row" reasoning as {@code VacancyRepository#findByIdForUpdate}. */
+    /** Locked single-row read for the writes on an EXISTING day (flagging a forgotten check-out, units, deciding its requests) - every writer locks the day first, then its decisions, so concurrent changes to one day queue up (same reasoning as {@code VacancyRepository#findByIdForUpdate}). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Attendance a where a.id = :id")
     Optional<Attendance> findByIdForUpdate(@Param("id") UUID id);
@@ -52,19 +52,24 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     List<Attendance> findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
             Collection<UUID> vacancyApplicationIds, LocalDate from, LocalDate to);
 
-    /** Backs {@code AttendanceService.checkIn}'s "no still-open punch" guard - a worker cannot check in again before checking out of their current open day. */
-    boolean existsByVacancyApplicationIdAndCheckOutAtIsNull(UUID vacancyApplicationId);
-
     /**
-     * Locked read of the one currently-OPEN (checked-in, not yet checked-out) row for this assignment -
-     * {@code AttendanceService.checkOut} resolves which row to complete through this, not a caller-supplied
-     * attendance id or date (the caller only knows "check me out now"; this also naturally handles a
-     * midnight-crossing night shift, whose {@code attendanceDate} was already fixed at check-in time to the
-     * shift's own start date). Serializes two concurrent check-out attempts for the same assignment.
+     * Locked read of this assignment's OPEN days (checked in, not yet checked out), oldest first - normally none or
+     * one. Check-out completes the open day through this (the caller only knows "check me out now"; a night shift's
+     * date was fixed at check-in), and check-in refuses while one is still before its cut-off or flags it as a
+     * forgotten check-out once past it (payroll redesign step 1h-2). A close-out absence has no check-in, so it is
+     * never "open" (before step 1h-2 the check-in guard missed that and refused every check-in after an absence).
+     * Served by {@code idx_attendance_open_check_in}. Serializes two concurrent punches of the same assignment.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select a from Attendance a where a.vacancyApplicationId = :vacancyApplicationId and a.checkOutAt is null and a.checkInAt is not null")
-    Optional<Attendance> findOpenPunchForUpdate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+    @Query("select a from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
+            + "and a.checkInAt is not null and a.checkOutAt is null order by a.attendanceDate asc")
+    List<Attendance> findOpenCheckInsForUpdate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+
+    /** Whether this assignment has an open day (checked in, not checked out) on a date other than {@code date}: a manual entry without a check-out may not open a second one. */
+    @Query("select count(a) > 0 from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
+            + "and a.checkInAt is not null and a.checkOutAt is null and a.attendanceDate <> :date")
+    boolean existsOpenCheckInOnOtherDate(@Param("vacancyApplicationId") UUID vacancyApplicationId,
+                                         @Param("date") LocalDate date);
 
     /**
      * The most recent N attendance rows for one assignment, newest first - backs the 3-consecutive-
@@ -111,11 +116,16 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
                                                                                 AttendanceStatus status, Pageable pageable);
 
     /**
-     * Backs {@code attendance.application.lookup.AttendanceLookupServiceImpl#countDistinctWorkedDays} -
-     * the uniform module's free-uniform-eligibility threshold (requirement #1). DB-side COUNT DISTINCT,
-     * never loads rows into Java.
+     * Backs {@code attendance.application.lookup.AttendanceLookupServiceImpl#countDistinctWorkedDays} - the uniform
+     * module's free-uniform-eligibility threshold: the distinct dates the worker was present, leaving out a manual
+     * entry still waiting for its decision (it may yet be rejected, and a rejected one is an absence - plan §18 AN-2).
+     * A face-verified punch counts even while its other decisions wait. DB-side COUNT DISTINCT, never loads rows.
      */
-    @Query("select count(distinct a.attendanceDate) from Attendance a where a.vacancyApplicationId in :vacancyApplicationIds and a.status = :status")
-    long countDistinctAttendanceDateByVacancyApplicationIdInAndStatus(
-            @Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds, @Param("status") AttendanceStatus status);
+    @Query("select count(distinct a.attendanceDate) from Attendance a where a.vacancyApplicationId in :vacancyApplicationIds "
+            + "and a.status = in.anytimework.atwbackend.attendance.domain.AttendanceStatus.PRESENT "
+            + "and not exists (select ap.id from AttendanceApproval ap where ap.attendanceId = a.id "
+            + "and ap.supersededAt is null "
+            + "and ap.subject = in.anytimework.atwbackend.attendance.domain.ApprovalSubject.MANUAL_ENTRY "
+            + "and ap.status = in.anytimework.atwbackend.attendance.domain.ApprovalStatus.PENDING)")
+    long countDistinctConfirmedPresentDates(@Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds);
 }

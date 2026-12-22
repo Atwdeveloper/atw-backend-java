@@ -1,15 +1,19 @@
 package in.anytimework.atwbackend.devseed;
 
+import in.anytimework.atwbackend.attendance.application.AttendanceApprovalService;
+import in.anytimework.atwbackend.attendance.application.AttendanceApprovalView;
 import in.anytimework.atwbackend.attendance.application.AttendanceDetailView;
 import in.anytimework.atwbackend.attendance.application.LeaveApplicationService;
 import in.anytimework.atwbackend.attendance.application.ManualAttendanceService;
 import in.anytimework.atwbackend.attendance.application.WorkerElBalanceService;
+import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,21 +30,18 @@ import java.util.UUID;
  * missing days) are turned into absences later by the close-out that {@code runSweep()} runs first - see
  * {@link DevDataSeeder}.
  *
- * <p><strong>Why a SECOND admin matters here.</strong> {@code ManualAttendanceService.recordOne}/
- * {@code recordUnitsCompleted} immediately self-approve whenever no admin OTHER than the recorder holds
- * the approve permission (by design, not a bug - see that method's own Javadoc). With only one admin in
- * the database, EVERY row created here would instantly show {@code SELF_APPROVED} and the UI's
- * pending-approval worklist could never have anything genuinely pending to demo. Recording as one admin
- * and approving as the other (both super-admins - see {@link SeedContext#secondAdminId}) keeps most rows
- * cleanly {@code APPROVED}, and a deliberate few are left un-approved on purpose instead. Those few sit at the end of
- * the history ({@link SeedContext#lastWorkday()}), because the sweep stops at the first unfinished day and waits.</p>
+ * <p><strong>Why a SECOND admin matters here.</strong> A manual entry and recorded units are requests decided by a
+ * different admin, and they are self-approved at once whenever no admin OTHER than the recorder holds the approve
+ * permission (by design, not a bug - see {@code ManualAttendanceService}). With only one admin in the database, EVERY
+ * request created here would instantly show {@code SELF_APPROVED} and the approvals queue could never have anything
+ * genuinely pending to demo. Recording as one admin and approving as the other through the approvals queue's own
+ * service (both super-admins - see {@link SeedContext#secondAdminId}) keeps most days cleanly {@code APPROVED}, and a
+ * deliberate few requests are left pending on purpose instead. Those few sit at the end of the history
+ * ({@link SeedContext#lastWorkday()}), because the sweep stops at the first unfinished day and waits.</p>
  *
- * <p><strong>Why no OVERTIME credit is seeded anywhere.</strong> {@code Attendance}'s manual-entry
- * constructor never sets {@code overtimeMinutes} at all (confirmed directly in {@code Attendance.java} -
- * only the LIVE check-in/check-out path computes and stores it). Producing a real overtime credit would
- * need an actual face-auth-verified live punch, which needs real image bytes this seeder cannot
- * fabricate - a disclosed, deliberate gap, not an oversight. Nobody works a Sunday either, so there is no
- * week-off-work credit.</p>
+ * <p><strong>Why no OVERTIME credit is seeded anywhere.</strong> A manual entry records overtime from its times (payroll
+ * redesign step 1h-2), but every seeded check-out is within the grace after the shift end, so none is recorded. Nobody
+ * works a Sunday either, so there is no week-off-work credit.</p>
  */
 @Component
 public class DevSeedAttendance {
@@ -48,16 +49,21 @@ public class DevSeedAttendance {
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
     private final ManualAttendanceService manualAttendanceService;
+    private final AttendanceApprovalService approvalService;
     private final AttendanceRepository attendanceRepository;
     private final LeaveApplicationService leaveApplicationService;
     private final WorkerElBalanceService workerElBalanceService;
+    private final Clock clock;
 
-    public DevSeedAttendance(ManualAttendanceService manualAttendanceService, AttendanceRepository attendanceRepository,
-                             LeaveApplicationService leaveApplicationService, WorkerElBalanceService workerElBalanceService) {
+    public DevSeedAttendance(ManualAttendanceService manualAttendanceService, AttendanceApprovalService approvalService,
+                             AttendanceRepository attendanceRepository, LeaveApplicationService leaveApplicationService,
+                             WorkerElBalanceService workerElBalanceService, Clock clock) {
         this.manualAttendanceService = manualAttendanceService;
+        this.approvalService = approvalService;
         this.attendanceRepository = attendanceRepository;
         this.leaveApplicationService = leaveApplicationService;
         this.workerElBalanceService = workerElBalanceService;
+        this.clock = clock;
     }
 
     /** Step 1: every worker's attendance up to yesterday, except Ajay's (see the two machine_operator_a methods). */
@@ -98,10 +104,12 @@ public class DevSeedAttendance {
         // uses for a derived absence (AttendanceServiceTest exercises this exact constructor directly),
         // so this is a faithful, side-effect-free direct write, not a service-layer bypass of real logic.
         attendanceRepository.save(new Attendance(b, strayAbsence, AttendanceStatus.ABSENT_UNEXCUSED));
-        // Forgotten-checkout demo, deliberately left un-approved (pending worklist item #1).
-        AttendanceDetailView forgotten = manualAttendanceService.recordManualAttendance(
-                b, forgottenCheckoutDay, atIst(forgottenCheckoutDay, 22, 10), null, ctx.superAdminId);
-        manualAttendanceService.markForgottenCheckout(forgotten.row().id());
+        // Forgotten-checkout demo, deliberately left pending (pending worklist item #1): the worker checked in by face
+        // and never checked out. A punch can't be made for a past shift, so the open day is written directly, as that
+        // face check-in left it (no location, a passing score), then flagged through the real service.
+        Attendance open = attendanceRepository.save(new Attendance(b, forgottenCheckoutDay,
+                atIst(forgottenCheckoutDay, 22, 10), null, null, false, "devseed-kiosk", true, 0.97));
+        manualAttendanceService.markForgottenCheckout(open.getId(), ctx.superAdminId);
 
         UUID c = ctx.assignments.get("security_guard_c");
         for (LocalDate date : workingDays(LocalDate.of(2026, 10, 1), ctx.yesterday())) {
@@ -110,10 +118,18 @@ public class DevSeedAttendance {
         // security_guard_d: fresh hire today, deliberately zero attendance rows.
     }
 
+    /**
+     * A night shift's day, checked out the next morning. Skipped when that morning hasn't come yet (the seeder run
+     * between midnight and the shift end): a manual entry can't record a time still to come, and the shift is still
+     * going on, so the close-out doesn't count it as missed either.
+     */
     private void recordAndApproveNightShift(SeedContext ctx, UUID assignmentId, LocalDate date, int checkInHour,
                                              int checkInMinute, int checkOutHour, int checkOutMinute) {
         Instant checkIn = atIst(date, checkInHour, checkInMinute);
         Instant checkOut = atIst(date.plusDays(1), checkOutHour, checkOutMinute);
+        if (checkOut.isAfter(clock.instant())) {
+            return;
+        }
         recordAndApproveDay(ctx, assignmentId, date, checkIn, checkOut);
     }
 
@@ -132,7 +148,7 @@ public class DevSeedAttendance {
                 recordAndApproveDay(ctx, b, date, atIst(date, 9, 4), atIst(date, 18, 2));
             }
         }
-        // The last working day's entry left genuinely PENDING_APPROVAL (pending worklist item #2 - plain MANUAL_ENTRY).
+        // The last working day's entry left genuinely pending (pending worklist item #2 - a MANUAL_ENTRY request).
         manualAttendanceService.recordManualAttendance(b, pendingDay, atIst(pendingDay, 9, 6), atIst(pendingDay, 18, 1), ctx.secondAdminId);
     }
 
@@ -155,7 +171,7 @@ public class DevSeedAttendance {
                 recordAndApproveUnits(ctx, attendanceId, new BigDecimal("32"));
             }
         }
-        // Day-level approved normally, but units left PENDING_APPROVAL (pending worklist item #3 - units track).
+        // The day approved normally, but its units left pending (pending worklist item #3 - a UNITS request).
         UUID pendingAttendanceId = recordAndApproveDay(ctx, b, pendingUnitsDay, atIst(pendingUnitsDay, 8, 2), atIst(pendingUnitsDay, 17, 3));
         manualAttendanceService.recordUnitsCompleted(pendingAttendanceId, new BigDecimal("30"), ctx.secondAdminId);
     }
@@ -259,16 +275,24 @@ public class DevSeedAttendance {
 
     // --- shared helpers --------------------------------------------------------------------------
 
-    /** Records as the primary admin, approves as the second admin - see this class's own Javadoc. */
+    /** Records as the primary admin, approves its requests as the second admin - see this class's own Javadoc. */
     private UUID recordAndApproveDay(SeedContext ctx, UUID assignmentId, LocalDate date, Instant checkIn, Instant checkOut) {
         AttendanceDetailView view = manualAttendanceService.recordManualAttendance(assignmentId, date, checkIn, checkOut, ctx.superAdminId);
-        view = manualAttendanceService.approveAttendance(view.row().id(), ctx.secondAdminId, null);
+        approvePending(ctx, view);
         return view.row().id();
     }
 
     private void recordAndApproveUnits(SeedContext ctx, UUID attendanceId, BigDecimal units) {
-        AttendanceDetailView view = manualAttendanceService.recordUnitsCompleted(attendanceId, units, ctx.superAdminId);
-        manualAttendanceService.approveUnits(view.row().id(), ctx.secondAdminId);
+        approvePending(ctx, manualAttendanceService.recordUnitsCompleted(attendanceId, units, ctx.superAdminId));
+    }
+
+    /** Approves, as the second admin, every request still pending on the day (as they stand). */
+    private void approvePending(SeedContext ctx, AttendanceDetailView view) {
+        for (AttendanceApprovalView approval : view.row().approvals()) {
+            if (approval.status() == ApprovalStatus.PENDING) {
+                approvalService.approve(approval.id(), ctx.secondAdminId, null, null, null);
+            }
+        }
     }
 
     /** Every day from {@code start} to {@code endInclusive} except Sundays (every seeded vacancy's week-off). */

@@ -17,7 +17,7 @@ import java.util.UUID;
  * One calendar day's attendance fact for one {@code vacancy_application} (worker assignment) - no
  * half-day concept exists anywhere in this system (one calendar day = one attendance record, per the
  * governing spec). A night shift spanning midnight belongs to the date it STARTS (see
- * {@code AttendanceService#resolveAttendanceDate}).
+ * {@code ShiftWindow#shiftDateFor}).
  *
  * <p>The single entity mapping the {@code attendance} table (created by {@code V53__attendance.sql},
  * ALTERed by {@code V54__attendance_manual_and_leave.sql} with {@link #checkOutPrefilled}/
@@ -101,28 +101,25 @@ public class Attendance extends BaseEntity {
     @Column(name = "check_out_face_score")
     private Double checkOutFaceScore;
 
-    /** True once {@link #markForgottenCheckout} has stamped {@link #checkOutAt} with the vacancy's own scheduled shift-end, because the worker never actually checked out - see this class's own Javadoc. Reset to {@code false} by {@link #reapplyManualEntry} the moment a genuinely-supplied check-out time replaces it (see that method's own Javadoc). */
+    /**
+     * True once this day was flagged as a forgotten check-out ({@link #markForgottenCheckout}): {@link #checkOutAt} was
+     * pre-filled with the shift end because the worker never checked out. A permanent fact about the day (payroll
+     * redesign step 1h-2): it stays true after an approver moves the time earlier or an admin enters the day again, so
+     * the check-out of a flagged day can never move later than the shift end by any path (plan §18 AJ-13; plan answer
+     * 3: a forgotten check-out stays capped at the shift end).
+     */
     @Column(name = "check_out_prefilled", nullable = false)
     private boolean checkOutPrefilled;
 
-    /** Non-negative; only ever set by {@link #recordCheckOut} once the vacancy's overtime threshold is actually met - see {@code AttendanceService#computeCheckOut}. */
+    /**
+     * The overtime minutes recorded for the day (non-negative; null for none): worked out at check-out, or from a manual
+     * entry's times (plan answer 3). What is paid also depends on the day's {@code OVERTIME} decision when the company's
+     * overtime mode is Manual (the approver may cut the minutes) - see {@code AttendanceApproval}.
+     */
     @Column(name = "overtime_minutes")
     private Integer overtimeMinutes;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "approval_status", nullable = false, length = 20)
-    private ApprovalStatus approvalStatus;
-
-    @Enumerated(EnumType.STRING)
-    @Column(name = "approval_reason", length = 30)
-    private ApprovalReason approvalReason;
-
-    @Column(name = "approved_by_admin_id")
-    private UUID approvedByAdminId;
-
-    @Column(name = "approved_at")
-    private Instant approvedAt;
-
+    /** The admin who entered the day by hand (a MANUAL row); null for an online punch or a close-out row. */
     @Column(name = "recorded_by_admin_id")
     private UUID recordedByAdminId;
 
@@ -130,29 +127,15 @@ public class Attendance extends BaseEntity {
     @Column(name = "is_bulk_entry", nullable = false)
     private boolean bulkEntry;
 
-    /** PIECE_RATE-only: the admin-recorded completed-units count for this day - see {@link #recordUnitsCompleted}'s own Javadoc. Null until recorded. */
+    /**
+     * PIECE_RATE-only: the units an admin recorded for this day - see {@link #recordUnitsCompleted}. Null until recorded.
+     * Their maker-checker decision is a {@code UNITS} {@code AttendanceApproval} (step 1h-2).
+     */
     @Column(name = "units_completed", precision = 10, scale = 2)
     private BigDecimal unitsCompleted;
 
     @Column(name = "units_recorded_by_admin_id")
     private UUID unitsRecordedByAdminId;
-
-    /**
-     * {@link #unitsCompleted}'s OWN, SEPARATE maker-checker track - deliberately NOT the same column pair
-     * {@link #approvalStatus}/{@link #approvalReason} use for this row's day-level approval (late-arrival/
-     * forgotten-checkout/overtime/manual-entry): a single {@code approval_reason} column can only hold one
-     * value, so the units figure needs its own independent lane that can be pending while the day-level
-     * approval is already resolved, or vice versa.
-     */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "units_approval_status", length = 20)
-    private ApprovalStatus unitsApprovalStatus;
-
-    @Column(name = "units_approved_by_admin_id")
-    private UUID unitsApprovedByAdminId;
-
-    @Column(name = "units_approved_at")
-    private Instant unitsApprovedAt;
 
     protected Attendance() {
         // required by JPA
@@ -162,10 +145,8 @@ public class Attendance extends BaseEntity {
      * A fresh {@code ONLINE_PUNCH} check-in - always starts {@link AttendanceStatus#PRESENT} (the worker
      * punched in, so they are present; status never flips away from {@code PRESENT} at check-out either,
      * since nothing in the governing spec's worked checkout examples describes a mid-shift departure as
-     * "absent" - see {@code AttendanceService}'s own Javadoc) and {@link ApprovalStatus#NOT_REQUIRED} (the
-     * caller/service routes to {@link ApprovalStatus#PENDING_APPROVAL} afterward, via
-     * {@link #routeToApproval}, only if this specific day's late-arrival/week-off-work condition applies
-     * AND the company's matching setting is {@code MANUAL} - see {@code AttendanceSetting}).
+     * "absent" - see {@code AttendanceService}'s own Javadoc). The decisions the day needs (a late arrival or a normal
+     * day in Manual mode, week-off work) are {@code AttendanceApproval} rows the service opens afterward.
      * {@code checkInFaceVerified}/{@code checkInFaceScore} are always supplied here because
      * {@code AttendanceService.checkIn} rejects (throws, nothing persisted) before ever reaching this
      * constructor if the face-verification result is not a match - see that method's own Javadoc.
@@ -184,7 +165,6 @@ public class Attendance extends BaseEntity {
         this.checkInDeviceId = checkInDeviceId;
         this.checkInFaceVerified = checkInFaceVerified;
         this.checkInFaceScore = checkInFaceScore;
-        this.approvalStatus = ApprovalStatus.NOT_REQUIRED;
     }
 
     /**
@@ -202,39 +182,34 @@ public class Attendance extends BaseEntity {
         this.attendanceDate = attendanceDate;
         this.status = status;
         this.entryMethod = EntryMethod.SYSTEM_DERIVED;
-        this.approvalStatus = ApprovalStatus.NOT_REQUIRED;
     }
 
     /**
-     * A fresh MANUAL attendance row - {@code ManualAttendanceService.recordManualAttendance}'s only
-     * constructor path (an existing row for the same (vacancyApplicationId, attendanceDate) is instead
-     * corrected via {@link #reapplyManualEntry}, never re-constructed). Always starts {@code status =
-     * PRESENT} (a manual entry exists specifically because the worker WAS there and it simply couldn't be
-     * punched online - there is no "manually record an absence" concept via this constructor; an absence
-     * is a derived fact, never an asserted one) and {@code approvalStatus = PENDING_APPROVAL}/{@code
-     * approvalReason = MANUAL_ENTRY} - the service calls {@link #markSelfApproved} immediately afterward
-     * if it determines no other eligible approver exists (see that method's own Javadoc).
-     * {@code checkOutAt} may be null (the worker's shift may still be ongoing at the moment this is
-     * recorded).
+     * A fresh MANUAL attendance row - {@code ManualAttendanceService.recordManualAttendance}'s only constructor path (an
+     * existing row for the same (vacancyApplicationId, attendanceDate) is instead corrected via
+     * {@link #reapplyManualEntry}). Always starts {@code status = PRESENT}: a manual entry exists because the worker WAS
+     * there and it couldn't be punched online (an absence is a derived fact, never an asserted one). Its
+     * {@code MANUAL_ENTRY} decision (and any overtime or week-off decision) is an {@code AttendanceApproval} the service
+     * opens. {@code checkOutAt} may be null (the shift may still be going on); {@code overtimeMinutes} is what the
+     * entered times record (plan answer 3: a manual entry may carry overtime).
      */
     public Attendance(UUID vacancyApplicationId, LocalDate attendanceDate, Instant checkInAt, Instant checkOutAt,
-                      UUID recordedByAdminId, boolean bulkEntry) {
+                      Integer overtimeMinutes, UUID recordedByAdminId, boolean bulkEntry) {
         this.vacancyApplicationId = vacancyApplicationId;
         this.attendanceDate = attendanceDate;
         this.status = AttendanceStatus.PRESENT;
         this.entryMethod = EntryMethod.MANUAL;
         this.checkInAt = checkInAt;
         this.checkOutAt = checkOutAt;
+        this.overtimeMinutes = overtimeMinutes;
         this.recordedByAdminId = recordedByAdminId;
         this.bulkEntry = bulkEntry;
-        this.approvalStatus = ApprovalStatus.PENDING_APPROVAL;
-        this.approvalReason = ApprovalReason.MANUAL_ENTRY;
     }
 
     /**
      * Records the check-out side of an {@code ONLINE_PUNCH} day - a dumb setter; every rule (which
      * {@code paidToTime} would apply, whether overtime's threshold was actually met, the resulting
-     * {@code overtimeMinutes}) is computed by {@code AttendanceService.computeCheckOut} BEFORE this is
+     * {@code overtimeMinutes}) is computed by {@code AttendanceService.recordedOvertimeMinutes} BEFORE this is
      * called. {@code checkOutFaceVerified}/{@code checkOutFaceScore} are always supplied for the same
      * reason {@link #Attendance(UUID, LocalDate, Instant, Double, Double, boolean, String, boolean, double)
      * the check-in constructor}'s own are - a failed verification never reaches this method.
@@ -253,37 +228,16 @@ public class Attendance extends BaseEntity {
     }
 
     /**
-     * Routes this row to {@link ApprovalStatus#PENDING_APPROVAL} for the given reason - a dumb setter,
-     * ALWAYS overwrites (never checks "is this already pending for a different reason") - see
-     * {@code AttendanceService}'s own Javadoc for the precedence it applies before ever calling this
-     * (the single {@code approval_reason} column can hold only one value, so when more than one
-     * manual-mode condition applies to the same day, the service decides which one wins; this method has
-     * no opinion of its own).
+     * Re-applies a manual entry onto an ALREADY-EXISTING row for this same (vacancyApplicationId, attendanceDate): a
+     * close-out absence the worker did come for after all, an earlier manual entry being corrected, or a rejected entry
+     * entered again (plan §18 AN-2). The service refuses a row with a face-verified check-in, and checks a flagged
+     * forgotten check-out's shift-end cap, before calling this. {@code checkInAt}/{@code checkOutAt} each overwrite the
+     * existing value only when non-null (a caller correcting one side need not resupply the other);
+     * {@code overtimeMinutes} is worked out by the service from the resulting times. {@link #checkOutPrefilled} is NOT
+     * cleared: a flagged day stays capped at the shift end (see that field).
      */
-    public void routeToApproval(ApprovalReason reason) {
-        this.approvalStatus = ApprovalStatus.PENDING_APPROVAL;
-        this.approvalReason = reason;
-    }
-
-    /**
-     * Re-applies a manual entry's own check-in/out times onto an ALREADY-EXISTING row for this same
-     * (vacancyApplicationId, attendanceDate) - e.g. correcting a previous manual entry, OR correcting a
-     * {@code FORGOTTEN_CHECKOUT} row still awaiting approval (the caller enforces that specific row's
-     * ceiling rule BEFORE calling this - see {@code ManualAttendanceService.recordOne}'s own Javadoc; this
-     * method itself has no opinion on that external rule). {@code entryMethod} is unconditionally
-     * re-stamped {@code MANUAL} here, deliberately ASYMMETRIC with {@link #markForgottenCheckout}'s
-     * {@code ONLINE_PUNCH}-preserving rule - see {@link EntryMethod}'s own Javadoc for why: this method is
-     * only ever called by {@code recordManualAttendance}, which by definition is correcting/creating a
-     * MANUAL record. {@code checkInAt}/{@code checkOutAt} each only overwrite the existing value when
-     * non-null - a caller correcting just one side does not need to also resupply (or accidentally blank
-     * out) the other. Applying a non-null {@code checkOutAt} also clears {@link #checkOutPrefilled} - once
-     * a genuinely-supplied value replaces whatever was there, it is no longer a system stand-in, regardless
-     * of whether the row started as a forgotten-checkout placeholder. Resets approval back to {@code
-     * PENDING_APPROVAL}/{@code MANUAL_ENTRY} (or {@code SELF_APPROVED}, via a follow-up
-     * {@link #markSelfApproved} call) - re-recording is treated as a new approval-worthy event, same as a
-     * fresh row.
-     */
-    public void reapplyManualEntry(Instant checkInAt, Instant checkOutAt, UUID recordedByAdminId, boolean bulkEntry) {
+    public void reapplyManualEntry(Instant checkInAt, Instant checkOutAt, Integer overtimeMinutes, UUID recordedByAdminId,
+                                   boolean bulkEntry) {
         this.entryMethod = EntryMethod.MANUAL;
         this.status = AttendanceStatus.PRESENT;
         if (checkInAt != null) {
@@ -291,94 +245,64 @@ public class Attendance extends BaseEntity {
         }
         if (checkOutAt != null) {
             this.checkOutAt = checkOutAt;
-            this.checkOutPrefilled = false;
         }
+        this.overtimeMinutes = overtimeMinutes;
         this.recordedByAdminId = recordedByAdminId;
         this.bulkEntry = bulkEntry;
-        this.approvalStatus = ApprovalStatus.PENDING_APPROVAL;
-        this.approvalReason = ApprovalReason.MANUAL_ENTRY;
-        this.approvedByAdminId = null;
-        this.approvedAt = null;
     }
 
     /**
-     * Stamps this row as needing no further approval because, at creation/re-application time, no OTHER
-     * admin eligible to approve it existed - see {@code ManualAttendanceService}'s own Javadoc for exactly
-     * how that is detected. Called by the service immediately after {@link #Attendance(UUID, LocalDate,
-     * Instant, Instant, UUID, boolean) the manual-entry constructor} or {@link #reapplyManualEntry}, never
-     * on its own as a later transition.
+     * Marks this day as a forgotten check-out: pre-fills {@link #checkOutAt} with {@code prefilledCheckOutAt} (the shift
+     * end - never an observed time, there is none), sets {@link #checkOutPrefilled}, and records no overtime (a
+     * forgotten check-out stays capped at the shift end). Its {@code FORGOTTEN_CHECKOUT} decision is an
+     * {@code AttendanceApproval} the service opens. {@code entryMethod} is deliberately left UNCHANGED - if the
+     * check-in was a real {@code ONLINE_PUNCH}, it stays that (see {@link EntryMethod}'s own Javadoc).
      */
-    public void markSelfApproved(UUID recordedByAdminId, Instant approvedAt) {
-        this.approvalStatus = ApprovalStatus.SELF_APPROVED;
-        this.approvedByAdminId = recordedByAdminId;
-        this.approvedAt = approvedAt;
-    }
-
-    /**
-     * Marks this row as a forgotten check-out: pre-fills {@link #checkOutAt} with the vacancy's own
-     * scheduled shift-end instant (never an actual observed time - there is none, the worker never checked
-     * out), sets {@link #checkOutPrefilled}, and requires approval. {@code entryMethod} is deliberately
-     * left UNCHANGED - if the check-in itself was a real {@code ONLINE_PUNCH}, it stays that (see {@link
-     * EntryMethod}'s own Javadoc); only the check-out side of this row is a system stand-in.
-     */
-    public void markForgottenCheckout(Instant scheduledShiftEndAt) {
-        this.checkOutAt = scheduledShiftEndAt;
+    public void markForgottenCheckout(Instant prefilledCheckOutAt) {
+        this.checkOutAt = prefilledCheckOutAt;
         this.checkOutPrefilled = true;
-        this.approvalStatus = ApprovalStatus.PENDING_APPROVAL;
-        this.approvalReason = ApprovalReason.FORGOTTEN_CHECKOUT;
+        this.overtimeMinutes = null;
     }
 
     /**
-     * Resolves a {@code PENDING_APPROVAL} row as {@code APPROVED} - never reached for a row already
-     * {@code SELF_APPROVED} at creation (the service rejects a second approval attempt on one of those
-     * before ever calling this - see {@code ManualAttendanceService.approveAttendance}'s own Javadoc).
-     */
-    public void approve(UUID approvedByAdminId, Instant approvedAt) {
-        this.approvalStatus = ApprovalStatus.APPROVED;
-        this.approvedByAdminId = approvedByAdminId;
-        this.approvedAt = approvedAt;
-    }
-
-    /**
-     * Edits {@link #checkOutAt} as part of approval - a dumb setter: the service is responsible for the
-     * forgotten-checkout "never move it LATER than the vacancy's scheduled shift-end" ceiling check, and
-     * for writing the matching {@code AttendanceAdjustment} audit row, BEFORE calling this (same "service
-     * owns the external rule" convention as every other entity in this codebase). Deliberately does NOT
-     * clear {@link #checkOutPrefilled} - that flag is this row's permanent provenance fact ("this
-     * check-out time originated as a system stand-in"), not a live "is this currently still a guess"
-     * indicator, so it stays true even once a human has reviewed/edited the value.
+     * Moves a forgotten check-out's pre-filled time as part of its approval - a dumb setter: the service checks the
+     * "between the check-in and the shift end" rule (TR-ATT-31) and writes the {@code AttendanceAdjustment} audit row
+     * first. {@link #checkOutPrefilled} stays true: it records that the time originated as a system stand-in.
      */
     public void editCheckOutAt(Instant newCheckOutAt) {
         this.checkOutAt = newCheckOutAt;
     }
 
     /**
-     * Records (or corrects) a PIECE_RATE day's completed-units count - always routes {@link #unitsApprovalStatus}
-     * to {@link ApprovalStatus#PENDING_APPROVAL} first; the service calls {@link #markUnitsSelfApproved}
-     * immediately afterward if no other eligible approver exists, the identical maker-checker pattern
-     * {@link #markSelfApproved} already follows for the day itself. Overwrites any previous figure for this
-     * same day unconditionally (a correction, same "dumb setter, service owns the external rule" convention
-     * as every other mutator here) - clears any prior approval decision back to pending.
+     * Records (or corrects) a PIECE_RATE day's completed units - overwrites any previous figure (the service supersedes
+     * the old {@code UNITS} decision and opens a new one).
      */
     public void recordUnitsCompleted(BigDecimal unitsCompleted, UUID recordedByAdminId) {
         this.unitsCompleted = unitsCompleted;
         this.unitsRecordedByAdminId = recordedByAdminId;
-        this.unitsApprovalStatus = ApprovalStatus.PENDING_APPROVAL;
-        this.unitsApprovedByAdminId = null;
-        this.unitsApprovedAt = null;
     }
 
-    /** Units counterpart of {@link #markSelfApproved} - see that method's own Javadoc. */
-    public void markUnitsSelfApproved(UUID recordedByAdminId, Instant approvedAt) {
-        this.unitsApprovalStatus = ApprovalStatus.SELF_APPROVED;
-        this.unitsApprovedByAdminId = recordedByAdminId;
-        this.unitsApprovedAt = approvedAt;
-    }
-
-    /** Units counterpart of {@link #approve} - see that method's own Javadoc. */
-    public void approveUnits(UUID approvedByAdminId, Instant approvedAt) {
-        this.unitsApprovalStatus = ApprovalStatus.APPROVED;
-        this.unitsApprovedByAdminId = approvedByAdminId;
-        this.unitsApprovedAt = approvedAt;
+    /**
+     * A rejected manual entry (plan §18 AN-2): the day doesn't count, so it becomes {@code absentStatus} (excused when
+     * leave covers it, else unexcused) and loses the entered times, its overtime and its units. The entered times stay
+     * on the rejected {@code MANUAL_ENTRY} decision. {@code entryMethod} stays {@code MANUAL} (where the row came from);
+     * an admin may enter a corrected manual entry for the day ({@link #reapplyManualEntry}). {@link #checkOutPrefilled}
+     * stays as it is: a day that had a forgotten check-out keeps that mark, so a corrected entry stays capped at the
+     * shift end (plan §18 AO-5). Never for a day whose check-out was face-verified: that punch proves the worker was
+     * there and would be lost (the service refuses such a rejection first, plan §18 AO-17).
+     */
+    public void rejectManualEntry(AttendanceStatus absentStatus) {
+        if (absentStatus != AttendanceStatus.ABSENT_EXCUSED && absentStatus != AttendanceStatus.ABSENT_UNEXCUSED) {
+            throw new IllegalArgumentException("A rejected manual entry becomes an absence, not " + absentStatus);
+        }
+        if (Boolean.TRUE.equals(checkOutFaceVerified)) {
+            throw new IllegalStateException("A day with a face-verified check-out can't lose it to a rejected manual entry");
+        }
+        this.status = absentStatus;
+        this.checkInAt = null;
+        this.checkOutAt = null;
+        this.overtimeMinutes = null;
+        this.unitsCompleted = null;
+        this.unitsRecordedByAdminId = null;
     }
 }

@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.attendance.api.admin;
 
-import in.anytimework.atwbackend.attendance.api.admin.dto.ApproveAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceReportRowResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.BulkRecordManualAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.ManualAttendanceResponse;
@@ -9,7 +8,6 @@ import in.anytimework.atwbackend.attendance.api.admin.dto.RecordUnitsCompletedRe
 import in.anytimework.atwbackend.attendance.application.AttendanceReportService;
 import in.anytimework.atwbackend.attendance.application.AttendanceSearchCriteria;
 import in.anytimework.atwbackend.attendance.application.ManualAttendanceService;
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.shared.api.ApiResponse;
 import in.anytimework.atwbackend.shared.api.ApiVersions;
@@ -38,19 +36,16 @@ import java.util.UUID;
 import java.util.function.Function;
 
 /**
- * Manual attendance entry (single + bulk), the forgotten-check-out flow, admin approval, and the two
- * attendance reports - this module's OWN admin-side slice of the {@code attendance} resource, distinct
- * from the concurrently-built online-punch/daily-fact engine's own {@code AdminAttendanceController} (same
- * base path {@code /admin/attendance}, different sub-paths - no routing conflict, mirrors {@code
- * vacancy.api.admin.AdminVacancyApplicationController}'s identical split from {@code AdminVacancyController}).
- * Named {@code AdminAttendanceApprovalController} (not plain {@code AdminAttendanceController}, already
- * taken by that other controller) per this task's own suggested name for exactly this situation. This
- * class performs no business logic beyond building/unwrapping {@code ManualAttendanceService}/{@code
- * AttendanceReportService}'s own types.
+ * Manual attendance entry (single + bulk), the "flag as forgotten check-out" action, Piece Rate units, one day's full
+ * history, and the two attendance reports - this module's admin-side slice of the {@code attendance} resource next to
+ * {@code AdminAttendanceController} (same base path {@code /admin/attendance}, different sub-paths - no routing
+ * conflict). Deciding the requests these actions open is {@code AdminAttendanceApprovalQueueController}'s (payroll
+ * redesign step 1h-2). This class performs no business logic beyond building/unwrapping
+ * {@code ManualAttendanceService}/{@code AttendanceReportService}'s own types.
  */
-@Tag(name = "Admin - Attendance (Manual Entry & Reports)", description = "Manual attendance entry, the "
-        + "forgotten-check-out flow, admin approval, and the daily/monthly attendance reports. Every "
-        + "endpoint requires the matching attendance.* permission.")
+@Tag(name = "Admin - Attendance (Manual Entry & Reports)", description = "Manual attendance entry, flagging a "
+        + "forgotten check-out, Piece Rate units, and the daily/monthly attendance reports. Every endpoint requires the "
+        + "matching attendance.* permission. The requests these actions open are decided in the approvals queue.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/attendance")
 public class AdminAttendanceApprovalController {
@@ -70,11 +65,28 @@ public class AdminAttendanceApprovalController {
             **Permission:** `attendance.manual_entry`.
 
             For a day that could not be punched online. `checkInAt` is required; `checkOutAt` may be \
-            omitted if the shift is still ongoing. Creates a new row, or corrects an existing one for the \
-            same assignment/date (`entryMethod` is always re-stamped `MANUAL`).
+            omitted while the shift's check-out is still taken. Creates a new row, or corrects the day's \
+            existing row (an absence, an earlier manual entry, or a rejected one entered again).
 
-            The resulting row needs approval by a DIFFERENT admin UNLESS no other admin holding \
-            `attendance.approve` exists, in which case it is immediately `SELF_APPROVED` by the recorder.""")
+            **Refused, in this order:** `checkOutAt` before `checkInAt`, or a time in the future (400); an \
+            unknown `vacancyApplicationId` (404); an application never accepted, or an assignment ended as a \
+            day-1 no-show (422); a date outside the assignment's working days or after it ended, or a \
+            check-in not before the moment it ended - payroll pays no such day (422); a check-in outside \
+            that shift's check-in window - from `EARLIEST_CHECK_IN_HOURS` before the start to the end (422); \
+            a `checkOutAt` at or after the shift's check-out cut-off - `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` after \
+            its end, the limit a punch has (422); a day with a face-verified check-in (flag a forgotten \
+            check-out instead) or a forgotten check-out still waiting for its decision (422); a `checkOutAt` \
+            that changes a face-verified check-out (422; leave it out to keep it - the same minute counts as \
+            unchanged); a check-out later than the shift end on a day flagged as a forgotten check-out, or no \
+            check-out at all when such a day has none on file (422); a check-out on file that is before the \
+            new check-in (400: enter the check-out too, or for a face-verified one an earlier check-in); no \
+            `checkOutAt` while the worker is checked in on another day, or after the shift's check-out \
+            closed (422).
+
+            **Decisions opened:** `MANUAL_ENTRY` (with the times); `OVERTIME` when the times record overtime \
+            and the company's overtime mode is MANUAL; `WEEK_OFF_WORK` on a week-off day when that mode is \
+            MANUAL. A DIFFERENT admin holding `attendance.approve` decides them, UNLESS no other active admin \
+            holds it - then they are `SELF_APPROVED` by the recorder at once.""")
     @PostMapping("/manual-entry")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
     public ApiResponse<ManualAttendanceResponse> recordManualAttendance(@Valid @RequestBody RecordManualAttendanceRequest request) {
@@ -88,8 +100,9 @@ public class AdminAttendanceApprovalController {
 
             The bulk sibling of the single manual-entry endpoint - one shared date/check-in/check-out \
             applied across several `vacancyApplicationIds` in one action (each resulting row is stamped \
-            `isBulkEntry = true`). Partial success is the expected outcome, not an all-or-nothing failure - \
-            see the response's own `failures` list.""")
+            `isBulkEntry = true`), at most 200; a repeated id is entered once. Same rules as the single entry, \
+            item by item: partial success \
+            is the expected outcome, not an all-or-nothing failure - see the response's own `failures` list.""")
     @PostMapping("/manual-entry/bulk")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
     public ApiResponse<BulkActionResult> recordManualAttendanceBulk(@Valid @RequestBody BulkRecordManualAttendanceRequest request) {
@@ -101,9 +114,12 @@ public class AdminAttendanceApprovalController {
     @Operation(summary = "Flag an attendance row as a forgotten check-out", description = """
             **Permission:** `attendance.mark_forgotten_checkout`.
 
-            Pre-fills the check-out time with the vacancy's own SCHEDULED shift-end (never an observed \
-            time - there is none) and requires approval. Rejected (422) if there is no check-in recorded at \
-            all, or if the row already carries a real (non-prefilled) check-out time.
+            For a day checked in but never checked out, once its shift has ended. Pre-fills the check-out \
+            with the vacancy's SCHEDULED shift end (never an observed time - there is none), records no \
+            overtime, and opens a `FORGOTTEN_CHECKOUT` decision for an approver, who may move the time \
+            earlier. Refused (422) for a day with no check-in, a day already checked out, a day already \
+            flagged, or a shift that hasn't ended yet. (The system flags a day the same way when the worker \
+            checks out after the cut-off or checks in for a later shift.)
 
             **Known limitation:** the governing spec requires the company OWNER specifically to approve a \
             forgotten check-out; this codebase has no company-portal auth/owner concept yet, so any \
@@ -112,37 +128,33 @@ public class AdminAttendanceApprovalController {
     @PostMapping("/{attendanceId}/forgotten-checkout")
     @PreAuthorize("@authz.has('attendance.mark_forgotten_checkout')")
     public ApiResponse<ManualAttendanceResponse> markForgottenCheckout(@PathVariable UUID attendanceId) {
-        return ApiResponse.ok(ManualAttendanceResponse.from(manualAttendanceService.markForgottenCheckout(attendanceId)));
+        return ApiResponse.ok(ManualAttendanceResponse.from(
+                manualAttendanceService.markForgottenCheckout(attendanceId, currentAdmin.id().orElse(null))));
     }
 
-    @Operation(summary = "Approve a pending manual-entry or forgotten-checkout row", description = """
-            **Permission:** `attendance.approve`.
+    @Operation(summary = "One attendance day's full history", description = """
+            **Permission:** `attendance.view`.
 
-            Rejected (422) if the row is not currently `PENDING_APPROVAL` (including an already \
-            `SELF_APPROVED` row - it needs no second approval at all), or if the approving admin is the \
-            SAME admin who recorded the entry.
-
-            `editedCheckOutAt` is optional. For a `FORGOTTEN_CHECKOUT` row specifically, it may only move \
-            the time DOWN toward the actual departure time if known - never later than the vacancy's \
-            scheduled shift-end (rejected 422 otherwise). An ordinary `MANUAL_ENTRY` row carries no such \
-            ceiling. Every edit is logged (old value, new value, who, when).""")
+            The day's row with its current decisions, who entered it by hand (`recordedBy`), every decision \
+            ever made about it (`approvalHistory`, oldest first - replaced and cancelled ones included, with \
+            `supersededAt`) and every edit (`adjustments`, e.g. an approver moving a forgotten check-out's \
+            time). The approvals queue's "open the day" view. 404 for an unknown id.""")
     @Parameter(name = "attendanceId", description = "Attendance row id.")
-    @PostMapping("/{attendanceId}/approve")
-    @PreAuthorize("@authz.has('attendance.approve')")
-    public ApiResponse<ManualAttendanceResponse> approveAttendance(@PathVariable UUID attendanceId,
-            @RequestBody ApproveAttendanceRequest request) {
-        var view = manualAttendanceService.approveAttendance(attendanceId, currentAdmin.id().orElse(null), request.editedCheckOutAt());
-        return ApiResponse.ok(ManualAttendanceResponse.from(view));
+    @GetMapping("/{attendanceId}/history")
+    @PreAuthorize("@authz.has('attendance.view')")
+    public ApiResponse<ManualAttendanceResponse> history(@PathVariable UUID attendanceId) {
+        return ApiResponse.ok(ManualAttendanceResponse.from(manualAttendanceService.getDetail(attendanceId)));
     }
 
     @Operation(summary = "Record a PIECE_RATE day's completed-units count", description = """
             **Permission:** `attendance.manual_entry`.
 
-            For a PIECE_RATE assignment's PRESENT day. Needs approval by a DIFFERENT admin UNLESS no other \
-            admin holding `attendance.approve` exists, in which case it is immediately self-approved by the \
-            recorder - the identical maker-checker rule the day's own manual entry already follows, applied \
-            to this SEPARATE units-approval track. Rejected (422) for a non-PIECE_RATE assignment or a \
-            non-PRESENT day.""")
+            For a PIECE_RATE assignment's PRESENT day; recording again replaces the earlier figure. Opens a \
+            `UNITS` decision: a DIFFERENT admin approves the count (or fewer) or rejects it (0 units paid), \
+            UNLESS no other active admin holds `attendance.approve` - then it is self-approved by the \
+            recorder at once. `unitsCompleted` takes at most 8 digits before the decimal point and 2 after \
+            it, a trailing zero counting as a decimal (`12.340` is refused; send `12.34`) - else 400. Refused \
+            (422) for a non-PIECE_RATE assignment or a non-PRESENT day.""")
     @Parameter(name = "attendanceId", description = "Attendance row id.")
     @PostMapping("/{attendanceId}/units")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
@@ -152,26 +164,13 @@ public class AdminAttendanceApprovalController {
         return ApiResponse.ok(ManualAttendanceResponse.from(view));
     }
 
-    @Operation(summary = "Approve a pending units-completed figure", description = """
-            **Permission:** `attendance.approve`.
-
-            Rejected (422) if the row's units are not currently `PENDING_APPROVAL` (including an already \
-            `SELF_APPROVED` figure - it needs no second approval at all), or if the approving admin is the \
-            SAME admin who recorded the units.""")
-    @Parameter(name = "attendanceId", description = "Attendance row id.")
-    @PostMapping("/{attendanceId}/units/approve")
-    @PreAuthorize("@authz.has('attendance.approve')")
-    public ApiResponse<ManualAttendanceResponse> approveUnits(@PathVariable UUID attendanceId) {
-        var view = manualAttendanceService.approveUnits(attendanceId, currentAdmin.id().orElse(null));
-        return ApiResponse.ok(ManualAttendanceResponse.from(view));
-    }
-
     @Operation(summary = "Daily attendance listing", description = """
             **Permission:** `attendance.view`.
 
             Every attendance row for one calendar date, optionally narrowed to one assignment, one vacancy \
             posting, or one company (the most specific id given wins: `vacancyApplicationId` > `vacancyId` \
-            > `companyId`). Plain paginated query, no aggregation/export.""")
+            > `companyId`). Plain paginated query, no aggregation/export. Each row carries the day's current \
+            decisions (`approvals`); to find what waits for a decision use the approvals queue.""")
     @Parameter(name = "attendanceDate", description = "Required. The calendar date to report on.")
     @Parameter(name = "vacancyApplicationId", description = "Narrow to one assignment.")
     @Parameter(name = "vacancyId", description = "Narrow to one vacancy posting (every worker ever assigned to it). Ignored if vacancyApplicationId is given.")
@@ -184,10 +183,9 @@ public class AdminAttendanceApprovalController {
             @RequestParam(required = false) UUID vacancyId,
             @RequestParam(required = false) UUID companyId,
             @RequestParam(required = false) AttendanceStatus status,
-            @RequestParam(required = false) ApprovalStatus approvalStatus,
             Pageable pageable) {
         AttendanceSearchCriteria criteria = new AttendanceSearchCriteria(attendanceDate, vacancyApplicationId, vacancyId,
-                companyId, status, approvalStatus);
+                companyId, status);
         return ApiResponse.ok(mapPage(reportService.dailyReport(criteria, pageable), AttendanceReportRowResponse::from));
     }
 

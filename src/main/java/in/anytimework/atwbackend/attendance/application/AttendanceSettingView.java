@@ -18,6 +18,7 @@ public record AttendanceSettingView(
         ApprovalMode lateArrivalApprovalMode,
         ApprovalMode overtimeApprovalMode,
         ApprovalMode weekOffWorkApprovalMode,
+        ApprovalMode normalDayApprovalMode,
         LocalDate effectiveFrom,
         boolean companyOverride
 ) {

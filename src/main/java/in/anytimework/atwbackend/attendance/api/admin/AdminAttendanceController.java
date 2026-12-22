@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.attendance.api.admin;
 
+import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceApprovalResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceSettingResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.UpdateAttendanceSettingRequest;
@@ -64,11 +65,22 @@ public class AdminAttendanceController {
             worker), `latitude`/`longitude` (optional GPS), `mockLocation` (device-reported mock-location \
             flag), `deviceId` (optional device identifier).
 
-            **Validation (422 unless noted):** the assignment must exist and currently be ACTIVE; no \
-            already-open check-in may exist for it; the photo must 1:1-match the assigned worker (checked \
-            via the face-auth module, which may itself reject the photo for quality/liveness - 422 either \
-            way); no attendance record may already exist for the resolved calendar date (a night shift \
-            belongs to the date it STARTS).
+            **The check-in window:** a shift's check-in opens `EARLIEST_CHECK_IN_HOURS` (a Payroll Setting, \
+            2 by default) before it starts and closes when it ends. The check-in belongs to the shift whose \
+            window holds it (a night shift belongs to the date it STARTS; when two windows overlap, the next \
+            shift wins). Outside every window: **422 `CHECK_IN_CLOSED`**, nothing saved.
+
+            **Validation (422 unless noted):** the assignment must exist and currently be ACTIVE; a day still \
+            open (checked in, not checked out) refuses the check-in until its check-out closes \
+            (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS` after its shift end) - after that it is flagged as a forgotten \
+            check-out and this check-in goes ahead; the shift's date must be one of the assignment's working \
+            days; no attendance record may already exist for that date; the photo must 1:1-match the \
+            assigned worker (checked last, via the face-auth module, which may itself reject the photo for \
+            quality/liveness - 422 either way).
+
+            **Decisions opened** (`approvals` in the response): `LATE_ARRIVAL` for a check-in after the grace \
+            when the company's late-arrival mode is MANUAL, otherwise `NORMAL_DAY` when its normal-day mode is \
+            MANUAL; `WEEK_OFF_WORK` on a week-off day when that mode is MANUAL.
 
             Raw GPS/mock-location are stored as facts only - never validated or used to block the \
             check-in (real geofencing does not exist yet).""")
@@ -90,11 +102,15 @@ public class AdminAttendanceController {
     @Operation(summary = "Check out", description = """
             **Permission:** `attendance.record`.
 
-            Same multipart shape as check-in. Resolves the assignment's one currently-open punch \
-            automatically (the caller never supplies an attendance id or date). Applies the grace-window \
-            paid-to rules and overtime-threshold computation exactly as specified, and may route this day \
-            to pending approval if it triggered overtime and the company's overtime-approval-mode is \
-            MANUAL.
+            Same multipart shape as check-in. Resolves the assignment's open day automatically (the caller \
+            never supplies an attendance id or date). Applies the grace-window paid-to rules and \
+            overtime-threshold computation exactly as specified; recorded overtime opens an `OVERTIME` \
+            decision when the company's overtime mode is MANUAL (the default).
+
+            **The cut-off:** a check-out is taken until `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting, \
+            4 by default) after the shift end. At or after it: **422 `CHECK_OUT_CLOSED`** - and the day IS \
+            flagged as a forgotten check-out (check-out set to the shift end, no overtime, waiting for an \
+            approver, who may move it earlier). That flag is saved even though the request failed.
 
             **Validation (422):** the assignment must exist; an open check-in must exist to complete; the \
             photo must 1:1-match the assigned worker.""")
@@ -141,14 +157,16 @@ public class AdminAttendanceController {
 
             Always takes effect from the NEXT day only - never today, never a caller-chosen date (there is \
             no `effectiveFrom` field on the request for exactly that reason). `graceMinutes` must fall \
-            within the platform-configured allowed range (400 otherwise).""")
+            within the platform-configured allowed range (400 otherwise). `normalDayApprovalMode` is \
+            optional: left out, the mode in force is kept (AUTO for a company that never chose one).""")
     @Parameter(name = "companyId", description = "Company id.")
     @PutMapping("/settings/{companyId}")
     @PreAuthorize("@authz.isSuperAdmin()")
     public ApiResponse<AttendanceSettingResponse> updateSetting(@PathVariable UUID companyId,
             @Valid @RequestBody UpdateAttendanceSettingRequest request) {
         UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(request.graceMinutes(),
-                request.lateArrivalApprovalMode(), request.overtimeApprovalMode(), request.weekOffWorkApprovalMode());
+                request.lateArrivalApprovalMode(), request.overtimeApprovalMode(), request.weekOffWorkApprovalMode(),
+                request.normalDayApprovalMode());
         return ApiResponse.ok(toSettingResponse(settingService.update(companyId, command)));
     }
 
@@ -157,13 +175,14 @@ public class AdminAttendanceController {
                 v.checkInAt(), v.checkInLatitude(), v.checkInLongitude(), v.checkInMockLocation(), v.checkInDeviceId(),
                 v.checkInFaceVerified(), v.checkInFaceScore(), v.checkOutAt(), v.checkOutLatitude(), v.checkOutLongitude(),
                 v.checkOutMockLocation(), v.checkOutDeviceId(), v.checkOutFaceVerified(), v.checkOutFaceScore(),
-                v.overtimeMinutes(), v.approvalStatus(), v.approvalReason(), v.approvedByAdminId(), v.approvedAt(),
-                v.recordedByAdminId(), v.createdAt());
+                v.checkOutPrefilled(), v.overtimeMinutes(), v.recordedByAdminId(),
+                AttendanceApprovalResponse.from(v.approvals()), v.createdAt());
     }
 
     private static AttendanceSettingResponse toSettingResponse(AttendanceSettingView v) {
         return new AttendanceSettingResponse(v.companyId(), v.graceMinutes(), v.lateArrivalApprovalMode(),
-                v.overtimeApprovalMode(), v.weekOffWorkApprovalMode(), v.effectiveFrom(), v.companyOverride());
+                v.overtimeApprovalMode(), v.weekOffWorkApprovalMode(), v.normalDayApprovalMode(), v.effectiveFrom(),
+                v.companyOverride());
     }
 
     private static byte[] readBytes(MultipartFile file) {

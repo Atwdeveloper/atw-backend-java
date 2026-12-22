@@ -6,19 +6,19 @@ import java.util.List;
 
 /**
  * Full, SINGLE-RECORD view - the result of {@code ManualAttendanceService.recordManualAttendance}/
- * {@code markForgottenCheckout}/{@code approveAttendance}. Per this codebase's locked list-vs-view DTO
- * standard, this is the richer counterpart to {@link AttendanceView} (used for the two paginated
- * reports): resolving {@code recordedBy}/{@code approvedBy} to display names and the full edit-audit trail
- * is one extra lookup each, acceptable for a single mutated row but not for a whole report page.
+ * {@code markForgottenCheckout}/{@code recordUnitsCompleted}. Per this codebase's locked list-vs-view DTO standard,
+ * this is the richer counterpart to {@link AttendanceView} (used for the two paginated reports): the recorder's name,
+ * every decision ever made on the day and the full edit-audit trail are a few extra lookups, acceptable for a single
+ * row but not for a whole report page.
  *
- * <p>{@code row}'s type ({@code AttendanceView}) is a SHARED name with the concurrently-built online-punch
- * half of this module - see that record's own Javadoc for the naming collision this had, and its
- * resolution (restored to this shape; their own full-GPS/face-detail equivalent is {@code AttendanceFactView}).</p>
+ * @param recordedBy      the admin who entered the day by hand; null for an online punch or a close-out row
+ * @param approvalHistory every decision on the day, superseded ones included, oldest request first (step 1h-2); the
+ *                        current ones are also on {@code row.approvals()}
  */
 public record AttendanceDetailView(
         AttendanceView row,
         ActorRef recordedBy,
-        ActorRef approvedBy,
+        List<AttendanceApprovalView> approvalHistory,
         List<AttendanceAdjustmentView> adjustments
 ) {
 }

@@ -1,0 +1,39 @@
+package in.anytimework.atwbackend.attendance.api.admin.dto;
+
+import in.anytimework.atwbackend.attendance.application.AttendanceApprovalQueueItem;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.attendance.domain.EntryMethod;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+
+@Schema(description = "One request in the attendance approvals queue: the decision and the day it is about.")
+public record AttendanceApprovalQueueItemResponse(
+        AttendanceApprovalResponse approval,
+        UUID vacancyApplicationId,
+        UUID vacancyId,
+        UUID companyId,
+        UUID workerId,
+        String workerCode,
+        String workerName,
+        LocalDate attendanceDate,
+        @Schema(description = "The day's status now (a rejected manual entry is an absence).")
+        AttendanceStatus attendanceStatus,
+        EntryMethod entryMethod,
+        @Schema(nullable = true) Instant checkInAt,
+        @Schema(nullable = true) Instant checkOutAt,
+        @Schema(description = "True if checkOutAt is the shift end stamped for a forgotten check-out.")
+        boolean checkOutPrefilled,
+        @Schema(nullable = true, description = "The overtime minutes recorded for the day.") Integer overtimeMinutes,
+        @Schema(nullable = true, description = "PIECE_RATE only: the units recorded for the day.") BigDecimal unitsCompleted
+) {
+    public static AttendanceApprovalQueueItemResponse from(AttendanceApprovalQueueItem i) {
+        return new AttendanceApprovalQueueItemResponse(AttendanceApprovalResponse.from(i.approval()),
+                i.vacancyApplicationId(), i.vacancyId(), i.companyId(), i.workerId(), i.workerCode(), i.workerName(),
+                i.attendanceDate(), i.attendanceStatus(), i.entryMethod(), i.checkInAt(), i.checkOutAt(),
+                i.checkOutPrefilled(), i.overtimeMinutes(), i.unitsCompleted());
+    }
+}

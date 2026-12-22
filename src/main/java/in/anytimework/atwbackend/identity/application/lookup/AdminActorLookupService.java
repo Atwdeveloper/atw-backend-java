@@ -16,7 +16,7 @@ public interface AdminActorLookupService {
     Map<UUID, String> findNames(Set<UUID> adminIds);
 
     /**
-     * True if at least one admin OTHER than {@code excludingAdminId} currently holds {@code permissionCode}
+     * True if at least one ACTIVE admin OTHER than {@code excludingAdminId} currently holds {@code permissionCode}
      * directly, or is a super-admin (who implicitly holds every permission) - the "does a genuinely
      * distinct eligible approver exist" check a manual-attendance self-approval decision depends on, so
      * that caller never needs to query {@code AdminUser}/{@code AdminRole} itself (this module owns that

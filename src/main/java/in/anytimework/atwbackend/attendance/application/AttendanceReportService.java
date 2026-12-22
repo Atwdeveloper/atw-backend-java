@@ -1,7 +1,9 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
@@ -16,9 +18,10 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,21 +35,30 @@ import java.util.UUID;
  * "by vacancy" or "by company" filter is resolved into the underlying set of {@code
  * vacancyApplicationId}s via {@code vacancy.application.lookup.VacancyAssignmentLookupService} first -
  * this codebase's standing cross-module-reference convention, never a direct reach into the vacancy
- * module's own repositories.
+ * module's own repositories. Each row carries the day's current decisions (payroll redesign step 1h-2), read for the
+ * whole page in one query.
  */
 @Service
 @Transactional(readOnly = true)
 public class AttendanceReportService {
 
     private final AttendanceRepository attendances;
+    private final AttendanceApprovals approvals;
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
+    private final AdminActorLookupService adminActorLookup;
+    private final Clock clock;
 
-    public AttendanceReportService(AttendanceRepository attendances, VacancyAssignmentLookupService vacancyApplicationLookup,
-                                   WorkerLookupService workerLookup) {
+    public AttendanceReportService(AttendanceRepository attendances, AttendanceApprovals approvals,
+                                   VacancyAssignmentLookupService vacancyApplicationLookup,
+                                   WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
+                                   Clock clock) {
         this.attendances = attendances;
+        this.approvals = approvals;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
+        this.adminActorLookup = adminActorLookup;
+        this.clock = clock;
     }
 
     /**
@@ -54,7 +66,7 @@ public class AttendanceReportService {
      * never "every attendance row ever", only ever one day's worth), optionally narrowed to one
      * assignment, one vacancy posting (every worker ever assigned to it), or one company (every vacancy
      * posting it owns) - the MOST SPECIFIC id filter given wins (application &gt; vacancy &gt; company);
-     * see {@link #resolveVacancyApplicationIdFilter}.
+     * see {@link AssignmentIdFilter}.
      */
     public PageResponse<AttendanceView> dailyReport(AttendanceSearchCriteria criteria, Pageable pageable) {
         if (criteria.attendanceDate() == null) {
@@ -65,10 +77,8 @@ public class AttendanceReportService {
         if (criteria.status() != null) {
             predicates.add(AttendanceSpecifications.hasStatus(criteria.status()));
         }
-        if (criteria.approvalStatus() != null) {
-            predicates.add(AttendanceSpecifications.hasApprovalStatus(criteria.approvalStatus()));
-        }
-        Set<UUID> idFilter = resolveVacancyApplicationIdFilter(criteria.vacancyApplicationId(), criteria.vacancyId(), criteria.companyId());
+        Set<UUID> idFilter = AssignmentIdFilter.resolve(vacancyApplicationLookup, criteria.vacancyApplicationId(),
+                criteria.vacancyId(), criteria.companyId());
         if (idFilter != null) {
             // A filter was requested but resolved to nothing (e.g. an unknown/empty vacancy) - matches
             // zero rows by definition; skip the query entirely rather than send an empty SQL IN-list.
@@ -115,22 +125,10 @@ public class AttendanceReportService {
         return rows.stream().map(a -> toView(a, ctx)).toList();
     }
 
-    /** Most-specific-wins expansion of an optional id filter into the underlying {@code vacancy_application_id}s this table can actually query on - {@code null} means "no id filter requested" (distinct from an empty, but requested-and-empty, result). */
-    private Set<UUID> resolveVacancyApplicationIdFilter(UUID vacancyApplicationId, UUID vacancyId, UUID companyId) {
-        if (vacancyApplicationId != null) {
-            return Set.of(vacancyApplicationId);
-        }
-        if (vacancyId != null) {
-            return new HashSet<>(vacancyApplicationLookup.applicationIdsForVacancy(vacancyId));
-        }
-        if (companyId != null) {
-            return new HashSet<>(vacancyApplicationLookup.applicationIdsForCompany(companyId));
-        }
-        return null;
-    }
-
     /** Everything {@link #toView} needs, resolved ONCE per whole page/range - never once per row. */
-    private record BatchContext(Map<UUID, VacancyAssignmentSummary> appSummaries, Map<UUID, WorkerSummary> workers) {
+    private record BatchContext(Map<UUID, VacancyAssignmentSummary> appSummaries, Map<UUID, WorkerSummary> workers,
+                                Map<UUID, List<AttendanceApproval>> decisions, Map<UUID, String> adminNames,
+                                Instant now) {
     }
 
     private BatchContext resolveBatchContext(List<Attendance> rows) {
@@ -138,7 +136,11 @@ public class AttendanceReportService {
                 rows.stream().map(Attendance::getVacancyApplicationId).distinct().toList());
         Map<UUID, WorkerSummary> workers = resolveWorkers(
                 appSummaries.values().stream().map(VacancyAssignmentSummary::workerId).distinct().toList());
-        return new BatchContext(appSummaries, workers);
+        Map<UUID, List<AttendanceApproval>> decisions = approvals.currentByDay(
+                rows.stream().map(Attendance::getId).toList());
+        Set<UUID> adminIds = AttendanceApprovals.adminIds(decisions.values().stream().flatMap(List::stream).toList());
+        Map<UUID, String> adminNames = adminIds.isEmpty() ? Map.of() : adminActorLookup.findNames(adminIds);
+        return new BatchContext(appSummaries, workers, decisions, adminNames, clock.instant());
     }
 
     private static AttendanceView toView(Attendance attendance, BatchContext ctx) {
@@ -149,8 +151,9 @@ public class AttendanceReportService {
                 worker != null ? worker.workerCode() : "Unknown worker", worker != null ? worker.fullName() : "Unknown worker",
                 attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
                 attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
-                attendance.getApprovalStatus(), attendance.getApprovalReason(), attendance.isBulkEntry(),
-                attendance.getUnitsCompleted(), attendance.getUnitsApprovalStatus());
+                attendance.isBulkEntry(), attendance.getUnitsCompleted(),
+                AttendanceApprovals.views(ctx.decisions().getOrDefault(attendance.getId(), List.of()), ctx.adminNames(),
+                        ctx.now()));
     }
 
     /**

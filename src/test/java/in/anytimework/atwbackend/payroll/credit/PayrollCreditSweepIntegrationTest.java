@@ -47,7 +47,8 @@ import static org.assertj.core.api.Assertions.within;
 /**
  * End-to-end tests of payroll redesign step 1f: real attendance, swept by the real
  * {@link PayrollCreditSweepService#sweepOne}, credited by the real payroll writer on the new engine, read back from
- * the database (the local {@code atw_test} Postgres).
+ * the database (the local {@code atw_test} Postgres). The last scenario adds step 1h-2's decisions about a day
+ * ({@code attendance_approval} rows).
  *
  * <p><b>How each test works.</b> {@link CreditTestFixture} creates a worker and a vacancy through the real services,
  * moves the vacancy into October 2026 (a fixed, fully past month: 31 days, Sundays 4/11/18/25), and inserts the
@@ -547,6 +548,77 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(credits).extracting(CreditRow::date).containsExactly(OCT_4, OCT_5);
         assertThat(credits).extracting(CreditRow::type).containsOnly("SALARY_DAY");
         assertThat(credits.get(0).attendanceId()).as("the Sunday is a paid day off").isNull();
+        assertThat(second.waiting()).isNotNull();
+        assertThat(second.waiting().date()).isEqualTo(LocalDate.of(2026, 10, 6));
+        assertThat(second.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.ATTENDANCE_MISSING);
+    }
+
+    // ============================================================================== decisions (step 1h-2)
+
+    /**
+     * Scenario 10 (step 1h-2, plan §18 AL-2, AJ-14, AN-3): a day's decisions are rows of their own, and only the
+     * current ones count. Approved overtime pays the minutes approved (60 of the 120 recorded; an older decision for
+     * all 120 was replaced); rejected overtime pays none; a rejected normal day is still paid; a worked Sunday whose
+     * week-off pay was rejected is paid its hours but earns no Week-off Work; and a decision still waiting stops the
+     * walk at its day until it is decided.
+     */
+    @Test
+    void decisionsDecideWhatADayPays_andAWaitingOneHoldsTheDayUntilItIsDecided() {
+        UUID worker = fx.newWorker();
+        Assignment a = fx.assign(worker, fx.company(), VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1, OCT_31,
+                true, null, null, false);
+        // 1 Oct: out at 20:00 with 120 overtime minutes. All 120 were approved, then that decision was replaced by one
+        // approving 60.
+        UUID oct1 = fx.present(a, OCT_1, NINE_AM, LocalTime.of(20, 0), 120);
+        fx.supersede(fx.overtimeDecision(oct1, 120, 120));
+        fx.overtimeDecision(oct1, 120, 60);
+        // 2 Oct: out at 19:00 with 60 overtime minutes, rejected.
+        UUID oct2 = fx.present(a, OCT_2, NINE_AM, LocalTime.of(19, 0), 60);
+        fx.overtimeDecision(oct2, 60, null);
+        // 3 Oct: the normal day was rejected (the company's normal-day mode is Manual).
+        UUID oct3 = fx.present(a, OCT_3, NINE_AM, SIX_PM, null);
+        fx.decidedDecision(oct3, "NORMAL_DAY", false);
+        // 4 Oct, the Sunday week-off: worked, but its week-off pay was rejected.
+        UUID oct4 = fx.present(a, OCT_4, NINE_AM, SIX_PM, null);
+        fx.decidedDecision(oct4, "WEEK_OFF_WORK", false);
+        // 5 Oct: the normal day still waits for its decision.
+        UUID oct5 = fx.present(a, OCT_5, NINE_AM, SIX_PM, null);
+        UUID waitingDecision = fx.pendingDecision(oct5, "NORMAL_DAY");
+
+        SweepOutcome first = sweep.sweepOne(a.applicationId());
+
+        assertThat(first.creditsCreated()).isEqualTo(5);
+        assertThat(first.daysProcessed()).as("1 to 4 Oct").isEqualTo(4);
+        assertThat(first.settled()).isFalse();
+        assertThat(first.waiting()).isNotNull();
+        assertThat(first.waiting().date()).isEqualTo(OCT_5);
+        assertThat(first.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.APPROVAL_PENDING);
+
+        List<CreditRow> credits = fx.credits(a.applicationId());
+        Map<LocalDate, List<String>> typesByDay = credits.stream().collect(Collectors.groupingBy(CreditRow::date,
+                TreeMap::new, Collectors.mapping(CreditRow::type, Collectors.toList())));
+        assertThat(typesByDay).containsOnlyKeys(OCT_1, OCT_2, OCT_3, OCT_4);
+        assertThat(typesByDay.get(OCT_1)).containsExactlyInAnyOrder("DAY", "OVERTIME");
+        assertThat(typesByDay.get(OCT_2)).as("rejected overtime is not paid").containsExactly("DAY");
+        assertThat(typesByDay.get(OCT_3)).as("a rejected normal day is still paid").containsExactly("DAY");
+        assertThat(typesByDay.get(OCT_4)).as("a rejected week-off pays its hours, not its Week-off Work")
+                .containsExactly("DAY");
+
+        CreditRow overtime = only(credits, OCT_1, "OVERTIME");
+        assertThat(overtime.attendanceId()).isEqualTo(oct1);
+        assertThat(overtime.overtimeMinutes()).as("the current decision's minutes").isEqualTo(60);
+        // Preview = payroll for the approved hour.
+        assertSameMoney(LineSums.ofCredits(List.of(overtime)),
+                LineSums.of(fx.preview(a, CreditKind.OVERTIME, OCT_1, PAID_HOURS, 1, BigDecimal.ONE)));
+        assertThat(money(fx.insidePayRateOf(only(credits, OCT_3, "DAY").id()))).isEqualByComparingTo("1000.00");
+        assertThat(money(fx.insidePayRateOf(only(credits, OCT_4, "DAY").id()))).isEqualByComparingTo("1000.00");
+
+        fx.approve(waitingDecision);
+
+        SweepOutcome second = sweep.sweepOne(a.applicationId());
+
+        assertThat(second.creditsCreated()).as("5 Oct, now decided").isEqualTo(1);
+        assertThat(only(fx.credits(a.applicationId()), OCT_5, "DAY").attendanceId()).isEqualTo(oct5);
         assertThat(second.waiting()).isNotNull();
         assertThat(second.waiting().date()).isEqualTo(LocalDate.of(2026, 10, 6));
         assertThat(second.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.ATTENDANCE_MISSING);

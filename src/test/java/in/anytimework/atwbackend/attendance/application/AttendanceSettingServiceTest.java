@@ -26,7 +26,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Pure unit tests (no Spring context, no DB) for {@link AttendanceSettingService}. */
+/**
+ * Pure unit tests (no Spring context, no DB) for {@link AttendanceSettingService}. The clock's "today" is 1 December
+ * 2026, so every change takes effect on 2 December ({@link #tomorrow}).
+ */
 class AttendanceSettingServiceTest {
 
     private final AttendanceSettingRepository settings = mock(AttendanceSettingRepository.class);
@@ -35,6 +38,7 @@ class AttendanceSettingServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID companyId = UUID.randomUUID();
+    private final LocalDate tomorrow = LocalDate.of(2026, 12, 2);
 
     private AttendanceSettingService service() {
         return new AttendanceSettingService(settings, companyLookup, payrollSettingLookup, clock);
@@ -61,14 +65,18 @@ class AttendanceSettingServiceTest {
         assertThat(view.companyOverride()).isFalse();
         assertThat(view.graceMinutes()).isEqualTo(30);
         assertThat(view.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.AUTO);
-        assertThat(view.overtimeApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        // Overtime waits for approval unless a company chose Auto (plan §18 AJ-11, DEFAULT_OVERTIME_MODE).
+        assertThat(view.overtimeApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
         assertThat(view.weekOffWorkApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        // Normal days are credited at check-out unless a company chose Manual (plan §18 AJ-12).
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
         assertThat(view.effectiveFrom()).isNull();
     }
 
     @Test
     void getEffective_companyRowExists_returnsItsOwnValues() {
-        AttendanceSetting row = new AttendanceSetting(companyId, 45, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, LocalDate.of(2026, 11, 15));
+        AttendanceSetting row = new AttendanceSetting(companyId, 45, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.MANUAL, LocalDate.of(2026, 11, 15));
         when(settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(eq(companyId), any()))
                 .thenReturn(Optional.of(row));
 
@@ -77,13 +85,17 @@ class AttendanceSettingServiceTest {
         assertThat(view.companyOverride()).isTrue();
         assertThat(view.graceMinutes()).isEqualTo(45);
         assertThat(view.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(view.overtimeApprovalMode()).isEqualTo(ApprovalMode.AUTO); // the company's choice, not the default
+        assertThat(view.weekOffWorkApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
         assertThat(view.effectiveFrom()).isEqualTo(LocalDate.of(2026, 11, 15));
     }
 
     @Test
     void update_unknownCompany_throwsValidationException() {
         when(companyLookup.exists(companyId)).thenReturn(false);
-        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(30, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, ApprovalMode.AUTO);
 
         assertThatThrownBy(() -> service().update(companyId, command))
                 .isInstanceOf(ValidationException.class)
@@ -95,7 +107,8 @@ class AttendanceSettingServiceTest {
     void update_graceMinutesBelowAllowedRange_throwsValidationException() {
         when(companyLookup.exists(companyId)).thenReturn(true);
         stubAllowedRange(10, 60);
-        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(5, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(5, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, ApprovalMode.AUTO);
 
         assertThatThrownBy(() -> service().update(companyId, command))
                 .isInstanceOf(ValidationException.class)
@@ -107,7 +120,8 @@ class AttendanceSettingServiceTest {
     void update_graceMinutesAboveAllowedRange_throwsValidationException() {
         when(companyLookup.exists(companyId)).thenReturn(true);
         stubAllowedRange(0, 60);
-        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(90, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(90, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, ApprovalMode.AUTO);
 
         assertThatThrownBy(() -> service().update(companyId, command))
                 .isInstanceOf(ValidationException.class)
@@ -118,14 +132,17 @@ class AttendanceSettingServiceTest {
     void update_noPendingRowYet_createsNewRowEffectiveTomorrow() {
         when(companyLookup.exists(companyId)).thenReturn(true);
         stubAllowedRange(0, 60);
-        when(settings.findByCompanyIdAndEffectiveFrom(companyId, LocalDate.of(2026, 12, 2))).thenReturn(Optional.empty());
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.empty());
         when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(45, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(45, ApprovalMode.MANUAL, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, ApprovalMode.MANUAL);
 
         AttendanceSettingView view = service().update(companyId, command);
 
-        assertThat(view.effectiveFrom()).isEqualTo(LocalDate.of(2026, 12, 2));
+        assertThat(view.effectiveFrom()).isEqualTo(tomorrow);
         assertThat(view.graceMinutes()).isEqualTo(45);
+        assertThat(view.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
         assertThat(view.companyOverride()).isTrue();
     }
 
@@ -133,15 +150,101 @@ class AttendanceSettingServiceTest {
     void update_alreadyHasPendingRowForTomorrow_editsInPlace_doesNotInsertSecondRow() {
         when(companyLookup.exists(companyId)).thenReturn(true);
         stubAllowedRange(0, 60);
-        AttendanceSetting pending = new AttendanceSetting(companyId, 20, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, LocalDate.of(2026, 12, 2));
-        when(settings.findByCompanyIdAndEffectiveFrom(companyId, LocalDate.of(2026, 12, 2))).thenReturn(Optional.of(pending));
+        AttendanceSetting pending = new AttendanceSetting(companyId, 20, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, tomorrow);
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.of(pending));
         when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(50, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.MANUAL);
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(50, ApprovalMode.MANUAL, ApprovalMode.MANUAL,
+                ApprovalMode.MANUAL, ApprovalMode.MANUAL);
 
         AttendanceSettingView view = service().update(companyId, command);
 
         assertThat(view.graceMinutes()).isEqualTo(50);
         assertThat(view.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        // All five values are applied to the same row.
+        assertThat(pending.getOvertimeApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(pending.getWeekOffWorkApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(pending.getNormalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
         verify(settings).save(pending); // the SAME row instance, edited in place - never a second insert
+    }
+
+    @Test
+    void update_normalDayModeGiven_replacesTheModeInForce() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        stubAllowedRange(0, 60);
+        AttendanceSetting inForce = new AttendanceSetting(companyId, 20, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.MANUAL, LocalDate.of(2026, 11, 15));
+        when(settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(eq(companyId), any()))
+                .thenReturn(Optional.of(inForce));
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.empty());
+        when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(20, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, ApprovalMode.AUTO);
+
+        AttendanceSettingView view = service().update(companyId, command);
+
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        assertThat(view.effectiveFrom()).isEqualTo(tomorrow);
+    }
+
+    @Test
+    void update_normalDayModeLeftOut_keepsTheModeInForceOnTheEffectiveDate() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        stubAllowedRange(0, 60);
+        // The company's own row from 15 Nov chose Manual normal days, and it is still the row in force tomorrow.
+        AttendanceSetting inForce = new AttendanceSetting(companyId, 20, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.MANUAL, LocalDate.of(2026, 11, 15));
+        when(settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(companyId, tomorrow))
+                .thenReturn(Optional.of(inForce));
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.empty());
+        when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(30, ApprovalMode.AUTO, ApprovalMode.MANUAL,
+                ApprovalMode.AUTO, null);
+
+        AttendanceSettingView view = service().update(companyId, command);
+
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(view.graceMinutes()).isEqualTo(30);
+        assertThat(view.effectiveFrom()).isEqualTo(tomorrow);
+        assertThat(inForce.getGraceMinutes()).isEqualTo(20); // the row in force is left alone: a new row is scheduled
+    }
+
+    @Test
+    void update_normalDayModeLeftOut_companyNeverChoseOne_staysAuto() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        stubAllowedRange(0, 60);
+        stubDefaultGrace(15);
+        when(settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(eq(companyId), any()))
+                .thenReturn(Optional.empty());
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.empty());
+        when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(30, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, null);
+
+        AttendanceSettingView view = service().update(companyId, command);
+
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+    }
+
+    @Test
+    void update_normalDayModeLeftOut_secondSaveOnTheSameDay_keepsWhatTheFirstChose() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        stubAllowedRange(0, 60);
+        // Earlier today the company scheduled Manual normal days for tomorrow, so that row is the one in force then.
+        AttendanceSetting pending = new AttendanceSetting(companyId, 20, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.MANUAL, tomorrow);
+        when(settings.findFirstByCompanyIdAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(companyId, tomorrow))
+                .thenReturn(Optional.of(pending));
+        when(settings.findByCompanyIdAndEffectiveFrom(companyId, tomorrow)).thenReturn(Optional.of(pending));
+        when(settings.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        UpdateAttendanceSettingCommand command = new UpdateAttendanceSettingCommand(40, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, null);
+
+        AttendanceSettingView view = service().update(companyId, command);
+
+        assertThat(view.graceMinutes()).isEqualTo(40);
+        assertThat(view.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(pending.getNormalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        verify(settings).save(pending);
     }
 }

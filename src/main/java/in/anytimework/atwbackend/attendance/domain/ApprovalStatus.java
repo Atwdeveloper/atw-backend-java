@@ -1,17 +1,30 @@
 package in.anytimework.atwbackend.attendance.domain;
 
 /**
- * Whether one {@link Attendance} row needs, is awaiting, or has received a second admin's sign-off.
- * Named per the SHARED SCHEMA CONTRACT - see {@link Attendance}'s own class Javadoc. {@code NOT_REQUIRED}
- * is the DB default (an ordinary {@code ONLINE_PUNCH} row the daily-fact engine is confident in, never
- * touched by this module). {@code SELF_APPROVED} and {@code APPROVED} are deliberately distinct values,
- * not collapsed into one "resolved" state - see {@code ManualAttendanceService}'s own Javadoc on exactly
- * when each applies (whether a genuinely distinct eligible approver existed at creation time) - the two
- * cases must stay tellable apart in the data, not just in a transient decision.
+ * Where one {@link AttendanceApproval} stands (payroll redesign step 1h-2, plan §18 AL-2; the spec's state machine,
+ * TRD §6.3: PENDING → APPROVED | SELF_APPROVED | REJECTED | SYSTEM_APPROVED).
  */
 public enum ApprovalStatus {
-    NOT_REQUIRED,
-    PENDING_APPROVAL,
+
+    /** Waiting for an approver. */
+    PENDING,
+    /** Approved by an admin other than the maker. */
     APPROVED,
-    SELF_APPROVED
+    /** Approved by its maker at entry, because no other admin could approve it (MS §7.4). */
+    SELF_APPROVED,
+    /** Approved by the system on billing day (plan §18 AL-7; written from step 1h-4). */
+    SYSTEM_APPROVED,
+    /** Rejected by an admin, always with a reason (plan §18 AJ-14). */
+    REJECTED,
+    /**
+     * Retired before anyone decided it: replaced by a newer request for the same subject (a re-entry, units entered
+     * again), or no longer applying (a manual entry replaced the day's forgotten check-out, late arrival or normal day;
+     * a rejected manual entry retires the day's other requests).
+     */
+    CANCELLED;
+
+    /** Whether the decision lets its item be paid (approved by anyone, or by the system). */
+    public boolean approved() {
+        return this == APPROVED || this == SELF_APPROVED || this == SYSTEM_APPROVED;
+    }
 }

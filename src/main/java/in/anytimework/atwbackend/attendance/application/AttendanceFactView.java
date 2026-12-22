@@ -1,12 +1,11 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.domain.ApprovalReason;
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -36,12 +35,11 @@ public record AttendanceFactView(
         String checkOutDeviceId,
         Boolean checkOutFaceVerified,
         Double checkOutFaceScore,
+        boolean checkOutPrefilled,
         Integer overtimeMinutes,
-        ApprovalStatus approvalStatus,
-        ApprovalReason approvalReason,
-        UUID approvedByAdminId,
-        Instant approvedAt,
         UUID recordedByAdminId,
+        /** The day's current decisions (payroll redesign step 1h-2), oldest request first. */
+        List<AttendanceApprovalView> approvals,
         Instant createdAt
 ) {
 }

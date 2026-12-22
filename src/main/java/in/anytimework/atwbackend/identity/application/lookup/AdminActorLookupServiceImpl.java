@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.identity.application.lookup;
 
+import in.anytimework.atwbackend.identity.domain.AdminStatus;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import org.springframework.stereotype.Service;
@@ -32,7 +33,7 @@ class AdminActorLookupServiceImpl implements AdminActorLookupService {
     @Override
     @Transactional(readOnly = true)
     public boolean existsOtherAdminWithPermission(UUID excludingAdminId, String permissionCode) {
-        return adminUsers.existsByIdNotAndSuperAdminTrue(excludingAdminId)
-                || adminUsers.existsOtherAdminWithPermission(excludingAdminId, permissionCode);
+        return adminUsers.existsByIdNotAndSuperAdminTrueAndStatus(excludingAdminId, AdminStatus.ACTIVE)
+                || adminUsers.existsOtherAdminWithPermission(excludingAdminId, permissionCode, AdminStatus.ACTIVE);
     }
 }

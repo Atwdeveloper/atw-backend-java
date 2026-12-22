@@ -88,6 +88,13 @@ public enum PayrollSettingKey {
             "minutes", NumberRule.wholeBetween("0", "240"), List.of(), false, "The lowest grace a company may set"),
     GRACE_PERIOD_MAX_MINUTES(SettingGroup.ATTENDANCE_AND_VACANCY, "Grace period: maximum", SettingType.NUMBER,
             "minutes", NumberRule.wholeBetween("0", "240"), List.of(), false, "The highest grace a company may set"),
+    EARLIEST_CHECK_IN_HOURS(SettingGroup.ATTENDANCE_AND_VACANCY, "Earliest check-in", SettingType.NUMBER, "hours",
+            NumberRule.wholeBetween("0", "12"), List.of(), false,
+            "How long before a shift starts its check-in opens; a check-in outside every shift's window is refused"),
+    FORGOTTEN_CHECKOUT_CUTOFF_HOURS(SettingGroup.ATTENDANCE_AND_VACANCY, "Forgotten check-out cut-off",
+            SettingType.NUMBER, "hours", NumberRule.wholeBetween("1", "12"), List.of(), false,
+            "How long after a shift ends a check-out is still taken; after that the day is flagged as a forgotten "
+                    + "check-out"),
     AUTO_EXIT_ABSENCE_DAYS(SettingGroup.ATTENDANCE_AND_VACANCY, "Auto-exit absence days", SettingType.NUMBER, "days",
             NumberRule.wholeBetween("1", "31"), List.of(), false,
             "Attendance auto-exit after this many absences in a row"),

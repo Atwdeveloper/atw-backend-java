@@ -1,6 +1,5 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import org.springframework.data.jpa.domain.Specification;
@@ -21,10 +20,6 @@ final class AttendanceSpecifications {
 
     static Specification<Attendance> hasStatus(AttendanceStatus status) {
         return (root, query, cb) -> cb.equal(root.get("status"), status);
-    }
-
-    static Specification<Attendance> hasApprovalStatus(ApprovalStatus approvalStatus) {
-        return (root, query, cb) -> cb.equal(root.get("approvalStatus"), approvalStatus);
     }
 
     static Specification<Attendance> hasVacancyApplicationIdIn(Set<UUID> vacancyApplicationIds) {

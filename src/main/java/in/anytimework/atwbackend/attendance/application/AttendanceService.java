@@ -1,9 +1,9 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
-import in.anytimework.atwbackend.attendance.domain.ApprovalReason;
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
+import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
@@ -24,6 +24,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.slf4j.Logger;
@@ -36,20 +37,23 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
- * Core of the attendance module: online check-in/check-out capture (with 1:1 face verification),
- * grace-window late-arrival/overtime computation, absence derivation for days nobody punched in for
- * ({@link #closeOutMissedDays}, feeding the 3-consecutive-absence auto-exit and day-1-no-show rules), and
- * trial-period pass/fail determination ({@link #isTrialPassed}). Zero permission checks (the controller's
- * job, same precedent as {@code VacancyService}/{@code VacancyApplicationService}).
+ * Core of the attendance module: online check-in/check-out capture (with 1:1 face verification), the shift's punch
+ * windows (step 1h-2: the earliest check-in and the forgotten check-out cut-off, {@link ShiftWindow}), grace-window
+ * late-arrival/overtime computation, absence derivation for days nobody punched in for ({@link #closeOutMissedDays},
+ * feeding the 3-consecutive-absence auto-exit and day-1-no-show rules), and trial-period pass/fail determination
+ * ({@link #isTrialPassed}). Zero permission checks (the controller's job, same precedent as {@code VacancyService}/
+ * {@code VacancyApplicationService}).
  *
  * <p>Depends on the vacancy module ONLY through {@link VacancyAssignmentLookupService} (reads) and
  * {@link VacancyAssignmentEndingService} (the one write, ending an assignment for an attendance-driven
@@ -57,13 +61,16 @@ import java.util.UUID;
  * convention. Depends on the leave module ONLY through {@link LeaveLookup} - see that interface's own
  * Javadoc for why it is currently a no-op placeholder.</p>
  *
- * <p><strong>What this class deliberately does NOT do</strong> (explicitly out of scope per the governing
- * spec): compute or store any "paid-from"/"paid-to" time, or any wage amount at all - the shared
- * {@code attendance} table schema has no such columns; a future payroll engine re-derives them on demand
- * from the raw {@code check_in_at}/{@code check_out_at} facts this class persists, this vacancy's shift
- * configuration, and the {@link AttendanceSettingService}'s own effective-dated grace value for that
- * historical date. This class only ever persists {@code overtime_minutes} (a duration, not an amount) and
- * the {@link AttendanceStatus}/{@link ApprovalStatus} facts a payroll engine will later consume.</p>
+ * <p><b>Decisions</b> (payroll redesign step 1h-2, plan §18 AL-2): what a day needs approved is a set of
+ * {@code AttendanceApproval} rows ({@link AttendanceApprovals}), one per subject: a late arrival or a normal day in
+ * Manual mode and week-off work are opened at check-in, overtime at check-out, a forgotten check-out when the day is
+ * flagged. Each is decided on its own, so an approved late arrival never lets the day's overtime through (the 22 Dec
+ * bug).</p>
+ *
+ * <p><strong>What this class deliberately does NOT do</strong>: compute or store any wage amount at all - payroll
+ * does, from the raw {@code check_in_at}/{@code check_out_at} facts this class persists, the vacancy's shift and the
+ * {@link AttendanceSettingService}'s effective-dated grace value for that date. This class only persists
+ * {@code overtime_minutes} (a duration, not an amount), the {@link AttendanceStatus} and the decisions.</p>
  */
 @Service
 public class AttendanceService {
@@ -73,7 +80,11 @@ public class AttendanceService {
     /** How many present days the trial clock reads at a time; it stops at the page where the trial is passed. */
     private static final int TRIAL_CLOCK_PAGE_SIZE = 31;
 
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
+    private static final DateTimeFormatter TIME_ON_DATE = DateTimeFormatter.ofPattern("HH:mm 'on' d MMM yyyy", Locale.ENGLISH);
+
     private final AttendanceRepository attendances;
+    private final AttendanceApprovals approvals;
     private final VacancyAssignmentLookupService scheduleLookup;
     private final VacancyAssignmentEndingService assignmentEnding;
     private final AttendanceSettingService settingService;
@@ -85,13 +96,15 @@ public class AttendanceService {
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
-    public AttendanceService(AttendanceRepository attendances, VacancyAssignmentLookupService scheduleLookup,
+    public AttendanceService(AttendanceRepository attendances, AttendanceApprovals approvals,
+                             VacancyAssignmentLookupService scheduleLookup,
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
                              PayrollSettingLookup payrollSettingLookup, VacancyPayTermsService vacancyPayTerms,
                              PayrollCreditIngestionService payroll, Clock clock,
                              PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
+        this.approvals = approvals;
         this.scheduleLookup = scheduleLookup;
         this.assignmentEnding = assignmentEnding;
         this.settingService = settingService;
@@ -111,121 +124,175 @@ public class AttendanceService {
     }
 
     /**
-     * Records an online check-in. Validates, in order:
+     * Records an online check-in. In order (step 1h-2, plan §18 AM-12, AN-1, AL-10):
      * <ol>
-     *   <li>{@code vacancyApplicationId} exists and is currently an ACTIVE assignment (status ACCEPTED,
-     *       not yet ended) - otherwise {@link ResourceNotFoundException}/{@link BusinessRuleException}.</li>
-     *   <li>No already-open punch exists for this assignment (checked in without checking out) - a worker
-     *       cannot check in twice in a row - otherwise {@link BusinessRuleException}.</li>
-     *   <li>1:1 face verification against the claimed worker - rejected ({@link BusinessRuleException}) if
-     *       not matched. Runs AFTER the open-punch check so a mis-pointed/duplicate request fails fast
-     *       without an unnecessary face-auth call.</li>
-     *   <li>No attendance row already exists for the resolved {@code attendanceDate} (one calendar day =
-     *       one attendance record) - otherwise {@link BusinessRuleException}.</li>
+     *   <li>The assignment exists and is ACTIVE (status ACCEPTED, not ended) - otherwise
+     *       {@link ResourceNotFoundException}/{@link BusinessRuleException}.</li>
+     *   <li>Its open days (checked in, never checked out) are locked: one still before its forgotten check-out cut-off
+     *       refuses the check-in ("check out first"); one past it is flagged as a forgotten check-out (pre-filled at the
+     *       shift end, waiting for an approver) and the check-in goes on. Until step 1h-4's hourly job, this and a late
+     *       check-out are what flag a forgotten check-out; the flag rolls back if this check-in is refused later on.</li>
+     *   <li>The shift the check-in belongs to ({@link ShiftWindow#shiftDateFor}): the one whose check-in window, from
+     *       the earliest check-in (a Payroll Setting) before its start up to its end, holds the time; the next shift
+     *       wins an overlap. Outside every window: {@link AttendanceTimeLimitException} {@code CHECK_IN_CLOSED}.</li>
+     *   <li>That date is one of the assignment's employed days (from its first employed day to the vacancy's end).</li>
+     *   <li>No attendance row exists for that date yet (one calendar day = one attendance record).</li>
+     *   <li>1:1 face verification against the assigned worker - last, so a request refused above never costs a
+     *       face-auth call.</li>
      * </ol>
-     * The calendar date this check-in belongs to is resolved via {@link #resolveAttendanceDate} (the
-     * night-shift-belongs-to-the-start-date rule). GPS/mock-location/device-id are stored verbatim as raw
-     * facts - never validated or used to block the check-in (the spec is explicit: real geofencing doesn't
-     * exist yet, so there is nothing to compare the GPS against; see this method's own "future TODO" note
-     * below). Routes to {@link ApprovalStatus#PENDING_APPROVAL} if this day is a late arrival (beyond the
-     * company's grace window) and the company's {@code lateArrivalApprovalMode} is
-     * {@link ApprovalMode#MANUAL}, or if this day falls on one of the vacancy's own {@code weekOffDays} and
-     * {@code weekOffWorkApprovalMode} is {@code MANUAL} (late-arrival takes precedence if, unusually, both
-     * conditions apply the same day - the single {@code approval_reason} column can only hold one value;
-     * see this class's own Javadoc on that constraint).
-     *
-     * <p><strong>Future TODO, explicitly left undone per the spec</strong>: a real in/out-of-geofence
-     * boolean is never computed here (geocoding doesn't exist yet, so there is nothing to compare the raw
-     * GPS against) - only the raw coordinates and the device-reported mock-location flag are stored.</p>
+     * The decisions the day needs are then opened: {@code LATE_ARRIVAL} for a check-in after the grace when the
+     * company's late-arrival mode is Manual, else {@code NORMAL_DAY} when its normal-day mode is Manual; and
+     * {@code WEEK_OFF_WORK} on one of the vacancy's week-off days when the week-off mode is Manual. GPS/mock-location/
+     * device-id are stored verbatim as raw facts - never validated or used to block the check-in (real geofencing
+     * doesn't exist yet, so there is nothing to compare the GPS against).
      */
     @Transactional
     public AttendanceFactView checkIn(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
-                                  Double longitude, boolean mockLocation, String deviceId) {
+                                      Double longitude, boolean mockLocation, String deviceId) {
         VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         requireActiveAssignment(assignment);
-        if (attendances.existsByVacancyApplicationIdAndCheckOutAtIsNull(vacancyApplicationId)) {
-            throw new BusinessRuleException("This assignment already has an open check-in awaiting check-out.");
-        }
-
-        FaceVerificationResult verification = faceAuthService.verify(assignment.workerId(), imageBytes, contentType);
-        if (!verification.matched()) {
-            throw new BusinessRuleException("Face verification failed - the photo does not match the assigned worker.");
-        }
-
         Instant now = clock.instant();
-        LocalDate attendanceDate = resolveAttendanceDate(now, assignment.shiftStartTime(), assignment.shiftEndTime());
+        for (Attendance open : attendances.findOpenCheckInsForUpdate(vacancyApplicationId)) {
+            Instant cutOff = cutOffAt(open.getAttendanceDate(), assignment);
+            if (now.isBefore(cutOff)) {
+                throw new BusinessRuleException("Still checked in for the shift of " + DATE.format(open.getAttendanceDate())
+                        + ": check out first (check-out is taken until " + timeText(cutOff) + ").");
+            }
+            flagForgottenCheckout(open, assignment, null, now);
+        }
+
+        LocalDate attendanceDate = ShiftWindow.shiftDateFor(now, assignment.shiftStartTime(), assignment.shiftEndTime(),
+                clock.getZone(), this::earliestCheckInHours).orElseThrow(() -> checkInClosed(now, assignment));
+        requireEmployedOn(assignment, attendanceDate);
         if (attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, attendanceDate).isPresent()) {
             throw new BusinessRuleException("An attendance record for " + attendanceDate + " already exists on this assignment.");
         }
 
-        Attendance fact = new Attendance(vacancyApplicationId, attendanceDate, now, latitude, longitude,
-                mockLocation, deviceId, true, verification.score());
-
-        AttendanceSettingView settings = settingService.getEffective(assignment.companyId(), attendanceDate);
-        boolean isLate = isLateArrival(now, attendanceDate, assignment.shiftStartTime(), settings.graceMinutes());
-        boolean isWeekOffWork = assignment.weekOffDays().contains(attendanceDate.getDayOfWeek());
-        if (isLate && settings.lateArrivalApprovalMode() == ApprovalMode.MANUAL) {
-            fact.routeToApproval(ApprovalReason.LATE_ARRIVAL_MANUAL_MODE);
-        } else if (isWeekOffWork && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL) {
-            fact.routeToApproval(ApprovalReason.WEEK_OFF_WORK_MANUAL_MODE);
+        FaceVerificationResult verification = faceAuthService.verify(assignment.workerId(), imageBytes, contentType);
+        if (!verification.matched()) {
+            throw new BusinessRuleException("Face verification failed - the photo does not match the assigned worker.");
         }
 
-        fact = attendances.save(fact);
+        Attendance fact = attendances.save(new Attendance(vacancyApplicationId, attendanceDate, now, latitude, longitude,
+                mockLocation, deviceId, true, verification.score()));
+
+        AttendanceSettingView settings = settingService.getEffective(assignment.companyId(), attendanceDate);
+        boolean late = isLateArrival(now, attendanceDate, assignment.shiftStartTime(), settings.graceMinutes());
+        if (late && settings.lateArrivalApprovalMode() == ApprovalMode.MANUAL) {
+            approvals.open(AttendanceApproval.request(fact.getId(), ApprovalSubject.LATE_ARRIVAL, null, now));
+        } else if (settings.normalDayApprovalMode() == ApprovalMode.MANUAL) {
+            approvals.open(AttendanceApproval.request(fact.getId(), ApprovalSubject.NORMAL_DAY, null, now));
+        }
+        if (assignment.weekOffDays().contains(attendanceDate.getDayOfWeek())
+                && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL) {
+            approvals.open(AttendanceApproval.request(fact.getId(), ApprovalSubject.WEEK_OFF_WORK, null, now));
+        }
         return toView(fact);
     }
 
     /**
-     * Completes the one currently-open punch for this assignment (resolved automatically - see
-     * {@link AttendanceRepository#findOpenPunchForUpdate}'s own Javadoc for why the caller never
-     * supplies an attendance id or date). Re-verifies the claimed worker's face the same way {@link #checkIn}
-     * does. Applies the grace-window paid-to rules exactly as specified (see {@link #computeCheckOut}):
-     * leaving before scheduled end, within grace after it, beyond grace without overtime, and beyond grace
-     * WITH overtime are the four distinct outcomes. Routes to {@link ApprovalStatus#PENDING_APPROVAL} with
-     * {@link ApprovalReason#OVERTIME_MANUAL_MODE} only if overtime applies AND the company's
-     * {@code overtimeApprovalMode} is {@code MANUAL} AND this row is not ALREADY pending for a different
-     * reason set at check-in (first-set-reason-wins - see {@link Attendance#routeToApproval}'s own
-     * Javadoc).
+     * Completes the assignment's open day (resolved automatically - see
+     * {@link AttendanceRepository#findOpenCheckInsForUpdate}; the caller never supplies an attendance id or date).
+     *
+     * <p><b>The cut-off</b> (step 1h-2, plan §18 AL-10, AJ-13): a check-out at or after the shift end plus the forgotten
+     * check-out cut-off (a Payroll Setting) is refused with {@link AttendanceTimeLimitException}
+     * {@code CHECK_OUT_CLOSED}, and the day is flagged as a forgotten check-out at once (pre-filled at the shift end,
+     * waiting for an approver, who may move it earlier). The flag must survive the refusal, so this method has no
+     * transaction of its own: the work runs in one ({@link #requiresNewTransaction}) that commits, and the refusal is
+     * thrown after it. The cut-off is checked before the face check (it needs no outside call). Before this rule a
+     * next-morning check-out recorded every hour since the shift end as overtime.</p>
+     *
+     * <p>Otherwise the face is verified like at check-in, and the grace-window paid-to rules decide the overtime (see
+     * {@link #recordedOvertimeMinutes}). Recorded overtime opens an {@code OVERTIME} decision when the company's
+     * overtime mode is Manual (the default, AJ-11) - always, whatever else the day waits for.</p>
      */
-    @Transactional
     public AttendanceFactView checkOut(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
-                                   Double longitude, boolean mockLocation, String deviceId) {
+                                       Double longitude, boolean mockLocation, String deviceId) {
         VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
-        Attendance fact = attendances.findOpenPunchForUpdate(vacancyApplicationId)
-                .orElseThrow(() -> new BusinessRuleException("No open check-in to check out of on this assignment."));
+        CheckOutOutcome outcome = requiresNewTransaction.execute(status -> checkOutInTransaction(assignment, imageBytes,
+                contentType, latitude, longitude, mockLocation, deviceId));
+        if (outcome == null) {
+            throw new IllegalStateException("The check-out transaction returned nothing");
+        }
+        if (outcome.view() == null) {
+            throw AttendanceTimeLimitException.checkOutClosed("Check-out for the shift of "
+                    + DATE.format(outcome.closedDate()) + " closed at " + timeText(outcome.closedAt())
+                    + ". The day is flagged as a forgotten check-out with the check-out at the shift end ("
+                    + timeText(outcome.prefilledCheckOut()) + "); an approver may move it earlier.");
+        }
+        return outcome.view();
+    }
+
+    private CheckOutOutcome checkOutInTransaction(VacancyAssignmentSummary assignment, byte[] imageBytes,
+                                                  String contentType, Double latitude, Double longitude,
+                                                  boolean mockLocation, String deviceId) {
+        List<Attendance> open = attendances.findOpenCheckInsForUpdate(assignment.vacancyApplicationId());
+        if (open.isEmpty()) {
+            throw new BusinessRuleException("No open check-in to check out of on this assignment.");
+        }
+        Instant now = clock.instant();
+        Attendance target = null;
+        Attendance flagged = null;
+        Instant flaggedCutOff = null;
+        for (Attendance row : open) {
+            Instant cutOff = cutOffAt(row.getAttendanceDate(), assignment);
+            if (now.isBefore(cutOff)) {
+                target = row; // the latest open day still taking its check-out
+            } else {
+                flagForgottenCheckout(row, assignment, null, now);
+                flagged = row;
+                flaggedCutOff = cutOff;
+            }
+        }
+        if (target == null) {
+            return CheckOutOutcome.closed(flagged.getAttendanceDate(), flaggedCutOff, flagged.getCheckOutAt());
+        }
 
         FaceVerificationResult verification = faceAuthService.verify(assignment.workerId(), imageBytes, contentType);
         if (!verification.matched()) {
             throw new BusinessRuleException("Face verification failed - the photo does not match the assigned worker.");
         }
 
-        Instant now = clock.instant();
-        AttendanceSettingView settings = settingService.getEffective(assignment.companyId(), fact.getAttendanceDate());
-        CheckOutComputation computation = computeCheckOut(fact.getCheckInAt(), now, fact.getAttendanceDate(), assignment,
+        AttendanceSettingView settings = settingService.getEffective(assignment.companyId(), target.getAttendanceDate());
+        Integer overtime = recordedOvertimeMinutes(target.getCheckInAt(), now, target.getAttendanceDate(), assignment,
                 settings);
-
-        fact.recordCheckOut(now, latitude, longitude, mockLocation, deviceId, true, verification.score(), computation.overtimeMinutes());
-        if (computation.routeReason() != null && fact.getApprovalStatus() == ApprovalStatus.NOT_REQUIRED) {
-            fact.routeToApproval(computation.routeReason());
+        target.recordCheckOut(now, latitude, longitude, mockLocation, deviceId, true, verification.score(), overtime);
+        target = attendances.save(target);
+        if (overtime != null && settings.overtimeApprovalMode() == ApprovalMode.MANUAL) {
+            approvals.open(AttendanceApproval.overtime(target.getId(), overtime, null, now));
         }
+        return CheckOutOutcome.recorded(toView(target));
+    }
 
-        fact = attendances.save(fact);
-        return toView(fact);
+    /**
+     * Flags an open day as a forgotten check-out (plan §18 AJ-13, AL-10): the check-out is pre-filled with the shift end
+     * (never earlier than the check-in), no overtime is recorded (a forgotten check-out stays capped at the shift end),
+     * and a {@code FORGOTTEN_CHECKOUT} decision is opened - always for a person to approve, never self-approved
+     * (MS §7.5). Shared by check-in, check-out, the admin's "flag as forgotten" action and step 1h-4's hourly job; the
+     * caller holds the day's row lock and has checked the day is open.
+     *
+     * @param flaggedByAdminId the admin who flagged it by hand; null when the system did (a late punch, the job)
+     */
+    void flagForgottenCheckout(Attendance row, VacancyAssignmentSummary assignment, UUID flaggedByAdminId, Instant now) {
+        Instant shiftEnd = shiftEndAt(row.getAttendanceDate(), assignment);
+        Instant prefill = row.getCheckInAt() != null && row.getCheckInAt().isAfter(shiftEnd) ? row.getCheckInAt() : shiftEnd;
+        row.markForgottenCheckout(prefill);
+        attendances.save(row);
+        approvals.open(AttendanceApproval.request(row.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, flaggedByAdminId, now));
     }
 
     /**
      * On-demand "close out missed days" - for every currently-active assignment, walks forward from the
      * day after its latest payroll credit (or its first employed day, if it has none yet; step 1f review: NOT from the
-     * newest attendance row, so a day missed before a later check-in is filled too) through yesterday (today's shift
-     * may still be ongoing, so today is never "missed" yet) or the
-     * vacancy's own end date, whichever is earlier, creating a {@code SYSTEM_DERIVED} row for every
-     * non-week-off day with no punch. The walk never starts before the assignment's first employed day: the
-     * later of the day the worker was assigned and the vacancy's start date (payroll redesign step 1f - a worker
-     * assigned a week before the vacancy starts is not absent, or a day-1 no-show, before it starts). No HTTP
-     * endpoint exposes this on its own; the payroll sweep ({@link PayrollCreditSweepService#runSweep}) runs it
-     * first, and it is callable on-demand (e.g. by a future scheduled job, or a developer/ops tool) - see this
-     * project's deviations for why wiring an actual {@code @Scheduled} cron was deliberately not done
-     * (no existing scheduling infrastructure confirmed in this codebase; an infra decision left for
-     * explicit approval rather than silently added).
+     * newest attendance row, so a day missed before a later check-in is filled too) through the last shift that has
+     * ended (yesterday's, or the day before while a shift crossing midnight is still going on - step 1h-2: a shift
+     * takes its check-in until it ends) or the vacancy's own end date, whichever is earlier, creating a
+     * {@code SYSTEM_DERIVED} row for every non-week-off day with no punch. The walk never starts before the
+     * assignment's first employed day: the later of the day the worker was assigned and the vacancy's start date
+     * (payroll redesign step 1f - a worker assigned a week before the vacancy starts is not absent, or a day-1
+     * no-show, before it starts). No HTTP endpoint exposes this on its own; the payroll sweep
+     * ({@link PayrollCreditSweepService#runSweep}) runs it first, and it is callable on-demand (e.g. by step 1h-4's
+     * nightly job).
      *
      * <p>Each assignment is processed in its own {@code REQUIRES_NEW} transaction ({@link
      * #requiresNewTransaction}), not inside one shared transaction spanning the whole loop - the same reason
@@ -266,8 +333,8 @@ public class AttendanceService {
 
     /**
      * {@link #closeOutMissedDays()} for one assignment, in its own {@code REQUIRES_NEW} transaction: records the
-     * absences of its missed working days from the day after payroll's latest credit up to yesterday (or the vacancy's
-     * end). Nothing for an assignment that is no longer active.
+     * absences of its missed working days from the day after payroll's latest credit up to the last ended shift (or the
+     * vacancy's end). Nothing for an assignment that is no longer active.
      *
      * @return how many new {@code SYSTEM_DERIVED} rows were created
      * @throws ResourceNotFoundException if the assignment doesn't exist
@@ -282,9 +349,8 @@ public class AttendanceService {
         if (!assignment.active()) {
             return 0;
         }
-        LocalDate today = LocalDate.now(clock);
         LocalDate firstEmployedDay = firstEmployedDay(assignment, clock.getZone());
-        LocalDate boundary = today.minusDays(1);
+        LocalDate boundary = lastEndedShiftDate(assignment, clock);
         if (assignment.vacancyEndDate() != null && assignment.vacancyEndDate().isBefore(boundary)) {
             boundary = assignment.vacancyEndDate();
         }
@@ -326,12 +392,11 @@ public class AttendanceService {
         if (attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, date).isPresent()) {
             return true; // already covered (e.g. a punch recorded after all) - nothing to derive
         }
-        boolean leaveCovers = leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, date);
         // ON_LEAVE_PAID (SALARY-type, EL-balance-covered) is NOT produced here - see this class's own
         // Javadoc and LeaveLookup's: distinguishing it from ABSENT_EXCUSED requires EL-balance data this
         // phase does not compute. Every leave-covered day is conservatively ABSENT_EXCUSED for now (still
         // correctly never counts toward auto-exit either way).
-        AttendanceStatus status = leaveCovers ? AttendanceStatus.ABSENT_EXCUSED : AttendanceStatus.ABSENT_UNEXCUSED;
+        AttendanceStatus status = absenceStatus(vacancyApplicationId, date);
         attendances.save(new Attendance(vacancyApplicationId, date, status));
 
         if (status == AttendanceStatus.ABSENT_EXCUSED) {
@@ -342,17 +407,37 @@ public class AttendanceService {
             assignmentEnding.endAssignment(assignment.vacancyId(), assignment.workerId(), AssignmentEndedReason.DAY1_NO_SHOW);
             return false;
         }
+        return !endIfAbsenceStreak(assignment, date);
+    }
 
+    /** An absence on {@code date}: excused when leave covers it (approved or pending), else unexcused. */
+    AttendanceStatus absenceStatus(UUID vacancyApplicationId, LocalDate date) {
+        return leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, date)
+                ? AttendanceStatus.ABSENT_EXCUSED : AttendanceStatus.ABSENT_UNEXCUSED;
+    }
+
+    /**
+     * The auto-exit rule (plan answer 5: a run of unexcused absences ends the assignment; how many is the
+     * {@code AUTO_EXIT_ABSENCE_DAYS} setting on {@code date}): ends the still-active assignment when its newest rows
+     * are all unexcused absences. Run by the close-out after each absence it records, and after a manual entry is
+     * rejected (it becomes an absence, plan §18 AN-2).
+     *
+     * @return whether it ended the assignment
+     */
+    boolean endIfAbsenceStreak(VacancyAssignmentSummary assignment, LocalDate date) {
+        if (!assignment.active()) {
+            return false;
+        }
         int threshold = payrollSettingLookup.getNumber(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, date).intValue();
         List<Attendance> recent = attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(
-                vacancyApplicationId, PageRequest.of(0, threshold));
+                assignment.vacancyApplicationId(), PageRequest.of(0, threshold));
         boolean allUnexcused = recent.size() == threshold
                 && recent.stream().allMatch(a -> a.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED);
         if (allUnexcused) {
             assignmentEnding.endAssignment(assignment.vacancyId(), assignment.workerId(), AssignmentEndedReason.AUTO_EXIT_ABSENCE);
-            return false;
+            return true;
         }
-        return true;
+        return false;
     }
 
     /**
@@ -363,17 +448,18 @@ public class AttendanceService {
      * <p>Plan §18 AL-8 (fixes a 22 Dec bug): each final day ({@link #isFinalWorkedDay}) counts its share of the
      * shift's paid minutes (the paid minutes × the minutes present inside the shift ÷ the shift's minutes: time before
      * the shift, after it and an unpaid lunch never count), the same measure payroll pays by and the publish fit check
-     * uses. A day still waiting for approval counts nothing yet, and overtime never counts. Each paid-leave day counts
-     * one shift's paid minutes. Both sides are compared multiplied by the shift's minutes, in whole numbers, so a part
-     * day's share is never rounded and an exact tie is never pushed over the line. The present days are read in date
-     * order, a page at a time, and the reading stops as soon as the trial is passed.</p>
+     * uses. A day still waiting for a decision about the day itself counts nothing yet; overtime never counts (and a
+     * pending overtime or week-off decision doesn't hold the day back). Each paid-leave day counts one shift's paid
+     * minutes. Both sides are compared multiplied by the shift's minutes, in whole numbers, so a part day's share is
+     * never rounded and an exact tie is never pushed over the line. The present days are read in date order, a page at
+     * a time with each page's decisions in one more query, and the reading stops as soon as the trial is passed.</p>
      * A query, not an action: this never pays anyone or mutates anything (the actual financial
      * consequence is explicitly a later payroll phase's job) - callers re-evaluate it whenever they need
      * the current answer (e.g. at the same point the 3-consecutive-absence auto-exit fires, per the
      * governing spec's "trial outcome is only ever finally settled at that point" rule - this method
      * itself does not special-case that moment, it simply always reports the true current state).
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ) // the days and their decisions: one snapshot
     public boolean isTrialPassed(UUID vacancyApplicationId) {
         VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         PayrollIngestionRequest.Shift shift = shiftOf(assignment);
@@ -397,8 +483,10 @@ public class AttendanceService {
         for (int page = 0; ; page++) {
             List<Attendance> rows = attendances.findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(
                     vacancyApplicationId, AttendanceStatus.PRESENT, PageRequest.of(page, TRIAL_CLOCK_PAGE_SIZE));
+            Map<UUID, List<AttendanceApproval>> decisions = approvals.currentByDay(
+                    rows.stream().map(Attendance::getId).toList());
             for (Attendance row : rows) {
-                if (isFinalWorkedDay(row, pieceRate)) {
+                if (isFinalWorkedDay(row, decisions.getOrDefault(row.getId(), List.of()), pieceRate)) {
                     counted += paidMinutes * Math.min(minutesInShift(assignment, row), span);
                     if (counted > target) {
                         return true;
@@ -443,21 +531,18 @@ public class AttendanceService {
     }
 
     /**
-     * Whether a day is final for pay: a {@code PRESENT} row with nothing pending approval, checked out, and for Piece
-     * Rate its units approved - the days the payroll sweep credits. The trial clock counts only these (plan §18 AL-8),
-     * so a day still waiting for approval never passes a trial. Package-private: the sweep shares the units rule.
+     * Whether a day is final for pay and the trial clock (plan §18 AL-8, AJ-10): a {@code PRESENT} row, checked out,
+     * with no pending decision about the day itself (a manual entry, a forgotten check-out, a late arrival or a normal
+     * day in Manual mode), and for Piece Rate its units decided. A pending overtime or week-off decision doesn't hold
+     * the day: it gates only its own extra credit. Package-private: the payroll sweep reads the same rules.
+     *
+     * @param current the day's current decisions
      */
-    static boolean isFinalWorkedDay(Attendance row, boolean pieceRate) {
+    static boolean isFinalWorkedDay(Attendance row, List<AttendanceApproval> current, boolean pieceRate) {
         return row.getStatus() == AttendanceStatus.PRESENT
-                && row.getApprovalStatus() != ApprovalStatus.PENDING_APPROVAL
                 && row.getCheckOutAt() != null
-                && (!pieceRate || unitsApproved(row));
-    }
-
-    /** Whether a Piece Rate day's units are approved (by a second admin, or self-approved when no other admin can). */
-    static boolean unitsApproved(Attendance row) {
-        return row.getUnitsApprovalStatus() == ApprovalStatus.APPROVED
-                || row.getUnitsApprovalStatus() == ApprovalStatus.SELF_APPROVED;
+                && !AttendanceApprovals.dayHeld(current)
+                && (!pieceRate || AttendanceApprovals.unitsDecided(current));
     }
 
     /** The vacancy's shift as payroll reads it (plan §18 AJ-7). Package-private: the payroll sweep sends it too. */
@@ -474,6 +559,92 @@ public class AttendanceService {
         LocalDate assignedOn = assignment.assignmentStartedAt().atZone(zone).toLocalDate();
         LocalDate vacancyStart = assignment.vacancyStartDate();
         return vacancyStart != null && vacancyStart.isAfter(assignedOn) ? vacancyStart : assignedOn;
+    }
+
+    /**
+     * The newest shift date whose shift has ended: yesterday, or the day before while yesterday's shift (one crossing
+     * midnight) still takes check-ins until its end today (AN-1). A shift isn't final before it ends, so the close-out
+     * and the payroll sweep both stop there (step 1h-2, plan §18 AO-9). Static: the sweep calls it with its own clock.
+     */
+    static LocalDate lastEndedShiftDate(VacancyAssignmentSummary assignment, Clock clock) {
+        LocalDate yesterday = LocalDate.now(clock).minusDays(1);
+        Instant yesterdaysShiftEnd = ShiftWindow.endAt(yesterday, assignment.shiftStartTime(), assignment.shiftEndTime(),
+                clock.getZone());
+        return clock.instant().isBefore(yesterdaysShiftEnd) ? yesterday.minusDays(1) : yesterday;
+    }
+
+    /**
+     * Refuses a shift date payroll never walks, which would be recorded but never paid (step 1h-2): a date outside the
+     * employed days (the first employed day to the vacancy's end date), a date after the assignment ended, any date of an
+     * assignment that ended as a day-1 no-show (it earns nothing, AI-4), and any date of an application never accepted.
+     * Package-private: manual entry checks the same.
+     */
+    void requireEmployedOn(VacancyAssignmentSummary assignment, LocalDate date) {
+        Instant endedAt = assignment.assignmentEndedAt();
+        if (!assignment.active() && endedAt == null) {
+            throw new BusinessRuleException("This application was never accepted, so it has no working days to record.");
+        }
+        LocalDate endedOn = endedAt == null ? null : endedAt.atZone(clock.getZone()).toLocalDate();
+        if (assignment.assignmentEndedReason() == AssignmentEndedReason.DAY1_NO_SHOW) {
+            throw new BusinessRuleException("This assignment ended as a day-1 no-show on " + DATE.format(endedOn)
+                    + ", so payroll pays none of its days; no day can be recorded for it.");
+        }
+        LocalDate first = firstEmployedDay(assignment, clock.getZone());
+        LocalDate last = assignment.vacancyEndDate();
+        if (date.isBefore(first) || (last != null && date.isAfter(last))) {
+            throw new BusinessRuleException("The shift of " + DATE.format(date) + " is outside this assignment's working days ("
+                    + DATE.format(first) + (last != null ? " to " + DATE.format(last) : " onwards") + ").");
+        }
+        if (endedOn != null && date.isAfter(endedOn)) {
+            throw new BusinessRuleException("The assignment ended on " + DATE.format(endedOn) + ", so the shift of "
+                    + DATE.format(date) + " can't be recorded: payroll pays no day after the ending.");
+        }
+    }
+
+    /**
+     * Whether {@code at} lies in the check-in window of the shift of {@code date} (from the earliest check-in before its
+     * start up to its end, AN-1). Package-private: a manual entry's check-in must lie in its date's window too.
+     */
+    boolean inCheckInWindow(VacancyAssignmentSummary assignment, LocalDate date, Instant at) {
+        Instant opens = ShiftWindow.opensAt(date, assignment.shiftStartTime(), clock.getZone(), earliestCheckInHours(date));
+        return !at.isBefore(opens) && at.isBefore(shiftEndAt(date, assignment));
+    }
+
+    /** The shift of {@code date}'s check-in window as text, for refusal messages: "07:00 on 1 Dec 2026 to 18:00 on 1 Dec 2026". */
+    String checkInWindowText(VacancyAssignmentSummary assignment, LocalDate date) {
+        Instant opens = ShiftWindow.opensAt(date, assignment.shiftStartTime(), clock.getZone(), earliestCheckInHours(date));
+        return timeText(opens) + " to " + timeText(shiftEndAt(date, assignment));
+    }
+
+    /** When the shift of {@code date} stops taking its check-out: its end plus the forgotten check-out cut-off (AL-10). */
+    Instant cutOffAt(LocalDate date, VacancyAssignmentSummary assignment) {
+        int hours = payrollSettingLookup.getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, date).intValue();
+        return ShiftWindow.cutOffAt(date, assignment.shiftStartTime(), assignment.shiftEndTime(), clock.getZone(), hours);
+    }
+
+    /** When the shift of {@code date} ends (the next day for a shift crossing midnight). */
+    Instant shiftEndAt(LocalDate date, VacancyAssignmentSummary assignment) {
+        return ShiftWindow.endAt(date, assignment.shiftStartTime(), assignment.shiftEndTime(), clock.getZone());
+    }
+
+    /** A time as the app shows it in messages: "18:00 on 1 Dec 2026", in the clock's zone. */
+    String timeText(Instant instant) {
+        return TIME_ON_DATE.format(instant.atZone(clock.getZone()));
+    }
+
+    private int earliestCheckInHours(LocalDate shiftDate) {
+        return payrollSettingLookup.getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, shiftDate).intValue();
+    }
+
+    private AttendanceTimeLimitException checkInClosed(Instant now, VacancyAssignmentSummary assignment) {
+        // The hours in force on the next shift's own date (its window may open the evening before).
+        LocalDate nextShift = ShiftWindow.nextOpeningShiftDate(now, assignment.shiftStartTime(), clock.getZone(),
+                this::earliestCheckInHours);
+        int hours = earliestCheckInHours(nextShift);
+        Instant next = ShiftWindow.opensAt(nextShift, assignment.shiftStartTime(), clock.getZone(), hours);
+        String opens = hours == 0 ? "at its start" : hours + (hours == 1 ? " hour" : " hours") + " before it starts";
+        return AttendanceTimeLimitException.checkInClosed("Check-in is closed now: a shift's check-in opens " + opens
+                + " and closes when it ends. The next check-in opens at " + timeText(next) + ".");
     }
 
     /** The first day on/after {@code assignmentStartDate} that is NOT one of the vacancy's own week-off days - the day-1-no-show check's own "day 1" (never literally the start date if that happens to be a week-off day). */
@@ -495,24 +666,6 @@ public class AttendanceService {
         return attendances.findById(id).orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
     }
 
-    /**
-     * Which calendar date a check-in happening right now belongs to - the night-shift-belongs-to-the-
-     * start-date rule. For a shift that does not cross midnight, this is always simply today. For one that
-     * does (shiftEnd at/before shiftStart), a check-in occurring before today's own {@code shiftEnd}
-     * time-of-day belongs to YESTERDAY's shift (still ongoing into these early-morning hours); everything
-     * else - including the "dead window" between yesterday's shiftEnd and today's shiftStart, an unusual
-     * early check-in - defaults to TODAY's upcoming/just-started shift, the more sensible fallback since
-     * there is no "ongoing" shift to attribute it to instead.
-     */
-    private LocalDate resolveAttendanceDate(Instant checkInAt, LocalTime shiftStart, LocalTime shiftEnd) {
-        ZonedDateTime nowZoned = checkInAt.atZone(clock.getZone());
-        LocalDate today = nowZoned.toLocalDate();
-        if (shiftEnd.isAfter(shiftStart)) {
-            return today; // does not cross midnight
-        }
-        return nowZoned.toLocalTime().isBefore(shiftEnd) ? today.minusDays(1) : today;
-    }
-
     private boolean isLateArrival(Instant checkInAt, LocalDate attendanceDate, LocalTime shiftStart, int graceMinutes) {
         Instant scheduledStart = attendanceDate.atTime(shiftStart).atZone(clock.getZone()).toInstant();
         Instant graceDeadline = scheduledStart.plus(graceMinutes, ChronoUnit.MINUTES);
@@ -520,34 +673,34 @@ public class AttendanceService {
     }
 
     /**
-     * The four worked-example outcomes, exactly as specified: leaving before scheduled end (actual time,
-     * no grace at all); within grace after it (paid to scheduled end, same as {@code <=} the grace
-     * boundary); beyond grace without overtime applying (STILL paid to scheduled end - "unless overtime
-     * applies" is the only escape); beyond grace WITH overtime applying (the full actual time past shift
-     * end is paid/recorded, not just the configured minimum, once that minimum is actually met).
-     *
-     * <p>The minimum is Overtime Pay's "starts after" hours locked with the vacancy's pay terms on the attendance
-     * date (payroll redesign step 1e, {@link VacancyPayTermsService#overtimeStartsAfterHours}); no locked value
-     * (no Overtime Pay in the version, or no terms) means overtime never applies.</p>
+     * The overtime minutes a day's check-in and check-out record, or {@code null} for none - the worked-example
+     * outcomes, exactly as specified: leaving before the scheduled end, or within the grace after it, or beyond the
+     * grace without overtime applying, records none; beyond the grace WITH overtime applying records the full time
+     * past the shift end (from the check-in when the worker only came after it), not just the configured minimum, once
+     * that minimum is met. The minimum is Overtime Pay's "starts after" hours locked with the vacancy's pay terms on the
+     * attendance date (payroll redesign step 1e, {@link VacancyPayTermsService#overtimeStartsAfterHours}); no locked
+     * value (no Overtime Pay in the version, or no terms) means overtime never applies. Package-private: a manual entry
+     * records its overtime the same way (plan answer 3).
      */
-    private CheckOutComputation computeCheckOut(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate,
-                                                VacancyAssignmentSummary assignment, AttendanceSettingView settings) {
+    Integer recordedOvertimeMinutes(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate,
+                                    VacancyAssignmentSummary assignment) {
+        return recordedOvertimeMinutes(checkInAt, checkOutAt, attendanceDate, assignment,
+                settingService.getEffective(assignment.companyId(), attendanceDate));
+    }
+
+    private Integer recordedOvertimeMinutes(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate,
+                                            VacancyAssignmentSummary assignment, AttendanceSettingView settings) {
+        if (checkOutAt == null || !assignment.overtimeAllowed()) {
+            return null;
+        }
         Instant overtimeFrom = overtimeCountsFrom(checkInAt, attendanceDate, assignment, clock.getZone());
         long minutesPastShiftEnd = Duration.between(overtimeFrom, checkOutAt).toMinutes();
-
         if (minutesPastShiftEnd < 0 || minutesPastShiftEnd <= settings.graceMinutes()) {
-            return new CheckOutComputation(null, null);
-        }
-        if (!assignment.overtimeAllowed()) {
-            return new CheckOutComputation(null, null);
+            return null;
         }
         OptionalInt minimum = minimumOvertimeMinutes(assignment, attendanceDate, settings);
         boolean overtimeApplies = minimum.isPresent() && minutesPastShiftEnd >= minimum.getAsInt();
-        if (!overtimeApplies) {
-            return new CheckOutComputation(null, null);
-        }
-        ApprovalReason reason = settings.overtimeApprovalMode() == ApprovalMode.MANUAL ? ApprovalReason.OVERTIME_MANUAL_MODE : null;
-        return new CheckOutComputation((int) minutesPastShiftEnd, reason);
+        return overtimeApplies ? Math.toIntExact(minutesPastShiftEnd) : null;
     }
 
     /**
@@ -583,7 +736,8 @@ public class AttendanceService {
 
     /**
      * When the shift that starts on {@code attendanceDate} is scheduled to end (on the next day when the end is at or
-     * before the start). Package-private: the payroll sweep caps paid overtime at the time from this to the check-out.
+     * before the start, so an end equal to the start is a 24-hour shift). The one shift-end formula: {@link ShiftWindow},
+     * the payroll sweep's overtime cap and the forgotten check-out pre-fill all use it.
      */
     static LocalDateTime scheduledEndDateTime(LocalDate attendanceDate, LocalTime shiftStart, LocalTime shiftEnd) {
         boolean crossesMidnight = !shiftEnd.isAfter(shiftStart);
@@ -591,16 +745,28 @@ public class AttendanceService {
         return endDate.atTime(shiftEnd);
     }
 
-    /** {@code overtimeMinutes} null means "none recorded"; {@code routeReason} null means "no new approval routing triggered by checkout" (either condition didn't apply, or overtime applies but the company's mode is AUTO). */
-    private record CheckOutComputation(Integer overtimeMinutes, ApprovalReason routeReason) {
+    /**
+     * What a check-out's transaction ended with: the recorded day, or (no view) the cut-off had passed and the day was
+     * flagged as a forgotten check-out ({@code closedDate}, its cut-off and its pre-filled check-out, for the message).
+     */
+    private record CheckOutOutcome(AttendanceFactView view, LocalDate closedDate, Instant closedAt,
+                                   Instant prefilledCheckOut) {
+
+        static CheckOutOutcome recorded(AttendanceFactView view) {
+            return new CheckOutOutcome(view, null, null, null);
+        }
+
+        static CheckOutOutcome closed(LocalDate date, Instant cutOff, Instant prefilledCheckOut) {
+            return new CheckOutOutcome(null, date, cutOff, prefilledCheckOut);
+        }
     }
 
-    private static AttendanceFactView toView(Attendance f) {
+    private AttendanceFactView toView(Attendance f) {
+        List<AttendanceApprovalView> decisions = approvals.views(approvals.current(f.getId()), clock.instant());
         return new AttendanceFactView(f.getId(), f.getVacancyApplicationId(), f.getAttendanceDate(), f.getStatus(), f.getEntryMethod(),
                 f.getCheckInAt(), f.getCheckInLatitude(), f.getCheckInLongitude(), f.isCheckInMockLocation(), f.getCheckInDeviceId(),
                 f.getCheckInFaceVerified(), f.getCheckInFaceScore(), f.getCheckOutAt(), f.getCheckOutLatitude(), f.getCheckOutLongitude(),
                 f.isCheckOutMockLocation(), f.getCheckOutDeviceId(), f.getCheckOutFaceVerified(), f.getCheckOutFaceScore(),
-                f.getOvertimeMinutes(), f.getApprovalStatus(), f.getApprovalReason(), f.getApprovedByAdminId(), f.getApprovedAt(),
-                f.getRecordedByAdminId(), f.getCreatedAt());
+                f.isCheckOutPrefilled(), f.getOvertimeMinutes(), f.getRecordedByAdminId(), decisions, f.getCreatedAt());
     }
 }

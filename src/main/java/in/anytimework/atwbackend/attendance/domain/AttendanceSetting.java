@@ -41,8 +41,8 @@ import java.util.UUID;
  * (see {@code AttendanceSettingService}) - NOT a column-level CHECK here, since that range is itself
  * effective-dated admin data, not a fixed constant this table's own DDL could express. A company with no
  * row at all yet (never customized its setting) falls back to
- * {@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES} and {@link ApprovalMode#AUTO} for all three modes -
- * see {@code AttendanceSettingService#getEffective}.</p>
+ * {@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES}, {@link ApprovalMode#MANUAL} for overtime (plan §18
+ * AJ-11) and {@link ApprovalMode#AUTO} for the other three modes - see {@code AttendanceSettingService#getEffective}.</p>
  */
 @Getter
 @Entity
@@ -67,6 +67,11 @@ public class AttendanceSetting extends BaseEntity {
     @Column(name = "week_off_work_approval_mode", nullable = false, length = 10)
     private ApprovalMode weekOffWorkApprovalMode;
 
+    /** Normal days (plan §18 AJ-12): AUTO credits a punched day at check-out; MANUAL makes each one wait for approval. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "normal_day_approval_mode", nullable = false, length = 10)
+    private ApprovalMode normalDayApprovalMode;
+
     /** Never admin-supplied directly - always "tomorrow" relative to the clock at write time. See class Javadoc. */
     @Column(name = "effective_from", nullable = false)
     private LocalDate effectiveFrom;
@@ -76,12 +81,14 @@ public class AttendanceSetting extends BaseEntity {
     }
 
     public AttendanceSetting(UUID companyId, int graceMinutes, ApprovalMode lateArrivalApprovalMode,
-                             ApprovalMode overtimeApprovalMode, ApprovalMode weekOffWorkApprovalMode, LocalDate effectiveFrom) {
+                             ApprovalMode overtimeApprovalMode, ApprovalMode weekOffWorkApprovalMode,
+                             ApprovalMode normalDayApprovalMode, LocalDate effectiveFrom) {
         this.companyId = companyId;
         this.graceMinutes = graceMinutes;
         this.lateArrivalApprovalMode = lateArrivalApprovalMode;
         this.overtimeApprovalMode = overtimeApprovalMode;
         this.weekOffWorkApprovalMode = weekOffWorkApprovalMode;
+        this.normalDayApprovalMode = normalDayApprovalMode;
         this.effectiveFrom = effectiveFrom;
     }
 
@@ -90,14 +97,16 @@ public class AttendanceSetting extends BaseEntity {
      * {@code AttendanceSettingService.update}'s own Javadoc for why a second update on the same day edits
      * this row rather than inserting a duplicate (both would otherwise collide on
      * {@code uq_attendance_setting_company_effective}, since both compute the identical {@code
-     * effectiveFrom}). Never changes {@code companyId}/{@code effectiveFrom} - only the four substantive
+     * effectiveFrom}). Never changes {@code companyId}/{@code effectiveFrom} - only the five substantive
      * fields.
      */
     public void applyScheduledChange(int graceMinutes, ApprovalMode lateArrivalApprovalMode,
-                                     ApprovalMode overtimeApprovalMode, ApprovalMode weekOffWorkApprovalMode) {
+                                     ApprovalMode overtimeApprovalMode, ApprovalMode weekOffWorkApprovalMode,
+                                     ApprovalMode normalDayApprovalMode) {
         this.graceMinutes = graceMinutes;
         this.lateArrivalApprovalMode = lateArrivalApprovalMode;
         this.overtimeApprovalMode = overtimeApprovalMode;
         this.weekOffWorkApprovalMode = weekOffWorkApprovalMode;
+        this.normalDayApprovalMode = normalDayApprovalMode;
     }
 }

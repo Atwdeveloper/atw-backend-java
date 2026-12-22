@@ -5,9 +5,9 @@ who knows the business (from the old Laravel app) but is still learning Spring B
 module does, why it behaves the way it does, the full request→database flow, the complete database schema
 (every table, every column, with example rows), and how the three modules talk to each other.
 
-Everything here was read directly out of the real Flyway migrations (`V45`–`V77`) and the real service
+Everything here was read directly out of the real Flyway migrations (`V45`–`V78`) and the real service
 classes (`VacancyService`, `VacancyApplicationService`, `AttendanceService`, `ManualAttendanceService`,
-`LeaveApplicationService`, `PayrollCreditSweepService`, the new credit engine's `PayrollCreditService` in
+`AttendanceApprovalService`, `LeaveApplicationService`, `PayrollCreditSweepService`, the new credit engine's `PayrollCreditService` in
 `payroll/credit/application`, `PayrollMonthCloseService`, `DeductionService`) — not guessed. Where the code
 itself flags something as a judgment call, a known gap, or a question for you, that is called out explicitly.
 (The old `PayrollSplitCalculator` and the old `payroll/application/PayrollCreditService` were deleted in payroll
@@ -62,6 +62,42 @@ those.
 >
 > §2.3–§2.6, §2.9 (the `vacancy` table and the new `vacancy_type_rule` table), §3.6, §4.2, §4.9, §5 and §6 below
 > are updated. All build choices: `docs/payroll-redesign-plan.md` §18 AJ-1 to AJ-6.
+
+> **Payroll redesign step 1h-2 (22 Dec 2026) — attendance approvals as separate decisions.** What changed, in
+> short:
+> - **One row per decision.** `V78` adds the table `attendance_approval`: anything about a day that needs a
+>   person's decision (a manual entry, a forgotten check-out, a late arrival, a normal day, overtime, week-off
+>   work, Piece Rate units) is its own row, so a day can wait for several decisions at once and each is decided
+>   on its own. The old one-approval columns on `attendance` (`approval_status`, `approval_reason`,
+>   `approved_by_admin_id`, `approved_at`, `units_approval_status`, `units_approved_by_admin_id`,
+>   `units_approved_at`) are copied over and dropped. This fixes the 22 Dec bug where an approved late arrival let
+>   that day's overtime through without approval (plan §18 AL-2).
+> - **One approvals queue** (`/api/v1/admin/attendance/approvals`): list with filters, summary counts, approve
+>   (with an edit for overtime minutes, units and a forgotten check-out's time), **reject with a reason** (new),
+>   bulk approve. The old `/{id}/approve` and `/{id}/units/approve` endpoints are gone. A read-only
+>   `GET /api/v1/admin/attendance/{attendanceId}/history` shows one day with every decision and every edit.
+> - **Time limits:** a check-in only inside its shift's check-in window (`EARLIEST_CHECK_IN_HOURS`, 2 hours
+>   before the start, up to the shift end); a check-out only until the cut-off (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`,
+>   4 hours after the shift end) — after that the day is flagged as a forgotten check-out. Two new Payroll
+>   Settings: **26 keys** now.
+> - **Manual entry follows the punch rules** (same window, no future times, a check-out before the cut-off,
+>   can't replace a face-verified check-in, records overtime); the forgotten check-out flag waits for the shift
+>   end and flags a day once.
+> - **Company settings:** a new normal-day mode; overtime is `MANUAL` by default.
+> - **Payroll** pays the approved overtime minutes and units, no week-off extra after a rejected week-off
+>   decision, and waits while anything on a day is pending.
+> - **Review fixes (AO-17 to AO-20):** a face-verified check-out is protected (its manual entry can't be
+>   rejected, and a new entry can't change it: sending it back in the same minute counts as unchanged, and a
+>   check-in after it gets a message that names the face check-out); a forgotten-check-out day can't be left
+>   open again; no manual entry for a day payroll never pays (after the ending, a day-1 no-show, an application
+>   never accepted), and the check-in must come before the moment the assignment ended; bulk entry enters a
+>   repeated worker once, and the service re-checks the 200 limit and the units limits, counted the same way as
+>   the request (a trailing zero is a decimal: `12.340` is refused); the queue's sort always ends with the id;
+>   the reject reason is counted after trimming; the sweep walks a day only once its shift has ended and reads
+>   each walk's days and decisions from one snapshot.
+>
+> §3.2–§3.7, §4.2, §4.4, §4.9, §5 and §6 below are updated. API: `docs/attendance-api.md` (§2.1–§2.3, §4.7). All
+> build choices: `docs/payroll-redesign-plan.md` §18 AL, AN and AO-1 to AO-20.
 
 ---
 
@@ -487,65 +523,151 @@ bug.
 
 Attendance turns "did the worker show up" into a precise, auditable daily fact that Payroll can trust
 without re-deriving anything itself. **This module never computes or stores money** — only raw time facts
-(check-in/out instants, overtime minutes, status, approval state). The payroll engine re-derives wages from
-these facts later.
+(check-in/out instants, overtime minutes, units, status) and the decisions people made about them (since step
+1h-2 one `attendance_approval` row per decision, §3.7). The payroll engine re-derives wages from these facts
+later.
 
 ### 3.2 Online check-in / check-out
 
-A worker (via a device) calls check-in with a selfie photo + GPS. The flow (`AttendanceService.checkIn`):
+A worker (via a device) calls check-in with a selfie photo + GPS. The flow (`AttendanceService.checkIn`, in
+this order since step 1h-2):
 
 1. The assignment must be currently active.
-2. No punch is already open for this assignment (can't check in twice without checking out first).
-3. **Face verification** — the photo must match the assigned worker (`FaceAuthService`, the separate
-   Python face-auth microservice). Rejected if it doesn't match.
-4. No attendance row already exists for the resolved calendar date.
+2. The assignment's **open days** (checked in, never checked out) are locked. One that still takes its
+   check-out (before its cut-off, below) refuses the check-in — "check out first". One **past** its cut-off is
+   flagged as a forgotten check-out (§3.3) and the check-in goes on (if the check-in is refused further down,
+   the flag is rolled back with it and made again at the next punch).
+3. **Which shift is it for?** The one whose **check-in window** holds the time: from `EARLIEST_CHECK_IN_HOURS`
+   (a Payroll Setting, 2 hours) before the shift start **up to the shift end**. Outside every window the
+   check-in is refused with `422 CHECK_IN_CLOSED` ("…The next check-in opens at 07:00 on 6 Dec 2026."), and
+   nothing is saved. (Before step 1h-2 a check-in was accepted at any time.)
+4. That shift's date must be one of the assignment's employed days.
+5. No attendance row may already exist for that date.
+6. **Face verification**, last (so a request refused above never costs a call to the face service) — the photo
+   must match the assigned worker (`FaceAuthService`, the separate Python face-auth microservice).
 
-**Which calendar date does a late-night check-in belong to?** If the shift crosses midnight (e.g.
-22:00–06:00), a check-in before today's own `shift_end` time belongs to **yesterday's** shift (still
-ongoing). This is the "night-shift belongs to the date it starts" rule.
+**Which calendar date does a late-night check-in belong to?** A shift belongs to the date it **starts**: a
+check-in at 01:15 for a 22:00–06:00 shift belongs to yesterday's shift. Since step 1h-2 this comes straight from
+the window (`ShiftWindow`): the shift of date D takes check-ins from 2 hours before its start to its end, so a
+check-in at 23:50 for a 00:00–08:00 shift belongs to **tomorrow's** shift (it used to be dated today, plan §18
+AM-12). When two days' windows overlap (very long shifts), the next shift wins.
 
-**Grace window and late arrival.** Each company has a configurable grace period (`attendance_setting`,
-default 30 minutes, 0–60 minute range). If the check-in is later than `shift_start + grace`, it's a late
-arrival. If the company's `late_arrival_approval_mode` is `MANUAL`, the row is routed to
-`PENDING_APPROVAL`. If it also happens to land on a week-off day and the week-off mode is `MANUAL` too, late
-arrival wins (only one `approval_reason` can be stored).
+**Grace window, late arrival and the decisions a check-in opens.** Each company has a configurable grace period
+(`attendance_setting`, default 30 minutes, 0–60 minute range). If the check-in is later than
+`shift_start + grace`, it's a late arrival. Depending on the company's modes (`AUTO` = nothing to decide), the
+check-in opens decisions in `attendance_approval` (§3.7): a `LATE_ARRIVAL` decision for a late arrival when
+`late_arrival_approval_mode` is `MANUAL`, otherwise a `NORMAL_DAY` decision when the new
+`normal_day_approval_mode` is `MANUAL` ("approve every day"); and a `WEEK_OFF_WORK` decision on a week-off day
+when that mode is `MANUAL` — next to the other one. (Before step 1h-2 one `approval_reason` column held one
+reason, so a late arrival on a week-off hid the week-off work.)
 
 GPS/mock-location flags are stored **as raw facts only** — there is no real geofencing yet (no map data to
 compare against), so nothing is ever blocked based on location.
 
-**Check-out** (`AttendanceService.checkOut`) re-verifies the face, then computes four distinct outcomes
-exactly per the business spec's worked example:
+**Check-out** (`AttendanceService.checkOut`) first checks **the cut-off** (since step 1h-2, plan §18 AL-10): a
+shift takes its check-out until its end plus `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting, 4 hours) —
+22:00 for a 09:00–18:00 shift. After that the check-out is refused with `422 CHECK_OUT_CLOSED`, **but the day is
+flagged as a forgotten check-out and that is saved** (the method runs its work in its own transaction that
+commits, then throws). Before this rule a next-morning check-out recorded every hour since the shift end as
+overtime. Otherwise it re-verifies the face, then computes four distinct outcomes exactly per the business spec's
+worked example:
 
-| Situation | Paid-to time | Approval? |
+| Situation | Paid-to time | Decision opened? |
 |---|---|---|
 | Leaves **before** scheduled shift end | actual time (no grace applied) | none |
 | Leaves **within grace** after shift end | scheduled shift end | none |
 | Leaves **beyond grace**, but not enough extra time to count as overtime | still only scheduled shift end | none |
-| Leaves beyond grace **and** meets the configured overtime minimum | full actual time past shift end is recorded as `overtime_minutes` (since step 1h counted from the check-in when the worker came after the shift end: in 19:00, out 21:00 after an 18:00 end = 120 minutes) | routed to approval only if the company's overtime mode is `MANUAL` |
+| Leaves beyond grace **and** meets the configured overtime minimum | full actual time past shift end is recorded as `overtime_minutes` (since step 1h counted from the check-in when the worker came after the shift end: in 19:00, out 21:00 after an 18:00 end = 120 minutes) | an `OVERTIME` decision when the company's overtime mode is `MANUAL` — the default since step 1h-2 (AJ-11) — **always**, whatever else the day waits for |
 
-### 3.3 Manual entry, bulk entry, and "forgotten checkout"
+### 3.3 Manual entry, bulk entry, "forgotten checkout", and the approvals queue
 
 Sometimes a worker can't punch online (device issue, etc.) — an admin records it on their behalf
 (`ManualAttendanceService`).
 
 * **Single or bulk manual entry** — `checkInAt` is required (a manual entry always asserts "present," never
   "absent" — absence is a *derived* fact, not something manually asserted). `checkOutAt` is optional (shift
-  may still be ongoing). Bulk applies the same date/time across several workers in one action; each worker
-  succeeds or fails independently (partial success is expected, not all-or-nothing).
-* **Self-approval**: a manual entry normally needs a *different* admin to approve it (maker-checker). But if
-  no other admin currently holds the approval permission, demanding a second approver would deadlock the
-  record forever — so the system detects this and marks the row `SELF_APPROVED` immediately instead of
-  `PENDING_APPROVAL`.
-* **Forgotten checkout** — an explicit admin action that pre-fills the missing check-out with the
-  **scheduled** shift-end time (never a guessed actual time). A forgotten-checkout row can only ever be
-  *corrected downward* — approved with an edited time **at or before** the scheduled shift end, never
-  later. (The business spec also wants the *company owner specifically* to approve this — there's no
-  company-portal login yet to enforce that distinction, so today any admin with the approve permission can
-  do it; a known, documented limitation, not an oversight.)
-* **PIECE_RATE units-completed** — a completely separate maker-checker track
-  (`units_completed`/`units_approval_status`/etc., not the same columns as day-level approval, since one
-  column can't hold two independent "pending" states at once). Only valid for a `PRESENT` day on a
-  `PIECE_RATE` assignment.
+  may still be ongoing). Bulk applies the same date/time across **1 to 200** workers in one action (the limit is
+  new in step 1h-2 and, since plan §18 AO-20, checked by the service too; a worker listed twice is entered once);
+  each worker succeeds or fails independently in its own transaction (partial success is expected, not
+  all-or-nothing) — every rule below, the assignment's ending included, is checked per worker — and since step
+  1h-2 even an unexpected error is reported for its own item only.
+* **Manual entry follows the punch rules** (since step 1h-2, plan §18 AO-5): the check-in must be inside the
+  shift's check-in window (§3.2), no time may be in the future, the check-out must be before the shift's
+  check-out cut-off — the same limit a punch has, so no more overtime can be recorded by hand than by face and a
+  mistyped next-morning check-out isn't saved as a night of overtime (AO-15) — and **overtime is recorded from
+  the entered times** (before, a manual entry never recorded overtime). It can't replace a face-verified
+  check-in (flag a forgotten check-out instead), can't be made while that day's forgotten check-out waits for its
+  decision, and on a day that was a forgotten check-out the check-out can't go past the shift end. Since the
+  review (plan §18 AO-17, AO-18): a **face-verified check-out** (the worker checked out by face on a day entered
+  without one) can't be changed by an entry — leave the check-out out, or send it back in the same minute (the
+  app shows times to the minute), and the exact punch stays, to the second; a different minute is refused, and a
+  check-in after the face check-out is refused with a message asking for an earlier check-in (the face check-out
+  can't change); a forgotten-check-out day that lost its check-out to a rejected entry must be given one again
+  (no later than the shift end); and the date must be a day payroll pays — nothing after the assignment ended,
+  nothing for a day-1 no-show, nothing for an application never accepted (`AttendanceService.requireEmployedOn`,
+  which check-in calls too). The ending day itself is fine, but the check-in must come before the moment the
+  assignment ended, as a punch needs an active assignment: an auto-exit recorded at 00:15 leaves that date's
+  09:00 shift unworkable, while a worker removed at 17:00 after working from 09:00 can still have that day
+  entered (`ManualAttendanceService` checks this right after `requireEmployedOn`, before the check-in window).
+  Without a check-out it is refused when the worker is checked in on another day, or once the day's cut-off has
+  passed (nobody could close it). It opens a `MANUAL_ENTRY` decision (plus `OVERTIME` / `WEEK_OFF_WORK` when
+  they apply in Manual mode), with the recording admin as the maker. To correct an entry, enter the day again:
+  the new request replaces the old one.
+* **Maker-checker and self-approval** (plan §18 AO-3): the admin who entered a day (or its units) never decides
+  it — a *different* admin with `attendance.approve` approves or rejects it in the queue. But if no **other,
+  active** admin could approve it (another active super-admin, or another active admin holding the permission;
+  since step 1h-2 a disabled admin no longer counts), demanding a second approver would deadlock the record
+  forever — so the system stamps the maker's decisions `SELF_APPROVED` immediately instead of `PENDING`. A
+  decision opened by the worker's own punch (late arrival, normal day, overtime, week-off) has no maker: any
+  approver decides it.
+* **Forgotten checkout** — the missing check-out is pre-filled with the **scheduled** shift-end time (never a
+  guessed actual time), `check_out_prefilled` becomes true, no overtime is recorded, and a `FORGOTTEN_CHECKOUT`
+  decision waits for a person. Since step 1h-2 a day is flagged by a check-out after the cut-off, by the next
+  check-in while it is still open past the cut-off, or by the admin's explicit action — which now waits until the
+  shift has ended and flags a day only once (re-flagging used to reopen an already-approved day). An hourly job
+  comes with step 1h-4. The decision is never self-approved, but the admin who flagged it **may approve it** (the
+  time comes from the shift, not from them). It **can't be rejected**: it can only be *corrected downward* —
+  approved with an edited time between the check-in and the scheduled shift end, never later — and the edit is
+  logged in `attendance_adjustment`. (The business spec also wants the *company owner specifically* to approve
+  this — there's no company-portal login yet to enforce that distinction, so today any admin with the approve
+  permission can do it; a known, documented limitation, plan §18 AO-14.)
+* **PIECE_RATE units-completed** — `units_completed` (at most 8 digits and 2 decimals since step 1h-2, the
+  column's size, checked by the request and, since AO-20, by the service too, both counting the digits as sent:
+  a trailing zero is a decimal, so `12.340` is refused and `12.34` is taken) and its recorder stay on the
+  attendance row; each figure opens a `UNITS` decision, always maker-checker. Recording again replaces the
+  decision. The approver may approve the count **or fewer**, or reject it (0 units paid; the minimum-wage
+  top-up still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On, plan §18 AN-4). Only valid for a `PRESENT` day
+  on a `PIECE_RATE` assignment.
+
+**The approvals queue** (`AttendanceApprovalService`, `/api/v1/admin/attendance/approvals`, since step 1h-2,
+plan §18 AO-12) is where every decision is made:
+
+* **List** with filters (status, `PENDING` by default; subject; company / vacancy / assignment; attendance
+  dates; overdue), paged, oldest request first (a requested sort always ends with the id, so paging is stable,
+  AO-20); a **summary** with the pending and overdue counts per subject. A decision pending for 24 hours or more
+  is **overdue** — only a flag and a count; reminder emails wait for the company portal (AL-6).
+* **Approve** — as it stands, or with an edit for three subjects only: fewer overtime minutes, fewer units, an
+  earlier forgotten check-out (AO-6).
+* **Reject** — always with a reason (1 to 500 characters, counted after trimming, AO-20). What it does depends
+  on the subject: a rejected **manual entry makes the day an absence** (`ABSENT_EXCUSED` when a leave
+  application that isn't rejected —
+  pending, approved or silently approved, the close-out's rule — covers it, else `ABSENT_UNEXCUSED`, which counts
+  toward the auto-exit), clears its times, overtime and units and retires its other decisions (AN-2, AO-7); a
+  rejected late arrival or normal day is still paid for the time worked and stays as a flag (AJ-14, AN-3);
+  rejected overtime isn't paid; rejected week-off work pays the hours but not the week-off extra; rejected units
+  pay 0. A forgotten check-out can't be rejected. Nor can a manual entry whose day has a **face-verified
+  check-out**: the punch proves the worker was there, and the rejection would erase it for good
+  (`Attendance.rejectManualEntry` refuses it too) — correct the check-in by entering the day again without a
+  check-out, then decide that entry (AO-17).
+* **Bulk approve** — 1 to 200 decisions, each approved as it stands in its own transaction; failures are
+  listed per id.
+* **Open the day** — `GET /api/v1/admin/attendance/{attendanceId}/history` (`attendance.view`, plan §18 AO-16;
+  `ManualAttendanceService.getDetail`), read-only: the day with its current decisions, who entered it by hand,
+  every decision ever made about it (oldest first, replaced and cancelled ones included) and every edit — the only
+  way to read back the `attendance_adjustment` row an approver writes when moving a forgotten check-out's time.
+
+Approve and reject lock the attendance row first, then the decision, so two admins deciding the same day queue
+up; the second one is told the request is no longer waiting. A decided row never changes again (AO-2).
 
 ### 3.4 Leave applications and EL (Earned Leave)
 
@@ -567,13 +689,21 @@ A worker's leave request, recorded by an admin on their behalf (again, no worker
 For every active assignment, a daily process (`closeOutMissedDays` — since payroll step 1f it runs as the
 **first step of the payroll sweep**, §4.4; still no scheduled job) walks forward from the day after the latest
 payroll credit through yesterday (not from the newest attendance row: a day missed before a later check-in is
-still found), and for every non-week-off day with **no punch at all**, creates a `SYSTEM_DERIVED` row. It
+still found), and for every non-week-off day with **no punch at all**, creates a `SYSTEM_DERIVED` row. Since step
+1h-2 it waits until a shift has ended (plan §18 AO-9): a night shift ending this morning still takes its
+check-in until it ends, so it isn't marked absent before then (the payroll sweep's walk stops at the same day:
+one shared rule, `AttendanceService.lastEndedShiftDate`, AO-19). It
 never starts before the assignment's **first employed day** — the later of the day the worker was assigned and
 the vacancy's start date (step 1f: a worker assigned a week before the vacancy starts is not absent, or a day-1
 no-show, before it starts):
 
-* Covered by an approved/pending leave application → `ABSENT_EXCUSED` (never counts toward auto-exit).
+* Covered by a leave application that isn't rejected (pending, approved or silently approved) →
+  `ABSENT_EXCUSED` (never counts toward auto-exit).
 * Otherwise → `ABSENT_UNEXCUSED`.
+
+Since step 1h-2 there is a second way a day becomes an absence: an approver **rejects a manual entry** (§3.3).
+The same leave rule picks excused or unexcused (plan §18 AO-7), and an unexcused one is checked against the
+auto-exit below.
 
 **Day-1 no-show**: if the very first expected working day of a brand-new assignment has no punch at all,
 the assignment is ended immediately with reason `DAY1_NO_SHOW` — this doesn't wait for 3 days. Only while the
@@ -593,7 +723,9 @@ vacancy's trial is expressed in **days** (that many of the shift's paid minutes:
 lunch); every other type expresses it directly in **hours**. Since step 1h (plan §18 AL-8, a 22 Dec bug fix) each
 day counts its share of the shift's paid minutes — the same measure payroll pays by and the publish fit check
 uses — so time before or after the shift and an unpaid lunch never count, overtime never counts, and a day still
-waiting for approval (or, for Piece Rate, for its units) counts nothing yet. A paid-leave day counts one shift's
+waiting for a decision about the day itself (a manual entry, forgotten check-out, late arrival or normal day) —
+or, for Piece Rate, for its units — counts nothing yet; a pending overtime or week-off decision doesn't hold it
+back, because it never changes the time inside the shift (step 1h-2, plan §18 AO-1). A paid-leave day counts one shift's
 paid minutes. *Example:* an 8-hour trial on a 9:00–18:00 shift with a 1-hour unpaid lunch is not passed by one
 full day (480 paid minutes, not more than 8 hours); it used to be (540 minutes counted). The trial is "passed" only once worked time is
 *strictly greater* than the threshold (per the business spec's own worked example: exactly 4h00m is "not
@@ -618,20 +750,67 @@ vacancy's working days (§2.5 step 4).
 | `check_in_device_id` | VARCHAR(255) nullable | |
 | `check_in_face_verified` / `check_in_face_score` | BOOLEAN / DOUBLE (-1..1) | |
 | `check_out_at` / `check_out_latitude` / `check_out_longitude` / `check_out_mock_location` / `check_out_device_id` / `check_out_face_verified` / `check_out_face_score` | mirror of the check-in columns | |
-| `check_out_prefilled` | BOOLEAN default false | true only after `markForgottenCheckout` |
+| `check_out_prefilled` | BOOLEAN default false | true once the day is flagged as a forgotten check-out (the admin action, a late check-out or the next check-in, §3.3) — stays true for good |
 | `is_bulk_entry` | BOOLEAN default false | true only for a bulk manual-entry row |
-| `overtime_minutes` | INT nullable | ≥ 0 |
-| `approval_status` | VARCHAR(20) default `NOT_REQUIRED` | `NOT_REQUIRED`/`PENDING_APPROVAL`/`APPROVED`/`SELF_APPROVED` |
-| `approval_reason` | VARCHAR(30) nullable | `MANUAL_ENTRY`/`FORGOTTEN_CHECKOUT`/`LATE_ARRIVAL_MANUAL_MODE`/`OVERTIME_MANUAL_MODE`/`WEEK_OFF_WORK_MANUAL_MODE` |
-| `approved_by_admin_id` / `approved_at` | UUID / TIMESTAMPTZ nullable | both-null or both-set together |
-| `recorded_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` |
-| `units_completed` | NUMERIC(10,2) nullable | **PIECE_RATE only** — added V63 |
-| `units_recorded_by_admin_id` / `units_approval_status` / `units_approved_by_admin_id` / `units_approved_at` | | a completely separate maker-checker track from the day-level one above |
+| `overtime_minutes` | INT nullable | ≥ 0 — the overtime **recorded**; what payroll pays is decided on the `OVERTIME` decision (§4.9) |
+| `recorded_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` — who entered the day by hand |
+| `units_completed` | NUMERIC(10,2) nullable | **PIECE_RATE only** — added V63; the units **recorded** (its decision is a `UNITS` row in `attendance_approval`) |
+| `units_recorded_by_admin_id` | UUID nullable | who recorded the units; since `V78` set exactly when `units_completed` is (`chk_attendance_units_recorded_pair`) |
 | audit columns | | |
 
+The approval columns (`approval_status`, `approval_reason`, `approved_by_admin_id`, `approved_at`,
+`units_approval_status`, `units_approved_by_admin_id`, `units_approved_at`) were **dropped in `V78`** (step
+1h-2), after their decisions were copied into `attendance_approval` (below). `V78` also adds the partial index
+`idx_attendance_open_check_in` (`vacancy_application_id` where checked in and not checked out), which every punch
+uses to find the open day.
+
 **Example row**: Ramesh Kumar, `attendance_date = 2026-01-05`, `status=PRESENT`, `entry_method=ONLINE_PUNCH`,
-checked in 09:08 (8 min late — within the 30-min grace, so no approval routing), checked out 18:02 (within
-grace, no overtime).
+checked in 09:08 (8 min late — within the 30-min grace, so no `LATE_ARRIVAL` decision), checked out 18:02
+(within grace, no overtime).
+
+#### `attendance_approval` — one row per decision about a day (since `V78`, step 1h-2)
+
+Anything about a day that needs a person's decision is its own row (plan §18 AL-2, AO-2). A day has **at most one
+current row per subject** ("current" = `superseded_at IS NULL`); older ones stay as history.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | the `{approvalId}` of the queue's approve/reject |
+| `attendance_id` | UUID NOT NULL | FK → `attendance`, `CASCADE` |
+| `subject` | VARCHAR(30) NOT NULL | `MANUAL_ENTRY`/`FORGOTTEN_CHECKOUT`/`LATE_ARRIVAL`/`NORMAL_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`UNITS` (CHECK) |
+| `status` | VARCHAR(20) NOT NULL | `PENDING`/`APPROVED`/`SELF_APPROVED`/`SYSTEM_APPROVED`/`REJECTED`/`CANCELLED` (CHECK). `SYSTEM_APPROVED` has no writer yet (step 1h-4's billing-day approvals, AL-7) |
+| `requested_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` — the **maker**: who entered the day or the units, or flagged the forgotten check-out; NULL when the worker's punch or the system asked |
+| `requested_at` | TIMESTAMPTZ NOT NULL | when it was asked; pending for 24 hours or more = overdue |
+| `requested_minutes` / `approved_minutes` | INT nullable | `OVERTIME` only: the minutes recorded / the minutes approved (1 up to the recorded ones, set once approved) |
+| `requested_units` / `approved_units` | NUMERIC(10,2) nullable | `UNITS` only: the units recorded / the units approved (0 up to the recorded ones, set once approved) |
+| `entered_check_in_at` / `entered_check_out_at` | TIMESTAMPTZ nullable | `MANUAL_ENTRY` only: the times the admin entered — kept even after a rejection clears them from the day (AN-2) |
+| `decided_by_admin_id` / `decided_at` | UUID / TIMESTAMPTZ nullable | who decided and when; `decided_at` is set exactly when the row is no longer `PENDING` (a cancelled row: when it was cancelled, no admin); an admin only on `APPROVED`/`SELF_APPROVED`/`REJECTED` |
+| `reject_reason` | VARCHAR(500) nullable | set exactly when `REJECTED`, never blank |
+| `superseded_at` | TIMESTAMPTZ nullable | when it stopped being current: a newer request of the same subject replaced it, or it no longer applied (below); NULL = current. A `PENDING` row is always current; a `CANCELLED` one never is |
+| audit columns + `version` | | optimistic locking |
+
+Other CHECKs: a `FORGOTTEN_CHECKOUT` row is never `REJECTED` or `SELF_APPROVED` (a person approves it — the
+business spec's §0.4 and §7.5, as the migration notes); the minutes, units and entered times appear only on their
+own subject. Indexes: the unique partial index
+`uq_attendance_approval_current` on (`attendance_id`, `subject`) where `superseded_at IS NULL` (the backstop for
+two requests racing on the same day), `idx_attendance_approval_attendance_id` (a day's history, oldest first) and
+`idx_attendance_approval_status_requested_at` (the queue: by status, oldest request first).
+
+**A decided row never changes.** A new request of the same subject on the same day (the day entered again, units
+recorded again) replaces the current one: a pending one becomes `CANCELLED`, a decided one keeps its decision, and
+both get `superseded_at`. A row that no longer applies is retired the same way: a manual entry retires the day's
+forgotten check-out, late arrival and normal day rows (and its overtime row when the new times record none or
+overtime needs no approval), and rejecting a manual entry retires the day's other current rows (AO-7). So
+`CANCELLED` means "retired before anyone decided it", for either reason.
+
+**Example rows** (one day, 2026-01-06, a late check-in at a company with late arrival and overtime in Manual mode):
+`LATE_ARRIVAL`, `APPROVED` by Admin B at 10:15, `requested_by_admin_id` NULL (the punch asked); `OVERTIME`,
+`PENDING`, `requested_minutes = 90`. Payroll waits for the overtime decision, then pays the minutes Admin B (or
+another approver) allows.
+
+`V78` copied every decision that was on `attendance` (local and Azure dev data): `LATE_ARRIVAL_MANUAL_MODE` →
+`LATE_ARRIVAL`, `OVERTIME_MANUAL_MODE` → `OVERTIME`, `WEEK_OFF_WORK_MANUAL_MODE` → `WEEK_OFF_WORK`,
+`PENDING_APPROVAL` → `PENDING`, and the units track → `UNITS` rows.
 
 #### `attendance_setting` — one company's grace window + approval-routing modes
 
@@ -640,7 +819,9 @@ grace, no overtime).
 | `id` | UUID PK | |
 | `company_id` | UUID NOT NULL | FK → `company`, `RESTRICT` |
 | `grace_minutes` | INT | ≥ 0 |
-| `late_arrival_approval_mode` / `overtime_approval_mode` / `week_off_work_approval_mode` | VARCHAR(10) default `AUTO` | `AUTO`/`MANUAL` only |
+| `late_arrival_approval_mode` / `week_off_work_approval_mode` | VARCHAR(10) default `AUTO` | `AUTO`/`MANUAL` only |
+| `overtime_approval_mode` | VARCHAR(10) default `MANUAL` | `AUTO`/`MANUAL`; the default was `AUTO` until `V78` (plan §18 AJ-11) — existing company rows kept what they chose |
+| `normal_day_approval_mode` | VARCHAR(10) NOT NULL default `AUTO` | added in `V78` (AJ-12): `MANUAL` opens a `NORMAL_DAY` decision for every punched day that didn't open `LATE_ARRIVAL` |
 | `effective_from` | DATE | a change always schedules for **tomorrow** — never backdated |
 | UNIQUE (`company_id`, `effective_from`) | | lighter-weight effective-dated shape than `payroll_setting` (no `status` column — see §4.2) since there's no "undo a past entry" workflow here |
 | audit columns | | |
@@ -651,10 +832,10 @@ grace, no overtime).
 |---|---|---|
 | `id` | UUID PK | |
 | `attendance_id` | UUID NOT NULL | FK → `attendance`, `CASCADE` |
-| `field_name` | VARCHAR(50) | today, always `check_out_at` |
+| `field_name` | VARCHAR(50) | today, always `check_out_at` — written when an approver moves a forgotten check-out's time earlier (§3.3); read back through the day history endpoint (§3.3, "Open the day") |
 | `old_value` / `new_value` | VARCHAR(255) | stringified, generic |
 | `changed_by_admin_id` | UUID NOT NULL | FK → `admin_user`, `RESTRICT` (never null — always a real actor) |
-| `reason` | VARCHAR(500) nullable | |
+| `reason` | VARCHAR(500) nullable | always NULL today: no endpoint takes a reason for the edit |
 | `created_at` | TIMESTAMPTZ | no `updated_at`/`version` — this row is never edited once written |
 
 #### `leave_application`
@@ -708,8 +889,8 @@ from 01-Jan-2026): Employee PF 12%; Employer EPF 3.67%, EPS 8.33%, EDLI 0.50%, P
 13%); PF wage ceiling ₹15,000/month; Employee ESIC 0.75%; Employer ESIC 3.25%; Gratuity 4.81% (flat, uncapped).
 A row or category Inactive on the date counts as 0; no version in force is an error.
 
-**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 24 keys since
-step 1f). The ones this guide's flows read:
+**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 26 keys since
+step 1h-2). The ones this guide's flows read:
 
 | `setting_key` | Value from 01-Jan-2026 | What it's for |
 |---|---|---|
@@ -727,6 +908,8 @@ step 1f). The ones this guide's flows read:
 | `TRIAL_MAX_HOURS_OTHER` | 4 hours | hard cap for DAILY/HOURLY/PIECE_RATE trials |
 | `AUTO_EXIT_ABSENCE_DAYS` | 3 | the auto-exit threshold (§3.5) |
 | `GRACE_PERIOD_DEFAULT_MINUTES` / `MIN` / `MAX` | 30 / 0 / 60 | attendance grace-window bounds |
+| `EARLIEST_CHECK_IN_HOURS` | 2 hours (whole hours, 0–12; `V78`, step 1h-2) | how long before a shift starts its check-in window opens; a check-in (or manual entry) outside every shift's window is refused (§3.2) |
+| `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | 4 hours (whole hours, 1–12; `V78`, step 1h-2) | how long after a shift ends a check-out is still taken; after that the day is flagged as a forgotten check-out (§3.2, §3.3) |
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
 | `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
 | `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
@@ -761,19 +944,28 @@ on `designation` (Masterdata).
 `POST /api/v1/admin/payroll/credits/sweep` (no scheduler yet). Since payroll redesign step 1f one run does this
 (full API: `docs/attendance-api.md` §4.6):
 
-1. **Close-out first** (§3.5): absences are recorded for every active assignment up to yesterday. This can end an
-   assignment (day-1 no-show, auto-exit).
+1. **Close-out first** (§3.5): absences are recorded for every active assignment up to yesterday (since step 1h-2
+   only up to the day before while yesterday's night shift is still going on). This can end an assignment (day-1
+   no-show, auto-exit).
 2. **Then every accepted assignment whose payroll isn't settled yet** (`vacancy_application.payroll_settled_at`
    is empty, `V75`) — also ended ones, until they are settled:
    * **Employed window:** from the first employed day (the later of the day the worker was assigned and the
      vacancy's start date) to the vacancy's end date, or earlier to the **leaving day** of an ended assignment:
      a day-1 no-show has no employed day at all; an auto-exit ends on the absence that triggered it; any other
      ending ends on the day it happened when the worker has an attendance row that day, else on the day before.
-   * **Days walked:** from the day after the last credit up to **yesterday** (today may still be going on) or
-     the end of the window.
+   * **Days walked:** from the day after the last credit up to the **last day whose shift has ended** or the end
+     of the window — the close-out's boundary (step 1h-2, plan §18 AO-19): yesterday, or the day before while
+     yesterday's night shift is still going on (today may still be going on). Before this fix a run between
+     midnight and the end of a night shift walked yesterday, so a Salary week-off with no row could be paid as a
+     day off before the worker's late check-in for it arrived. The days and their decisions are read from **one
+     database snapshot** (below).
    * **Each day:**
-     * `PRESENT`, checked out, approved (and, for `PIECE_RATE`, units approved) → handed to payroll
-       (`PayrollCreditIngestionService`) as a plain data request — never an `Attendance` or `Vacancy` entity.
+     * `PRESENT`, checked out, **no decision pending on it** (and, for `PIECE_RATE`, its units decided) → handed
+       to payroll (`PayrollCreditIngestionService`) as a plain data request — never an `Attendance` or `Vacancy`
+       entity. Since step 1h-2 the request carries what the decisions allow: the **paid overtime minutes** (the
+       approved minutes; none when rejected; the recorded minutes when the day has no `OVERTIME` decision because
+       the company's mode is Auto), the **paid units** (the approved units; 0 when rejected) and whether the
+       **week-off work was rejected** (then no `WEEK_OFF_WORK` credit; the day's own credit still pays the hours).
      * A **week-off with no row** → a paid day off on a **Salary** vacancy (the Salary month formula, §4.5);
        nothing on other types. While the worker has no attendance row at all, a Salary week-off waits for day 1
        (`FIRST_DAY_PENDING`): a day-1 no-show gets nothing.
@@ -782,23 +974,32 @@ on `designation` (Masterdata).
      * A working day with **no row at all** → on an active assignment the walk stops (`ATTENDANCE_MISSING`); on
        an ended one it is an unpaid absence and the walk goes on (the close-out never visits ended assignments).
      * A day that **isn't final yet** stops the walk (retried next run) and is reported as *waiting*:
-       `APPROVAL_PENDING` (still `PENDING_APPROVAL`), `CHECKOUT_MISSING` (`PRESENT` with no check-out),
-       `UNITS_PENDING` (`PIECE_RATE` units not approved), `FIRST_DAY_PENDING` (a `SALARY` week-off before the
-       worker's first attendance: paid once the worker has attended, never for a day-1 no-show).
+       `APPROVAL_PENDING` (any decision on the day still pending — since step 1h-2 a pending overtime or week-off
+       decision holds the day too, so each day is credited once, complete, plan §18 AO-1), `CHECKOUT_MISSING`
+       (`PRESENT` with no check-out), `UNITS_PENDING` (`PIECE_RATE` units not recorded yet, or their `UNITS`
+       decision still pending), `FIRST_DAY_PENDING` (a `SALARY` week-off before the worker's first attendance:
+       paid once the worker has attended, never for a day-1 no-show). The checks run in that order: a pending
+       decision first, then the day's status, the check-out, the units.
    * **Trial** (§4.8): an unpaid trial that has been passed gets its `HELD` credits released before the walk.
-   * **Settle:** once the window has ended (before today) and every day of it was walked, the trial is checked one
-     last time (passed → release, not passed → forfeit). With no `HELD` credit left, `payroll_settled_at` is
-     stamped and later runs skip the assignment. A vacancy reaching its end date finishes its assignments **for
+   * **Settle:** once every day of the window was walked — its last day only after that day's shift has ended,
+     so a night shift's last day settles the next morning — the trial is checked one last time (passed →
+     release, not passed → forfeit). With no `HELD` credit left, `payroll_settled_at` is stamped and later runs
+     skip the assignment. A vacancy reaching its end date finishes its assignments **for
      payroll only** (they are not ended, so no headcount or refill side effects). **Extending the vacancy's end
      date** clears the stamp on its not-ended assignments, so the sweep visits them again.
 3. **The answer is a result object** — counts (`absencesRecorded`, `assignmentsVisited`, `daysProcessed`,
    `creditsCreated`, `assignmentsSettled`), the `problems` (an assignment that failed, with a message the admin
    can act on, e.g. a missing Payroll Setting) and the `waiting` days, the first 100 of each.
 
-**Transactions:** the sweep has no transaction of its own. Each payroll call (one day's credits, a release, a
-forfeit) and the settle mark is its own transaction in the module that owns the data, so a failing day keeps the
-days before it, and one assignment's failure never touches another's. Running the sweep again is always safe:
-`payroll_credit` is unique per (assignment, date, credit type), so a day is never paid twice.
+**Transactions:** the sweep writes nothing in a transaction of its own. Each payroll call (one day's credits, a
+release, a forfeit) and the settle mark is its own transaction in the module that owns the data, so a failing day
+keeps the days before it, and one assignment's failure never touches another's. Its only transaction is a
+read-only one (`REPEATABLE READ`, a `TransactionTemplate` named `snapshotRead`) that reads a walk's attendance
+rows and their decisions together: approve and reject change a day and its decision in one go, and two separate
+reads could see the old day with the new decision, e.g. pay a day just rejected (plan §18 AO-19).
+`isTrialPassed` reads its days and decisions the same way (`@Transactional(readOnly = true, isolation =
+REPEATABLE_READ)`). Running the sweep again is always safe: `payroll_credit` is unique per (assignment, date,
+credit type), so a day is never paid twice.
 
 ### 4.5 How one credit is worked out — the engine
 
@@ -957,12 +1158,18 @@ throughout; `trial = true` is just a label for reporting.
 **Overtime** is always a **separate credit** (`credit_type = OVERTIME`), made only when the vacancy allows
 overtime (since step 1g a vacancy may allow it only when its type's Pay Structure has an active Overtime Pay,
 §2.3). Attendance records the overtime minutes at check-out (overtime starts after the locked Overtime Pay
-"starts after" hours in force on that date); payroll pays those minutes, but never more than the time from the
-**scheduled shift end** to the check-out. An overtime credit is never split into Basic/HRA/... and gets no 50%
-add-back; with the seeded Pay Structures it has no statutory lines (example: one hour = ₹125.00, §4.5).
+"starts after" hours in force on that date) and, since step 1h-2, from a manual entry's times too. **Which
+minutes are paid** follows the day's `OVERTIME` decision (step 1h-2, plan §18 AJ-11, AL-2): in Manual mode (the
+default) the minutes an approver allowed — perhaps fewer than recorded — and **no `OVERTIME` credit** when the
+overtime was rejected; in Auto mode there is no decision and the recorded minutes are paid. In every case never
+more than the time from the **scheduled shift end** to the check-out. An overtime credit is never split into
+Basic/HRA/... and gets no 50% add-back; with the seeded Pay Structures it has no statutory lines (example: one
+hour = ₹125.00, §4.5).
 
 **Worked week-off:** the day's own credit (`DAY` / `SALARY_DAY`) **plus** a `WEEK_OFF_WORK` credit paying the
-Week-off Work Pay items (seeded 1 × the day pay).
+Week-off Work Pay items (seeded 1 × the day pay). Since step 1h-2, when the company's week-off mode is Manual the
+day waits for its `WEEK_OFF_WORK` decision; if it is **rejected**, no `WEEK_OFF_WORK` credit is made, but the
+day's own credit still pays the hours (plan §18 AJ-14, AL-3).
 
 **Anomalies** (`payroll_anomaly`) are a live worklist, never something that stops payroll from running:
 
@@ -1007,7 +1214,7 @@ makes late for a day in an already-closed month (e.g. an approval that came afte
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `setting_key` | VARCHAR(40) | one of the 24 `PayrollSettingKey` values (keys, types and limits live in the Java enum; `V74` deleted the rows of the two removed keys) |
+| `setting_key` | VARCHAR(40) | one of the 26 `PayrollSettingKey` values (keys, types and limits live in the Java enum; `V74` deleted the rows of the two removed keys; `V78` seeded the two new attendance keys) |
 | `value_number` / `value_text` / `value_json` | NUMERIC(14,4) / VARCHAR(40) / JSONB | one is set, by the key's type: a number; a choice token; a time window or cancellation windows (JSON). Month days keeps its mode in `value_text` (plus the days in `value_number` when Fixed); a CHECK enforces this |
 | `effective_from` | DATE | scheduled for a future date only, via the API |
 | `reason` | VARCHAR(500) | why it changed |
@@ -1216,16 +1423,23 @@ is stamped — Tier 2 fields on `vac-0001` are now locked.
 attendance:
   id = att-0001, vacancy_application_id = app-0001, attendance_date = 2026-01-05
   status = PRESENT, entry_method = ONLINE_PUNCH
-  check_in_at = 09:08 (8 min late, within 30-min grace → no approval routing)
-  check_out_at = 18:02 (within grace → no overtime)
+  check_in_at = 09:08 (8 min late, within 30-min grace → not a late arrival, no LATE_ARRIVAL decision;
+                       BlueOak's normal-day mode is Auto → no NORMAL_DAY decision either)
+  check_out_at = 18:02 (within grace → no overtime, so no OVERTIME decision)
+attendance_approval: no rows for att-0001 (nothing to decide)
 ```
+
+(Had the vacancy allowed overtime, with Overtime Pay starting after 1 hour, and Ramesh checked out at 19:30, 90
+minutes of overtime would be recorded and, with BlueOak's overtime mode `MANUAL` — the default since step 1h-2 —
+an `OVERTIME` row would wait in the approvals queue; the sweep would hold the day as `APPROVAL_PENDING` until an
+admin approved, say, 60 of the 90 minutes, and then pay 60 in an `OVERTIME` credit.)
 
 **4. Payroll sweep ingests the day (Payroll module)**
 
 On 6 January an admin runs the sweep (`POST /api/v1/admin/payroll/credits/sweep`). It first runs the attendance
 close-out (nothing to record: Ramesh punched in). Then `PayrollCreditSweepService` (in the Attendance module)
 walks `app-0001` from its first employed day, 2026-01-05, up to yesterday: `att-0001` is `PRESENT`, checked out
-and needs no approval, so it calls `PayrollCreditIngestionService` (in the Payroll module) with a plain data
+and has no pending decision, so it calls `PayrollCreditIngestionService` (in the Payroll module) with a plain data
 request — never a direct reference to the `Attendance` or `Vacancy` entities themselves. Payroll works the day
 out with the engine (§4.5) from the Daily Pay Structure version `vac-0001` locked when it was published:
 
@@ -1296,16 +1510,21 @@ confirmation — collected here in one place since you asked to be told about an
 2. **No worker/company self-service portal exists anywhere yet.** Every "application," "leave request," and
    "direct assign" is recorded by an **admin acting on the worker/company's behalf** — there is no worker
    login, no company-owner login. The `WORKER_APPLIED` application source and the "company owner must
-   approve a forgotten checkout" rule are both scaffolded for a self-service flow that doesn't exist yet.
+   approve a forgotten checkout" rule are both scaffolded for a self-service flow that doesn't exist yet (ATW
+   admins approve forgotten check-outs in the approvals queue for now, plan §18 AO-14; overdue decisions are only
+   flagged and counted — the reminder emails also wait for the company portal, AL-6).
 3. **No tenant/company-level data isolation (row-level security) exists in the payroll module.** Any admin
    holding a bare permission code can currently read/act on *any* company's payroll data — there's no
    per-company scoping check yet.
 4. **No worker-discovery/matching/notification engine** — `vacancy_refill_signal` only *detects and exposes*
    the need for a replacement; nothing searches for or contacts candidate workers automatically.
 5. **No scheduled jobs are wired up yet** for: the payroll credit sweep (which since step 1f runs the
-   attendance close-out of missed days as its first step), the leave silent-approval sweep, or month-close —
-   all of these are currently **callable on demand only** (e.g. by an admin action or a future cron). Whether/how
-   to schedule them is an infrastructure decision left open for you.
+   attendance close-out of missed days as its first step), the leave silent-approval sweep, month-close, or
+   flagging forgotten check-outs (since step 1h-2 only a late check-out, the next check-in or the admin's action
+   flags one) — all of these are currently **callable on demand only** (e.g. by an admin action or a future
+   cron). The plan's step 1h-4 adds the background jobs (hourly forgotten check-outs, nightly close-out and
+   credits, billing-day system approvals — `docs/payroll-redesign-plan.md` §18 AJ-18); how they run in Azure is
+   still an infrastructure decision for you.
 6. **Cancellation (Vacancy "Phase 2")** — `vacancy_cancellation`/`vacancy_cancellation_tier` tables exist
    with no logic behind them. A published vacancy today can only be extended, never cancelled or shortened.
 7. **`FESTIVAL_WORK` and `CORRECTION` credit types, and `CreditType.CORRECTION`'s "a correction after
@@ -1315,3 +1534,10 @@ confirmation — collected here in one place since you asked to be told about an
 8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** `PENDING_WALLET_CREDIT`
    is payroll's current terminal state — correct money is computed and ready, but nothing yet moves it into
    a worker's wallet or bills the company.
+9. **A small step 1h-2 question** (also in `docs/attendance-api.md` §7): the approvals queue has no "current
+   only" filter (a decided status also lists decisions that are no longer current). Two others are settled: a
+   rejected manual entry is excused by any leave application that isn't rejected, pending ones included — the
+   close-out's rule (plan §18 AO-7); and a day's full decision history and edits are read with
+   `GET /api/v1/admin/attendance/{attendanceId}/history` (AO-16). The 22 Dec review added five questions only you
+   can answer (plan §18 AO-Q1 to AO-Q5), e.g. whether entering day 1 should undo a day-1 no-show (AO-Q5) now
+   that such an entry is refused (AO-18).

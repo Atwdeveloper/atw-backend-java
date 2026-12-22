@@ -18,7 +18,7 @@ import java.util.UUID;
  * attendance modules; payroll never depends on either (they depend on payroll), so this record uses only payroll's
  * own and plain Java types.
  *
- * <p>The sweep sends a day only once it is final: attendance approved, checked out, Piece Rate units approved. Payroll
+ * <p>The sweep sends a day only once it is final: every approval decided, checked out, Piece Rate units decided. Payroll
  * trusts that and decides the rest (which credits, the pay rules in force, the money).</p>
  *
  * @param vacancyId        the vacancy: the key of its locked pay terms ({@code vacancy_pay_structure})
@@ -122,12 +122,15 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
      * @param checkInAt       worked days only
      * @param checkOutAt      worked days only
      * @param overtimeMinutes approved overtime minutes (empty or 0 for none)
-     * @param unitsCompleted  Piece Rate: the approved units for the day
+     * @param unitsCompleted  Piece Rate: the approved units for the day (0 when they were rejected)
      * @param minutesInShift  worked days only: the minutes present inside the shift (0 or more), which decide the
      *                        day's {@link Shift#share share} (plan §18 AJ-8). Empty for a paid day off (a whole day)
+     * @param weekOffWorkRejected a worked week-off whose extra week-off pay an approver rejected (plan §18 AJ-14,
+     *                            AL-3): the day's hours are still paid, the Week-off Work credit isn't
      */
     public record Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
-                      Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift) {
+                      Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift,
+                      boolean weekOffWorkRejected) {
 
         public Day {
             Objects.requireNonNull(date, "date");
@@ -138,11 +141,14 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             if (kind == DayKind.WORKED && (minutesInShift == null || minutesInShift < 0)) {
                 throw new IllegalArgumentException("A worked day needs its minutes inside the shift (0 or more)");
             }
+            if (weekOffWorkRejected && (kind != DayKind.WORKED || !weekOff)) {
+                throw new IllegalArgumentException("Only a worked week-off can have its week-off pay rejected");
+            }
         }
 
         /** A Salary week-off with no attendance row. */
         public static Day paidDayOff(LocalDate date) {
-            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null, null);
+            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null, null, false);
         }
 
         /** Whether the worker was present for at least one minute of the shift; a paid day off is a whole day. */

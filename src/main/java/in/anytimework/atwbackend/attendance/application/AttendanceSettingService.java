@@ -29,6 +29,9 @@ import java.util.UUID;
 @Service
 public class AttendanceSettingService {
 
+    /** Overtime waits for approval unless a company chose Auto (plan §18 AJ-11). */
+    static final ApprovalMode DEFAULT_OVERTIME_MODE = ApprovalMode.MANUAL;
+
     private final AttendanceSettingRepository settings;
     private final CompanyLookupService companyLookup;
     private final PayrollSettingLookup payrollSettingLookup;
@@ -50,9 +53,9 @@ public class AttendanceSettingService {
 
     /**
      * The setting in force for this company as of {@code asOf} - its own customized row if one is
-     * effective by then, else the platform-wide default ({@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES}
-     * and {@link ApprovalMode#AUTO} for all three approval modes - the governing spec's own "auto by
-     * default" wording). Never throws for an unknown {@code companyId} on this read path - callers that
+     * effective by then, else the platform-wide default ({@code PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES},
+     * {@link ApprovalMode#MANUAL} for overtime - plan §18 AJ-11, your decision against the spec's "auto by default" -
+     * and {@link ApprovalMode#AUTO} for late arrival, week-off work and normal days). Never throws for an unknown {@code companyId} on this read path - callers that
      * need to validate the company itself exists do so separately (see {@link #update}).
      */
     @Transactional(readOnly = true)
@@ -62,7 +65,8 @@ public class AttendanceSettingService {
             return toView(row.get(), true);
         }
         int defaultGrace = payrollSettingLookup.getNumber(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES, asOf).intValue();
-        return new AttendanceSettingView(companyId, defaultGrace, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, null, false);
+        return new AttendanceSettingView(companyId, defaultGrace, ApprovalMode.AUTO, DEFAULT_OVERTIME_MODE, ApprovalMode.AUTO,
+                ApprovalMode.AUTO, null, false);
     }
 
     /**
@@ -79,6 +83,9 @@ public class AttendanceSettingService {
      * {@code uq_attendance_setting_company_effective} (same (company, effective_from) pair), and
      * "whichever was saved last wins" is the natural, expected behavior for a still-pending, not-yet-live
      * change.</p>
+     *
+     * <p>{@code normalDayApprovalMode} (plan §18 AJ-12) may be left out: the mode in force for this company tomorrow is
+     * kept (Auto for a company that never chose one), so a caller that doesn't know the field yet changes nothing.</p>
      *
      * @throws ValidationException if {@code companyId} does not exist, or {@code graceMinutes} falls
      *         outside the admin-configured platform-wide allowed range
@@ -97,14 +104,16 @@ public class AttendanceSettingService {
         }
 
         LocalDate effectiveFrom = today.plusDays(1);
+        ApprovalMode normalDayMode = command.normalDayApprovalMode() != null ? command.normalDayApprovalMode()
+                : getEffective(companyId, effectiveFrom).normalDayApprovalMode();
         AttendanceSetting setting = settings.findByCompanyIdAndEffectiveFrom(companyId, effectiveFrom)
                 .orElse(null);
         if (setting != null) {
             setting.applyScheduledChange(command.graceMinutes(), command.lateArrivalApprovalMode(),
-                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode());
+                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode(), normalDayMode);
         } else {
             setting = new AttendanceSetting(companyId, command.graceMinutes(), command.lateArrivalApprovalMode(),
-                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode(), effectiveFrom);
+                    command.overtimeApprovalMode(), command.weekOffWorkApprovalMode(), normalDayMode, effectiveFrom);
         }
         setting = settings.save(setting);
         return toView(setting, true);
@@ -112,6 +121,7 @@ public class AttendanceSettingService {
 
     private static AttendanceSettingView toView(AttendanceSetting setting, boolean companyOverride) {
         return new AttendanceSettingView(setting.getCompanyId(), setting.getGraceMinutes(), setting.getLateArrivalApprovalMode(),
-                setting.getOvertimeApprovalMode(), setting.getWeekOffWorkApprovalMode(), setting.getEffectiveFrom(), companyOverride);
+                setting.getOvertimeApprovalMode(), setting.getWeekOffWorkApprovalMode(), setting.getNormalDayApprovalMode(),
+                setting.getEffectiveFrom(), companyOverride);
     }
 }

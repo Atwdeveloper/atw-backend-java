@@ -7,8 +7,10 @@ Types (§6.7) and Designation statutory switches (§6.11). The old payroll rates
 deleted in step 1c. Since **step 1f (21 Dec 2026)** every credit is worked out by the new engine and saved as
 **lines** (one earning line per Pay Structure component, one statutory line per statutory row); the old fixed
 split is gone. **Step 1g (22 Dec 2026)** adds vacancy form rules: a vacancy may allow overtime only when its type's
-Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no longer be made inactive. Read the
-"Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
+Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no longer be made inactive. **Step 1h-2
+(22 Dec 2026)** moves attendance approvals onto separate decisions (`docs/attendance-api.md` §2.2): what payroll
+pays for overtime, Piece Rate units and week-off work now follows them, and Payroll Settings has two new keys.
+Read the "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -18,6 +20,31 @@ Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no long
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Changes in step 1h-2 (22 Dec 2026)
+>
+> Attendance approvals (plan `docs/payroll-redesign-plan.md` §18 AL-2, AN, AO). No payroll endpoint or response
+> field changed; the attendance side (the approvals queue, the check-in window, the check-out cut-off) is in
+> `docs/attendance-api.md`.
+>
+> 1. **Payroll Settings: 26 keys.** New `EARLIEST_CHECK_IN_HOURS` (how long before a shift starts its check-in
+>    opens; 2 hours, whole 0 to 12) and `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (how long after a shift ends a check-out
+>    is still taken; 4 hours, whole 1 to 12), group "Attendance & vacancy", both from 01-Jan-2026 (`V78`). (§6.6, §7)
+> 2. **What payroll pays follows the attendance decisions.** An `OVERTIME` credit pays the minutes an approver
+>    allowed (perhaps fewer than recorded; no `OVERTIME` credit when the overtime was rejected; the recorded minutes
+>    when the company's overtime mode is Auto). A Piece Rate day pays the units an approver allowed (0 when they
+>    were rejected). A **rejected week-off-work decision → no `WEEK_OFF_WORK` credit**, while the day's own `DAY` /
+>    `SALARY_DAY` credit still pays its time. (§5)
+> 3. **The sweep waits on every pending attendance decision.** A day with any decision still pending (manual
+>    entry, forgotten check-out, late arrival, normal day, overtime or week-off work) waits as `APPROVAL_PENDING`;
+>    a Piece Rate day whose units are not recorded yet or not decided yet waits as `UNITS_PENDING`. Each day is
+>    still credited once, complete (plan §18 AO-1); crediting on events comes with step 1h-3. (`docs/attendance-api.md` §4.6)
+> 4. **The sweep walks a day only once its shift has ended** — the attendance close-out's boundary, one shared
+>    rule (plan §18 AO-19). Day shifts are walked up to yesterday as before; on a night shift (22:00–06:00) a run
+>    before 06:00 stops at the day before yesterday, so a Salary week-off yesterday is paid, and an assignment
+>    whose last day was yesterday is settled, only from 06:00. Each walk reads its days and their attendance
+>    decisions from one database snapshot, so a day approved or rejected during the run is never read
+>    half-changed; the trial clock reads the same way. (`docs/attendance-api.md` §4.6)
 
 > ## Breaking changes in step 1g (22 Dec 2026)
 >
@@ -76,7 +103,7 @@ Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no long
 >    `{absencesRecorded, assignmentsVisited, daysProcessed, creditsCreated, assignmentsSettled, problemCount,
 >    problems[], waitingCount, waiting[]}` — see `docs/attendance-api.md` §4.6.
 > 9. **Payroll Settings:** `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (read only by the old engine) are
->    deleted; 24 keys remain (§7). **Anomalies:** new type `MISSING_DOB` (§6.3).
+>    deleted; 24 keys remained (26 since step 1h-2, §7). **Anomalies:** new type `MISSING_DOB` (§6.3).
 > 10. **Clean start:** `V74` deleted every old credit, credit deduction line, anomaly and month close (dev and
 >     test data only). The next sweep credits the past days again on the new engine, at each vacancy's current
 >     pay rate.
@@ -260,16 +287,21 @@ below.
 
 | Value | Meaning | Produced today? |
 |---|---|---|
-| `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Since step 1h a part day is paid by its **share of the shift** (plan §18 AJ-8): the minutes present inside the shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion. A check-in within the grace counts from the shift start; time before the shift or after its end is never paid here (after the end only overtime pays). Daily = day rate × share; Hourly = rate × the shift's paid hours × share; Piece Rate = units × rate (only its minimum-wage floor shrinks by the share). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch, present 13:00–18:00 → 300/540 × ₹800 = ₹444.44. A worked day with no minute inside the shift gets no day credit, only its overtime (counted from the check-in), except a Piece Rate day, whose approved units are still paid (with no minimum-wage floor). | Yes |
+| `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Since step 1h a part day is paid by its **share of the shift** (plan §18 AJ-8): the minutes present inside the shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion. A check-in within the grace counts from the shift start; time before the shift or after its end is never paid here (after the end only overtime pays). Daily = day rate × share; Hourly = rate × the shift's paid hours × share; Piece Rate = units × rate (only its minimum-wage floor shrinks by the share). Since step 1h-2 the Piece Rate units are the **approved** units: the count an approver allowed on the day's `UNITS` decision (perhaps fewer than recorded), or 0 when the units were rejected — the minimum-wage top-up still applies then when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (plan §18 AN-4). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch, present 13:00–18:00 → 300/540 × ₹800 = ₹444.44. A worked day with no minute inside the shift gets no day credit, only its overtime (counted from the check-in), except a Piece Rate day, whose approved units are still paid (with no minimum-wage floor). | Yes |
 | `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in). | Yes |
-| `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid: the overtime attendance recorded, but never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). | Yes |
-| `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). | Yes |
+| `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). | Yes |
+| `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
 | `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
 | `CORRECTION` | A later fix of an earlier credit (`correctsCreditId` points at it). | **No** — Phase 2 |
 
 **Rules that hold for every credit type:**
 - **One day can make up to three credits:** the day's own (`DAY` or `SALARY_DAY`), `WEEK_OFF_WORK` on a worked
   week-off, and `OVERTIME`. An Extra Pay credit whose total comes to ₹0 is not saved.
+- **A worked day is credited once nothing on it waits for a decision** (step 1h-2): the sweep holds a day while
+  any of its attendance decisions is pending, a pending overtime or week-off decision included, and a Piece Rate
+  day until its units are decided — so a day's credits are made together, once — and it walks a day only once
+  the day's shift has ended (a night shift's day: the next morning, plan §18 AO-19). See
+  `docs/attendance-api.md` §2.2, §4.6.
 - **`trial` is a label, not a type.** `trial: true` means the day falls inside the vacancy's trial window.
   Whether the money is payable is the `status` (§4): `HELD` while an unpaid trial is not yet passed.
 - **Deductions only on the day credit of a worked day** — never on an Extra Pay credit and never on a Salary
@@ -1103,8 +1135,13 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 > Plan: `docs/payroll-redesign-plan.md` §4.4, §10, §11.
 >
 > **Step 1f:** the two keys only the old engine read, `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (group
-> "Today's engine (until step 1f)"), are deleted together with their rows (`V74`): **24 keys** remain (§7).
+> "Today's engine (until step 1f)"), are deleted together with their rows (`V74`): 24 keys remained.
 > Bonus and EL now come from each Pay Structure.
+>
+> **Step 1h-2:** two attendance keys are added in the "Attendance & vacancy" group, both in force from
+> 01-Jan-2026 (`V78`): **`EARLIEST_CHECK_IN_HOURS`** ("Earliest check-in", 2 hours, whole 0 to 12) and
+> **`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`** ("Forgotten check-out cut-off", 4 hours, whole 1 to 12). **26 keys** now
+> (§7). What they do: `docs/attendance-api.md` §2.1.
 
 **One list of dated settings** for everything that isn't statutory law: month & time, legal limits,
 deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged) and
@@ -1145,7 +1182,8 @@ several give `The change has N problems. Fix them and try again.`:
 - `Reason is required.` (not checked by preview); max 500 characters.
 - `Pick a future date.`; Month days changes only from the 1st of a month.
 - The value fits its type and the key's limits, e.g. `Normal working-day hours must be between 1 and 24
-  hours.`, `GST must be between 0% and 100%.`, `Bonus base ceiling must be above ₹0.`
+  hours.`, `GST must be between 0% and 100%.`, `Bonus base ceiling must be above ₹0.`, `Earliest check-in must be
+  between 0 and 12 hours.`, `Forgotten check-out cut-off must be a whole number.`
 - `A change from 01-Jan-2027 is already scheduled. Cancel it first.`
 - `That is already the value on 01-Jan-2027.`
 - Grace period minimum ≤ default ≤ maximum, on the date and on every later date one of the three changes:
@@ -1168,7 +1206,9 @@ cancelled 10 h before the shift) and the Piece Rate one-day wage (4 booked worke
 the calendar days for now; the preview text then ends with `Payroll pays calendar days until the Fixed
 month-end adjustment arrives (Phase 2).`
 
-Who reads them: attendance (grace period, auto-exit), vacancy (auto-refill, trial caps, salary minimum-wage
+Who reads them: attendance (grace period, auto-exit, and since step 1h-2 the **earliest check-in** — check-ins and
+manual entries outside a shift's window are refused — and the **forgotten check-out cut-off** — a check-out after
+it is refused and the day is flagged; both read as in force on the shift's date), vacancy (auto-refill, trial caps, salary minimum-wage
 check days, normal hours, bonus legal minimum, gross pay cap enforcement, **night shift window** — no longer
 hardcoded), the **credit engine** since step 1f (normal working-day hours, bonus base ceiling, GST, the Piece
 Rate minimum-wage top-up, the two Bonus/EL payout choices — "with each credit" or "into the fund" — the night
@@ -2137,7 +2177,7 @@ Employee PF, Employer EPF, EPS, EDLI, Admin Charges (with the PF wage ceiling), 
 Gratuity (decision U3), plus any row a Super Admin adds (step 1f saves one line per row, §6.1). A category or row that is Inactive on the date counts as 0; no version in force on the
 date is an error, never a silent default. A designation's switch Off (§6.11) makes that category 0 too.
 
-### `PayrollSettingKey` (24 keys, §6.6)
+### `PayrollSettingKey` (26 keys, §6.6)
 
 | Group | Key | Label | Type, unit | Value from 01-Jan-2026 (`V70`) |
 |---|---|---|---|---|
@@ -2158,6 +2198,8 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 | | `BONUS_EL_PAYOUT_SALARY` | Bonus & EL payout: Salary | CHOICE, same | Into the fund |
 | Alerts | `GROSS_PAY_CAP_ENFORCEMENT` | Gross pay cap enforcement | CHOICE `WARN`/`BLOCK` | Warn |
 | Attendance & vacancy | `GRACE_PERIOD_DEFAULT_MINUTES` / `_MIN_` / `_MAX_` | Grace period: default / minimum / maximum | NUMBER, minutes | 30 / 0 / 60 |
+| | `EARLIEST_CHECK_IN_HOURS` | Earliest check-in (how long before a shift starts its check-in opens; a check-in outside every shift's window is refused) | NUMBER, hours (whole, 0 to 12) | 2 (`V78`, step 1h-2) |
+| | `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | Forgotten check-out cut-off (how long after a shift ends a check-out is still taken; after that the day is flagged as a forgotten check-out) | NUMBER, hours (whole, 1 to 12) | 4 (`V78`, step 1h-2) |
 | | `AUTO_EXIT_ABSENCE_DAYS` | Auto-exit absence days | NUMBER, days | 3 |
 | | `AUTO_REFILL_MIN_DAYS_REMAINING` | Auto-refill minimum days remaining | NUMBER, days | 7 |
 | | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | NUMBER, days | 2 |
@@ -2307,7 +2349,9 @@ because it may not be what the business actually wants.
 15. **Product questions from step 1f, answered 22 Dec.** The step-1f build choices (plan §18 AI-1 to AI-32) and
     the PO's questions are in `docs/payroll-redesign-plan.md` §18 AI; the answers are in §18 AJ. Those that change
     what these endpoints return: today a day waiting for approval holds back every later day's credits for that
-    assignment; from step 1h each day stands alone (question 1, AJ-10); no gross pay cap per credit (question 2,
+    assignment (still true after step 1h-2, where a day waits while any of its decisions is pending, a pending
+    overtime or week-off decision included, plan §18 AO-1); from step 1h-3 (credits on events) each day stands
+    alone (question 1, AJ-10); no gross pay cap per credit (question 2,
     see 13 above); week-offs inside a run of absences are paid (no "sandwich" rule, question 6, confirmed); a
     vacancy shorter than its unpaid trial forfeits all trial pay at the
     end (question 7; since step 1g publish refuses a trial no worker could pass inside the vacancy's working days,

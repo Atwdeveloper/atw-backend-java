@@ -3,9 +3,13 @@ package in.anytimework.atwbackend.attendance.application;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.Problem;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.Waiting;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -23,9 +27,15 @@ import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -34,6 +44,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -57,21 +69,38 @@ import static org.mockito.Mockito.when;
  * payroll and with what facts, where it stops, and when it releases, forfeits and settles (design 1f §20.2). Payroll
  * ({@link PayrollCreditIngestionService}) is a mock: the money is tested in payroll's own tests.
  *
- * <p>The clock is fixed in Asia/Kolkata. "Today" is Thursday 15 October 2026, so yesterday is Wednesday the 14th;
- * October 2026's Sundays are the 4th, 11th, 18th and 25th. The default assignment is a Daily vacancy running 5-31
- * October (09:00-18:00, 60-minute unpaid lunch, Sunday off), the worker assigned on Monday the 5th.</p>
+ * <p>A day's decisions (step 1h-2, plan §18 AL-2) are {@link AttendanceApproval} rows, read through the real
+ * {@link AttendanceApprovals}. Its repository is a mock that serves the current decisions a test saved (see
+ * {@code saved}), the way the real query does, so the sweep's one read per walk runs as in production.</p>
+ *
+ * <p>The clock is fixed in Asia/Kolkata at 09:00 (the tests of the "shift has ended" boundary sweep at other times of
+ * day). "Today" is Thursday 15 October 2026, so yesterday is Wednesday the 14th; October 2026's Sundays are the 4th,
+ * 11th, 18th and 25th. The default assignment is a Daily vacancy running 5-31 October (09:00-18:00, 60-minute unpaid
+ * lunch, Sunday off), the worker assigned on Monday the 5th.</p>
+ *
+ * <p>The walk reads its days and their decisions in a read-only transaction (plan §18 AO-19), run by a
+ * {@code TransactionTemplate} on a mocked {@link PlatformTransactionManager}.</p>
  */
 class PayrollCreditSweepServiceTest {
 
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final LocalDate TODAY = oct(15);
     private static final LocalDate YESTERDAY = oct(14);
+    /** When the decisions were asked for and decided: the sweep never reads these times. */
+    private static final Instant ASKED_AT = Instant.parse("2026-10-14T12:30:00Z");
+    private static final Instant DECIDED_AT = Instant.parse("2026-10-14T13:30:00Z");
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
+    private final AttendanceApprovalRepository approvalRepository = mock(AttendanceApprovalRepository.class);
+    private final AttendanceApprovals approvals = new AttendanceApprovals(approvalRepository,
+            mock(AdminActorLookupService.class));
     private final AttendanceService attendanceService = mock(AttendanceService.class);
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEnding = mock(VacancyAssignmentEndingService.class);
     private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
+    /** A plain mock behind the walk's snapshot read; its getTransaction hands out {@link #transactionStatus}. */
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final TransactionStatus transactionStatus = mock(TransactionStatus.class);
 
     private final UUID id = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();
@@ -79,6 +108,14 @@ class PayrollCreditSweepServiceTest {
     private final UUID companyId = UUID.randomUUID();
     private final UUID designationId = UUID.randomUUID();
     private final UUID companyAddressId = UUID.randomUUID();
+    /** The admin who entered a day or units by hand (the maker), and another admin who decides. */
+    private final UUID maker = UUID.randomUUID();
+    private final UUID approver = UUID.randomUUID();
+
+    /** The decisions table behind the mocked repository: every decision a test saved, superseded ones too. */
+    private final List<AttendanceApproval> decisions = new ArrayList<>();
+    /** The attendance ids each read of the current decisions asked for, in order. */
+    private final List<List<UUID>> decisionReads = new ArrayList<>();
 
     @BeforeEach
     void eachDayGetsOneCredit() {
@@ -91,12 +128,27 @@ class PayrollCreditSweepServiceTest {
         // By default the worker has come at least once, so a Salary week-off is paid; the FIRST_DAY_PENDING tests stub
         // "no row at all".
         when(attendances.findLatestAttendanceDate(any())).thenReturn(Optional.of(oct(1)));
+        // The decisions table: the asked days' current (not superseded) decisions, as the real query returns them.
+        when(approvalRepository.findByAttendanceIdInAndSupersededAtIsNull(any())).thenAnswer(invocation -> {
+            Collection<UUID> attendanceIds = invocation.getArgument(0);
+            decisionReads.add(List.copyOf(attendanceIds));
+            return decisions.stream()
+                    .filter(d -> d.isCurrent() && attendanceIds.contains(d.getAttendanceId()))
+                    .toList();
+        });
+        // The walk's snapshot read (a TransactionTemplate) opens this status, reads, then commits it.
+        when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
     }
 
     private PayrollCreditSweepService service(LocalDate today) {
-        Clock clock = Clock.fixed(ist(today, LocalTime.of(9, 0)), IST);
-        return new PayrollCreditSweepService(attendances, attendanceService, assignmentLookup, assignmentEnding,
-                payroll, clock);
+        return service(today, LocalTime.of(9, 0));
+    }
+
+    /** The service with its clock at {@code timeOfDay} (IST) on {@code today}, for the "shift has ended" tests. */
+    private PayrollCreditSweepService service(LocalDate today, LocalTime timeOfDay) {
+        Clock clock = Clock.fixed(ist(today, timeOfDay), IST);
+        return new PayrollCreditSweepService(attendances, approvals, attendanceService, assignmentLookup,
+                assignmentEnding, payroll, clock, transactionManager);
     }
 
     private PayrollCreditSweepService service() {
@@ -139,6 +191,13 @@ class PayrollCreditSweepServiceTest {
                     60, false);
         }
 
+        /** A night shift: 22:00 to 06:00 the next morning, so a shift crosses midnight. */
+        Fixture nightShift() {
+            shiftStart = LocalTime.of(22, 0);
+            shiftEnd = LocalTime.of(6, 0);
+            return this;
+        }
+
         Fixture stub() {
             when(assignmentLookup.get(applicationId)).thenReturn(build());
             return this;
@@ -173,18 +232,66 @@ class PayrollCreditSweepServiceTest {
         return withId(row);
     }
 
+    /** A night shift worked from 22:00 on {@code date} to 06:00 the next morning (IST), without overtime. */
+    private Attendance workedNight(LocalDate date) {
+        return workedBetween(date, ist(date, LocalTime.of(22, 0)), ist(date.plusDays(1), LocalTime.of(6, 0)), null);
+    }
+
     private Attendance checkedInOnly(LocalDate date) {
         return withId(new Attendance(id, date, ist(date, LocalTime.of(9, 0)), null, null, false, null, true, 0.97));
     }
 
-    /** A manual entry still waiting for another admin's approval. */
+    /** A day the maker entered by hand, 09:00-18:00 IST without overtime, with no decision saved yet. */
+    private Attendance manual(LocalDate date) {
+        return withId(new Attendance(id, date, ist(date, LocalTime.of(9, 0)), ist(date, LocalTime.of(18, 0)), null,
+                maker, false));
+    }
+
+    /** A manual entry still waiting for another admin's approval (a pending MANUAL_ENTRY decision). */
     private Attendance awaitingApproval(LocalDate date) {
-        return withId(new Attendance(id, date, ist(date, LocalTime.of(9, 0)), ist(date, LocalTime.of(18, 0)),
-                UUID.randomUUID(), false));
+        Attendance row = manual(date);
+        pending(row, ApprovalSubject.MANUAL_ENTRY);
+        return row;
     }
 
     private Attendance absent(LocalDate date) {
         return withId(new Attendance(id, date, AttendanceStatus.ABSENT_UNEXCUSED));
+    }
+
+    /** Saves a decision in the decisions table, where the sweep's read finds it, with the id JPA would give it. */
+    private AttendanceApproval saved(AttendanceApproval decision) {
+        ReflectionTestUtils.setField(decision, "id", UUID.randomUUID());
+        decisions.add(decision);
+        return decision;
+    }
+
+    /**
+     * Saves a pending decision of {@code subject} on {@code row}, asked the way attendance asks it: a manual entry or
+     * units by the maker, the rest by the worker's punch or the system (no maker). An overtime decision asks for the
+     * row's recorded minutes (the row must have some); a units decision for 40 units.
+     */
+    private AttendanceApproval pending(Attendance row, ApprovalSubject subject) {
+        return saved(switch (subject) {
+            case MANUAL_ENTRY -> AttendanceApproval.manualEntry(row.getId(), maker, row.getCheckInAt(),
+                    row.getCheckOutAt(), ASKED_AT);
+            case OVERTIME -> AttendanceApproval.overtime(row.getId(), row.getOvertimeMinutes(), null, ASKED_AT);
+            case UNITS -> AttendanceApproval.units(row.getId(), new BigDecimal("40"), maker, ASKED_AT);
+            default -> AttendanceApproval.request(row.getId(), subject, null, ASKED_AT);
+        });
+    }
+
+    /** {@link #pending}, then approved in full (the requested minutes or units) by another admin. */
+    private AttendanceApproval approved(Attendance row, ApprovalSubject subject) {
+        AttendanceApproval decision = pending(row, subject);
+        decision.approve(approver, DECIDED_AT, decision.getRequestedMinutes(), decision.getRequestedUnits());
+        return decision;
+    }
+
+    /** {@link #pending}, then rejected with a reason by another admin (never a forgotten check-out: it can't be). */
+    private AttendanceApproval rejected(Attendance row, ApprovalSubject subject) {
+        AttendanceApproval decision = pending(row, subject);
+        decision.reject(approver, DECIDED_AT, "Not agreed with the company");
+        return decision;
     }
 
     private void stubRows(LocalDate from, LocalDate to, Attendance... rows) {
@@ -366,6 +473,108 @@ class PayrollCreditSweepServiceTest {
     }
 
     // =================================================================================================
+    // A day is walked once its shift has ended (the close-out's boundary, plan §18 AO-19): night shifts
+    // =================================================================================================
+
+    /**
+     * Swept at 00:15 on Monday the 12th, Sunday's 22:00-06:00 shift still takes check-ins until 06:00, so the walk
+     * stops at Saturday the 10th, and Sunday's Salary week-off (no row: the worker may still come and work it) isn't
+     * paid yet. Swept at 06:00, when that shift has ended, Sunday is walked and paid as a day off.
+     */
+    @Test
+    void nightShift_yesterdayIsWalkedOnlyOnceItsShiftHasEnded_soASalaryWeekOffWaitsUntil0600() {
+        Fixture fixture = new Fixture().nightShift();
+        fixture.type = VacancyType.SALARY;
+        fixture.stub();
+        stubCreditedThrough(oct(9));
+        stubRows(oct(10), oct(10), workedNight(oct(10))); // Saturday's shift ended at 06:00 on Sunday
+
+        SweepOutcome justAfterMidnight = service(oct(12), LocalTime.of(0, 15)).sweepOne(id);
+
+        verify(attendances).findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                List.of(id), oct(10), oct(10));
+        assertThat(ingestedDates(1)).containsExactly(oct(10));
+        assertThat(justAfterMidnight.waiting()).isNull();
+        assertThat(justAfterMidnight.settled()).isFalse();
+
+        stubCreditedThrough(oct(10));
+        stubRows(oct(11), oct(11)); // still no row for Sunday
+
+        SweepOutcome atTheShiftEnd = service(oct(12), LocalTime.of(6, 0)).sweepOne(id);
+
+        List<PayrollIngestionRequest> requests = ingested(2);
+        assertThat(requests.get(1).day()).isEqualTo(Day.paidDayOff(oct(11)));
+        assertThat(atTheShiftEnd.daysProcessed()).isEqualTo(1);
+        assertThat(atTheShiftEnd.waiting()).isNull();
+    }
+
+    /**
+     * The same Sunday on the default day shift: its shift ended at 18:00, so a sweep at 00:15 on Monday walks it and
+     * pays the week-off at once, as before AO-19 (the boundary follows the shift, not the time of day).
+     */
+    @Test
+    void dayShift_sweptJustAfterMidnight_walksYesterday() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.stub();
+        stubCreditedThrough(oct(10));
+        stubRows(oct(11), oct(11)); // no row for Sunday the 11th
+
+        SweepOutcome outcome = service(oct(12), LocalTime.of(0, 15)).sweepOne(id);
+
+        assertThat(ingested(1).get(0).day()).isEqualTo(Day.paidDayOff(oct(11)));
+        assertThat(outcome.waiting()).isNull();
+    }
+
+    /**
+     * An assignment ended on yesterday's night shift (see {@link #endedYesterdayOnANightShift}) isn't settled while
+     * that shift is still scheduled (until 06:00 today): its last employed day isn't walked yet, though its row is
+     * already checked out. Nothing is read either.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"00:15", "05:59"})
+    void nightShift_anAssignmentEndingYesterday_isNotSettledWhileYesterdaysShiftRuns(LocalTime sweptAt) {
+        endedYesterdayOnANightShift();
+
+        SweepOutcome outcome = service(TODAY, sweptAt).sweepOne(id);
+
+        assertThat(outcome.settled()).isFalse();
+        assertThat(outcome.waiting()).isNull();
+        verify(payroll, never()).ingestDay(any());
+        verify(assignmentEnding, never()).markPayrollSettled(any(), any());
+        verify(attendances, never()).findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                any(), any(), any());
+        verify(transactionManager, never()).getTransaction(any());
+    }
+
+    /** From 06:00 today, when yesterday's night shift has ended, its last employed day is walked and it is settled. */
+    @ParameterizedTest
+    @ValueSource(strings = {"06:00", "23:59"})
+    void nightShift_anAssignmentEndingYesterday_isSettledOnceYesterdaysShiftHasEnded(LocalTime sweptAt) {
+        endedYesterdayOnANightShift();
+
+        SweepOutcome outcome = service(TODAY, sweptAt).sweepOne(id);
+
+        assertThat(ingestedDates(1)).containsExactly(YESTERDAY);
+        assertThat(outcome.waiting()).isNull();
+        assertThat(outcome.settled()).isTrue();
+        verify(assignmentEnding).markPayrollSettled(id, oct(31));
+    }
+
+    /**
+     * A night-shift assignment credited through the 13th, whose worker left Wednesday the 14th's shift at 23:30 and
+     * was removed by the company at 23:45: the 14th has a row, so it is the last employed day.
+     */
+    private void endedYesterdayOnANightShift() {
+        endedBy(AssignmentEndedReason.COMPANY_REMOVAL, ist(YESTERDAY, LocalTime.of(23, 45))).nightShift().stub();
+        when(attendances.findLatestAttendanceDateOnOrBefore(id, YESTERDAY)).thenReturn(Optional.of(YESTERDAY));
+        stubCreditedThrough(oct(13));
+        Attendance leftEarly = workedBetween(YESTERDAY, ist(YESTERDAY, LocalTime.of(22, 0)),
+                ist(YESTERDAY, LocalTime.of(23, 30)), null);
+        stubRows(YESTERDAY, YESTERDAY, leftEarly);
+    }
+
+    // =================================================================================================
     // The walk: what each day hands to payroll, and where it stops
     // =================================================================================================
 
@@ -395,7 +604,7 @@ class PayrollCreditSweepServiceTest {
         assertThat(request.overtimeAllowed()).isFalse();
         assertThat(request.trial()).isEqualTo(Trial.NONE);
         assertThat(request.day()).isEqualTo(new Day(YESTERDAY, DayKind.WORKED, false, row.getId(), row.getCheckInAt(),
-                row.getCheckOutAt(), null, null, 520));
+                row.getCheckOutAt(), null, null, 520, false));
         assertThat(outcome.daysProcessed()).isEqualTo(1);
         assertThat(outcome.creditsCreated()).isEqualTo(1);
     }
@@ -445,7 +654,9 @@ class PayrollCreditSweepServiceTest {
         fixture.stub();
         stubCreditedThrough(oct(12));
         Attendance unitsAwaitingApproval = worked(oct(13));
-        unitsAwaitingApproval.recordUnitsCompleted(new BigDecimal("40"), UUID.randomUUID());
+        unitsAwaitingApproval.recordUnitsCompleted(new BigDecimal("40"), maker);
+        // Pending units wait in their own lane: UNITS_PENDING, not APPROVAL_PENDING.
+        pending(unitsAwaitingApproval, ApprovalSubject.UNITS);
         stubRows(oct(13), YESTERDAY, unitsAwaitingApproval, worked(YESTERDAY));
 
         SweepOutcome outcome = service().sweepOne(id);
@@ -460,7 +671,7 @@ class PayrollCreditSweepServiceTest {
         fixture.type = VacancyType.PIECE_RATE;
         fixture.stub();
         stubCreditedThrough(oct(13));
-        stubRows(YESTERDAY, YESTERDAY, worked(YESTERDAY));
+        stubRows(YESTERDAY, YESTERDAY, worked(YESTERDAY)); // no UNITS decision at all
 
         SweepOutcome outcome = service().sweepOne(id);
 
@@ -474,22 +685,64 @@ class PayrollCreditSweepServiceTest {
         fixture.type = VacancyType.PIECE_RATE;
         fixture.stub();
         stubCreditedThrough(oct(12));
-        Attendance approved = worked(oct(13));
-        approved.recordUnitsCompleted(new BigDecimal("40"), UUID.randomUUID());
-        approved.approveUnits(UUID.randomUUID(), Instant.parse("2026-10-14T06:00:00Z"));
+        Attendance fewerApproved = worked(oct(13));
+        fewerApproved.recordUnitsCompleted(new BigDecimal("40"), maker);
+        // The approver may approve fewer units than recorded (plan §18 AN-4): 35 of the 40 are paid.
+        pending(fewerApproved, ApprovalSubject.UNITS).approve(approver, DECIDED_AT, null, new BigDecimal("35"));
         Attendance selfApproved = worked(YESTERDAY);
-        UUID admin = UUID.randomUUID();
-        selfApproved.recordUnitsCompleted(new BigDecimal("35.5"), admin);
-        selfApproved.markUnitsSelfApproved(admin, Instant.parse("2026-10-14T13:00:00Z"));
-        stubRows(oct(13), YESTERDAY, approved, selfApproved);
+        selfApproved.recordUnitsCompleted(new BigDecimal("35.5"), maker);
+        // No other admin could approve, so the maker's count stood at entry.
+        saved(AttendanceApproval.units(selfApproved.getId(), new BigDecimal("35.5"), maker, ASKED_AT))
+                .selfApprove(DECIDED_AT);
+        stubRows(oct(13), YESTERDAY, fewerApproved, selfApproved);
 
         SweepOutcome outcome = service().sweepOne(id);
 
         List<PayrollIngestionRequest> requests = ingested(2);
         assertThat(requests.get(0).vacancyType()).isEqualTo(PayStructureType.PIECE_RATE);
-        assertThat(requests.get(0).day().unitsCompleted()).isEqualByComparingTo("40");
+        assertThat(requests.get(0).day().unitsCompleted()).isEqualByComparingTo("35");
         assertThat(requests.get(1).day().unitsCompleted()).isEqualByComparingTo("35.5");
         assertThat(outcome.waiting()).isNull();
+    }
+
+    /**
+     * Rejected units are paid as 0 units, and the day is still credited (plan §18 AN-4: payroll still applies the
+     * minimum-wage top-up when it is On).
+     */
+    @Test
+    void pieceRateDay_unitsRejected_isCreditedWithZeroUnits() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.PIECE_RATE;
+        fixture.stub();
+        stubCreditedThrough(oct(13));
+        Attendance row = worked(YESTERDAY);
+        row.recordUnitsCompleted(new BigDecimal("40"), maker);
+        rejected(row, ApprovalSubject.UNITS);
+        stubRows(YESTERDAY, YESTERDAY, row);
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(ingested(1).get(0).day().unitsCompleted()).isEqualByComparingTo("0");
+        assertThat(outcome.waiting()).isNull();
+    }
+
+    /** A day waiting for a decision about the day and for its units is reported as waiting for the first. */
+    @Test
+    void pieceRateDay_aPendingDecisionAboutTheDay_isReportedBeforeItsUnits() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.PIECE_RATE;
+        fixture.stub();
+        stubCreditedThrough(oct(13));
+        Attendance row = worked(YESTERDAY);
+        row.recordUnitsCompleted(new BigDecimal("40"), maker);
+        pending(row, ApprovalSubject.NORMAL_DAY);
+        pending(row, ApprovalSubject.UNITS);
+        stubRows(YESTERDAY, YESTERDAY, row);
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(outcome.waiting()).isEqualTo(new Waiting(id, YESTERDAY, WaitingReason.APPROVAL_PENDING));
+        verify(payroll, never()).ingestDay(any());
     }
 
     @Test
@@ -702,7 +955,262 @@ class PayrollCreditSweepServiceTest {
         List<PayrollIngestionRequest> requests = ingested(2);
         assertThat(requests.get(0).day().weekOff()).isTrue();
         assertThat(requests.get(0).day().kind()).isEqualTo(DayKind.WORKED);
+        // No week-off decision (the company's week-off mode is Auto): its week-off extra is paid.
+        assertThat(requests.get(0).day().weekOffWorkRejected()).isFalse();
         assertThat(requests.get(1).day().weekOff()).isFalse();
+    }
+
+    // =================================================================================================
+    // Decisions (step 1h-2): what holds a day, and what each decision lets payroll pay
+    // =================================================================================================
+
+    /**
+     * Any pending decision holds the day, a pending overtime or week-off one too, so a day's credits are made once,
+     * when every decision on it is made (plan §18 AL-2). Units wait in their own lane (UNITS_PENDING, above).
+     */
+    @ParameterizedTest
+    @EnumSource(value = ApprovalSubject.class, names = "UNITS", mode = EnumSource.Mode.EXCLUDE)
+    void aPendingDecision_holdsTheDay_whateverItIsAbout(ApprovalSubject subject) {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        fixture.stub();
+        stubCreditedThrough(oct(9));
+        // Sunday the 11th, the week-off, worked 09:00-19:00 with 60 overtime minutes: it can need any decision.
+        Attendance held = worked(oct(11), LocalTime.of(9, 0), LocalTime.of(19, 0), 60);
+        stubRows(oct(10), YESTERDAY, worked(oct(10)), held, worked(oct(12)), worked(oct(13)), worked(YESTERDAY));
+        pending(held, subject);
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(ingestedDates(1)).containsExactly(oct(10));
+        assertThat(outcome.waiting()).isEqualTo(new Waiting(id, oct(11), WaitingReason.APPROVAL_PENDING));
+        assertThat(outcome.settled()).isFalse();
+    }
+
+    /**
+     * A decided decision doesn't hold the day: an approved manual entry or forgotten check-out, and even a rejected
+     * late arrival or normal day, which are still paid for the time worked, the rejection being a flag for ATW (plan
+     * §18 AJ-14, AN-3).
+     */
+    @Test
+    void decidedDecisionsAboutTheDay_letItBeCredited_evenARejectedLateArrivalOrNormalDay() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(9));
+        Attendance manualEntry = manual(oct(10));
+        approved(manualEntry, ApprovalSubject.MANUAL_ENTRY);
+        Attendance forgotten = checkedInOnly(oct(12));
+        forgotten.markForgottenCheckout(ist(oct(12), LocalTime.of(18, 0)));
+        approved(forgotten, ApprovalSubject.FORGOTTEN_CHECKOUT);
+        Attendance late = worked(oct(13), LocalTime.of(9, 40), LocalTime.of(18, 0), null);
+        rejected(late, ApprovalSubject.LATE_ARRIVAL);
+        Attendance normalDay = worked(YESTERDAY);
+        rejected(normalDay, ApprovalSubject.NORMAL_DAY);
+        stubRows(oct(10), YESTERDAY, manualEntry, forgotten, late, normalDay); // Sunday the 11th: a Daily week-off
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(ingestedDates(4)).containsExactly(oct(10), oct(12), oct(13), YESTERDAY);
+        assertThat(outcome.waiting()).isNull();
+    }
+
+    /** Plan §18 AN-2: a rejected manual entry is an absence, so it earns nothing and the walk goes past it. */
+    @Test
+    void aRejectedManualEntry_isAnAbsence_soItEarnsNothing() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(12));
+        Attendance entry = manual(oct(13));
+        rejected(entry, ApprovalSubject.MANUAL_ENTRY);
+        entry.rejectManualEntry(AttendanceStatus.ABSENT_UNEXCUSED);
+        stubRows(oct(13), YESTERDAY, entry, worked(YESTERDAY));
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(ingestedDates(1)).containsExactly(YESTERDAY);
+        assertThat(outcome.waiting()).isNull();
+    }
+
+    /**
+     * Overtime pays what the day's OVERTIME decision allows (plan §18 AJ-11, AJ-14): the minutes approved, perhaps
+     * fewer than recorded; nothing when rejected; and the recorded minutes when no decision was asked for (the
+     * company's overtime mode was Auto).
+     */
+    @Test
+    void overtime_paysTheApprovedMinutes_nothingWhenRejected_andTheRecordedOnesWithoutADecision() {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        fixture.stub();
+        stubCreditedThrough(oct(11));
+        // Each day: out at 20:00, 120 minutes after the 18:00 shift end, and 120 minutes recorded.
+        Attendance cut = worked(oct(12), LocalTime.of(9, 0), LocalTime.of(20, 0), 120);
+        Attendance refused = worked(oct(13), LocalTime.of(9, 0), LocalTime.of(20, 0), 120);
+        Attendance auto = worked(YESTERDAY, LocalTime.of(9, 0), LocalTime.of(20, 0), 120);
+        stubRows(oct(12), YESTERDAY, cut, refused, auto);
+        pending(cut, ApprovalSubject.OVERTIME).approve(approver, DECIDED_AT, 45, null);
+        rejected(refused, ApprovalSubject.OVERTIME);
+
+        service().sweepOne(id);
+
+        List<Integer> paid = ingested(3).stream().map(r -> r.day().overtimeMinutes()).toList();
+        assertThat(paid).containsExactly(45, null, 120);
+    }
+
+    /** Approved minutes are still capped at the time after the shift end on file (plan §18 AI-29). */
+    @Test
+    void overtime_approvedMinutes_areStillCappedAtTheTimeAfterTheShiftEnd() {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        fixture.stub();
+        stubCreditedThrough(oct(13));
+        // 120 minutes recorded and approved in full, then the check-out was edited to 19:00: 60 minutes after the end.
+        Attendance edited = worked(YESTERDAY, LocalTime.of(9, 0), LocalTime.of(19, 0), 120);
+        approved(edited, ApprovalSubject.OVERTIME);
+        stubRows(YESTERDAY, YESTERDAY, edited);
+
+        service().sweepOne(id);
+
+        assertThat(ingested(1).get(0).day().overtimeMinutes()).isEqualTo(60);
+    }
+
+    /**
+     * The 22 Dec bug (fixed by plan §18 AL-2): an approved late arrival let that day's overtime through unapproved.
+     * Each decision is its own row now, so the late arrival's approval says nothing about the overtime: rejected
+     * overtime is not paid, and pending overtime holds the day.
+     */
+    @Test
+    void anApprovedLateArrival_neverLetsOvertimeThroughWithoutItsOwnApproval() {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        fixture.stub();
+        stubCreditedThrough(oct(12));
+        Attendance overtimeRejected = worked(oct(13), LocalTime.of(9, 40), LocalTime.of(20, 0), 120);
+        approved(overtimeRejected, ApprovalSubject.LATE_ARRIVAL);
+        rejected(overtimeRejected, ApprovalSubject.OVERTIME);
+        Attendance overtimePending = worked(YESTERDAY, LocalTime.of(9, 40), LocalTime.of(20, 0), 120);
+        approved(overtimePending, ApprovalSubject.LATE_ARRIVAL);
+        pending(overtimePending, ApprovalSubject.OVERTIME);
+        stubRows(oct(13), YESTERDAY, overtimeRejected, overtimePending);
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(ingested(1).get(0).day().overtimeMinutes()).isNull();
+        assertThat(outcome.waiting()).isEqualTo(new Waiting(id, YESTERDAY, WaitingReason.APPROVAL_PENDING));
+    }
+
+    /** {@code paidOvertimeMinutes} reads only the day's OVERTIME decision: no other decision changes what is paid. */
+    @Test
+    void paidOvertimeMinutes_readsOnlyTheDaysOvertimeDecision() {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        VacancyAssignmentSummary assignment = fixture.build();
+        // Out at 20:00: 120 minutes after the 18:00 shift end, all 120 recorded.
+        Attendance row = worked(YESTERDAY, LocalTime.of(9, 0), LocalTime.of(20, 0), 120);
+        AttendanceApproval lateArrival = AttendanceApproval.request(row.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                ASKED_AT);
+        lateArrival.approve(approver, DECIDED_AT, null, null);
+        AttendanceApproval selfApproved = AttendanceApproval.overtime(row.getId(), 120, maker, ASKED_AT);
+        selfApproved.selfApprove(DECIDED_AT);
+        AttendanceApproval cutTo45 = AttendanceApproval.overtime(row.getId(), 120, null, ASKED_AT);
+        cutTo45.approve(approver, DECIDED_AT, 45, null);
+        AttendanceApproval refused = AttendanceApproval.overtime(row.getId(), 120, null, ASKED_AT);
+        refused.reject(approver, DECIDED_AT, "Not agreed with the company");
+        PayrollCreditSweepService service = service();
+
+        assertThat(service.paidOvertimeMinutes(assignment, row, List.of())).as("no decision: Auto mode").isEqualTo(120);
+        assertThat(service.paidOvertimeMinutes(assignment, row, List.of(lateArrival))).isEqualTo(120);
+        assertThat(service.paidOvertimeMinutes(assignment, row, List.of(lateArrival, selfApproved))).isEqualTo(120);
+        assertThat(service.paidOvertimeMinutes(assignment, row, List.of(lateArrival, cutTo45))).isEqualTo(45);
+        assertThat(service.paidOvertimeMinutes(assignment, row, List.of(lateArrival, refused))).isNull();
+    }
+
+    /**
+     * A worked week-off whose week-off extra pay an approver rejected goes to payroll flagged: its hours are still
+     * paid, only the Week-off Work credit isn't (plan §18 AJ-14, AL-3). The next working day carries no flag.
+     */
+    @Test
+    void aWorkedWeekOffWhoseWeekOffPayWasRejected_isSentFlagged_andItsHoursStillGo() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(10));
+        Attendance sunday = worked(oct(11));
+        rejected(sunday, ApprovalSubject.WEEK_OFF_WORK);
+        stubRows(oct(11), oct(12), sunday, worked(oct(12)));
+
+        service(oct(13)).sweepOne(id);
+
+        List<PayrollIngestionRequest> requests = ingested(2);
+        assertThat(requests.get(0).day()).isEqualTo(new Day(oct(11), DayKind.WORKED, true, sunday.getId(),
+                sunday.getCheckInAt(), sunday.getCheckOutAt(), null, null, 540, true));
+        assertThat(requests.get(1).day().weekOff()).isFalse();
+        assertThat(requests.get(1).day().weekOffWorkRejected()).isFalse();
+    }
+
+    /** An approved week-off extra is paid as usual: no flag. */
+    @Test
+    void aWorkedWeekOffWhoseWeekOffPayWasApproved_isSentUnflagged() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(10));
+        Attendance sunday = worked(oct(11));
+        approved(sunday, ApprovalSubject.WEEK_OFF_WORK);
+        stubRows(oct(11), oct(11), sunday);
+
+        service(oct(12)).sweepOne(id);
+
+        Day day = ingested(1).get(0).day();
+        assertThat(day.weekOff()).isTrue();
+        assertThat(day.weekOffWorkRejected()).isFalse();
+    }
+
+    /** The walked days' decisions are read with one query, never one per day. */
+    @Test
+    void theDecisionsOfTheWalkedDays_areReadOnce() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(11));
+        Attendance monday = worked(oct(12));
+        Attendance tuesday = worked(oct(13));
+        Attendance wednesday = worked(YESTERDAY);
+        approved(tuesday, ApprovalSubject.LATE_ARRIVAL);
+        stubRows(oct(12), YESTERDAY, monday, tuesday, wednesday);
+
+        service().sweepOne(id);
+
+        assertThat(ingestedDates(3)).containsExactly(oct(12), oct(13), YESTERDAY);
+        assertThat(decisionReads).hasSize(1);
+        assertThat(decisionReads.get(0)).containsExactlyInAnyOrder(monday.getId(), tuesday.getId(), wednesday.getId());
+    }
+
+    /**
+     * The walked days and their decisions are read from ONE snapshot (plan §18 AO-19): a single read-only REPEATABLE
+     * READ transaction (default propagation) is opened before the rows are read and committed after their decisions,
+     * so an approve or reject committed in between can't pair a day with a decision from another moment. Payroll is
+     * called only after that commit, so its writes never run inside the read-only transaction.
+     */
+    @Test
+    void theWalkedDaysAndTheirDecisions_areReadInOneReadOnlyRepeatableReadTransaction() {
+        new Fixture().stub();
+        stubCreditedThrough(oct(12));
+        Attendance tuesday = worked(oct(13));
+        Attendance wednesday = worked(YESTERDAY);
+        approved(wednesday, ApprovalSubject.LATE_ARRIVAL);
+        stubRows(oct(13), YESTERDAY, tuesday, wednesday);
+
+        service().sweepOne(id);
+
+        ArgumentCaptor<TransactionDefinition> definitions = ArgumentCaptor.forClass(TransactionDefinition.class);
+        InOrder order = inOrder(transactionManager, attendances, approvalRepository, payroll);
+        order.verify(transactionManager).getTransaction(definitions.capture());
+        order.verify(attendances).findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                List.of(id), oct(13), YESTERDAY);
+        order.verify(approvalRepository).findByAttendanceIdInAndSupersededAtIsNull(any());
+        order.verify(transactionManager).commit(transactionStatus);
+        order.verify(payroll, times(2)).ingestDay(any());
+        TransactionDefinition snapshot = definitions.getValue();
+        assertThat(snapshot.isReadOnly()).isTrue();
+        assertThat(snapshot.getIsolationLevel()).isEqualTo(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        assertThat(snapshot.getPropagationBehavior()).isEqualTo(TransactionDefinition.PROPAGATION_REQUIRED);
+        // One transaction for the whole walk, committed once and never rolled back.
+        verify(transactionManager).getTransaction(any());
+        verify(transactionManager).commit(any());
+        verify(transactionManager, never()).rollback(any());
+        assertThat(ingestedDates(2)).containsExactly(oct(13), YESTERDAY);
     }
 
     // =================================================================================================

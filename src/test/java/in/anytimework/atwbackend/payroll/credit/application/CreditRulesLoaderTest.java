@@ -176,7 +176,7 @@ class CreditRulesLoaderTest {
         int minutesInShift = (int) Math.max(0, java.time.Duration.between(from, to).toMinutes());
         return new PayrollIngestionRequest.Day(date, DayKind.WORKED, false, ATTENDANCE,
                 date.atTime(checkIn).toInstant(IST), date.atTime(checkOut).toInstant(IST), overtimeMinutes, units,
-                minutesInShift);
+                minutesInShift, false);
     }
 
     private static PayrollIngestionRequest.Day worked(LocalTime checkIn, LocalTime checkOut) {
@@ -281,7 +281,8 @@ class CreditRulesLoaderTest {
     /** A worked week-off on {@link #DATE} with these times (IST) and minutes inside the 9:00-18:00 shift. */
     private static PayrollIngestionRequest.Day weekOffWorked(LocalTime checkIn, LocalTime checkOut, int minutesInShift) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
-                DATE.atTime(checkIn).toInstant(IST), DATE.atTime(checkOut).toInstant(IST), null, null, minutesInShift);
+                DATE.atTime(checkIn).toInstant(IST), DATE.atTime(checkOut).toInstant(IST), null, null, minutesInShift,
+                false);
     }
 
     @Test
@@ -368,6 +369,15 @@ class CreditRulesLoaderTest {
 
         assertThat(rules.units()).isEqualByComparingTo("120");
         assertThat(rules.hours()).isEqualByComparingTo("8");
+    }
+
+    @Test
+    void pieceRate_rejectedUnits_loadAsZeroUnits() {
+        // Plan §18 AN-4: rejected units aren't paid, but the day is still credited, with 0 units.
+        CreditRules rules = loader.load(request(PayStructureType.PIECE_RATE,
+                worked(DATE, LocalTime.of(9, 0), LocalTime.of(17, 0), null, BigDecimal.ZERO)));
+
+        assertThat(rules.units()).isEqualByComparingTo("0");
     }
 
     // ---- the worker, the shift and the month --------------------------------------------------------------------

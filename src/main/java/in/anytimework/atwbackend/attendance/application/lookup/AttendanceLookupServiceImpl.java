@@ -1,7 +1,6 @@
 package in.anytimework.atwbackend.attendance.application.lookup;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
-import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +22,6 @@ class AttendanceLookupServiceImpl implements AttendanceLookupService {
         if (vacancyApplicationIds.isEmpty()) {
             return 0;
         }
-        return attendances.countDistinctAttendanceDateByVacancyApplicationIdInAndStatus(vacancyApplicationIds, AttendanceStatus.PRESENT);
+        return attendances.countDistinctConfirmedPresentDates(vacancyApplicationIds);
     }
 }

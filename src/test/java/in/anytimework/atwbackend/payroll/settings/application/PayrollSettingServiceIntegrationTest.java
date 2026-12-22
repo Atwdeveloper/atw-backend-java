@@ -4,9 +4,12 @@ import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.engine.PayText;
+import in.anytimework.atwbackend.payroll.settings.domain.NumberRule;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingRepository;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingStatus;
+import in.anytimework.atwbackend.payroll.settings.domain.SettingGroup;
+import in.anytimework.atwbackend.payroll.settings.domain.SettingType;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -35,10 +38,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Payroll Settings against the real {@code atw_test} database after V70 and V74: the migrated values, scheduling and
- * cancelling with every rule and text, the preview's worked examples, and the lookups other modules read. (The
- * old-engine statutory adapter and its two settings were deleted in step 1f.) {@code @Transactional}: every test rolls
- * back, so the migrated rows are all each test sees.
+ * Payroll Settings against the real {@code atw_test} database after V70, V74 and V78: the migrated and seeded values,
+ * scheduling and cancelling with every rule and text, the preview's worked examples, and the lookups other modules
+ * read. (The old-engine statutory adapter and its two settings were deleted in step 1f; V78 added the earliest
+ * check-in and the forgotten check-out cut-off in step 1h-2.) {@code @Transactional}: every test rolls back, so the
+ * migrated rows are all each test sees.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -82,6 +86,16 @@ class PayrollSettingServiceIntegrationTest {
         return (BusinessRuleException) thrown;
     }
 
+    /** Schedules {@code value} from a future date with a reason, so the value is the one problem; returns its text. */
+    private String refusedValue(PayrollSettingKey key, String value) {
+        BusinessRuleException ex = refused(change(key, value, today().plusDays(3), REASON));
+        assertThat(ex.getFieldErrors()).singleElement().satisfies(problem -> {
+            assertThat(problem.field()).isEqualTo("value");
+            assertThat(problem.message()).isEqualTo(ex.getMessage());
+        });
+        return ex.getMessage();
+    }
+
     private Map<PayrollSettingKey, PayrollSettingView> byKey(List<PayrollSettingView> views) {
         return views.stream().collect(Collectors.toMap(PayrollSettingView::key, Function.identity()));
     }
@@ -93,7 +107,7 @@ class PayrollSettingServiceIntegrationTest {
         List<PayrollSettingView> list = service.list(null);
 
         assertThat(list).extracting(PayrollSettingView::key).containsExactly(PayrollSettingKey.values());
-        assertThat(list).hasSize(24).allSatisfy(v -> {
+        assertThat(list).hasSize(26).allSatisfy(v -> {
             assertThat(v.current()).as(v.key() + " has a value today").isNotNull();
             assertThat(v.current().effectiveFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
             assertThat(v.upcoming()).isEmpty();
@@ -116,6 +130,21 @@ class PayrollSettingServiceIntegrationTest {
         assertThat(views.get(PayrollSettingKey.BONUS_EL_PAYOUT_SALARY).current().displayValue()).isEqualTo("Into the fund");
         assertThat(views.get(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT).choices()).hasSize(2);
         assertThat(views.get(PayrollSettingKey.GST_PERCENT).numberRule().max()).isEqualByComparingTo("100");
+
+        // V78's two attendance settings (step 1h-2), in the Attendance & vacancy group right after the grace period.
+        assertThat(list).extracting(PayrollSettingView::key).containsSequence(
+                PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES, PayrollSettingKey.EARLIEST_CHECK_IN_HOURS,
+                PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS);
+        assertThat(List.of(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS,
+                PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS))
+                .extracting(PayrollSettingKey::group, PayrollSettingKey::type, PayrollSettingKey::unit)
+                .containsOnly(tuple(SettingGroup.ATTENDANCE_AND_VACANCY, SettingType.NUMBER, "hours"));
+        assertThat(views.get(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS).current())
+                .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
+                .containsExactly("2 hours", "Starting value (plan §18 AM-12)");
+        assertThat(views.get(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS).current())
+                .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
+                .containsExactly("4 hours", "Starting value (plan §18 AL-10)");
     }
 
     @Test
@@ -134,6 +163,26 @@ class PayrollSettingServiceIntegrationTest {
         List<String> known = Arrays.stream(PayrollSettingKey.values()).map(Enum::name).toList();
 
         assertThat(stored).doesNotContain("DEFAULT_BONUS_PERCENT", "DEFAULT_EL_PERCENT").isSubsetOf(known);
+    }
+
+    /**
+     * The limits the screen gets for V78's two attendance settings (step 1h-2): whole hours, 0 to 12 for the earliest
+     * check-in (0 = from the shift start) and 1 to 12 for the forgotten check-out cut-off, both ends allowed.
+     */
+    @Test
+    void v78_theEarliestCheckInAndTheCutOff_takeWholeHours_0To12And1To12() {
+        Map<PayrollSettingKey, PayrollSettingView> views = byKey(service.list(null));
+
+        NumberRule earliest = views.get(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS).numberRule();
+        assertThat(earliest.min()).isEqualByComparingTo("0");
+        assertThat(earliest.max()).isEqualByComparingTo("12");
+        assertThat(earliest.minExclusive()).isFalse();
+        assertThat(earliest.wholeNumber()).isTrue();
+        NumberRule cutOff = views.get(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS).numberRule();
+        assertThat(cutOff.min()).isEqualByComparingTo("1");
+        assertThat(cutOff.max()).isEqualByComparingTo("12");
+        assertThat(cutOff.minExclusive()).isFalse();
+        assertThat(cutOff.wholeNumber()).isTrue();
     }
 
     // ============================================================================================== schedule
@@ -208,6 +257,35 @@ class PayrollSettingServiceIntegrationTest {
         assertThat(ex.getFieldErrors()).extracting(ApiError.FieldError::field)
                 .containsExactly("reason", "effectiveFrom", "value");
         assertThat(ex.getStatus().value()).isEqualTo(422);
+    }
+
+    /**
+     * V78's earliest check-in refuses more than 12 hours or a fraction, with the screen's texts, and saves nothing. No
+     * accepted value is scheduled for either attendance setting here: the V78 range test covers what is allowed.
+     */
+    @Test
+    void schedule_refusesAnEarliestCheckInAbove12OrNotWhole_andSavesNothing() {
+        long before = rows.count();
+
+        assertThat(refusedValue(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, "13"))
+                .isEqualTo("Earliest check-in must be between 0 and 12 hours.");
+        assertThat(refusedValue(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, "1.5"))
+                .isEqualTo("Earliest check-in must be a whole number.");
+        assertThat(rows.count()).isEqualTo(before);
+    }
+
+    /** V78's forgotten check-out cut-off refuses less than 1 hour, more than 12 or a fraction, and saves nothing. */
+    @Test
+    void schedule_refusesAForgottenCheckoutCutOffBelow1Above12OrNotWhole_andSavesNothing() {
+        long before = rows.count();
+
+        assertThat(refusedValue(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, "0"))
+                .isEqualTo("Forgotten check-out cut-off must be between 1 and 12 hours.");
+        assertThat(refusedValue(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, "13"))
+                .isEqualTo("Forgotten check-out cut-off must be between 1 and 12 hours.");
+        assertThat(refusedValue(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, "2.5"))
+                .isEqualTo("Forgotten check-out cut-off must be a whole number.");
+        assertThat(rows.count()).isEqualTo(before);
     }
 
     @Test

@@ -1,10 +1,18 @@
 package in.anytimework.atwbackend.attendance;
 
 import in.anytimework.atwbackend.attendance.api.admin.AdminAttendanceController;
-import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceSettingResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.UpdateAttendanceSettingRequest;
+import in.anytimework.atwbackend.attendance.application.AttendanceTimeLimitException;
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
+import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
+import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
+import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceSetting;
+import in.anytimework.atwbackend.attendance.domain.AttendanceSettingRepository;
 import in.anytimework.atwbackend.company.api.admin.AdminCompanyController;
 import in.anytimework.atwbackend.company.api.admin.dto.CompanyAddressRequest;
 import in.anytimework.atwbackend.company.api.admin.dto.CompanyResponse;
@@ -56,11 +64,15 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -84,7 +96,16 @@ import static org.awaitility.Awaitility.await;
  * 1:1 MATCH nor a genuine enrolled-but-MISMATCHED comparison is reliably reproducible at this level; both
  * are covered by {@code AttendanceServiceTest}'s own mocked-face-auth unit tests instead. What IS reliably
  * reproducible here, without enrolling anything, is FaceAuthService's fast-fail "no eligible enrollment on
- * file at all" guard, so that is what this class's face-auth-adjacent tests exercise.</p>
+ * file at all" guard, so that is what this class's face-auth-adjacent tests exercise - plus the shift's time
+ * limits (payroll redesign step 1h-2), which are checked before the face: a check-in outside every check-in window
+ * ({@code CHECK_IN_CLOSED}) and a check-out after the forgotten check-out cut-off ({@code CHECK_OUT_CLOSED}, whose
+ * forgotten check-out flag must be saved even though the request fails). The same face guard shows the opposite for a
+ * check-in: the flag it puts on an earlier open day past its cut-off is rolled back when the face refuses the check-in
+ * (plan §18 AO-8).</p>
+ *
+ * <p>These tests run on the REAL clock, at any time of day, so every shift that must (or must not) take a check-in
+ * "now" is worked out from the current IST time (the application clock's zone) - see
+ * {@link #anAssignmentFixtureWhoseShiftIsOpenNow}.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -95,6 +116,12 @@ class AdminAttendanceControllerIntegrationTest {
 
     @Autowired
     private AdminAttendanceController attendanceController;
+    @Autowired
+    private AttendanceRepository attendanceRepository;
+    @Autowired
+    private AttendanceApprovalRepository approvalRepository;
+    @Autowired
+    private AttendanceSettingRepository settingRepository;
     @Autowired
     private AdminVacancyApplicationController vacancyApplicationController;
     @Autowired
@@ -121,6 +148,8 @@ class AdminAttendanceControllerIntegrationTest {
     private PasswordEncoder passwordEncoder;
     @Autowired
     private JwtAuthenticationConverter jwtAuthenticationConverter;
+    @Autowired
+    private Clock clock;
 
     private static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -188,7 +217,23 @@ class AdminAttendanceControllerIntegrationTest {
         });
     }
 
+    /** A SALARY vacancy starting in a week, shift 09:00-18:00 - for the tests that don't depend on the time of day. */
     private AssignmentFixture anAssignmentFixture(UUID actor) {
+        return anAssignmentFixture(actor, LocalDate.now(clock).plusDays(7), LocalTime.of(9, 0), LocalTime.of(18, 0));
+    }
+
+    /**
+     * The assignment's shift takes a check-in right now, at any time of day: a 9-hour shift that starts about an hour
+     * from now (IST, to the minute), so its check-in window (from {@code EARLIEST_CHECK_IN_HOURS}, seeded at 2, before
+     * the start up to the end) opened about an hour ago. That shift never started yesterday, so its date is today, or
+     * tomorrow when the test runs after 23:00; the vacancy starts today, so the worker is employed on it either way.
+     */
+    private AssignmentFixture anAssignmentFixtureWhoseShiftIsOpenNow(UUID actor) {
+        LocalTime start = LocalDateTime.now(clock).plusHours(1).truncatedTo(ChronoUnit.MINUTES).toLocalTime();
+        return anAssignmentFixture(actor, LocalDate.now(clock), start, start.plusHours(9));
+    }
+
+    private AssignmentFixture anAssignmentFixture(UUID actor, LocalDate startDate, LocalTime shiftStart, LocalTime shiftEnd) {
         return actingAs(actor, () -> {
             UUID industryId = industryService.create(new CreateIndustryRequest("Attendance Punch IT Industry " + unique())).id();
             UUID skillCategoryId = skillCategoryService.create(new CreateSkillCategoryRequest("Attendance Punch IT Category " + unique())).id();
@@ -208,10 +253,11 @@ class AdminAttendanceControllerIntegrationTest {
             companyController.updateStatus(company.id(), new UpdateCompanyStatusRequest(CompanyStatus.ACTIVE, null));
             UUID addressId = company.addresses().get(0).id();
 
-            LocalDate startDate = LocalDate.now().plusDays(7);
+            // transportSafetyConfirmed = true: a shift worked out from the time of day may touch the night shift
+            // window, and publish refuses a night shift without it.
             CreateVacancyRequest createRequest = new CreateVacancyRequest(company.id(), addressId, designationId,
                     VacancyType.SALARY, 5, new BigDecimal("20000.00"), startDate, startDate.plusMonths(6),
-                    LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
+                    shiftStart, shiftEnd, 30, true, true, Set.of(DayOfWeek.SUNDAY), false, List.of(), true, null, null, false, true, null);
             VacancyResponse draft = vacancyController.create(createRequest).data();
             VacancyResponse published = vacancyController.publish(draft.id()).data();
 
@@ -257,7 +303,9 @@ class AdminAttendanceControllerIntegrationTest {
     @Test
     void checkIn_noFaceEnrollment_isRejected() {
         UUID actor = createSuperAdminActor();
-        AssignmentFixture fixture = anAssignmentFixture(actor);
+        // The face is checked LAST (after the check-in window and the working days), so the shift must take a
+        // check-in now for the request to get that far.
+        AssignmentFixture fixture = anAssignmentFixtureWhoseShiftIsOpenNow(actor);
 
         // This fixture's worker has no face enrolled at all - FaceAuthService fails fast on that, before
         // ever reaching a vendor call/1:1 comparison (see FaceAuthServiceImpl's own Javadoc). A genuine
@@ -268,6 +316,56 @@ class AdminAttendanceControllerIntegrationTest {
                 fixture.vacancyApplicationId(), aPhoto(), 12.9, 77.6, false, "device-1")))
                 .isInstanceOf(ApplicationException.class)
                 .hasMessageContaining("no eligible face enrollment");
+    }
+
+    @Test
+    void checkIn_refusedByTheFace_rollsBackTheForgottenCheckoutFlagOfAnEarlierOpenDay() {
+        UUID actor = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixtureWhoseShiftIsOpenNow(actor);
+        // A day three days ago, checked in and never checked out - saved with the repository, like in the check-out
+        // cut-off test below (its check-in time doesn't matter here). Whatever the shift's time of day, that day's
+        // 9-hour shift ended before 09:00 the next day and its check-out closed at most 12 hours later
+        // (FORGOTTEN_CHECKOUT_CUTOFF_HOURS, seeded at 4, at most 12), long before now. So the check-in flags it as a
+        // forgotten check-out and goes on (plan §18 AO-8) - then the face, checked last, refuses the check-in.
+        ZoneId zone = clock.getZone();
+        LocalDate date = LocalDate.now(clock).minusDays(3);
+        Attendance open = attendanceRepository.save(new Attendance(fixture.vacancyApplicationId(), date,
+                date.atTime(9, 0).atZone(zone).toInstant(), null, null, false, null, true, 0.9));
+
+        assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.checkIn(
+                fixture.vacancyApplicationId(), aPhoto(), 12.9, 77.6, false, "device-1")))
+                .isInstanceOf(ApplicationException.class)
+                .hasMessageContaining("no eligible face enrollment");
+
+        // The flag was made inside the check-in's one transaction, which the refusal rolled back: the day is still
+        // open and unflagged, with no decision at all (the next punch flags it again). Read back fresh from the
+        // database (this test has no transaction, so every repository call reads what is committed).
+        Attendance stillOpen = attendanceRepository.findById(open.getId()).orElseThrow();
+        assertThat(stillOpen.getCheckOutAt()).isNull();
+        assertThat(stillOpen.isCheckOutPrefilled()).isFalse();
+        assertThat(approvalRepository.findByAttendanceIdAndSubjectAndSupersededAtIsNull(open.getId(),
+                ApprovalSubject.FORGOTTEN_CHECKOUT)).isEmpty();
+        assertThat(approvalRepository.findByAttendanceIdOrderByCreatedAtAsc(open.getId())).isEmpty();
+        // Nor was a day saved for the refused check-in itself.
+        assertThat(attendanceRepository.findLatestAttendanceDate(fixture.vacancyApplicationId())).contains(date);
+    }
+
+    @Test
+    void checkIn_outsideEveryCheckInWindow_isRefusedWithCheckInClosed() {
+        UUID actor = createSuperAdminActor();
+        // A 9-hour shift starting 13 hours from now: its own check-in window opens at least an hour from now (even with
+        // EARLIEST_CHECK_IN_HOURS at its 12-hour maximum), and the previous day's shift ended 2 hours ago - so no
+        // shift's window holds "now", at any time of day.
+        LocalTime start = LocalDateTime.now(clock).plusHours(13).truncatedTo(ChronoUnit.MINUTES).toLocalTime();
+        AssignmentFixture fixture = anAssignmentFixture(actor, LocalDate.now(clock), start, start.plusHours(9));
+
+        assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.checkIn(
+                fixture.vacancyApplicationId(), aPhoto(), null, null, false, null)))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_IN_CLOSED))
+                .hasMessageContaining("Check-in is closed now");
+        // Refused before anything was saved.
+        assertThat(attendanceRepository.findLatestAttendanceDate(fixture.vacancyApplicationId())).isEmpty();
     }
 
     // =================================================================================================
@@ -282,7 +380,41 @@ class AdminAttendanceControllerIntegrationTest {
         assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.checkOut(
                 fixture.vacancyApplicationId(), aPhoto(), null, null, false, null)))
                 .isInstanceOf(ApplicationException.class)
-                .hasMessageContaining("No open check-in");
+                .hasMessage("No open check-in to check out of on this assignment.");
+    }
+
+    @Test
+    void checkOut_afterTheCutOff_isRefusedWithCheckOutClosed_andTheForgottenCheckoutFlagIsSaved() {
+        UUID actor = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(actor); // shift 09:00-18:00
+        // A day three days ago, checked in at 09:00 IST and never checked out. Its check-out closed at 22:00 that day
+        // (18:00 plus FORGOTTEN_CHECKOUT_CUTOFF_HOURS, seeded at 4, at most 12), long before now at any time of day.
+        // Saved with the repository: no punch can create a past day (check-out itself never checks the working days -
+        // it completes whatever day is open).
+        ZoneId zone = clock.getZone();
+        LocalDate date = LocalDate.now(clock).minusDays(3);
+        Attendance open = attendanceRepository.save(new Attendance(fixture.vacancyApplicationId(), date,
+                date.atTime(9, 0).atZone(zone).toInstant(), null, null, false, null, true, 0.9));
+        Instant shiftEnd = date.atTime(18, 0).atZone(zone).toInstant();
+
+        assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.checkOut(
+                fixture.vacancyApplicationId(), aPhoto(), null, null, false, null)))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessageContaining("flagged as a forgotten check-out");
+
+        // The flag was COMMITTED although the request failed: the check-out's work runs in its own (REQUIRES_NEW)
+        // transaction, which commits before the refusal is thrown. Read back fresh from the database (this test has
+        // no transaction, so every repository call reads what is committed).
+        Attendance flagged = attendanceRepository.findById(open.getId()).orElseThrow();
+        assertThat(flagged.isCheckOutPrefilled()).isTrue();
+        assertThat(flagged.getCheckOutAt()).isEqualTo(shiftEnd);
+        assertThat(flagged.getOvertimeMinutes()).isNull();
+        AttendanceApproval decision = approvalRepository
+                .findByAttendanceIdAndSubjectAndSupersededAtIsNull(open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT)
+                .orElseThrow();
+        assertThat(decision.getStatus()).isEqualTo(ApprovalStatus.PENDING);
+        assertThat(decision.getRequestedByAdminId()).isNull(); // the system flagged it, not an admin
     }
 
     // =================================================================================================
@@ -310,26 +442,76 @@ class AdminAttendanceControllerIntegrationTest {
         assertThat(setting.companyOverride()).isFalse();
         assertThat(setting.effectiveFrom()).isNull();
         assertThat(setting.graceMinutes()).isEqualTo(30);
+        assertThat(setting.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        assertThat(setting.overtimeApprovalMode()).isEqualTo(ApprovalMode.MANUAL); // overtime waits for approval by default (plan §18 AJ-11)
+        assertThat(setting.weekOffWorkApprovalMode()).isEqualTo(ApprovalMode.AUTO);
+        assertThat(setting.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
     }
 
     @Test
     void updateSetting_schedulesForTomorrow_doesNotChangeTodaysEffectiveValueYet() {
         UUID actor = createSuperAdminActor();
         UUID companyId = aCompanyId(actor);
-        var request = new UpdateAttendanceSettingRequest(45, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.MANUAL);
+        var request = new UpdateAttendanceSettingRequest(45, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.MANUAL,
+                ApprovalMode.MANUAL);
 
         actingAs(actor, () -> attendanceController.updateSetting(companyId, request));
         AttendanceSettingResponse today = actingAs(actor, () -> attendanceController.getSetting(companyId).data());
 
         assertThat(today.graceMinutes()).isEqualTo(30); // still the platform default - the update is effective tomorrow only
+        assertThat(today.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
         assertThat(today.companyOverride()).isFalse();
+    }
+
+    @Test
+    void updateSetting_withNormalDayApprovalMode_storesIt() {
+        UUID actor = createSuperAdminActor();
+        UUID companyId = aCompanyId(actor);
+        var request = new UpdateAttendanceSettingRequest(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO,
+                ApprovalMode.MANUAL);
+
+        AttendanceSettingResponse saved = actingAs(actor, () -> attendanceController.updateSetting(companyId, request).data());
+
+        assertThat(saved.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(saved.companyOverride()).isTrue();
+        AttendanceSetting row = settingRepository.findByCompanyIdAndEffectiveFrom(companyId, saved.effectiveFrom()).orElseThrow();
+        assertThat(row.getNormalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+    }
+
+    @Test
+    void updateSetting_withoutNormalDayApprovalMode_keepsTheModeInForce() {
+        UUID actor = createSuperAdminActor();
+        UUID companyId = aCompanyId(actor);
+        actingAs(actor, () -> attendanceController.updateSetting(companyId, new UpdateAttendanceSettingRequest(30,
+                ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL)));
+
+        // A caller that leaves the field out (one written before step 1h-2) changes only the other fields.
+        AttendanceSettingResponse updated = actingAs(actor, () -> attendanceController.updateSetting(companyId,
+                new UpdateAttendanceSettingRequest(45, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, null)).data());
+
+        assertThat(updated.graceMinutes()).isEqualTo(45);
+        assertThat(updated.lateArrivalApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        assertThat(updated.normalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+        AttendanceSetting row = settingRepository.findByCompanyIdAndEffectiveFrom(companyId, updated.effectiveFrom()).orElseThrow();
+        assertThat(row.getNormalDayApprovalMode()).isEqualTo(ApprovalMode.MANUAL);
+    }
+
+    @Test
+    void updateSetting_withoutNormalDayApprovalMode_onACompanyThatNeverChoseOne_keepsAuto() {
+        UUID actor = createSuperAdminActor();
+        UUID companyId = aCompanyId(actor);
+        var request = new UpdateAttendanceSettingRequest(30, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO, null);
+
+        AttendanceSettingResponse saved = actingAs(actor, () -> attendanceController.updateSetting(companyId, request).data());
+
+        assertThat(saved.normalDayApprovalMode()).isEqualTo(ApprovalMode.AUTO);
     }
 
     @Test
     void updateSetting_graceMinutesOutsideAllowedRange_isRejected() {
         UUID actor = createSuperAdminActor();
         UUID companyId = aCompanyId(actor);
-        var request = new UpdateAttendanceSettingRequest(90, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        var request = new UpdateAttendanceSettingRequest(90, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, null);
 
         assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.updateSetting(companyId, request)))
                 .isInstanceOf(ApplicationException.class)
@@ -339,7 +521,7 @@ class AdminAttendanceControllerIntegrationTest {
     @Test
     void updateSetting_unknownCompany_isRejected() {
         UUID actor = createSuperAdminActor();
-        var request = new UpdateAttendanceSettingRequest(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        var request = new UpdateAttendanceSettingRequest(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, null);
 
         assertThatThrownBy(() -> actingAs(actor, () -> attendanceController.updateSetting(UUID.randomUUID(), request)))
                 .isInstanceOf(ApplicationException.class)

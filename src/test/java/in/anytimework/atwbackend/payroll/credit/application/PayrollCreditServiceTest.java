@@ -243,7 +243,13 @@ class PayrollCreditServiceTest {
     /** A worked day on {@link #DATE}, 09:00-18:00 IST: the whole shift. */
     private static PayrollIngestionRequest.Day worked(boolean weekOff, Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
-                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540);
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540, false);
+    }
+
+    /** A worked week-off on {@link #DATE}, the whole shift, whose week-off extra pay an approver rejected (AL-3). */
+    private static PayrollIngestionRequest.Day weekOffPayRejected(Integer overtimeMinutes) {
+        return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540, true);
     }
 
     private static PayrollIngestionRequest.Day workedDay() {
@@ -519,7 +525,8 @@ class PayrollCreditServiceTest {
     void plan_aPieceRateDayMadeOutsideTheShift_stillPaysItsUnits() {
         // Piece Rate is paid per approved unit, whenever they were made (plan §18 AM-3).
         PayrollIngestionRequest.Day units = new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
-                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(22, 0).toInstant(IST), null, new BigDecimal("40"), 0);
+                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(22, 0).toInstant(IST), null, new BigDecimal("40"), 0,
+                false);
 
         assertThat(PayrollCreditService.plan(request(PayStructureType.PIECE_RATE, PayrollIngestionRequest.Trial.NONE,
                 units, false))).containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK);
@@ -528,7 +535,16 @@ class PayrollCreditServiceTest {
     /** In at 19:00 and out at 21:00 on {@link #DATE}, after the 18:00 shift end: no minute inside the shift. */
     private static PayrollIngestionRequest.Day afterTheShift(boolean weekOff, Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
-                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(21, 0).toInstant(IST), overtimeMinutes, null, 0);
+                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(21, 0).toInstant(IST), overtimeMinutes, null, 0, false);
+    }
+
+    @Test
+    void plan_aWorkedWeekOffWhoseWeekOffPayWasRejected_paysTheDaysTimeButNoWeekOffWork() {
+        // Plan §18 AJ-14, AL-3: a rejected week-off extra isn't paid, the hours are; the overtime has its own decision.
+        assertThat(PayrollCreditService.plan(daily(weekOffPayRejected(null)))).containsExactly(CreditType.DAY);
+        assertThat(PayrollCreditService.plan(salary(weekOffPayRejected(null)))).containsExactly(CreditType.SALARY_DAY);
+        assertThat(PayrollCreditService.plan(daily(weekOffPayRejected(60))))
+                .containsExactly(CreditType.DAY, CreditType.OVERTIME);
     }
 
     @Test
@@ -703,6 +719,20 @@ class PayrollCreditServiceTest {
         assertThat(service.ingestDay(request)).isEqualTo(1);
 
         assertThat(engineInputs).hasSize(2);
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType).containsExactly(CreditType.DAY);
+    }
+
+    @Test
+    void aWorkedWeekOffWhoseWeekOffPayWasRejected_savesOnlyItsDayCredit() {
+        // Plan §18 AJ-14: the day's hours are paid; its Week-off Work is never worked out (the engine has no result for
+        // it, so asking would fail the test).
+        PayrollIngestionRequest request = daily(weekOffPayRejected(null));
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        assertThat(engineInputs).extracting(input -> input.credit().kind()).containsExactly(CreditKind.DAY);
         assertThat(savedCredits).extracting(PayrollCredit::getCreditType).containsExactly(CreditType.DAY);
     }
 

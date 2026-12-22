@@ -82,7 +82,8 @@ import java.util.function.Function;
  * day its pay terms start ({@code vacancy_pay_structure.effective_from}) and the day the worker joined
  * ({@code vacancy_application.responded_at}). That lets every test use the same fixed, fully past month - October 2026
  * (31 days; Sundays are the 4th, 11th, 18th and 25th) - so no assertion depends on the day the suite runs. Attendance
- * rows are inserted directly too: the punch-in flow (face match, GPS, approvals) is not what these tests are about.</p>
+ * rows, and the decisions about them a test needs ({@code attendance_approval}), are inserted directly too: the
+ * punch-in and approval flows (face match, GPS, who may approve) are not what these tests are about.</p>
  *
  * <p><b>Master data</b> (an admin user, an industry, a skill category, a designation, a minimum wage of
  * {@value #MIN_DAILY_WAGE_TEXT} a day for that skill category, and one company) is created once per test class by
@@ -121,6 +122,8 @@ final class CreditTestFixture {
     /** Every test worker has a date of birth (no MISSING_DOB anomaly) and is far from the age-58 EPS rule. */
     static final LocalDate WORKER_DATE_OF_BIRTH = LocalDate.of(1990, 5, 15);
     static final BigDecimal CENT = new BigDecimal("0.01");
+    /** The reason every rejected decision here carries (the database requires one). */
+    private static final String REJECT_REASON = "Not agreed with the company";
 
     private static final RowMapper<CreditRow> CREDIT_ROW = (rs, rowNum) -> new CreditRow(
             rs.getObject("id", UUID.class), rs.getObject("credit_date", LocalDate.class),
@@ -352,12 +355,15 @@ final class CreditTestFixture {
 
     // ============================================================================================== attendance
 
-    /** A PRESENT day with a check-in and a check-out (IST), needing no approval. Returns the attendance row id. */
+    /**
+     * A PRESENT day with a check-in and a check-out (IST) and no decision about it (no {@code attendance_approval} row:
+     * see {@link #pendingDecision} and the methods after it). Returns the attendance row id.
+     */
     UUID present(Assignment a, LocalDate date, LocalTime checkIn, LocalTime checkOut, Integer overtimeMinutes) {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
-                        + "check_in_at, check_out_at, overtime_minutes, approval_status) "
-                        + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?, ?, 'NOT_REQUIRED')",
+                        + "check_in_at, check_out_at, overtime_minutes) "
+                        + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?, ?)",
                 id, a.applicationId(), date, at(date, checkIn), at(date, checkOut),
                 new SqlParameterValue(Types.INTEGER, overtimeMinutes));
         return id;
@@ -372,15 +378,15 @@ final class CreditTestFixture {
             }
         }
         jdbc.batchUpdate("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
-                + "check_in_at, check_out_at, approval_status) "
-                + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?, 'NOT_REQUIRED')", rows);
+                + "check_in_at, check_out_at) "
+                + "VALUES (?, ?, ?, 'PRESENT', 'ONLINE_PUNCH', ?, ?)", rows);
     }
 
     /** An absence row ({@code ABSENT_EXCUSED} or {@code ABSENT_UNEXCUSED}), no check-in. */
     UUID absent(Assignment a, LocalDate date, String status) {
         UUID id = UUID.randomUUID();
-        jdbc.update("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method, "
-                        + "approval_status) VALUES (?, ?, ?, ?, ?, 'NOT_REQUIRED')",
+        jdbc.update("INSERT INTO attendance (id, vacancy_application_id, attendance_date, status, entry_method) "
+                        + "VALUES (?, ?, ?, ?, ?)",
                 id, a.applicationId(), date, status, "ABSENT_UNEXCUSED".equals(status) ? "SYSTEM_DERIVED" : "MANUAL");
         return id;
     }
@@ -394,6 +400,75 @@ final class CreditTestFixture {
                         + "el_applied) VALUES (?, ?, ?, ?, 'SILENTLY_APPROVED', TRUE)",
                 UUID.randomUUID(), a.applicationId(), date, startOfDay(date.minusDays(3)));
         absent(a, date, "ABSENT_EXCUSED");
+    }
+
+    // =============================================================================================== decisions
+
+    /*
+     * A day's decisions (step 1h-2, plan 18 AL-2) are attendance_approval rows, one per decision, inserted directly
+     * as attendance would have saved them: who may approve is not what these tests are about. "Current" means not
+     * superseded; a day has at most one current decision per subject (a unique index). Asked and decided "now", by
+     * the test admin. These methods cover the shapes the database allows (V78's checks): a decision with no numbers,
+     * and an overtime decision with its minutes.
+     */
+
+    /**
+     * A waiting decision with no numbers: {@code subject} is FORGOTTEN_CHECKOUT, LATE_ARRIVAL, NORMAL_DAY or
+     * WEEK_OFF_WORK. Returns the decision's id.
+     */
+    UUID pendingDecision(UUID attendanceId, String subject) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance_approval (id, attendance_id, subject, status, requested_at) "
+                + "VALUES (?, ?, ?, 'PENDING', now())", id, attendanceId, subject);
+        return id;
+    }
+
+    /**
+     * A decided decision with no numbers (the subjects of {@link #pendingDecision}): approved, or rejected with a
+     * reason (a forgotten check-out can't be rejected: the database refuses it). Returns the decision's id.
+     */
+    UUID decidedDecision(UUID attendanceId, String subject, boolean approved) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance_approval (id, attendance_id, subject, status, requested_at, "
+                        + "decided_by_admin_id, decided_at, reject_reason) VALUES (?, ?, ?, ?, now(), ?, now(), ?)",
+                id, attendanceId, subject, approved ? "APPROVED" : "REJECTED", adminId,
+                new SqlParameterValue(Types.VARCHAR, approved ? null : REJECT_REASON));
+        return id;
+    }
+
+    /**
+     * A decided overtime decision on {@code requestedMinutes}: approved for {@code approvedMinutes} (1 to the requested
+     * minutes), or rejected with a reason when {@code approvedMinutes} is {@code null}. Returns the decision's id.
+     */
+    UUID overtimeDecision(UUID attendanceId, int requestedMinutes, Integer approvedMinutes) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance_approval (id, attendance_id, subject, status, requested_at, "
+                        + "requested_minutes, approved_minutes, decided_by_admin_id, decided_at, reject_reason) "
+                        + "VALUES (?, ?, 'OVERTIME', ?, now(), ?, ?, ?, now(), ?)",
+                id, attendanceId, approvedMinutes == null ? "REJECTED" : "APPROVED", requestedMinutes,
+                new SqlParameterValue(Types.INTEGER, approvedMinutes), adminId,
+                new SqlParameterValue(Types.VARCHAR, approvedMinutes == null ? REJECT_REASON : null));
+        return id;
+    }
+
+    /** Approves a waiting decision as recorded (an overtime or units decision in full), by the test admin. */
+    void approve(UUID decisionId) {
+        int updated = jdbc.update("UPDATE attendance_approval SET status = 'APPROVED', "
+                + "approved_minutes = requested_minutes, approved_units = requested_units, decided_by_admin_id = ?, "
+                + "decided_at = now(), updated_at = now() WHERE id = ? AND status = 'PENDING'", adminId, decisionId);
+        if (updated != 1) {
+            throw new IllegalStateException("No waiting decision " + decisionId);
+        }
+    }
+
+    /**
+     * Replaces a decision, as attendance does when the day changes: it stops being current, and a waiting one is
+     * cancelled. Call it before saving the new current decision of the same subject (the unique index).
+     */
+    void supersede(UUID decisionId) {
+        jdbc.update("UPDATE attendance_approval SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' "
+                + "ELSE status END, decided_at = COALESCE(decided_at, now()), superseded_at = now(), "
+                + "updated_at = now() WHERE id = ?", decisionId);
     }
 
     // ============================================================================================== deductions
@@ -533,7 +608,7 @@ final class CreditTestFixture {
                 new PayrollIngestionRequest.Shift(SHIFT_START, SHIFT_END, LUNCH_MINUTES, false), false,
                 PayrollIngestionRequest.Trial.NONE,
                 new PayrollIngestionRequest.Day(date, PayrollIngestionRequest.DayKind.WORKED, false, attendanceId,
-                        instant(date, checkIn), instant(date, checkOut), null, null, minutesInShift));
+                        instant(date, checkIn), instant(date, checkOut), null, null, minutesInShift, false));
     }
 
     // ================================================================================================ clean-up
@@ -541,7 +616,8 @@ final class CreditTestFixture {
     /**
      * Deletes what the current test created, children first (design 20.6): the credits' earning / statutory /
      * deduction lines, anomalies, credits, running totals and eligibility decisions of the test's workers; then the
-     * attendance and leave rows, deductions, applications, pay-terms periods and vacancies; finally the workers.
+     * attendance rows (their attendance_approval decisions go with them: ON DELETE CASCADE) and leave rows,
+     * deductions, applications, pay-terms periods and vacancies; finally the workers.
      * Payroll rows are deleted strictly (a failure fails the test: something was left behind). A worker that can't be
      * deleted is only logged - it is inert master data.
      */

@@ -1,13 +1,16 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
-import in.anytimework.atwbackend.attendance.domain.ApprovalReason;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
+import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
@@ -20,9 +23,15 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 
 import java.math.BigDecimal;
@@ -40,11 +49,14 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -58,12 +70,27 @@ import static org.mockito.Mockito.when;
  * checkout outcomes; overtime threshold edge cases), night-shift date resolution, absence derivation
  * (auto-exit, day-1 no-show), and trial-period pass/fail (including the strict "4h00m not yet passed,
  * 4h01m passed" boundary).
+ *
+ * <p>Payroll redesign step 1h-2 (plan §18 AL-2, AL-10, AM-12, AN-1): the punch windows (a check-in is taken from the
+ * earliest check-in before the shift start up to the shift end; a check-out until the forgotten check-out cut-off,
+ * after which the day is flagged as a forgotten check-out instead) and the decisions a day needs. Its review added the
+ * days that can be recorded at all ({@code requireEmployedOn}, AO-18) and the one "last ended shift" boundary the
+ * close-out and the payroll sweep share ({@code lastEndedShiftDate}, AO-9, AO-19).
+ * {@link AttendanceApprovals} is the real class over a mocked repository, so the tests check the decision rows actually
+ * saved (a captor on {@code save}); a view's {@code approvals} list shows only what a test stubs the repository to
+ * return. The two Payroll Settings the windows read are stubbed at their seeded values: 2 hours and 4 hours.</p>
+ *
+ * <p>1 December 2026 is a Tuesday; the fixture's shift is 9:00-18:00 with Sunday off.</p>
  */
 class AttendanceServiceTest {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Kolkata");
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
+    private final AttendanceApprovalRepository approvalRepository = mock(AttendanceApprovalRepository.class);
+    private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    /** The real decisions building blocks over the mocked repository: the tests check the decision rows saved. */
+    private final AttendanceApprovals approvals = new AttendanceApprovals(approvalRepository, adminActorLookup);
     private final VacancyAssignmentLookupService scheduleLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEnding = mock(VacancyAssignmentEndingService.class);
     private final AttendanceSettingService settingService = mock(AttendanceSettingService.class);
@@ -73,22 +100,42 @@ class AttendanceServiceTest {
     private final VacancyPayTermsService vacancyPayTerms = mock(VacancyPayTermsService.class);
     private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final TransactionStatus transactionStatus = mock(TransactionStatus.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
 
+    @BeforeEach
+    void punchLimitsAndTransactions() {
+        // The two Payroll Settings the punch windows read, at the values V78 seeds: a shift's check-in opens 2 hours
+        // before it starts, and its check-out is taken until 4 hours after it ends (plan §18 AM-12, AL-10).
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS), any()))
+                .thenReturn(new BigDecimal("2"));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS), any()))
+                .thenReturn(new BigDecimal("4"));
+        // The REQUIRES_NEW transactions: check-out's, and closeOutMissedDays's one per assignment (see their Javadoc).
+        // With a mocked manager the work simply runs; commit and rollback do nothing.
+        when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
+    }
+
     private AttendanceService service(Clock clock) {
-        // Needed for closeOutMissedDays's REQUIRES_NEW per-assignment transaction (see its own Javadoc) -
-        // harmless for every other test here, which never reaches that code path.
-        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
-        return new AttendanceService(attendances, scheduleLookup, assignmentEnding, settingService, faceAuthService,
-                leaveLookup, payrollSettingLookup, vacancyPayTerms, payroll, clock, transactionManager);
+        return new AttendanceService(attendances, approvals, scheduleLookup, assignmentEnding, settingService,
+                faceAuthService, leaveLookup, payrollSettingLookup, vacancyPayTerms, payroll, clock,
+                transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
-        return Clock.fixed(ZonedDateTime.of(date, time, ZONE).toInstant(), ZONE);
+        return clockAt(ist(date, time));
+    }
+
+    private static Clock clockAt(Instant instant) {
+        return Clock.fixed(instant, ZONE);
+    }
+
+    private static Instant ist(LocalDate date, LocalTime time) {
+        return ZonedDateTime.of(date, time, ZONE).toInstant();
     }
 
     // ---- fixtures -----------------------------------------------------------------------------------
@@ -115,13 +162,16 @@ class AttendanceServiceTest {
         Instant assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
         LocalDate vacancyStartDate = LocalDate.of(2026, 11, 1);
         LocalDate vacancyEndDate = LocalDate.of(2027, 12, 31);
+        /** When and why the assignment ended: both null while it runs, both set once it ended (set them together). */
+        Instant assignmentEndedAt;
+        AssignmentEndedReason assignmentEndedReason;
 
         VacancyAssignmentSummary build() {
             return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, active,
                     assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"),
                     overtimeAllowed, PayoutFrequency.DAILY,
                     trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null,
-                    vacancyStartDate, null, null, 60, false);
+                    vacancyStartDate, assignmentEndedAt, assignmentEndedReason, 60, false);
         }
 
         void stub() {
@@ -131,25 +181,84 @@ class AttendanceServiceTest {
         }
     }
 
-    private AttendanceSettingView settings(int graceMinutes, ApprovalMode lateMode, ApprovalMode overtimeMode, ApprovalMode weekOffMode) {
-        return new AttendanceSettingView(companyId, graceMinutes, lateMode, overtimeMode, weekOffMode, null, false);
+    /**
+     * The company's attendance setting on every date: its grace and its four approval modes (step 1h-2 added the
+     * normal-day mode).
+     */
+    private void stubSettings(int graceMinutes, ApprovalMode lateMode, ApprovalMode overtimeMode,
+                              ApprovalMode weekOffMode, ApprovalMode normalDayMode) {
+        when(settingService.getEffective(eq(companyId), any())).thenReturn(new AttendanceSettingView(companyId,
+                graceMinutes, lateMode, overtimeMode, weekOffMode, normalDayMode, null, false));
     }
 
-    private void stubDefaultSettings(int graceMinutes) {
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(
-                settings(graceMinutes, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO));
+    /** Every approval mode Auto: nothing the punches record waits for a decision. */
+    private void stubAutoSettings(int graceMinutes) {
+        stubSettings(graceMinutes, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
     }
 
     private void stubMatchedFace() {
         when(faceAuthService.verify(eq(workerId), any(), anyString())).thenReturn(new FaceVerificationResult(true, 0.9));
     }
 
+    /** Saving returns the row, with an id as the database would give it (the decisions opened next point at it). */
     private void stubSaveEchoesArgument() {
-        when(attendances.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(attendances.save(any())).thenAnswer(inv -> {
+            Attendance row = inv.getArgument(0);
+            if (row.getId() == null) {
+                ReflectionTestUtils.setField(row, "id", UUID.randomUUID());
+            }
+            return row;
+        });
+    }
+
+    private static Attendance withId(Attendance row) {
+        ReflectionTestUtils.setField(row, "id", UUID.randomUUID());
+        return row;
+    }
+
+    /** An open day as saved: checked in online at {@code checkInAt}, never checked out. */
+    private Attendance openPunch(LocalDate attendanceDate, Instant checkInAt) {
+        return withId(new Attendance(vacancyApplicationId, attendanceDate, checkInAt, null, null, false, null, true,
+                0.9));
+    }
+
+    /** The assignment's open days (checked in, not checked out) as the locked read returns them, oldest first. */
+    private void stubOpenDays(Attendance... rows) {
+        when(attendances.findOpenCheckInsForUpdate(vacancyApplicationId)).thenReturn(List.of(rows));
+    }
+
+    /** The decision rows saved through {@link AttendanceApprovals#open}, in the order opened: exactly {@code count}. */
+    private List<AttendanceApproval> savedDecisions(int count) {
+        ArgumentCaptor<AttendanceApproval> saved = ArgumentCaptor.forClass(AttendanceApproval.class);
+        verify(approvalRepository, times(count)).save(saved.capture());
+        return saved.getAllValues();
+    }
+
+    private AttendanceApproval singleSavedDecision() {
+        return savedDecisions(1).get(0);
+    }
+
+    /** Pending requests a punch or the system opened (no maker) on day {@code attendanceId} at {@code at}, in order. */
+    private static void assertPendingRequests(List<AttendanceApproval> decisions, UUID attendanceId, Instant at,
+                                              ApprovalSubject... subjects) {
+        assertThat(decisions).extracting(AttendanceApproval::getSubject).containsExactly(subjects);
+        assertThat(decisions).allSatisfy(decision -> {
+            assertThat(decision.getAttendanceId()).isEqualTo(attendanceId);
+            assertThat(decision.getStatus()).isEqualTo(ApprovalStatus.PENDING);
+            assertThat(decision.getRequestedByAdminId()).isNull();
+            assertThat(decision.getRequestedAt()).isEqualTo(at);
+            assertThat(decision.isCurrent()).isTrue();
+        });
+    }
+
+    private static void assertPendingRequest(AttendanceApproval decision, UUID attendanceId, ApprovalSubject subject,
+                                             Instant at) {
+        assertPendingRequests(List.of(decision), attendanceId, at, subject);
     }
 
     // =================================================================================================
-    // checkIn
+    // checkIn - the checks, in order: active assignment, open days, the check-in window, the employed days,
+    // the existing row, the face (last)
     // =================================================================================================
 
     @Test
@@ -163,18 +272,214 @@ class AttendanceServiceTest {
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("not currently active");
         verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
     }
 
     @Test
-    void checkIn_whenAlreadyHasOpenPunch_throwsBusinessRuleException() {
+    void checkIn_whileTheOpenDayIsBeforeItsCutOff_isRefused_checkOutFirst() {
         dayShiftAssignment().stub();
-        when(attendances.existsByVacancyApplicationIdAndCheckOutAtIsNull(vacancyApplicationId)).thenReturn(true);
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+
+        // 21:59: the day's check-out is taken until 22:00 (the 18:00 shift end plus the 4-hour cut-off).
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(21, 59)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("Still checked in for the shift of 1 Dec 2026")
+                .hasMessageContaining("check out first")
+                .hasMessageContaining("22:00 on 1 Dec 2026");
+        assertThat(open.getCheckOutAt()).isNull();
+        assertThat(open.isCheckOutPrefilled()).isFalse();
+        verify(attendances, never()).save(any());
+        verify(approvalRepository, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkIn_whenTheOpenDayIsPastItsCutOff_flagsItAsAForgottenCheckOut_andTheCheckInGoesAhead() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))); // never checked out
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 2), LocalTime.of(8, 55)); // Tuesday's cut-off (22:00) has passed
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 2));
+        assertThat(view.id()).isNotEqualTo(open.getId());
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0))); // pre-filled at the shift end
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        verify(attendances).save(open);
+        // Waits for a person: no maker (the system flagged it), never self-approved.
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+    }
+
+    @Test
+    void checkIn_aForgottenCheckOutAfterACheckInLaterThanTheShiftEnd_isPreFilledAtTheCheckIn_neverBeforeIt() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        // In at 19:00, after the 18:00 shift end (possible before step 1h-2 added the check-in window).
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(19, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(8, 55)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(19, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+    }
+
+    @Test
+    void checkIn_beforeTheEarliestCheckIn_isRefusedAsCheckInClosed_andSaysWhenItOpens() {
+        dayShiftAssignment().stub();
+
+        // The 9:00 shift's check-in opens at 7:00 (the 2-hour earliest check-in).
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(6, 59)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_IN_CLOSED);
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+                })
+                .hasMessageContaining("opens 2 hours before it starts")
+                .hasMessageContaining("The next check-in opens at 07:00 on 1 Dec 2026");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    /** AN-1: a check-in at or after the shift end would earn no day pay, so it is refused. */
+    @Test
+    void checkIn_atOrAfterTheShiftEnd_isRefusedAsCheckInClosed() {
+        dayShiftAssignment().stub();
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_IN_CLOSED))
+                .hasMessageContaining("The next check-in opens at 07:00 on 2 Dec 2026");
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(20, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_IN_CLOSED));
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkIn_atTheEarliestCheckIn_isAccepted_forThatDaysShift() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(7, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+        verify(payrollSettingLookup, atLeastOnce())
+                .getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, LocalDate.of(2026, 12, 1));
+    }
+
+    @Test
+    void checkIn_oneMinuteBeforeTheShiftEnd_isStillAccepted() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(17, 59)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(view.checkInAt()).isEqualTo(ist(LocalDate.of(2026, 12, 1), LocalTime.of(17, 59)));
+    }
+
+    @Test
+    void checkIn_withAnEarliestCheckInOf0Hours_opensOnlyAtTheShiftStart() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS), any()))
+                .thenReturn(BigDecimal.ZERO);
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(8, 59)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_IN_CLOSED))
+                .hasMessageContaining("The next check-in opens at 09:00 on 1 Dec 2026");
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+    }
+
+    /**
+     * A 24-hour 8:00 shift: 7:00 on 2 Dec is inside 1 Dec's window (6:00 on 1 Dec to 8:00 on 2 Dec) and inside 2 Dec's
+     * (from 6:00 on 2 Dec). The next shift wins (AN-1).
+     */
+    @Test
+    void checkIn_a24HourShift_whereTwoWindowsOverlap_theNextShiftWins() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(8, 0);
+        fixture.shiftEnd = LocalTime.of(8, 0); // end == start: a 24-hour shift
+        fixture.stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(7, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 2));
+    }
+
+    /** AM-12: a 23:50 check-in for a 00:30-08:30 shift counts for the next day's shift, not the day it was made on. */
+    @Test
+    void checkIn_aShiftStartingJustAfterMidnight_aLateEveningCheckInCountsForTheNextDaysShift() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(0, 30);
+        fixture.shiftEnd = LocalTime.of(8, 30);
+        fixture.stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(23, 50)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 2));
+    }
+
+    @Test
+    void checkIn_onAShiftOutsideTheEmployedDays_isRefused() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyStartDate = LocalDate.of(2026, 12, 2); // the vacancy starts the day after
+        fixture.stub();
 
         assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
                 .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
                 .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("already has an open check-in");
+                .hasMessageContaining("outside this assignment's working days (2 Dec 2026 to 31 Dec 2027)");
+
+        fixture.vacancyStartDate = LocalDate.of(2026, 11, 1);
+        fixture.vacancyEndDate = LocalDate.of(2026, 11, 30); // the vacancy ended the day before
+        fixture.stub();
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("outside this assignment's working days (1 Nov 2026 to 30 Nov 2026)");
         verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
     }
 
     @Test
@@ -201,48 +506,7 @@ class AttendanceServiceTest {
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("already exists");
         verify(attendances, never()).save(any());
-    }
-
-    @Test
-    void checkIn_atExactlyGraceDeadline_930_isNotLate_staysNotRequired() {
-        dayShiftAssignment().stub();
-        stubMatchedFace();
-        stubDefaultSettings(30);
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO));
-        stubSaveEchoesArgument();
-
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 30)))
-                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.NOT_REQUIRED);
-        assertThat(view.status()).isEqualTo(AttendanceStatus.PRESENT);
-    }
-
-    @Test
-    void checkIn_oneMinuteAfterGraceDeadline_931_isLate_routesToApprovalWhenManualMode() {
-        dayShiftAssignment().stub();
-        stubMatchedFace();
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO));
-        stubSaveEchoesArgument();
-
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 31)))
-                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.PENDING_APPROVAL);
-        assertThat(view.approvalReason()).isEqualTo(ApprovalReason.LATE_ARRIVAL_MANUAL_MODE);
-    }
-
-    @Test
-    void checkIn_late_butAutoMode_staysNotRequired() {
-        dayShiftAssignment().stub();
-        stubMatchedFace();
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO));
-        stubSaveEchoesArgument();
-
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 31)))
-                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.NOT_REQUIRED);
+        verify(faceAuthService, never()).verify(any(), any(), any()); // the face check is the last one
     }
 
     @Test
@@ -252,7 +516,7 @@ class AttendanceServiceTest {
         fixture.shiftEnd = LocalTime.of(6, 0);
         fixture.stub();
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(2, 0)))
@@ -268,7 +532,7 @@ class AttendanceServiceTest {
         fixture.shiftEnd = LocalTime.of(6, 0);
         fixture.stub();
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(22, 15)))
@@ -281,7 +545,7 @@ class AttendanceServiceTest {
     void checkIn_dayShift_alwaysBelongsToToday_neverCrossesMidnight() {
         dayShiftAssignment().stub();
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(8, 0)))
@@ -291,25 +555,10 @@ class AttendanceServiceTest {
     }
 
     @Test
-    void checkIn_weekOffWork_manualMode_routesToApproval() {
-        dayShiftAssignment().stub(); // Sunday is the week-off day
-        stubMatchedFace();
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL));
-        stubSaveEchoesArgument();
-
-        // 2026-12-06 is a Sunday
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 6), LocalTime.of(9, 0)))
-                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.PENDING_APPROVAL);
-        assertThat(view.approvalReason()).isEqualTo(ApprovalReason.WEEK_OFF_WORK_MANUAL_MODE);
-    }
-
-    @Test
     void checkIn_happyPath_storesGpsAndFaceFactsAndMarksOnlinePunchPresent() {
         dayShiftAssignment().stub();
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
@@ -322,64 +571,308 @@ class AttendanceServiceTest {
         assertThat(view.checkInDeviceId()).isEqualTo("device-1");
         assertThat(view.checkInFaceVerified()).isTrue();
         assertThat(view.checkInFaceScore()).isEqualTo(0.9);
+        assertThat(view.checkOutPrefilled()).isFalse();
+        assertThat(view.approvals()).isEmpty();
+        verify(approvalRepository, never()).save(any());
+    }
+
+    // =================================================================================================
+    // checkIn - the decisions the day needs (step 1h-2, plan §18 AL-2, AJ-12)
+    // =================================================================================================
+
+    @Test
+    void checkIn_atExactlyGraceDeadline_930_isNotLate_opensNoLateArrivalDecision() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 30)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.status()).isEqualTo(AttendanceStatus.PRESENT);
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void checkIn_oneMinuteAfterGraceDeadline_931_isLate_opensOnlyALateArrivalDecisionWhenManualMode() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        // The normal-day mode is Manual too: a late day waits on its late arrival instead, never on both.
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(9, 31));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequests(savedDecisions(1), view.id(), now, ApprovalSubject.LATE_ARRIVAL);
+    }
+
+    @Test
+    void checkIn_notLate_normalDayModeManual_opensANormalDayDecision() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequests(savedDecisions(1), view.id(), now, ApprovalSubject.NORMAL_DAY);
+    }
+
+    @Test
+    void checkIn_late_butLateModeAuto_andNormalDayModeManual_opensANormalDayDecision() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(9, 31));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequests(savedDecisions(1), view.id(), now, ApprovalSubject.NORMAL_DAY);
+    }
+
+    @Test
+    void checkIn_weekOffWork_manualMode_opensAWeekOffWorkDecision() {
+        dayShiftAssignment().stub(); // Sunday is the week-off day
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        // 2026-12-06 is a Sunday
+        Instant now = ist(LocalDate.of(2026, 12, 6), LocalTime.of(9, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequests(savedDecisions(1), view.id(), now, ApprovalSubject.WEEK_OFF_WORK);
+    }
+
+    /** Before step 1h-2 the day's one approval reason kept only the late arrival; now each gets its own decision. */
+    @Test
+    void checkIn_lateOnAWeekOffDay_bothModesManual_opensALateArrivalAndAWeekOffWorkDecision() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 6), LocalTime.of(9, 31)); // Sunday, late
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequests(savedDecisions(2), view.id(), now,
+                ApprovalSubject.LATE_ARRIVAL, ApprovalSubject.WEEK_OFF_WORK);
+    }
+
+    @Test
+    void checkIn_lateOnAWeekOffDay_everyModeAuto_opensNoDecision() {
+        dayShiftAssignment().stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 6), LocalTime.of(9, 31)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.status()).isEqualTo(AttendanceStatus.PRESENT);
+        verify(approvalRepository, never()).save(any());
+    }
+
+    // =================================================================================================
+    // flagForgottenCheckout / inCheckInWindow - shared with manual entry
+    // =================================================================================================
+
+    @Test
+    void flagForgottenCheckout_byAnAdmin_recordsTheAdminAsTheMaker_andWaitsForAnApprover() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        UUID adminId = UUID.randomUUID();
+        Instant now = ist(tuesday, LocalTime.of(20, 0));
+
+        service(clockAt(now)).flagForgottenCheckout(open, dayShiftAssignment().build(), adminId, now);
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        verify(attendances).save(open);
+        AttendanceApproval flag = singleSavedDecision();
+        assertThat(flag.getAttendanceId()).isEqualTo(open.getId());
+        assertThat(flag.getSubject()).isEqualTo(ApprovalSubject.FORGOTTEN_CHECKOUT);
+        assertThat(flag.getRequestedByAdminId()).isEqualTo(adminId);
+        assertThat(flag.getRequestedAt()).isEqualTo(now);
+        assertThat(flag.getStatus()).isEqualTo(ApprovalStatus.PENDING); // never self-approved (MS §0.4)
+    }
+
+    @Test
+    void inCheckInWindow_runsFromTheEarliestCheckInUpToJustBeforeTheShiftEnd() {
+        VacancyAssignmentSummary assignment = dayShiftAssignment().build();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        AttendanceService service = service(clockAt(tuesday, LocalTime.NOON));
+
+        assertThat(service.inCheckInWindow(assignment, tuesday, ist(tuesday, LocalTime.of(6, 59)))).isFalse();
+        assertThat(service.inCheckInWindow(assignment, tuesday, ist(tuesday, LocalTime.of(7, 0)))).isTrue();
+        assertThat(service.inCheckInWindow(assignment, tuesday, ist(tuesday, LocalTime.of(17, 59)))).isTrue();
+        assertThat(service.inCheckInWindow(assignment, tuesday, ist(tuesday, LocalTime.of(18, 0)))).isFalse();
+        assertThat(service.checkInWindowText(assignment, tuesday))
+                .isEqualTo("07:00 on 1 Dec 2026 to 18:00 on 1 Dec 2026");
+    }
+
+    // =================================================================================================
+    // requireEmployedOn - only a day payroll walks can be recorded (step 1h-2, plan §18 AO-18). checkIn calls it after
+    // its active-assignment check; manual entry calls it too. It reads the clock's zone only, never the time.
+    // =================================================================================================
+
+    @Test
+    void requireEmployedOn_anApplicationNeverAccepted_isRefused_evenForADateInsideTheVacancysDates() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.active = false; // not active, and never ended: the application was never accepted
+        VacancyAssignmentSummary neverAccepted = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        // 1 Dec lies inside the vacancy's dates (1 Nov 2026 to 31 Dec 2027): refused all the same.
+        assertThatThrownBy(() -> service.requireEmployedOn(neverAccepted, LocalDate.of(2026, 12, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This application was never accepted, so it has no working days to record.");
+    }
+
+    /** AI-4: a day-1 no-show earns nothing, so none of its days can be recorded - not even the missed day 1 itself. */
+    @Test
+    void requireEmployedOn_anAssignmentEndedAsADay1NoShow_isRefusedForEveryDay_namingTheEndingDate() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-12-01T00:00:00Z"); // day 1: Tue 1 Dec
+        fixture.vacancyStartDate = LocalDate.of(2026, 12, 1);
+        fixture.active = false;
+        // Ended by the close-out at 00:30 IST on Wed 2 Dec (19:00 UTC on 1 Dec): the ending date is read in IST.
+        fixture.assignmentEndedAt = Instant.parse("2026-12-01T19:00:00Z");
+        fixture.assignmentEndedReason = AssignmentEndedReason.DAY1_NO_SHOW;
+        VacancyAssignmentSummary noShow = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+        String refusal = "This assignment ended as a day-1 no-show on 2 Dec 2026, so payroll pays none of its days; "
+                + "no day can be recorded for it.";
+
+        // Day 1 (before the ending: any other ending would take it) and the ending date itself are both refused.
+        assertThatThrownBy(() -> service.requireEmployedOn(noShow, LocalDate.of(2026, 12, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage(refusal);
+        assertThatThrownBy(() -> service.requireEmployedOn(noShow, LocalDate.of(2026, 12, 2)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage(refusal);
+    }
+
+    /**
+     * Any other ending: payroll walks up to the ending date (the ending date itself once it has a row), so a day up to
+     * and on the ending date is taken and a day after it refused.
+     */
+    @Test
+    void requireEmployedOn_anAssignmentEndedForAnotherReason_takesTheEndingDate_butRefusesTheDayAfter() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.active = false;
+        // Removed by the company at 01:00 IST on Sat 5 Dec (19:30 UTC on 4 Dec): the ending date is 5 Dec in the
+        // clock's zone, not 4 Dec.
+        fixture.assignmentEndedAt = Instant.parse("2026-12-04T19:30:00Z");
+        fixture.assignmentEndedReason = AssignmentEndedReason.COMPANY_REMOVAL;
+        VacancyAssignmentSummary removed = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        assertThatCode(() -> service.requireEmployedOn(removed, LocalDate.of(2026, 12, 4))).doesNotThrowAnyException();
+        assertThatCode(() -> service.requireEmployedOn(removed, LocalDate.of(2026, 12, 5))).doesNotThrowAnyException();
+        assertThatThrownBy(() -> service.requireEmployedOn(removed, LocalDate.of(2026, 12, 6)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended on 5 Dec 2026, so the shift of 6 Dec 2026 can't be recorded: "
+                        + "payroll pays no day after the ending.");
+    }
+
+    /** The employed days: the first employed day to the vacancy's end date (the message as it was before AO-18). */
+    @Test
+    void requireEmployedOn_aDateOutsideTheEmployedDays_isRefusedNamingTheWorkingDays() {
+        AssignmentFixture fixture = dayShiftAssignment(); // assigned on 1 Nov 2026, the vacancy runs to 31 Dec 2027
+        VacancyAssignmentSummary assignment = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 10, 31)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 31 Oct 2026 is outside this assignment's working days "
+                        + "(1 Nov 2026 to 31 Dec 2027).");
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2028, 1, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 1 Jan 2028 is outside this assignment's working days "
+                        + "(1 Nov 2026 to 31 Dec 2027).");
+
+        fixture.vacancyEndDate = null; // a vacancy without an end date
+        VacancyAssignmentSummary openEnded = fixture.build();
+        assertThatThrownBy(() -> service.requireEmployedOn(openEnded, LocalDate.of(2026, 10, 31)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 31 Oct 2026 is outside this assignment's working days (1 Nov 2026 onwards).");
+    }
+
+    @Test
+    void requireEmployedOn_anActiveAssignment_takesAnyDayInsideTheEmployedDays_bothEndsIncluded() {
+        VacancyAssignmentSummary assignment = dayShiftAssignment().build(); // employed 1 Nov 2026 to 31 Dec 2027
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        // (A day still to come is manual entry's own check, not this one's.)
+        assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 11, 1)))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 1)))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2027, 12, 31)))
+                .doesNotThrowAnyException();
     }
 
     // =================================================================================================
     // checkOut - the governing spec's own worked example: shift 9:00-18:00, grace 30 min
     // =================================================================================================
 
-    private Attendance openPunch(LocalDate attendanceDate, Instant checkInAt) {
-        return new Attendance(vacancyApplicationId, attendanceDate, checkInAt, null, null, false, null, true, 0.9);
-    }
-
-    private void stubOpenPunch(Attendance fact) {
-        when(attendances.findOpenPunchForUpdate(vacancyApplicationId)).thenReturn(Optional.of(fact));
-    }
-
     @Test
     void checkOut_whenNoOpenPunch_throwsBusinessRuleException() {
         dayShiftAssignment().stub();
-        when(attendances.findOpenPunchForUpdate(vacancyApplicationId)).thenReturn(Optional.empty());
+        stubOpenDays(); // no open day
 
         assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("No open check-in");
+        verify(faceAuthService, never()).verify(any(), any(), any());
     }
 
     @Test
     void checkOut_whenFaceNotMatched_throwsBusinessRuleException() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         when(faceAuthService.verify(eq(workerId), any(), anyString())).thenReturn(new FaceVerificationResult(false, 0.1));
 
         assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("Face verification failed");
+        verify(attendances, never()).save(any());
     }
 
     @Test
     void checkOut_exactlyAtScheduledEnd_1800_noOvertimeRecorded() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
 
         assertThat(view.overtimeMinutes()).isNull();
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.NOT_REQUIRED);
+        assertThat(view.checkOutPrefilled()).isFalse();
+        verify(approvalRepository, never()).save(any());
     }
 
     @Test
     void checkOut_leavingBeforeScheduledEnd_1700_noOvertimeNoGrace() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(17, 0)))
@@ -391,9 +884,9 @@ class AttendanceServiceTest {
     @Test
     void checkOut_withinGraceAfterEnd_1815_noOvertime() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 15)))
@@ -405,9 +898,9 @@ class AttendanceServiceTest {
     @Test
     void checkOut_exactlyAtGraceBoundary_1830_stillNoOvertime() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 30)))
@@ -419,24 +912,24 @@ class AttendanceServiceTest {
     @Test
     void checkOut_oneMinutePastGrace_1831_belowOvertimeThreshold_stillPaidToScheduledEnd_noOvertimeRecorded() {
         dayShiftAssignment().stub(); // overtimeMinimumHours = 1 (60 min); only 31 min past end
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 31)))
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
 
         assertThat(view.overtimeMinutes()).isNull();
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.NOT_REQUIRED);
+        verify(approvalRepository, never()).save(any());
     }
 
     @Test
     void checkOut_overtimeThresholdNotYetMet_59Minutes_noOvertimeRecorded() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 59)))
@@ -448,9 +941,9 @@ class AttendanceServiceTest {
     @Test
     void checkOut_overtimeThresholdExactlyMet_60Minutes_recordsFullActualOvertime() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
@@ -464,9 +957,9 @@ class AttendanceServiceTest {
         AssignmentFixture fixture = dayShiftAssignment();
         fixture.overtimeMinimumHours = 2; // locked "starts after" 2 h: 60 min past end is not overtime
         fixture.stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
@@ -481,9 +974,9 @@ class AttendanceServiceTest {
         AssignmentFixture fixture = dayShiftAssignment();
         fixture.overtimeMinimumHours = null; // no Overtime Pay locked for the vacancy
         fixture.stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(21, 0)))
@@ -495,9 +988,9 @@ class AttendanceServiceTest {
     @Test
     void checkOut_wellPastOvertimeThreshold_recordsFullActualNotJustMinimum() {
         dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         // 2 hours 30 minutes past scheduled end (150 minutes), well past the 60-minute minimum
@@ -511,9 +1004,9 @@ class AttendanceServiceTest {
     void checkOut_afterACheckInLaterThanTheShiftEnd_countsOvertimeFromTheCheckIn() {
         dayShiftAssignment().stub();
         // In at 19:00 IST (13:30 UTC), an hour after the 18:00 shift end.
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T13:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T13:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         // Out at 21:00: 180 minutes after the shift end, but only the 120 after the check-in were worked.
@@ -524,42 +1017,13 @@ class AttendanceServiceTest {
     }
 
     @Test
-    void checkOut_overtimeApplies_manualMode_routesToApproval() {
-        dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
-        stubMatchedFace();
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO));
-        stubSaveEchoesArgument();
-
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
-                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.PENDING_APPROVAL);
-        assertThat(view.approvalReason()).isEqualTo(ApprovalReason.OVERTIME_MANUAL_MODE);
-    }
-
-    @Test
-    void checkOut_overtimeApplies_autoMode_doesNotRouteToApproval() {
-        dayShiftAssignment().stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
-        stubMatchedFace();
-        stubDefaultSettings(30);
-        stubSaveEchoesArgument();
-
-        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
-                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
-
-        assertThat(view.approvalStatus()).isEqualTo(ApprovalStatus.NOT_REQUIRED);
-    }
-
-    @Test
     void checkOut_overtimeNotAllowedByVacancy_neverAppliesRegardlessOfTimePast() {
         AssignmentFixture fixture = dayShiftAssignment();
         fixture.overtimeAllowed = false;
         fixture.stub();
-        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        stubDefaultSettings(30);
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(21, 0)))
@@ -568,21 +1032,196 @@ class AttendanceServiceTest {
         assertThat(view.overtimeMinutes()).isNull();
     }
 
+    // =================================================================================================
+    // checkOut - the overtime decision (step 1h-2, plan §18 AJ-11, AL-2; the 22 Dec bug)
+    // =================================================================================================
+
     @Test
-    void checkOut_alreadyPendingFromCheckIn_overtimeDoesNotOverwriteApprovalReason() {
+    void checkOut_noOvertimeRecorded_opensNoOvertimeDecision_evenInManualMode() {
         dayShiftAssignment().stub();
-        Attendance fact = openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T04:05:00Z")); // 9:35 IST - late
-        fact.routeToApproval(ApprovalReason.LATE_ARRIVAL_MANUAL_MODE);
-        stubOpenPunch(fact);
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
         stubMatchedFace();
-        when(settingService.getEffective(eq(companyId), any())).thenReturn(settings(30, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.AUTO));
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+
+        // 18:59: past the grace but short of the 60-minute minimum - no overtime recorded, so nothing to approve.
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 59)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isNull();
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void checkOut_overtimeApplies_manualMode_opensAnOvertimeDecisionForTheRecordedMinutes() {
+        dayShiftAssignment().stub();
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isEqualTo(60);
+        AttendanceApproval overtime = singleSavedDecision();
+        assertPendingRequest(overtime, view.id(), ApprovalSubject.OVERTIME, now);
+        assertThat(overtime.getRequestedMinutes()).isEqualTo(60);
+        assertThat(overtime.getApprovedMinutes()).isNull();
+    }
+
+    @Test
+    void checkOut_overtimeApplies_autoMode_opensNoDecision() {
+        dayShiftAssignment().stub();
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubMatchedFace();
+        stubAutoSettings(30);
         stubSaveEchoesArgument();
 
         AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0)))
                 .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
 
-        assertThat(view.approvalReason()).isEqualTo(ApprovalReason.LATE_ARRIVAL_MANUAL_MODE);
-        assertThat(view.overtimeMinutes()).isEqualTo(60); // overtime is still recorded, just doesn't re-route
+        assertThat(view.overtimeMinutes()).isEqualTo(60); // recorded, and paid as recorded (no decision)
+        verify(approvalRepository, never()).save(any());
+    }
+
+    /** The 22 Dec bug: overtime must get its own decision whatever else the day is waiting for. */
+    @Test
+    void checkOut_overtimeWhileALateArrivalIsStillPending_stillOpensItsOwnOvertimeDecision() {
+        dayShiftAssignment().stub();
+        Attendance day = openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T04:05:00Z")); // 9:35 IST - late
+        AttendanceApproval lateArrival = AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                day.getCheckInAt());
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(lateArrival));
+        stubOpenDays(day);
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isEqualTo(60);
+        AttendanceApproval overtime = singleSavedDecision();
+        assertPendingRequest(overtime, day.getId(), ApprovalSubject.OVERTIME, now);
+        assertThat(overtime.getRequestedMinutes()).isEqualTo(60);
+        // The late arrival is decided on its own: untouched, still pending and current.
+        assertThat(lateArrival.isPending()).isTrue();
+        assertThat(lateArrival.isCurrent()).isTrue();
+        verify(approvalRepository, never()).saveAndFlush(any());
+    }
+
+    /** The 22 Dec bug as found: a late arrival approved before the check-out let the overtime through unapproved. */
+    @Test
+    void checkOut_overtimeAfterTheLateArrivalWasApproved_stillOpensItsOwnOvertimeDecision() {
+        dayShiftAssignment().stub();
+        Attendance day = openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T04:05:00Z")); // 9:35 IST - late
+        AttendanceApproval lateArrival = AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                day.getCheckInAt());
+        lateArrival.approve(UUID.randomUUID(), ist(LocalDate.of(2026, 12, 1), LocalTime.of(12, 0)), null, null);
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(lateArrival));
+        stubOpenDays(day);
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 1), LocalTime.of(19, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isEqualTo(60);
+        AttendanceApproval overtime = singleSavedDecision();
+        assertPendingRequest(overtime, day.getId(), ApprovalSubject.OVERTIME, now);
+        assertThat(overtime.getRequestedMinutes()).isEqualTo(60);
+        assertThat(lateArrival.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+    }
+
+    // =================================================================================================
+    // checkOut - the forgotten check-out cut-off (step 1h-2, plan §18 AL-10, AJ-13)
+    // =================================================================================================
+
+    @Test
+    void checkOut_oneMinuteBeforeTheCutOff_isStillTaken() {
+        dayShiftAssignment().stub();
+        stubOpenDays(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        // 21:59: the cut-off is 22:00 (the 18:00 shift end plus 4 hours).
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(21, 59)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.checkOutAt()).isEqualTo(ist(LocalDate.of(2026, 12, 1), LocalTime.of(21, 59)));
+        assertThat(view.checkOutPrefilled()).isFalse();
+        assertThat(view.overtimeMinutes()).isEqualTo(239);
+        verify(payrollSettingLookup)
+                .getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, LocalDate.of(2026, 12, 1));
+    }
+
+    @Test
+    void checkOut_atTheCutOff_flagsTheDayAsAForgottenCheckOut_commitsTheFlag_thenRefusesWithCheckOutClosed() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        // 22:00 = the 18:00 shift end plus the 4-hour cut-off: from now on this day's check-out is closed.
+        Instant now = ist(tuesday, LocalTime.of(22, 0));
+
+        assertThatThrownBy(() -> service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED);
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+                })
+                .hasMessageContaining("Check-out for the shift of 1 Dec 2026 closed at 22:00 on 1 Dec 2026")
+                .hasMessageContaining("(18:00 on 1 Dec 2026)");
+
+        // The day is flagged: pre-filled at the shift end, no overtime, the worker's check-out never taken.
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertThat(open.getCheckOutFaceVerified()).isNull();
+        AttendanceApproval flag = singleSavedDecision();
+        assertPendingRequest(flag, open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        // The flag is written in the check-out's own REQUIRES_NEW transaction, which commits before the refusal.
+        InOrder order = inOrder(transactionManager, attendances, approvalRepository);
+        order.verify(transactionManager).getTransaction(argThat(definition -> definition != null
+                && definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        order.verify(attendances).save(open);
+        order.verify(approvalRepository).save(flag);
+        order.verify(transactionManager).commit(transactionStatus);
+        verify(transactionManager, never()).rollback(any());
+        verify(faceAuthService, never()).verify(any(), any(), any()); // the cut-off is checked before the face
+    }
+
+    @Test
+    void checkOut_withAnOlderOpenDayPastItsCutOff_flagsThatOne_andChecksOutTheNewerOne() {
+        dayShiftAssignment().stub();
+        LocalDate monday = LocalDate.of(2026, 11, 30);
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance older = openPunch(monday, ist(monday, LocalTime.of(9, 0)));    // cut-off 22:00 on Monday: passed
+        Attendance newer = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))); // cut-off 22:00 on Tuesday: not yet
+        stubOpenDays(older, newer);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(18, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.id()).isEqualTo(newer.getId());
+        assertThat(view.checkOutAt()).isEqualTo(now);
+        assertThat(view.checkOutPrefilled()).isFalse();
+        assertThat(view.checkOutFaceVerified()).isTrue();
+        assertThat(older.getCheckOutAt()).isEqualTo(ist(monday, LocalTime.of(18, 0)));
+        assertThat(older.isCheckOutPrefilled()).isTrue();
+        assertPendingRequest(singleSavedDecision(), older.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
     }
 
     // =================================================================================================
@@ -631,7 +1270,7 @@ class AttendanceServiceTest {
         int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
 
         assertThat(created).isEqualTo(1);
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
@@ -667,7 +1306,7 @@ class AttendanceServiceTest {
         int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
 
         assertThat(created).isEqualTo(1);
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
     }
 
@@ -691,7 +1330,7 @@ class AttendanceServiceTest {
         int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
 
         assertThat(created).isEqualTo(1);
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
     }
 
@@ -724,7 +1363,7 @@ class AttendanceServiceTest {
 
         assertThat(created).isEqualTo(1);
         verify(attendances, times(1)).save(any());
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
@@ -756,7 +1395,7 @@ class AttendanceServiceTest {
         int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
 
         assertThat(created).isEqualTo(1);
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
@@ -775,7 +1414,7 @@ class AttendanceServiceTest {
 
         service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
 
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f -> f.getStatus() == AttendanceStatus.ABSENT_EXCUSED));
+        verify(attendances).save(argThat(f -> f.getStatus() == AttendanceStatus.ABSENT_EXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
 
@@ -834,7 +1473,7 @@ class AttendanceServiceTest {
 
         assertThat(created).isEqualTo(1);
         verify(attendances, times(1)).save(any());
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
     }
@@ -861,7 +1500,7 @@ class AttendanceServiceTest {
 
         assertThat(created).isEqualTo(1);
         verify(attendances, times(1)).save(any());
-        verify(attendances).save(org.mockito.ArgumentMatchers.argThat(f ->
+        verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
@@ -919,6 +1558,84 @@ class AttendanceServiceTest {
         verify(assignmentEnding, never()).endAssignment(any(), any(), any());
     }
 
+    /**
+     * Step 1h-2 (AN-1): a shift takes its check-in until it ends, so Wed 2 Dec's 22:00-06:00 shift is not missed before
+     * 06:00 on Thu 3 Dec. Until then the close-out stops at Tue 1 Dec, which payroll has already credited.
+     */
+    @Test
+    void closeOutMissedDays_nightShift_beforeYesterdaysShiftEnds_doesNotCloseOutYesterdayYet() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(5, 59))).closeOutMissedDays();
+
+        assertThat(created).isZero();
+        verify(attendances, never()).save(any());
+    }
+
+    /** ... and from 06:00 on Thu 3 Dec, when that shift has ended, Wed 2 Dec is closed out like any missed day. */
+    @Test
+    void closeOutMissedDays_nightShift_onceYesterdaysShiftHasEnded_closesOutYesterday() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
+        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+                .thenReturn(List.of(mock(Attendance.class))); // not 3 rows -> no auto-exit
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(6, 0))).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances).save(argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+    }
+
+    // =================================================================================================
+    // lastEndedShiftDate - the newest shift that has ended: where the close-out and the payroll sweep both stop
+    // (step 1h-2, plan §18 AO-9, AO-19)
+    // =================================================================================================
+
+    @Test
+    void lastEndedShiftDate_aDayShift_isYesterday_evenJustAfterMidnight() {
+        VacancyAssignmentSummary dayShift = dayShiftAssignment().build(); // 9:00-18:00
+
+        // 00:15 on Thu 3 Dec: Wed 2 Dec's shift ended at 18:00 on 2 Dec.
+        Clock justAfterMidnight = clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 15));
+        assertThat(AttendanceService.lastEndedShiftDate(dayShift, justAfterMidnight)).isEqualTo(LocalDate.of(2026, 12, 2));
+    }
+
+    @Test
+    void lastEndedShiftDate_aNightShift_isTheDayBeforeYesterday_untilYesterdaysShiftEndsThisMorning() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        VacancyAssignmentSummary nightShift = fixture.build();
+        LocalDate thursday = LocalDate.of(2026, 12, 3);
+
+        // Wed 2 Dec's 22:00-06:00 shift runs until 06:00 on Thu 3 Dec: until then the last ended shift is Tue 1 Dec's.
+        assertThat(AttendanceService.lastEndedShiftDate(nightShift, clockAt(thursday, LocalTime.of(0, 15))))
+                .isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(AttendanceService.lastEndedShiftDate(nightShift, clockAt(thursday, LocalTime.of(5, 59))))
+                .isEqualTo(LocalDate.of(2026, 12, 1));
+        // At 06:00 exactly it has ended.
+        assertThat(AttendanceService.lastEndedShiftDate(nightShift, clockAt(thursday, LocalTime.of(6, 0))))
+                .isEqualTo(LocalDate.of(2026, 12, 2));
+    }
+
     // =================================================================================================
     // isTrialPassed
     // =================================================================================================
@@ -930,7 +1647,7 @@ class AttendanceServiceTest {
         assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isTrue();
     }
 
-    /** A finished day punched online between these IST times: final unless the test routes it to approval. */
+    /** A finished day punched online between these IST times: final unless the test gives it a pending decision. */
     private Attendance finalDay(LocalDate date, LocalTime in, LocalTime out) {
         Attendance row = openPunch(date, date.atTime(in).atZone(ZONE).toInstant());
         row.recordCheckOut(date.atTime(out).atZone(ZONE).toInstant(), null, null, false, null, true, 0.9, null);
@@ -943,13 +1660,18 @@ class AttendanceServiceTest {
                 eq(AttendanceStatus.PRESENT), eq(PageRequest.of(0, 31)))).thenReturn(List.of(rows));
     }
 
+    /** The current decisions of the days the trial clock reads (one query per page of days). */
+    private void stubCurrentDecisions(AttendanceApproval... decisions) {
+        when(approvalRepository.findByAttendanceIdInAndSupersededAtIsNull(any())).thenReturn(List.of(decisions));
+    }
+
     /** An Hourly vacancy on the fixture's 9:00-18:00 shift with a 60-minute unpaid lunch: 540 minutes, 480 paid. */
     private void hourTrial(int hours, int graceMinutes) {
         AssignmentFixture fixture = dayShiftAssignment();
         fixture.vacancyType = VacancyType.HOURLY;
         fixture.trialPeriodHours = hours;
         fixture.stub();
-        stubDefaultSettings(graceMinutes);
+        stubAutoSettings(graceMinutes);
     }
 
     private boolean trialPassed() {
@@ -974,7 +1696,7 @@ class AttendanceServiceTest {
         fixture.trialPeriodHours = 5;
         fixture.shiftEnd = LocalTime.of(17, 30);
         fixture.stub();
-        stubDefaultSettings(15);
+        stubAutoSettings(15);
 
         stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(14, 40)));
         assertThat(trialPassed()).isFalse();
@@ -1021,18 +1743,33 @@ class AttendanceServiceTest {
         assertThat(trialPassed()).isTrue();
 
         // With a 5-minute grace the same 9:10 is late, so it counts from 9:10: 262/540 x 480 = 232.9, not passed.
-        stubDefaultSettings(5);
+        stubAutoSettings(5);
         assertThat(trialPassed()).isFalse();
     }
 
+    /** Plan §18 AL-8: a day still waiting for a decision about the day itself isn't final, so it counts nothing yet. */
     @Test
-    void isTrialPassed_aDayStillWaitingForApprovalCountsNothing() {
+    void isTrialPassed_aDayStillWaitingForADecisionAboutTheDayCountsNothing() {
         hourTrial(4, 15);
         Attendance waiting = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
-        waiting.routeToApproval(ApprovalReason.OVERTIME_MANUAL_MODE);
         stubPresentDays(waiting);
+        stubCurrentDecisions(AttendanceApproval.request(waiting.getId(), ApprovalSubject.NORMAL_DAY, null,
+                waiting.getCheckInAt()));
 
         assertThat(trialPassed()).isFalse();
+    }
+
+    /** A pending overtime or week-off decision gates only its own extra credit: the day's time still counts. */
+    @Test
+    void isTrialPassed_aPendingOvertimeOrWeekOffDecisionDoesNotHoldTheDayBack() {
+        hourTrial(4, 15);
+        // Sun 6 Dec, a week-off day worked 9:00-20:00: the whole shift is inside it, 480 paid minutes, past the 240.
+        Attendance sunday = finalDay(LocalDate.of(2026, 12, 6), LocalTime.of(9, 0), LocalTime.of(20, 0));
+        stubPresentDays(sunday);
+        stubCurrentDecisions(AttendanceApproval.overtime(sunday.getId(), 120, null, sunday.getCheckOutAt()),
+                AttendanceApproval.request(sunday.getId(), ApprovalSubject.WEEK_OFF_WORK, null, sunday.getCheckInAt()));
+
+        assertThat(trialPassed()).isTrue();
     }
 
     @Test
@@ -1041,13 +1778,19 @@ class AttendanceServiceTest {
         fixture.vacancyType = VacancyType.PIECE_RATE;
         fixture.trialPeriodHours = 4;
         fixture.stub();
-        stubDefaultSettings(15);
+        stubAutoSettings(15);
         Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
         stubPresentDays(day);
         assertThat(trialPassed()).isFalse(); // no units recorded yet
 
-        day.recordUnitsCompleted(new BigDecimal("40"), UUID.randomUUID());
-        day.markUnitsSelfApproved(UUID.randomUUID(), Instant.parse("2026-12-01T13:00:00Z"));
+        UUID recorder = UUID.randomUUID();
+        day.recordUnitsCompleted(new BigDecimal("40"), recorder);
+        AttendanceApproval units = AttendanceApproval.units(day.getId(), new BigDecimal("40"), recorder,
+                Instant.parse("2026-12-01T13:00:00Z"));
+        stubCurrentDecisions(units);
+        assertThat(trialPassed()).isFalse(); // recorded, still waiting for the checker
+
+        units.approve(UUID.randomUUID(), Instant.parse("2026-12-01T14:00:00Z"), null, new BigDecimal("40"));
         assertThat(trialPassed()).isTrue();
     }
 
@@ -1057,7 +1800,7 @@ class AttendanceServiceTest {
         fixture.vacancyType = VacancyType.SALARY;
         fixture.trialPeriodDays = 2; // threshold = 960 paid minutes
         fixture.stub();
-        stubDefaultSettings(15);
+        stubAutoSettings(15);
         Attendance day1 = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
         Attendance day2 = finalDay(LocalDate.of(2026, 12, 2), LocalTime.of(9, 0), LocalTime.of(18, 0));
 
@@ -1075,6 +1818,8 @@ class AttendanceServiceTest {
         // 1 ON_LEAVE_PAID day = 480 paid minutes: not more than an 8-hour trial (it used to count 540).
         when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(1L);
         assertThat(trialPassed()).isFalse();
+        // An empty page asks for no decisions at all.
+        verify(approvalRepository, never()).findByAttendanceIdInAndSupersededAtIsNull(any());
 
         // 2 such days clear it on their own: the present days are never read.
         when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(2L);
@@ -1099,6 +1844,97 @@ class AttendanceServiceTest {
         assertThat(trialPassed()).isTrue();
         verify(attendances, never()).findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(any(), any(),
                 eq(PageRequest.of(2, 31)));
+        // One query for the decisions of each page read, never one per day.
+        verify(approvalRepository, times(2)).findByAttendanceIdInAndSupersededAtIsNull(any());
+    }
+
+    // =================================================================================================
+    // isFinalWorkedDay - the days the trial clock counts (plan §18 AL-8, AJ-10)
+    // =================================================================================================
+
+    private static final Instant DECIDED_AT = Instant.parse("2026-12-02T06:30:00Z");
+
+    @Test
+    void isFinalWorkedDay_aCheckedOutPresentDayWithNothingPending_isFinal() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(), false)).isTrue();
+    }
+
+    @Test
+    void isFinalWorkedDay_anOpenDayOrAnAbsence_isNotFinal() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        Attendance absent = new Attendance(vacancyApplicationId, tuesday, AttendanceStatus.ABSENT_UNEXCUSED);
+
+        assertThat(AttendanceService.isFinalWorkedDay(open, List.of(), false)).isFalse();
+        assertThat(AttendanceService.isFinalWorkedDay(absent, List.of(), false)).isFalse();
+    }
+
+    @Test
+    void isFinalWorkedDay_aPendingDecisionAboutTheDayItself_holdsTheDay() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        UUID id = day.getId();
+        Instant at = day.getCheckInAt();
+        List<AttendanceApproval> dayDecisions = List.of(
+                AttendanceApproval.manualEntry(id, UUID.randomUUID(), day.getCheckInAt(), day.getCheckOutAt(), at),
+                AttendanceApproval.request(id, ApprovalSubject.FORGOTTEN_CHECKOUT, null, at),
+                AttendanceApproval.request(id, ApprovalSubject.LATE_ARRIVAL, null, at),
+                AttendanceApproval.request(id, ApprovalSubject.NORMAL_DAY, null, at));
+
+        for (AttendanceApproval pending : dayDecisions) {
+            assertThat(AttendanceService.isFinalWorkedDay(day, List.of(pending), false))
+                    .as(pending.getSubject().name()).isFalse();
+        }
+    }
+
+    /** Once decided the day is final: an approved late arrival, and a rejected normal day (still paid, AN-3). */
+    @Test
+    void isFinalWorkedDay_onceTheDayDecisionIsDecided_theDayIsFinal() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 35), LocalTime.of(18, 0));
+        AttendanceApproval lateArrival = AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                day.getCheckInAt());
+        lateArrival.approve(UUID.randomUUID(), DECIDED_AT, null, null);
+        AttendanceApproval normalDay = AttendanceApproval.request(day.getId(), ApprovalSubject.NORMAL_DAY, null,
+                day.getCheckInAt());
+        normalDay.reject(UUID.randomUUID(), DECIDED_AT, "Came without the site badge");
+
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(lateArrival), false)).isTrue();
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(normalDay), false)).isTrue();
+    }
+
+    @Test
+    void isFinalWorkedDay_aPendingOvertimeOrWeekOffWorkDecision_doesNotHoldTheDay() {
+        Attendance sunday = finalDay(LocalDate.of(2026, 12, 6), LocalTime.of(9, 0), LocalTime.of(20, 0));
+        List<AttendanceApproval> extras = List.of(
+                AttendanceApproval.overtime(sunday.getId(), 120, null, sunday.getCheckOutAt()),
+                AttendanceApproval.request(sunday.getId(), ApprovalSubject.WEEK_OFF_WORK, null, sunday.getCheckInAt()));
+
+        assertThat(AttendanceService.isFinalWorkedDay(sunday, extras, false)).isTrue();
+    }
+
+    @Test
+    void isFinalWorkedDay_pieceRate_isFinalOnlyOnceItsUnitsAreDecided() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(), true)).isFalse(); // no units recorded yet
+
+        AttendanceApproval units = AttendanceApproval.units(day.getId(), new BigDecimal("40"), UUID.randomUUID(),
+                day.getCheckOutAt());
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(units), true)).isFalse(); // waiting for the checker
+
+        units.approve(UUID.randomUUID(), DECIDED_AT, null, new BigDecimal("35"));
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(units), true)).isTrue(); // approved, here fewer
+    }
+
+    /** AN-4: rejected units are decided too - the day is credited with 0 units. */
+    @Test
+    void isFinalWorkedDay_pieceRate_rejectedUnitsAreDecidedToo() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        AttendanceApproval units = AttendanceApproval.units(day.getId(), new BigDecimal("40"), UUID.randomUUID(),
+                day.getCheckOutAt());
+        units.reject(UUID.randomUUID(), DECIDED_AT, "The count was not checked on site");
+
+        assertThat(AttendanceService.isFinalWorkedDay(day, List.of(units), true)).isTrue();
     }
 
     // =================================================================================================
@@ -1112,5 +1948,23 @@ class AttendanceServiceTest {
 
         assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).get(id))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void get_showsTheDaysCurrentDecisions_oldestRequestFirst_withTheOverdueFlag() {
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 35), LocalTime.of(19, 0));
+        when(attendances.findById(day.getId())).thenReturn(Optional.of(day));
+        AttendanceApproval overtime = AttendanceApproval.overtime(day.getId(), 60, null, day.getCheckOutAt());
+        AttendanceApproval lateArrival = AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                day.getCheckInAt());
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId()))
+                .thenReturn(List.of(overtime, lateArrival));
+
+        // Read at 10:36 the next day: the late arrival has waited over 24 hours (overdue), the overtime not yet.
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(10, 36))).get(day.getId());
+
+        assertThat(view.approvals()).extracting(AttendanceApprovalView::subject)
+                .containsExactly(ApprovalSubject.LATE_ARRIVAL, ApprovalSubject.OVERTIME);
+        assertThat(view.approvals()).extracting(AttendanceApprovalView::overdue).containsExactly(true, false);
     }
 }

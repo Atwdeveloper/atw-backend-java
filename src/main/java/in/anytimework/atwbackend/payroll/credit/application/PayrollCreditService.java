@@ -267,8 +267,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         if (timePaid || (salary && day.weekOff())) {
             kinds.add(salary ? CreditType.SALARY_DAY : CreditType.DAY);
         }
-        if (day.weekOff() && timePaid) {
-            kinds.add(CreditType.WEEK_OFF_WORK);
+        if (day.weekOff() && timePaid && !day.weekOffWorkRejected()) {
+            kinds.add(CreditType.WEEK_OFF_WORK); // a rejected week-off extra pays the hours only (AJ-14, AL-3)
         }
         if (request.overtimeAllowed() && day.overtimeMinutes() != null && day.overtimeMinutes() > 0) {
             kinds.add(CreditType.OVERTIME);

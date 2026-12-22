@@ -49,17 +49,20 @@ public interface AdminUserRepository extends JpaRepository<AdminUser, UUID>, Jpa
     List<UUID> findDistinctAssignedRoleIds();
 
     /**
-     * True if some OTHER admin (not {@code excludingAdminId}) is a super-admin - a super-admin implicitly
+     * True if some OTHER, ACTIVE admin (not {@code excludingAdminId}) is a super-admin - a super-admin implicitly
      * holds every permission (see {@code shared.security.PermissionChecker#has}), so counts as an eligible
      * approver for any permission code. Backs {@code AdminActorLookupService#existsOtherAdminWithPermission}
-     * together with {@link #existsOtherAdminWithPermission}.
+     * together with {@link #existsOtherAdminWithPermission}. A DISABLED admin can't log in, so never counts (payroll
+     * redesign step 1h-2: before, an entry could wait for a second approver who couldn't approve it).
      */
-    boolean existsByIdNotAndSuperAdminTrue(UUID excludingAdminId);
+    boolean existsByIdNotAndSuperAdminTrueAndStatus(UUID excludingAdminId, AdminStatus status);
 
-    /** True if some OTHER admin (not {@code excludingAdminId}) directly holds {@code permissionCode} via any assigned role - same join shape as {@link #findPermissionCodes}, just existence-checked for one code instead of listing every code for one admin. */
+    /** True if some OTHER admin (not {@code excludingAdminId}) in {@code status} directly holds {@code permissionCode} via any assigned role - same join shape as {@link #findPermissionCodes}, just existence-checked for one code instead of listing every code for one admin. */
     @Query("select count(distinct a) > 0 from AdminUser a join a.roles r join r.permissions p "
-            + "where a.id <> :excludingAdminId and p.code = :permissionCode")
-    boolean existsOtherAdminWithPermission(@Param("excludingAdminId") UUID excludingAdminId, @Param("permissionCode") String permissionCode);
+            + "where a.id <> :excludingAdminId and a.status = :status and p.code = :permissionCode")
+    boolean existsOtherAdminWithPermission(@Param("excludingAdminId") UUID excludingAdminId,
+                                           @Param("permissionCode") String permissionCode,
+                                           @Param("status") AdminStatus status);
 
     interface SecurityProjection {
         int getSecurityVersion();
