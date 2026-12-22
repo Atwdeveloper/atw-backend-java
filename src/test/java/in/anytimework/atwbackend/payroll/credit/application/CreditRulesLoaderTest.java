@@ -165,11 +165,18 @@ class CreditRulesLoaderTest {
         return request(type, DAY_SHIFT, day);
     }
 
-    /** A worked day with these check-in and check-out times (IST) on {@code date}. */
+    /**
+     * A worked day with these check-in and check-out times (IST) on {@code date}, and the minutes inside the 9:00-18:00
+     * shift attendance would send for them (no grace here: attendance applies it before payroll sees the day).
+     */
     private static PayrollIngestionRequest.Day worked(LocalDate date, LocalTime checkIn, LocalTime checkOut,
                                                       Integer overtimeMinutes, BigDecimal units) {
+        LocalTime from = checkIn.isBefore(LocalTime.of(9, 0)) ? LocalTime.of(9, 0) : checkIn;
+        LocalTime to = checkOut.isAfter(LocalTime.of(18, 0)) ? LocalTime.of(18, 0) : checkOut;
+        int minutesInShift = (int) Math.max(0, java.time.Duration.between(from, to).toMinutes());
         return new PayrollIngestionRequest.Day(date, DayKind.WORKED, false, ATTENDANCE,
-                date.atTime(checkIn).toInstant(IST), date.atTime(checkOut).toInstant(IST), overtimeMinutes, units);
+                date.atTime(checkIn).toInstant(IST), date.atTime(checkOut).toInstant(IST), overtimeMinutes, units,
+                minutesInShift);
     }
 
     private static PayrollIngestionRequest.Day worked(LocalTime checkIn, LocalTime checkOut) {
@@ -183,37 +190,98 @@ class CreditRulesLoaderTest {
     // ---- hours --------------------------------------------------------------------------------------------------
 
     @Test
-    void daily_hoursAreTheShiftsPaidHours_whateverTheTimeWorked() {
-        // 09:00-18:00 with an unpaid hour of lunch is 8 paid hours; the worker came late and left early.
+    void daily_hoursAreTheShiftsPaidHours_andAPartDayIsItsShareOfTheShift() {
+        // 09:00-18:00 with an unpaid hour of lunch is 8 paid hours; the worker came late and left early: 150 of the 540
+        // shift minutes (plan §18 AJ-8).
         CreditRules rules = loader.load(request(PayStructureType.DAILY, worked(LocalTime.of(9, 30), LocalTime.of(12, 0))));
 
         assertThat(rules.hours()).isEqualByComparingTo("8");
+        assertThat(rules.share()).isEqualByComparingTo(DAY_SHIFT.share(150));
     }
 
     @Test
-    void hourly_hoursAreTheTimeWorked() {
+    void hourly_hoursAreTheShiftsPaidHours_andTheTimeWorkedIsTheShare() {
         CreditRules rules = loader.load(request(PayStructureType.HOURLY, worked(LocalTime.of(9, 0), LocalTime.of(13, 30))));
 
-        assertThat(rules.hours()).isEqualByComparingTo("4.5");
+        assertThat(rules.hours()).isEqualByComparingTo("8");
+        assertThat(rules.share()).isEqualByComparingTo("0.5"); // 270 of 540 minutes = 4 paid hours
     }
 
     @Test
-    void hourly_hoursAreCappedAtTheShiftsPaidHours() {
-        CreditRules rules = loader.load(request(PayStructureType.HOURLY, worked(LocalTime.of(8, 0), LocalTime.of(20, 0))));
+    void hourly_timeBeforeTheShift_isNotPaid() {
+        // 22 Dec bug: 7:00-11:00 used to pay 4 hours. Only 9:00-11:00 is inside the shift: 120 of 540 minutes.
+        CreditRules rules = loader.load(request(PayStructureType.HOURLY, worked(LocalTime.of(7, 0), LocalTime.of(11, 0))));
 
         assertThat(rules.hours()).isEqualByComparingTo("8");
+        assertThat(rules.share()).isEqualByComparingTo(DAY_SHIFT.share(120));
     }
 
     @Test
-    void hourly_noTimeWorked_isRefused() {
-        String message = "No time was worked on 10-Nov-2026: the check-out is not after the check-in.";
+    void aWholeShiftOrAPaidDayOff_hasShare1() {
+        assertThat(loader.load(request(PayStructureType.HOURLY, worked(LocalTime.of(8, 0), LocalTime.of(20, 0))))
+                .share()).isEqualTo(BigDecimal.ONE);
+        assertThat(loader.load(request(PayStructureType.SALARY, PayrollIngestionRequest.Day.paidDayOff(DATE)))
+                .share()).isEqualTo(BigDecimal.ONE);
+    }
 
-        assertThatThrownBy(() -> loader.load(request(PayStructureType.HOURLY,
-                worked(LocalTime.of(9, 0), LocalTime.of(9, 0))))).isInstanceOf(BusinessRuleException.class)
-                .hasMessage(message);
-        assertThatThrownBy(() -> loader.load(request(PayStructureType.HOURLY,
-                worked(LocalTime.of(10, 0), LocalTime.of(9, 0))))).isInstanceOf(BusinessRuleException.class)
-                .hasMessage(message);
+    @Test
+    void aWorkedDayWithNoMinuteInTheShift_hasShare0_whileItsOvertimeIsStillOnTheWholeDaysRate() {
+        CreditRules rules = loader.load(request(PayStructureType.DAILY, worked(LocalTime.of(19, 0), LocalTime.of(21, 0))));
+
+        assertThat(rules.share()).isEqualByComparingTo("0");
+        assertThat(rules.shareOf(CreditKind.OVERTIME)).isEqualTo(BigDecimal.ONE);
+        assertThat(rules.shareOf(CreditKind.DAY)).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void input_passesTheDaysShare_exceptToAnOvertimeCredit() {
+        CreditRules rules = loader.load(request(PayStructureType.DAILY, worked(DATE, LocalTime.of(13, 0),
+                LocalTime.of(20, 0), 120, null)));
+
+        assertThat(rules.input(CreditKind.DAY, Map.of()).credit().share()).isEqualByComparingTo(DAY_SHIFT.share(300));
+        assertThat(rules.input(CreditKind.WEEK_OFF_WORK, Map.of()).credit().share())
+                .isEqualByComparingTo(DAY_SHIFT.share(300));
+        assertThat(rules.input(CreditKind.OVERTIME, Map.of()).credit().share()).isEqualTo(BigDecimal.ONE);
+    }
+
+    @Test
+    void aSalaryWeekOffsOwnDay_isPaidWhole_whileItsWeekOffWorkFollowsTheShare() {
+        // A Salary week-off is paid whole whether or not the worker came (AI-3), so its Salary day never shrinks; the
+        // Week-off Work credit is worked out on the 300 of 540 minutes worked. A normal Salary day is its share.
+        CreditRules weekOff = loader.load(request(PayStructureType.SALARY, weekOffWorked(LocalTime.of(13, 0),
+                LocalTime.of(18, 0), 300)));
+        CreditRules workingDay = loader.load(request(PayStructureType.SALARY, worked(LocalTime.of(13, 0),
+                LocalTime.of(18, 0))));
+
+        assertThat(weekOff.input(CreditKind.SALARY_DAY, Map.of()).credit().share()).isEqualTo(BigDecimal.ONE);
+        assertThat(weekOff.input(CreditKind.WEEK_OFF_WORK, Map.of()).credit().share())
+                .isEqualByComparingTo(DAY_SHIFT.share(300));
+        assertThat(workingDay.input(CreditKind.SALARY_DAY, Map.of()).credit().share())
+                .isEqualByComparingTo(DAY_SHIFT.share(300));
+        assertThat(weekOff.workedShifts()).isEqualTo(1);
+    }
+
+    @Test
+    void aSalaryWeekOffWorkedOnlyAfterTheShift_hasNoWorkedShift_soNoShiftExtraPay() {
+        CreditRules rules = loader.load(request(PayStructureType.SALARY, weekOffWorked(LocalTime.of(19, 0),
+                LocalTime.of(21, 0), 0)));
+
+        assertThat(rules.workedShifts()).isZero();
+        assertThat(rules.input(CreditKind.SALARY_DAY, Map.of()).credit().share()).isEqualTo(BigDecimal.ONE);
+    }
+
+    @Test
+    void aPieceRateDayMadeOutsideTheShift_passesShare0_soItsUnitsArePaidWithNoFloor() {
+        CreditRules rules = loader.load(request(PayStructureType.PIECE_RATE, worked(DATE, LocalTime.of(19, 0),
+                LocalTime.of(22, 0), null, new BigDecimal("40"))));
+
+        assertThat(rules.input(CreditKind.DAY, Map.of()).credit().share()).isEqualByComparingTo("0");
+    }
+
+    /** A worked week-off on {@link #DATE} with these times (IST) and minutes inside the 9:00-18:00 shift. */
+    private static PayrollIngestionRequest.Day weekOffWorked(LocalTime checkIn, LocalTime checkOut, int minutesInShift) {
+        return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
+                DATE.atTime(checkIn).toInstant(IST), DATE.atTime(checkOut).toInstant(IST), null, null, minutesInShift);
     }
 
     @Test
@@ -474,6 +542,8 @@ class CreditRulesLoaderTest {
         assertThat(facts.path("inTrialWindow").asBoolean()).isFalse();
         assertThat(facts.path("trialPaid").asBoolean()).isTrue();
         assertThat(facts.path("trialPassed").asBoolean()).isTrue();
+        assertThat(facts.path("minutesInShift").asInt()).isEqualTo(540);
+        assertThat(facts.path("share").decimalValue()).isEqualByComparingTo("1");
         assertThat(snapshot.path("monthDays").path("mode").asString()).isEqualTo("FIXED");
         assertThat(snapshot.path("monthDays").path("days").asInt()).isEqualTo(26);
         assertThat(snapshot.path("settings").path("normalHours").decimalValue()).isEqualByComparingTo("8");

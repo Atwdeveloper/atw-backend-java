@@ -200,6 +200,154 @@ class PayCalculatorCreditTest {
         assertThat(line(none, OVERTIME_PAY)).isZero();
     }
 
+    // ---- part days: the share of the shift (plan §18 AJ-8) ------------------------------------------------------
+
+    /** Every line and statutory row of a part day is the whole day's × the share (the engine is linear in it). */
+    private static void assertScaled(PayResult part, PayResult whole, BigDecimal share) {
+        Offset<BigDecimal> rounding = Offset.offset(new BigDecimal("0.000002"));
+        assertThat(part.lines()).hasSameSizeAs(whole.lines());
+        for (int i = 0; i < whole.lines().size(); i++) {
+            assertThat(part.lines().get(i).amount()).as(whole.lines().get(i).name())
+                    .isCloseTo(whole.lines().get(i).amount().multiply(share), rounding);
+        }
+        whole.statutoryRows().forEach(r -> assertThat(rowAmount(part, r.componentId())).as(r.name())
+                .isCloseTo(r.amount().multiply(share), rounding));
+    }
+
+    private static BigDecimal rupees(BigDecimal amount) {
+        return amount.setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    @Test
+    void thePlansPartDayExamples_onADaily800AndASalaryDayOf1000() {
+        // 9:00-18:00 with a 1-hour unpaid lunch = 540 shift minutes.
+        assertThat(rupees(run(daily(), sample().rate("800").share(300, 540)).earning())).isEqualByComparingTo("444.44");
+        assertThat(rupees(run(daily(), sample().rate("800").share(524, 540)).earning())).isEqualByComparingTo("776.30");
+        assertThat(rupees(run(daily(), sample().rate("800").share(480, 540)).earning())).isEqualByComparingTo("711.11");
+        PayResult salaryDay = run(salary(), sample().rate("30000").kind(CreditKind.SALARY_DAY).shifts(1).share(300, 540));
+        assertThat(rupees(salaryDay.earning())).isEqualByComparingTo("555.56");
+    }
+
+    @Test
+    void aPartDailyDay_isTheWholeDayScaledByTheShare_floorIncluded() {
+        BigDecimal share = new BigDecimal(300).divide(new BigDecimal(540), PayCalculator.MC);
+        PayResult whole = run(daily(), sample().rate("800"));
+        PayResult part = run(daily(), sample().rate("800").share(300, 540));
+
+        assertScaled(part, whole, share);
+        assertThat(part.minimumWageFloor()).isCloseTo(whole.minimumWageFloor().multiply(share),
+                Offset.offset(new BigDecimal("0.000001")));
+    }
+
+    @Test
+    void aPartSalaryDay_isTheWholeSalaryDayScaledByTheShare() {
+        BigDecimal share = new BigDecimal(270).divide(new BigDecimal(540), PayCalculator.MC);
+        PayResult whole = run(salary(), sample().rate("31000").dim(31).kind(CreditKind.SALARY_DAY).shifts(1));
+        PayResult part = run(salary(), sample().rate("31000").dim(31).kind(CreditKind.SALARY_DAY).shifts(1)
+                .share(270, 540));
+
+        assertScaled(part, whole, share);
+        assertThat(part.minimumWageFloor()).isEqualByComparingTo("141.5"); // one day's 283 × 1/2
+    }
+
+    @Test
+    void anHourlyPartDay_paysTheRateTimesTheShiftsPaidHoursTimesTheShare() {
+        // ₹100 an hour, 8 paid hours, present 270 of 540 minutes = 4 paid hours.
+        PayResult r = run(hourly(), sample().rate("100").share(270, 540));
+
+        assertThat(r.earning()).isEqualByComparingTo("400");
+        assertThat(r.minimumWageFloor()).isEqualByComparingTo("141.5");
+    }
+
+    @Test
+    void aPieceRatePartDay_stillEarnsPerUnit_onlyItsFloorShrinks() {
+        PayResult whole = run(piece(), sample().rate("5").units("40"));
+        PayResult part = run(piece(), sample().rate("5").units("40").share(270, 540));
+
+        assertThat(part.earning()).isEqualByComparingTo(whole.earning()).isEqualByComparingTo("200");
+        assertThat(part.minimumWageFloor()).isEqualByComparingTo("141.5");
+        assertThat(whole.minimumWageFloor()).isEqualByComparingTo("283");
+    }
+
+    @Test
+    void theMinimumWageTopUpOfAPartDay_isTheWholeDaysTopUpTimesTheShare() {
+        PayResult whole = run(daily(), sample().rate("300"));
+        PayResult part = run(daily(), sample().rate("300").share(270, 540));
+
+        assertThat(whole.minWageTopUp()).isPositive();
+        assertThat(part.minWageTopUp()).isCloseTo(whole.minWageTopUp().divide(new BigDecimal("2")),
+                Offset.offset(new BigDecimal("0.000001")));
+    }
+
+    @Test
+    void aPartDaysOvertimeHourlyRate_isTheWholeDays() {
+        assertThat(run(daily(), sample().rate("1000").share(270, 540)).overtimePerHour())
+                .isEqualByComparingTo(run(daily(), sample().rate("1000")).overtimePerHour())
+                .isEqualByComparingTo("125");
+        assertThat(run(salary(), sample().rate("30000").kind(CreditKind.SALARY_DAY).shifts(1).share(270, 540))
+                .overtimePerHour()).isEqualByComparingTo("125");
+    }
+
+    @Test
+    void aWeekOffWorkCreditOnAPartDay_isWorkedOutOnThePartDaysPay() {
+        BigDecimal share = new BigDecimal(300).divide(new BigDecimal(540), PayCalculator.MC);
+        PayResult whole = run(daily(), sample().rate("1000").kind(CreditKind.WEEK_OFF_WORK));
+        PayResult part = run(daily(), sample().rate("1000").kind(CreditKind.WEEK_OFF_WORK).share(300, 540));
+
+        assertThat(line(whole, WEEK_OFF_WORK_PAY)).isPositive();
+        assertScaled(part, whole, share);
+    }
+
+    @Test
+    void aPieceRateDayOutsideTheShift_share0_stillEarnsItsUnits_withNoFloorAndNoShiftExtraPay() {
+        // Units made after the shift ended (plan §18 AM-3): paid per unit; no minute of the shift, so no minimum-wage
+        // floor and no per-shift Extra Pay.
+        PayStructureSpec spec = create(OTHER_EXTRA_PAY, "Shift Meal").order(9).method(FLAT_AMOUNT).value("50")
+                .paidWhen(PayEvent.EVERY_SHIFT).into(piece());
+        PayResult inShift = run(spec, sample().rate("5").units("40"));
+        PayResult outside = run(spec, sample().rate("5").units("40").share(0, 540));
+
+        assertThat(outside.hasError()).isFalse();
+        assertThat(outside.earning()).isEqualByComparingTo(inShift.earning()).isEqualByComparingTo("200");
+        assertThat(outside.minimumWageFloor()).isZero();
+        assertThat(line(inShift, OTHER_EXTRA_PAY)).isEqualByComparingTo("50");
+        assertThat(outside.lines()).noneMatch(l -> l.section() == PaySection.EXTRA_PAY);
+    }
+
+    @Test
+    void anHourlyFlatAmountBenefit_isPerPaidHourWorked_soAPartDayGetsItsShare() {
+        // ₹10 per paid hour on 8 paid hours = ₹80 a whole day; present 9:00-11:00 (120 of 540 minutes) = 1.78 hours.
+        PayStructureSpec spec = create(OTHER_BENEFIT, "Tool Benefit").order(8).method(FLAT_AMOUNT).value("10")
+                .into(hourly());
+
+        assertThat(line(run(spec, sample().rate("100")), OTHER_BENEFIT)).isEqualByComparingTo("80");
+        assertThat(line(run(spec, sample().rate("100").share(120, 540)), OTHER_BENEFIT))
+                .isEqualByComparingTo("17.777778");
+    }
+
+    @Test
+    void aDailyFlatAmountBenefit_isPerDay_soAPartDayGetsItWhole() {
+        // Plan §18 AM-6, for review: a flat amount per day or per shift is paid whole on a part day.
+        PayStructureSpec spec = create(OTHER_BENEFIT, "Tea Benefit").order(8).method(FLAT_AMOUNT).value("20")
+                .into(daily());
+
+        assertThat(line(run(spec, sample().rate("800").share(300, 540)), OTHER_BENEFIT)).isEqualByComparingTo("20");
+    }
+
+    @Test
+    void theShareMustBeFrom0To1_andAnOvertimeCreditsIsAlways1() {
+        assertThatThrownBy(() -> sample().rate("800").share(-1, 540).build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("share must be from 0 to 1, not -0.00185");
+        assertThatThrownBy(() -> sample().rate("800").share(541, 540).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(sample().rate("800").share(0, 540).build().share()).isZero();
+        assertThatThrownBy(() -> sample().rate("800").kind(CreditKind.OVERTIME).otHours("1").share(270, 540).build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("An overtime credit is paid per hour on the whole day's rate, so its share is 1, not 0.5");
+        assertThat(sample().rate("800").build().share()).isEqualTo(BigDecimal.ONE);
+    }
+
     @Test
     void anOvertimeLineTickedForEpf_getsEpfOnTheLineOnly_neverTheAddBack() {
         PayStructureSpec spec = edit(daily(), OVERTIME_PAY).ticks(EPF).into(daily());

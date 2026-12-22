@@ -1,8 +1,10 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
+import in.anytimework.atwbackend.payroll.engine.PayCalculator;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -44,11 +46,14 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
     }
 
     /**
-     * The vacancy's shift. Paid hours = the shift less the lunch break when lunch is unpaid (spec §7.9: no half-day).
+     * The vacancy's shift (plan §18 AJ-7: one shift for all the vacancy's days). Its paid minutes are the one formula
+     * the publish quote, the trial fit check, the credits and the trial clock all use.
      *
      * @param lunchMinutes the lunch break in minutes (0 for none)
      */
     public record Shift(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
+
+        private static final int MINUTES_PER_DAY = 24 * 60;
 
         public Shift {
             Objects.requireNonNull(start, "start");
@@ -56,6 +61,37 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             if (lunchMinutes < 0) {
                 throw new IllegalArgumentException("lunchMinutes must not be negative");
             }
+        }
+
+        /** Start to end in whole minutes, AJ-8's "shift minutes": an end at or before the start is the next day. */
+        public long spanMinutes() {
+            long minutes = Duration.between(start, end).toMinutes();
+            return minutes <= 0 ? minutes + MINUTES_PER_DAY : minutes;
+        }
+
+        /**
+         * The paid minutes of one full shift (AJ-7): {@link #spanMinutes} less the lunch break when it is unpaid. 0 or
+         * less for a nonsense shift (a lunch as long as the shift); the callers refuse that.
+         */
+        public long paidMinutes() {
+            return lunchPaid ? spanMinutes() : spanMinutes() - lunchMinutes;
+        }
+
+        /**
+         * The share of the shift a day pays (plan §18 AJ-8): the minutes present inside the shift ÷ {@link #spanMinutes},
+         * never more than 1. The lunch sits inside the span, so an unpaid lunch comes off in proportion. <em>Example:</em>
+         * 9:00 to 18:00 with a 1-hour unpaid lunch, present 13:00 to 18:00 = 300 ÷ 540 = 5/9 of the day's pay.
+         *
+         * @param minutesInShift the minutes present inside the shift (attendance works them out: a check-in within the
+         *                       grace counts from the shift start, nothing after the shift end counts)
+         */
+        public BigDecimal share(long minutesInShift) {
+            if (minutesInShift < 0) {
+                throw new IllegalArgumentException("minutesInShift must not be negative, not " + minutesInShift);
+            }
+            long span = spanMinutes();
+            return minutesInShift >= span ? BigDecimal.ONE
+                    : BigDecimal.valueOf(minutesInShift).divide(BigDecimal.valueOf(span), PayCalculator.MC);
         }
     }
 
@@ -87,9 +123,11 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
      * @param checkOutAt      worked days only
      * @param overtimeMinutes approved overtime minutes (empty or 0 for none)
      * @param unitsCompleted  Piece Rate: the approved units for the day
+     * @param minutesInShift  worked days only: the minutes present inside the shift (0 or more), which decide the
+     *                        day's {@link Shift#share share} (plan §18 AJ-8). Empty for a paid day off (a whole day)
      */
     public record Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
-                      Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted) {
+                      Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift) {
 
         public Day {
             Objects.requireNonNull(date, "date");
@@ -97,11 +135,19 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             if (kind == DayKind.WORKED && (attendanceId == null || checkInAt == null || checkOutAt == null)) {
                 throw new IllegalArgumentException("A worked day needs its attendance row, check-in and check-out");
             }
+            if (kind == DayKind.WORKED && (minutesInShift == null || minutesInShift < 0)) {
+                throw new IllegalArgumentException("A worked day needs its minutes inside the shift (0 or more)");
+            }
         }
 
         /** A Salary week-off with no attendance row. */
         public static Day paidDayOff(LocalDate date) {
-            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null);
+            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null, null);
+        }
+
+        /** Whether the worker was present for at least one minute of the shift; a paid day off is a whole day. */
+        public boolean anyTimeInShift() {
+            return kind == DayKind.PAID_DAY_OFF || minutesInShift > 0;
         }
     }
 

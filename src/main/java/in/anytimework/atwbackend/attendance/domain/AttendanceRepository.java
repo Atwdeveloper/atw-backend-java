@@ -8,7 +8,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
@@ -100,19 +99,16 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     Optional<LocalDate> findLatestAttendanceDateOnOrBefore(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                                            @Param("date") LocalDate date);
 
-    /** How many {@code ON_LEAVE_PAID} days are on file - each credits one full scheduled-shift-duration toward the trial-period worked-minutes clock (see {@code AttendanceService#isTrialPassed}). */
+    /** How many {@code ON_LEAVE_PAID} days are on file - each credits one shift's paid minutes toward the trial-period worked-minutes clock (see {@code AttendanceService#isTrialPassed}). */
     long countByVacancyApplicationIdAndStatus(UUID vacancyApplicationId, AttendanceStatus status);
 
     /**
-     * Total actually-worked minutes across every completed {@code PRESENT} day - a DB-side aggregate
-     * (never loads every row into Java) so this scales with assignment tenure instead of memory. Rounds to
-     * whole minutes at the database; {@code AttendanceService} adds {@code ON_LEAVE_PAID}'s own
-     * shift-duration credit on top (see {@link #countByVacancyApplicationIdAndStatus}).
+     * One page of an assignment's rows in one status, oldest first - the trial clock reads its {@code PRESENT} days a
+     * page at a time and stops once the trial is passed ({@code AttendanceService#isTrialPassed}), so it never loads a
+     * long assignment's whole history. Backed by {@code uq_attendance_vacancy_application_date}.
      */
-    @Query(value = "SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (check_out_at - check_in_at)) / 60), 0) FROM attendance "
-            + "WHERE vacancy_application_id = :vacancyApplicationId AND status = 'PRESENT' "
-            + "AND check_in_at IS NOT NULL AND check_out_at IS NOT NULL", nativeQuery = true)
-    BigDecimal sumPresentWorkedMinutes(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+    List<Attendance> findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(UUID vacancyApplicationId,
+                                                                                AttendanceStatus status, Pageable pageable);
 
     /**
      * Backs {@code attendance.application.lookup.AttendanceLookupServiceImpl#countDistinctWorkedDays} -

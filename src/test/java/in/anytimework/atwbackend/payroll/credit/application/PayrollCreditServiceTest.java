@@ -240,10 +240,10 @@ class PayrollCreditServiceTest {
         return request(PayStructureType.SALARY, PayrollIngestionRequest.Trial.NONE, day, true);
     }
 
-    /** A worked day on {@link #DATE}, 09:00-18:00 IST. */
+    /** A worked day on {@link #DATE}, 09:00-18:00 IST: the whole shift. */
     private static PayrollIngestionRequest.Day worked(boolean weekOff, Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
-                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null);
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540);
     }
 
     private static PayrollIngestionRequest.Day workedDay() {
@@ -279,7 +279,7 @@ class PayrollCreditServiceTest {
                 new BigDecimal("283"), profile, profile.dateOfBirth() == null ? 0 : 36,
                 new StatutoryEligibilityService.Result(Set.of(), List.of()),
                 request.vacancyType() == PayStructureType.SALARY ? null : new BigDecimal("8"), null, overtimeHours,
-                false, day.date().lengthOfMonth(), day.kind() == DayKind.WORKED ? 1 : 0, json);
+                false, day.date().lengthOfMonth(), day.kind() == DayKind.WORKED ? 1 : 0, BigDecimal.ONE, json);
     }
 
     /** Replaces the engine for this test: each credit kind gets its result, and every input is recorded. */
@@ -497,6 +497,38 @@ class PayrollCreditServiceTest {
         assertThat(PayrollCreditService.plan(daily(worked(false, null)))).containsExactly(CreditType.DAY);
         assertThat(PayrollCreditService.plan(salary(worked(true, 60))))
                 .containsExactly(CreditType.SALARY_DAY, CreditType.WEEK_OFF_WORK, CreditType.OVERTIME);
+    }
+
+    @Test
+    void plan_aWorkedDayWithNoMinuteInTheShift_hasNoDayOrWeekOffCredit_onlyItsOvertime() {
+        // In at 19:00 and out at 21:00 after an 18:00 shift end: nothing earned for the day (share 0, plan §18 AJ-8).
+        assertThat(PayrollCreditService.plan(daily(afterTheShift(true, 120)))).containsExactly(CreditType.OVERTIME);
+        assertThat(PayrollCreditService.plan(salary(afterTheShift(false, 120)))).containsExactly(CreditType.OVERTIME);
+        assertThat(PayrollCreditService.plan(daily(afterTheShift(false, null)))).isEmpty();
+    }
+
+    @Test
+    void plan_aSalaryWeekOffWorkedOnlyAfterTheShift_keepsItsWholeSalaryDay_butNoWeekOffWork() {
+        // A Salary week-off is paid whole whether or not the worker came (AI-3), so coming in after the shift never pays
+        // less than staying home; no minute of the shift was worked, so there is no Week-off Work to pay.
+        assertThat(PayrollCreditService.plan(salary(afterTheShift(true, 120))))
+                .containsExactly(CreditType.SALARY_DAY, CreditType.OVERTIME);
+    }
+
+    @Test
+    void plan_aPieceRateDayMadeOutsideTheShift_stillPaysItsUnits() {
+        // Piece Rate is paid per approved unit, whenever they were made (plan §18 AM-3).
+        PayrollIngestionRequest.Day units = new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
+                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(22, 0).toInstant(IST), null, new BigDecimal("40"), 0);
+
+        assertThat(PayrollCreditService.plan(request(PayStructureType.PIECE_RATE, PayrollIngestionRequest.Trial.NONE,
+                units, false))).containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK);
+    }
+
+    /** In at 19:00 and out at 21:00 on {@link #DATE}, after the 18:00 shift end: no minute inside the shift. */
+    private static PayrollIngestionRequest.Day afterTheShift(boolean weekOff, Integer overtimeMinutes) {
+        return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
+                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(21, 0).toInstant(IST), overtimeMinutes, null, 0);
     }
 
     @Test

@@ -26,7 +26,6 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -103,16 +102,20 @@ class CreditRulesLoader {
         BigDecimal overtimeHours = request.day().overtimeMinutes() == null ? BigDecimal.ZERO
                 : BigDecimal.valueOf(request.day().overtimeMinutes()).divide(SIXTY, PayCalculator.MC).stripTrailingZeros();
         boolean worked = request.day().kind() == DayKind.WORKED;
+        BigDecimal share = worked ? request.shift().share(request.day().minutesInShift()) : BigDecimal.ONE;
+        // A Salary day has a worked shift only when the worker was there for some of it (a week-off worked after the
+        // shift ended is paid like a day off, with no shift Extra Pay).
+        boolean shiftWorked = worked && request.day().minutesInShift() > 0;
         return new CreditRules(request, terms, law, engine, monthDays, minimumWage.rate().id(),
                 minimumWage.rate().minDailyRate(), profile, age, decided, hours, units, overtimeHours,
                 window.overlaps(request.shift().start(), request.shift().end()), date.lengthOfMonth(),
-                worked ? 1 : 0, objectMapper);
+                shiftWorked ? 1 : 0, share, objectMapper);
     }
 
     /**
-     * The hours the engine pays (plan §18 AI-6): Daily = the shift's paid hours (no half-day, spec §7.9); Hourly and
-     * Piece Rate = the actual check-in to check-out time, never more than the shift's paid hours. Paid hours are the
-     * shift less an unpaid lunch, the same hours the quote priced.
+     * The hours of one whole shift for Daily, Hourly and Piece Rate (plan §18 AJ-7): the shift less an unpaid lunch,
+     * the hours the quote priced. A part day is paid by its share of the shift ({@link CreditRules#share}), never by
+     * check-in to check-out, so time before the shift and an unpaid lunch are never paid (a 22 Dec bug).
      */
     private static BigDecimal hours(PayrollIngestionRequest request) {
         PayrollIngestionRequest.Shift shift = request.shift();
@@ -121,37 +124,30 @@ class CreditRulesLoader {
             throw new BusinessRuleException("The vacancy's shift has no paid hours (its lunch break is as long as the"
                     + " shift).");
         }
-        if (request.vacancyType() == PayStructureType.DAILY) {
-            return paid;
-        }
-        PayrollIngestionRequest.Day day = request.day();
-        long minutes = Math.max(0, Duration.between(day.checkInAt(), day.checkOutAt()).toMinutes());
-        if (minutes == 0) {
-            throw new BusinessRuleException("No time was worked on " + PayText.date(day.date())
-                    + ": the check-out is not after the check-in.");
-        }
-        BigDecimal actual = BigDecimal.valueOf(minutes).divide(SIXTY, PayCalculator.MC).stripTrailingZeros();
-        return actual.min(paid);
+        return paid;
     }
 
     /**
      * Everything one day's engine runs use, and what each credit saves about them.
      *
      * @param minimumWageRateId the minimum wage rate in force (saved on the credit)
-     * @param workedShifts      1 on a worked day, 0 on a Salary paid day off
+     * @param workedShifts      1 on a day worked inside the shift, 0 on a Salary paid day off (or a week-off worked
+     *                          only outside the shift)
+     * @param share             the day's share of the shift (plan §18 AJ-8): 1 for a whole day or a paid day off, 0 for
+     *                          a worked day with no minute inside the shift ({@link #shareOf} decides per credit)
      */
     record CreditRules(PayrollIngestionRequest request, LockedTerms terms, PreparedLaw law, EngineSettings engine,
                        MonthDays monthDays, UUID minimumWageRateId, BigDecimal minimumDailyWage,
                        WorkerPayrollProfile profile, int workerAge, StatutoryEligibilityService.Result eligibility,
                        BigDecimal hours, BigDecimal units, BigDecimal overtimeHours, boolean nightShift,
-                       int daysInMonth, int workedShifts, ObjectMapper objectMapper) {
+                       int daysInMonth, int workedShifts, BigDecimal share, ObjectMapper objectMapper) {
 
         /** The engine input for one credit of this day. */
         PayInput input(CreditKind kind, Map<UUID, BigDecimal> alreadyThisMonth) {
             PayInput.Credit credit = new PayInput.Credit(kind, request.payRate(), hours, units, daysInMonth,
                     kind == CreditKind.SALARY_DAY ? workedShifts : 1, minimumDailyWage, workerAge,
                     eligibility.notEligibleCategoryIds(), nightShift, alreadyThisMonth,
-                    kind == CreditKind.OVERTIME ? overtimeHours : null);
+                    kind == CreditKind.OVERTIME ? overtimeHours : null, shareOf(kind));
             return new PayInput(law.forEngine(), credit, terms.companyValues(), law.law(), engine.settings(),
                     law.structureNotes());
         }
@@ -179,13 +175,27 @@ class CreditRulesLoader {
             return Optional.ofNullable(law.rateIdByComponentId().get(statutoryComponentId));
         }
 
+        /**
+         * The share a credit of this day pays: the day's share, except an overtime credit (per hour on the whole day's
+         * rate) and a Salary week-off's own day (a week-off is paid whole whether or not the worker came, plan §18 AI-3,
+         * so working part of it never pays less than staying home; only its Week-off Work credit follows the share).
+         * Both are 1.
+         */
+        BigDecimal shareOf(CreditKind kind) {
+            if (kind == CreditKind.OVERTIME || (kind == CreditKind.SALARY_DAY && request.day().weekOff())) {
+                return BigDecimal.ONE;
+            }
+            return share;
+        }
+
         /** The credit's snapshot as JSON (plan §18 AI-20). */
         String snapshotJson(CreditKind kind, Map<UUID, BigDecimal> alreadyThisMonth) {
             PayrollIngestionRequest.Trial trial = request.trial();
             CreditSnapshot.Facts facts = new CreditSnapshot.Facts(request.payRate(), hours, units, daysInMonth,
                     kind == CreditKind.SALARY_DAY ? workedShifts : 1, nightShift, minimumDailyWage, workerAge,
                     profile.dateOfBirth() == null, kind == CreditKind.OVERTIME ? overtimeHours : null,
-                    Map.copyOf(alreadyThisMonth), trial.inTrialWindow(), trial.paid(), trial.passed());
+                    Map.copyOf(alreadyThisMonth), trial.inTrialWindow(), trial.paid(), trial.passed(),
+                    request.day().minutesInShift(), shareOf(kind));
             CreditSnapshot snapshot = new CreditSnapshot(engine.settings(), monthDays, facts, law.versionsUsed(),
                     eligibility.decisions(), law.structureNotes());
             return objectMapper.writeValueAsString(snapshot);

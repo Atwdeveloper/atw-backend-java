@@ -125,6 +125,8 @@ public final class PayCalculator {
 
         private final BigDecimal dim;
         private final BigDecimal hours;
+        /** The share of the shift worked (plan §18 AJ-8); 1 for a whole day and always for an overtime credit. */
+        private final BigDecimal share;
         private final int shifts;
         private final int nights;
 
@@ -164,11 +166,13 @@ public final class PayCalculator {
             this.structureNotes = input.structureNotes();
             this.dim = BigDecimal.valueOf(credit.daysInMonth());
             this.hours = credit.hours();
+            this.share = credit.share();
             // Try it's Salary month has its worked shifts and a Salary day 0 or 1 (readTry L981); any other day credit
-            // is one shift. An Extra Pay credit pays only its own event, never the shift events.
+            // is one shift, unless the worker had no minute inside it (share 0: a Piece Rate day made outside the
+            // shift), which had no shift event. An Extra Pay credit pays only its own event, never the shift events.
             this.shifts = switch (kind) {
                 case SALARY_MONTH, SALARY_DAY -> credit.workedShifts();
-                case DAY -> 1;
+                case DAY -> share.signum() > 0 ? 1 : 0;
                 case OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK -> 0;
             };
             this.nights = credit.nightShift() ? shifts : 0;
@@ -191,17 +195,20 @@ public final class PayCalculator {
         PayResult calculate() {
             // Step 2: what the day (or Try it's Salary month) earns; step 3 needs the minimum-wage floor for Basic. A
             // Salary day is salary ÷ days in month with one day's minimum wage as its floor, so 30 Salary days add up to
-            // exactly the month (everything below is linear in the earning).
+            // exactly the month (everything below is linear in the earning). A part day (plan §18 AJ-8) earns its share
+            // of the shift and its floor shrinks by the same share; Piece Rate still earns per unit.
             BigDecimal minDay = credit.minimumDailyWage();
             BigDecimal earning = switch (type) {
-                case SALARY -> kind == CreditKind.SALARY_MONTH ? credit.payRate() : credit.payRate().divide(dim, MC);
-                case DAILY -> credit.payRate();
-                case HOURLY -> credit.payRate().multiply(hours, MC);
+                case SALARY -> kind == CreditKind.SALARY_MONTH ? credit.payRate()
+                        : credit.payRate().divide(dim, MC).multiply(share, MC);
+                case DAILY -> credit.payRate().multiply(share, MC);
+                case HOURLY -> credit.payRate().multiply(hours, MC).multiply(share, MC);
                 case PIECE_RATE -> credit.payRate().multiply(credit.units(), MC);
             };
             floor = switch (type) {
-                case SALARY -> kind == CreditKind.SALARY_MONTH ? minDay.multiply(dim, MC) : minDay;
-                case DAILY, HOURLY, PIECE_RATE -> minDay.multiply(hours, MC).divide(settings.normalHours(), MC);
+                case SALARY -> kind == CreditKind.SALARY_MONTH ? minDay.multiply(dim, MC) : minDay.multiply(share, MC);
+                case DAILY, HOURLY, PIECE_RATE -> minDay.multiply(hours, MC).divide(settings.normalHours(), MC)
+                        .multiply(share, MC);
             };
 
             breakup = active(spec.breakupInOrder());
@@ -515,10 +522,14 @@ public final class PayCalculator {
             }
         }
 
-        /** A Flat Amount benefit × the pay rate's units in this credit. */
+        /**
+         * A Flat Amount benefit × the pay rate's units in this credit: Hourly per paid hour worked (the shift's paid
+         * hours × the share, plan §18 AJ-8), Piece Rate per unit, Daily per day and Salary per month spread over the
+         * days. A Daily or Salary part day gets the whole day's amount (plan §18 AM-6, for review).
+         */
         private BigDecimal flatAmount(ComponentSpec b) {
             return switch (type) {
-                case HOURLY -> val(b).multiply(hours, MC);
+                case HOURLY -> val(b).multiply(hours, MC).multiply(share, MC);
                 case PIECE_RATE -> val(b).multiply(credit.units(), MC);
                 case DAILY -> val(b);
                 // TODO(1d-question): a monthly Flat Amount is spread over the Salary days, so absences cut it pro rata;
@@ -631,14 +642,19 @@ public final class PayCalculator {
 
         /**
          * One overtime hour's pay, exact (rounded only where it is output): Try it's Salary month ÷ (days in month ×
-         * normal hours); a Salary day ÷ normal hours; a Daily, Hourly or Piece Rate day ÷ its paid hours.
+         * normal hours); a Salary day ÷ normal hours; a Daily, Hourly or Piece Rate day ÷ its paid hours. A part day's
+         * base is its share of the whole day's, so it is divided by the share too: the hour's pay never depends on how
+         * much of the shift the worker was present for (an overtime credit's share is 1 anyway). Piece Rate's earning
+         * is not scaled, so neither is its divisor; a share of 0 (only Piece Rate in real payroll) divides by the hours.
          */
         private BigDecimal perHour(ComponentSpec ot) {
             BigDecimal amount = sumOf(dayBase(), ot.baseComponentIds()).multiply(val(ot), MC);
             if (kind == CreditKind.SALARY_MONTH) {
                 return amount.divide(dim.multiply(settings.normalHours(), MC), MC);
             }
-            return amount.divide(type == PayStructureType.SALARY ? settings.normalHours() : hours, MC);
+            BigDecimal dayHours = type == PayStructureType.SALARY ? settings.normalHours() : hours;
+            boolean earningScaled = type != PayStructureType.PIECE_RATE && share.signum() > 0;
+            return amount.divide(earningScaled ? dayHours.multiply(share, MC) : dayHours, MC);
         }
 
         /**

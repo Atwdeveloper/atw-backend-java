@@ -78,7 +78,8 @@ typically `VALIDATION_ERROR` (400), `RESOURCE_NOT_FOUND` (404), `BUSINESS_RULE_V
 ### 2.1 One calendar day = one record; which day does a punch belong to?
 
 `UNIQUE(vacancy_application_id, attendance_date)` is the single most load-bearing constraint in this
-module — there is no half-day concept anywhere. For a shift that crosses midnight, the **whole shift
+module — there is no half-day concept anywhere (a part day is still one record; since payroll step 1h it is paid by
+its share of the shift, see `docs/payroll-api.md` credit type `DAY`). For a shift that crosses midnight, the **whole shift
 belongs to the date it started**, not the date it ends: a check-in occurring before today's own scheduled
 shift-end time-of-day is attributed to **yesterday's** still-open shift; everything else (including the
 unusual early-morning "dead window" before today's shift has even started) is attributed to **today**. The
@@ -894,8 +895,9 @@ Business rules:
   05-Oct-2026: its pay terms start on the day it was published.`, `Payroll Settings are incomplete on
   05-Oct-2026: set {labels}.`, `The night shift window isn't set in Payroll Settings on 05-Oct-2026.`, a
   missing minimum wage, `The units for 05-Oct-2026 aren't approved yet.`, `The vacancy's shift has no paid
-  hours (its lunch break is as long as the shift).`, `No time was worked on 05-Oct-2026: the check-out is not
-  after the check-in.`, or `Can't work out the day credit for 05-Oct-2026: …`. Anything unexpected reads
+  hours (its lunch break is as long as the shift).`, or `Can't work out the day credit for 05-Oct-2026: …`. (Since
+  step 1h a day with no minute inside the shift is not a problem: it simply earns no day credit, plan §18 AJ-8;
+  a Piece Rate day still pays its approved units.) Anything unexpected reads
   `Unexpected error; see the server logs.` — database or constraint details never reach the response.
 - `problems` and `waiting` list at most **100** entries each (the first ones met), so the response stays small
   even with thousands of assignments; `problemCount` and `waitingCount` always give the full numbers.

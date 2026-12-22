@@ -519,15 +519,21 @@ final class CreditTestFixture {
                 UUID.class, workerId, date, date));
     }
 
-    /** A worked day of a Daily/Hourly assignment exactly as the sweep would hand it to payroll (no trial, no overtime). */
+    /**
+     * A worked day of a Daily/Hourly assignment exactly as the sweep would hand it to payroll (no trial, no overtime;
+     * its minutes inside the shift with no grace).
+     */
     PayrollIngestionRequest workedDay(Assignment a, LocalDate date, UUID attendanceId, LocalTime checkIn,
                                       LocalTime checkOut) {
+        LocalTime from = checkIn.isBefore(SHIFT_START) ? SHIFT_START : checkIn;
+        LocalTime to = checkOut.isAfter(SHIFT_END) ? SHIFT_END : checkOut;
+        int minutesInShift = (int) Math.max(0, java.time.Duration.between(from, to).toMinutes());
         return new PayrollIngestionRequest(a.applicationId(), a.vacancyId(), a.workerId(), a.companyId(),
                 a.designationId(), a.companyAddressId(), a.payType(), a.payRate(),
                 new PayrollIngestionRequest.Shift(SHIFT_START, SHIFT_END, LUNCH_MINUTES, false), false,
                 PayrollIngestionRequest.Trial.NONE,
                 new PayrollIngestionRequest.Day(date, PayrollIngestionRequest.DayKind.WORKED, false, attendanceId,
-                        instant(date, checkIn), instant(date, checkOut), null, null));
+                        instant(date, checkIn), instant(date, checkOut), null, null, minutesInShift));
     }
 
     // ================================================================================================ clean-up

@@ -21,6 +21,7 @@ import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEnd
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
@@ -507,6 +508,22 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void checkOut_afterACheckInLaterThanTheShiftEnd_countsOvertimeFromTheCheckIn() {
+        dayShiftAssignment().stub();
+        // In at 19:00 IST (13:30 UTC), an hour after the 18:00 shift end.
+        stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T13:30:00Z")));
+        stubMatchedFace();
+        stubDefaultSettings(30);
+        stubSaveEchoesArgument();
+
+        // Out at 21:00: 180 minutes after the shift end, but only the 120 after the check-in were worked.
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(21, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.overtimeMinutes()).isEqualTo(120);
+    }
+
+    @Test
     void checkOut_overtimeApplies_manualMode_routesToApproval() {
         dayShiftAssignment().stub();
         stubOpenPunch(openPunch(LocalDate.of(2026, 12, 1), Instant.parse("2026-12-01T03:30:00Z")));
@@ -913,56 +930,175 @@ class AttendanceServiceTest {
         assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isTrue();
     }
 
-    @Test
-    void isTrialPassed_hourlyTrial_exactlyAtThreshold_240Minutes_isNotYetPassed() {
+    /** A finished day punched online between these IST times: final unless the test routes it to approval. */
+    private Attendance finalDay(LocalDate date, LocalTime in, LocalTime out) {
+        Attendance row = openPunch(date, date.atTime(in).atZone(ZONE).toInstant());
+        row.recordCheckOut(date.atTime(out).atZone(ZONE).toInstant(), null, null, false, null, true, 0.9, null);
+        return row;
+    }
+
+    /** The assignment's PRESENT rows as the trial clock reads them: one page, oldest first. */
+    private void stubPresentDays(Attendance... rows) {
+        when(attendances.findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.PRESENT), eq(PageRequest.of(0, 31)))).thenReturn(List.of(rows));
+    }
+
+    /** An Hourly vacancy on the fixture's 9:00-18:00 shift with a 60-minute unpaid lunch: 540 minutes, 480 paid. */
+    private void hourTrial(int hours, int graceMinutes) {
         AssignmentFixture fixture = dayShiftAssignment();
         fixture.vacancyType = VacancyType.HOURLY;
-        fixture.trialPeriodHours = 4;
+        fixture.trialPeriodHours = hours;
         fixture.stub();
-        when(attendances.sumPresentWorkedMinutes(vacancyApplicationId)).thenReturn(new BigDecimal("240"));
-        when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(0L);
+        stubDefaultSettings(graceMinutes);
+    }
 
-        assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isFalse();
+    private boolean trialPassed() {
+        return service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON)).isTrialPassed(vacancyApplicationId);
     }
 
     @Test
-    void isTrialPassed_hourlyTrial_oneMinuteOverThreshold_241Minutes_isPassed() {
-        AssignmentFixture fixture = dayShiftAssignment();
-        fixture.vacancyType = VacancyType.HOURLY;
-        fixture.trialPeriodHours = 4;
-        fixture.stub();
-        when(attendances.sumPresentWorkedMinutes(vacancyApplicationId)).thenReturn(new BigDecimal("241"));
-        when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(0L);
+    void isTrialPassed_hourlyTrial_exactlyAtThreshold_240PaidMinutes_isNotYetPassed() {
+        hourTrial(4, 15);
+        // 9:00-13:30 = 270 of the 540 shift minutes -> 270/540 x 480 paid minutes = exactly 240.
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(13, 30)));
 
-        assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isTrue();
+        assertThat(trialPassed()).isFalse();
     }
 
     @Test
-    void isTrialPassed_salaryTrial_convertsDaysToShiftEquivalentMinutes() {
-        AssignmentFixture fixture = dayShiftAssignment(); // 9-hour shift (9:00-18:00) = 540 minutes/day
+    void isTrialPassed_anExactTieOnARepeatingShare_isNeverRoundedIntoAPass() {
+        // 9:00-17:30 with the 60-minute unpaid lunch: 510 minutes, 450 paid. 9:00-14:40 is 340 minutes, and
+        // 340/510 x 450 = exactly 300, the 5-hour trial; 340/510 = 2/3, which a rounded share pushed just over 300.
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyType = VacancyType.HOURLY;
+        fixture.trialPeriodHours = 5;
+        fixture.shiftEnd = LocalTime.of(17, 30);
+        fixture.stub();
+        stubDefaultSettings(15);
+
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(14, 40)));
+        assertThat(trialPassed()).isFalse();
+
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(14, 41)));
+        assertThat(trialPassed()).isTrue();
+    }
+
+    @Test
+    void isTrialPassed_hourlyTrial_overThreshold_isPassed() {
+        hourTrial(4, 15);
+        // 9:00-13:32 = 272 minutes -> 241.8 paid minutes, past the 240 (spec: 4h00m not passed, 4h01m passed).
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(13, 32)));
+
+        assertThat(trialPassed()).isTrue();
+    }
+
+    @Test
+    void isTrialPassed_aFullDayCountsThePaidMinutesOnly_soTheLunchIsNotCounted() {
+        hourTrial(8, 15);
+        // 22 Dec bug: 9:00-18:00 used to count 540 minutes (lunch included) and pass an 8-hour trial in one day. It is 480
+        // paid minutes: not more than 8 hours yet.
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0)));
+
+        assertThat(trialPassed()).isFalse();
+    }
+
+    @Test
+    void isTrialPassed_timeBeforeTheShiftAndAfterItIsNotCounted() {
+        hourTrial(2, 15);
+        // 7:00-11:00 is 4 clock hours, but only 9:00-11:00 is inside the shift: 120/540 x 480 = 106.7 paid minutes.
+        // 18:00-21:00 on the next day is all after the shift end (overtime): 0.
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(7, 0), LocalTime.of(11, 0)),
+                finalDay(LocalDate.of(2026, 12, 2), LocalTime.of(18, 0), LocalTime.of(21, 0)));
+
+        assertThat(trialPassed()).isFalse();
+    }
+
+    @Test
+    void isTrialPassed_aCheckInWithinTheGraceCountsFromTheShiftStart_andALaterOneFromItsOwnTime() {
+        hourTrial(4, 15);
+        // In at 9:10, out at 13:32. Within the 15-minute grace it counts from 9:00: 272/540 x 480 = 241.8, passed.
+        stubPresentDays(finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 10), LocalTime.of(13, 32)));
+        assertThat(trialPassed()).isTrue();
+
+        // With a 5-minute grace the same 9:10 is late, so it counts from 9:10: 262/540 x 480 = 232.9, not passed.
+        stubDefaultSettings(5);
+        assertThat(trialPassed()).isFalse();
+    }
+
+    @Test
+    void isTrialPassed_aDayStillWaitingForApprovalCountsNothing() {
+        hourTrial(4, 15);
+        Attendance waiting = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        waiting.routeToApproval(ApprovalReason.OVERTIME_MANUAL_MODE);
+        stubPresentDays(waiting);
+
+        assertThat(trialPassed()).isFalse();
+    }
+
+    @Test
+    void isTrialPassed_aPieceRateDayCountsOnlyOnceItsUnitsAreApproved() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyType = VacancyType.PIECE_RATE;
+        fixture.trialPeriodHours = 4;
+        fixture.stub();
+        stubDefaultSettings(15);
+        Attendance day = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        stubPresentDays(day);
+        assertThat(trialPassed()).isFalse(); // no units recorded yet
+
+        day.recordUnitsCompleted(new BigDecimal("40"), UUID.randomUUID());
+        day.markUnitsSelfApproved(UUID.randomUUID(), Instant.parse("2026-12-01T13:00:00Z"));
+        assertThat(trialPassed()).isTrue();
+    }
+
+    @Test
+    void isTrialPassed_salaryTrial_isItsDaysOfPaidMinutes_passedOnlyPastThem() {
+        AssignmentFixture fixture = dayShiftAssignment(); // 480 paid minutes a day (9:00-18:00 less the unpaid lunch)
         fixture.vacancyType = VacancyType.SALARY;
-        fixture.trialPeriodDays = 2; // threshold = 1080 minutes
+        fixture.trialPeriodDays = 2; // threshold = 960 paid minutes
         fixture.stub();
-        when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(0L);
+        stubDefaultSettings(15);
+        Attendance day1 = finalDay(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0), LocalTime.of(18, 0));
+        Attendance day2 = finalDay(LocalDate.of(2026, 12, 2), LocalTime.of(9, 0), LocalTime.of(18, 0));
 
-        when(attendances.sumPresentWorkedMinutes(vacancyApplicationId)).thenReturn(new BigDecimal("1080"));
-        assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isFalse();
+        stubPresentDays(day1, day2);
+        assertThat(trialPassed()).isFalse();
 
-        when(attendances.sumPresentWorkedMinutes(vacancyApplicationId)).thenReturn(new BigDecimal("1081"));
-        assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isTrue();
+        stubPresentDays(day1, day2, finalDay(LocalDate.of(2026, 12, 3), LocalTime.of(9, 0), LocalTime.of(9, 2)));
+        assertThat(trialPassed()).isTrue();
     }
 
     @Test
-    void isTrialPassed_creditsOnLeavePaidDaysAsFullShiftDuration() {
-        AssignmentFixture fixture = dayShiftAssignment();
-        fixture.vacancyType = VacancyType.HOURLY;
-        fixture.trialPeriodHours = 4; // 240 minutes
-        fixture.stub();
-        when(attendances.sumPresentWorkedMinutes(vacancyApplicationId)).thenReturn(BigDecimal.ZERO);
-        // 1 ON_LEAVE_PAID day at a 9-hour (540 min) shift alone clears the 240-minute threshold.
+    void isTrialPassed_creditsOnLeavePaidDaysAsOneShiftsPaidMinutes() {
+        hourTrial(8, 15);
+        stubPresentDays();
+        // 1 ON_LEAVE_PAID day = 480 paid minutes: not more than an 8-hour trial (it used to count 540).
         when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(1L);
+        assertThat(trialPassed()).isFalse();
 
-        assertThat(service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.NOON)).isTrialPassed(vacancyApplicationId)).isTrue();
+        // 2 such days clear it on their own: the present days are never read.
+        when(attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID)).thenReturn(2L);
+        assertThat(trialPassed()).isTrue();
+        verify(attendances, times(1)).findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(any(), any(), any());
+    }
+
+    @Test
+    void isTrialPassed_readsTheNextPageOnlyWhileTheTrialIsNotPassed() {
+        hourTrial(4, 15);
+        // A full page of 31 short final days (9:00-9:05, 4.4 paid minutes each = 137.8) doesn't pass it ...
+        Attendance[] shortDays = new Attendance[31];
+        for (int i = 0; i < 31; i++) {
+            shortDays[i] = finalDay(LocalDate.of(2026, 10, 1).plusDays(i), LocalTime.of(9, 0), LocalTime.of(9, 5));
+        }
+        stubPresentDays(shortDays);
+        // ... so page 1 is read, and its full day passes it; page 2 is never asked for.
+        when(attendances.findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.PRESENT), eq(PageRequest.of(1, 31))))
+                .thenReturn(List.of(finalDay(LocalDate.of(2026, 11, 1), LocalTime.of(9, 0), LocalTime.of(18, 0))));
+
+        assertThat(trialPassed()).isTrue();
+        verify(attendances, never()).findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(any(), any(),
+                eq(PageRequest.of(2, 31)));
     }
 
     // =================================================================================================

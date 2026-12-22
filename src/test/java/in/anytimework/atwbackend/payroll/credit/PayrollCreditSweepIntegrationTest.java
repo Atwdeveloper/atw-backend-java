@@ -235,16 +235,17 @@ class PayrollCreditSweepIntegrationTest {
     // ========================================================================================= Hourly days
 
     /**
-     * Scenario 3 (design 20.5): an Hourly worker who leaves early is paid the hours he was there; a day longer than the
-     * shift is paid at most its paid hours (min(actual span, paid hours)).
+     * Scenario 3 (design 20.5, plan §18 AJ-8): an Hourly worker who leaves early is paid the share of the shift he was
+     * there for, the unpaid lunch taken off in proportion; time before and after the shift is never paid (only overtime
+     * pays after it), so a longer day is paid the shift's paid hours.
      */
     @Test
-    void anHourlyEarlyLeaverIsPaidTheHoursWorkedAndALongerDayOnlyThePaidHours() {
+    void anHourlyPartDayIsPaidItsShareOfTheShift_andTimeOutsideTheShiftIsNotPaid() {
         UUID worker = fx.newWorker();
         Assignment a = fx.assign(worker, fx.company(), VacancyType.HOURLY, new BigDecimal("100.00"), OCT_1, OCT_31,
                 false, null, null, false);
-        fx.present(a, OCT_1, NINE_AM, LocalTime.of(13, 0), null);                 // left after 4 hours
-        fx.present(a, OCT_2, LocalTime.of(8, 30), LocalTime.of(18, 30), null);    // 10 hours on site, 8 paid
+        fx.present(a, OCT_1, NINE_AM, LocalTime.of(13, 0), null);                 // 240 of the 540 shift minutes
+        fx.present(a, OCT_2, LocalTime.of(8, 30), LocalTime.of(18, 30), null);    // 10 hours on site, the whole shift
 
         SweepOutcome outcome = sweep.sweepOne(a.applicationId());
 
@@ -256,9 +257,33 @@ class PayrollCreditSweepIntegrationTest {
         List<CreditRow> credits = fx.credits(a.applicationId());
         assertThat(credits).extracting(CreditRow::type).containsExactly("DAY", "DAY");
         assertThat(money(fx.insidePayRateOf(only(credits, OCT_1, "DAY").id())))
-                .as("100 an hour x 4 hours").isEqualByComparingTo("400.00");
+                .as("100 an hour x 8 paid hours x 240/540").isEqualByComparingTo("355.56");
         assertThat(money(fx.insidePayRateOf(only(credits, OCT_2, "DAY").id())))
                 .as("100 an hour x the 8 paid hours").isEqualByComparingTo("800.00");
+    }
+
+    /**
+     * Plan §18 AJ-8 end to end on a Daily ₹800 (9:00-18:00, unpaid 1-hour lunch = 540 shift minutes), with the grace
+     * read from the database (Payroll Settings' default, 30 minutes): within the grace the day counts from 9:00, past it
+     * from the check-in; leaving early counts to the check-out.
+     */
+    @Test
+    void aDailyPartDayIsPaidItsShareOfTheShift_withTheGraceDecidingWhereALateDayStarts() {
+        UUID worker = fx.newWorker();
+        Assignment a = fx.assign(worker, fx.company(), VacancyType.DAILY, new BigDecimal("800.00"), OCT_1, OCT_31,
+                false, null, null, false);
+        fx.present(a, OCT_1, LocalTime.of(9, 30), SIX_PM, null);              // within the grace: the whole day
+        fx.present(a, OCT_2, LocalTime.of(9, 31), SIX_PM, null);              // 509 of 540 minutes
+        fx.present(a, OCT_3, LocalTime.of(13, 0), LocalTime.of(17, 0), null); // 240 of 540 minutes
+
+        sweep.sweepOne(a.applicationId());
+
+        List<CreditRow> credits = fx.credits(a.applicationId());
+        assertThat(money(fx.insidePayRateOf(only(credits, OCT_1, "DAY").id()))).isEqualByComparingTo("800.00");
+        assertThat(money(fx.insidePayRateOf(only(credits, OCT_2, "DAY").id())))
+                .as("800 x 509/540").isEqualByComparingTo("754.07");
+        assertThat(money(fx.insidePayRateOf(only(credits, OCT_3, "DAY").id())))
+                .as("800 x 240/540").isEqualByComparingTo("355.56");
     }
 
     // ======================================================================================== unpaid trial

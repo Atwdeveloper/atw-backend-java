@@ -86,6 +86,8 @@ class PayrollCreditSweepServiceTest {
         when(assignmentEnding.markPayrollSettled(any(), any())).thenReturn(true);
         // The check-out rule's overtime threshold: past a 15-minute grace (no "starts after" hours above it).
         when(attendanceService.minimumOvertimeMinutes(any(), any())).thenReturn(OptionalInt.of(16));
+        // By default a worked day is a whole 9:00-18:00 shift (its minutes inside the shift, AJ-8).
+        when(attendanceService.minutesInShift(any(), any())).thenReturn(540L);
         // By default the worker has come at least once, so a Salary week-off is paid; the FIRST_DAY_PENDING tests stub
         // "no row at all".
         when(attendances.findLatestAttendanceDate(any())).thenReturn(Optional.of(oct(1)));
@@ -375,6 +377,8 @@ class PayrollCreditSweepServiceTest {
         stubCreditedThrough(oct(13));
         Attendance row = worked(YESTERDAY, LocalTime.of(9, 5), LocalTime.of(17, 40), null);
         stubRows(YESTERDAY, YESTERDAY, row);
+        // Attendance's figure for the day (9:05 is within the grace, so 9:00 to 17:40) goes to payroll as it is.
+        when(attendanceService.minutesInShift(any(), eq(row))).thenReturn(520L);
 
         SweepOutcome outcome = service().sweepOne(id);
 
@@ -391,7 +395,7 @@ class PayrollCreditSweepServiceTest {
         assertThat(request.overtimeAllowed()).isFalse();
         assertThat(request.trial()).isEqualTo(Trial.NONE);
         assertThat(request.day()).isEqualTo(new Day(YESTERDAY, DayKind.WORKED, false, row.getId(), row.getCheckInAt(),
-                row.getCheckOutAt(), null, null));
+                row.getCheckOutAt(), null, null, 520));
         assertThat(outcome.daysProcessed()).isEqualTo(1);
         assertThat(outcome.creditsCreated()).isEqualTo(1);
     }
@@ -518,6 +522,21 @@ class PayrollCreditSweepServiceTest {
 
         List<Integer> paid = ingested(3).stream().map(r -> r.day().overtimeMinutes()).toList();
         assertThat(paid).containsExactly(60, 45, null);
+    }
+
+    @Test
+    void overtime_afterACheckInLaterThanTheShiftEnd_countsOnlyFromTheCheckIn() {
+        Fixture fixture = new Fixture();
+        fixture.overtimeAllowed = true;
+        fixture.stub();
+        stubCreditedThrough(oct(13));
+        // In at 19:00, after the 18:00 shift end, out at 21:00: 180 minutes counted from the shift end were recorded,
+        // but only the 120 minutes after the check-in were worked.
+        stubRows(YESTERDAY, YESTERDAY, worked(YESTERDAY, LocalTime.of(19, 0), LocalTime.of(21, 0), 180));
+
+        service().sweepOne(id);
+
+        assertThat(ingested(1).get(0).day().overtimeMinutes()).isEqualTo(120);
     }
 
     @Test
@@ -694,7 +713,7 @@ class PayrollCreditSweepServiceTest {
     void unpaidTrialNotPassed_daysAreSentForHolding_withTheTrialWindowLabel() {
         Fixture fixture = new Fixture();
         fixture.type = VacancyType.HOURLY;
-        fixture.trialHours = 10; // a 9-hour scheduled shift (lunch included) -> a 2-day window: the 5th and 6th
+        fixture.trialHours = 10; // 8 paid hours a shift (9:00-18:00 less the unpaid lunch) -> a 2-day window: the 5th and 6th
         fixture.stub();
         when(attendanceService.isTrialPassed(id)).thenReturn(false);
         stubRows(oct(5), oct(7), worked(oct(5)), worked(oct(6)), worked(oct(7)));
@@ -707,6 +726,21 @@ class PayrollCreditSweepServiceTest {
         assertThat(trials).allMatch(Trial::holdCredits);
         verify(payroll, never()).releaseHeldCredits(any());
         verify(payroll, never()).forfeitHeldCredits(any());
+    }
+
+    @Test
+    void hourTrialWindow_countsThePaidHoursStrictly_soAnEightHourTrialOnEightPaidHoursRunsTwoDays() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.HOURLY;
+        fixture.trialHours = 8; // 9:00-18:00 less the 1-hour unpaid lunch = 8 paid hours; passing needs more than 8
+        fixture.trialPaid = true;
+        fixture.stub();
+        when(attendanceService.isTrialPassed(id)).thenReturn(false);
+        stubRows(oct(5), oct(7), worked(oct(5)), worked(oct(6)), worked(oct(7)));
+
+        service(oct(8)).sweepOne(id);
+
+        assertThat(ingested(3).stream().map(r -> r.trial().inTrialWindow()).toList()).containsExactly(true, true, false);
     }
 
     @Test

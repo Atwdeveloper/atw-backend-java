@@ -203,8 +203,7 @@ public class PayrollCreditSweepService {
         Waiting waiting = null;
         if (!from.isAfter(walkEnd)) {
             PayStructureType type = PayStructureType.valueOf(assignment.vacancyType().name());
-            Shift shift = new Shift(assignment.shiftStartTime(), assignment.shiftEndTime(),
-                    assignment.lunchDurationMinutes(), assignment.lunchPaid());
+            Shift shift = AttendanceService.shiftOf(assignment);
             // A day-1 no-show gets nothing at all (AI-4; once ended, leavingDay walks nothing), so a Salary week-off
             // before the worker's first attendance waits for day 1 instead of being paid now: day 1 may still turn out
             // a no-show (step 1f review). Today's check-in counts as attendance.
@@ -261,11 +260,12 @@ public class PayrollCreditSweepService {
                 return new Waiting(id, date, WaitingReason.CHECKOUT_MISSING);
             }
             boolean pieceRate = walk.type() == PayStructureType.PIECE_RATE;
-            if (pieceRate && !unitsApproved(row)) {
+            if (pieceRate && !AttendanceService.unitsApproved(row)) {
                 return new Waiting(id, date, WaitingReason.UNITS_PENDING);
             }
             Day worked = new Day(date, DayKind.WORKED, weekOff, row.getId(), row.getCheckInAt(), row.getCheckOutAt(),
-                    paidOvertimeMinutes(walk.assignment(), row), pieceRate ? row.getUnitsCompleted() : null);
+                    paidOvertimeMinutes(walk.assignment(), row), pieceRate ? row.getUnitsCompleted() : null,
+                    Math.toIntExact(attendanceService.minutesInShift(walk.assignment(), row)));
             ingest(walk, worked, progress);
         }
         return null;
@@ -279,19 +279,20 @@ public class PayrollCreditSweepService {
 
     /**
      * The overtime minutes payroll pays for a worked day: the recorded minutes, but never more than the time from the
-     * scheduled shift end (on the next day for a shift that crosses midnight) to the check-out, and nothing when that
-     * time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours). Plan §18 AI-29: a
-     * manual edit of the check-out doesn't recompute the recorded minutes, so the sweep re-checks them against the
-     * check-out on file. {@code null} when the vacancy doesn't allow overtime or nothing is left to pay.
+     * scheduled shift end (on the next day for a shift that crosses midnight; the check-in when the worker only came
+     * after it) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at
+     * least the "starts after" hours). Plan §18 AI-29: a manual edit of the check-out doesn't recompute the recorded
+     * minutes, so the sweep re-checks them against the check-out on file. {@code null} when the vacancy doesn't allow
+     * overtime or nothing is left to pay.
      */
     Integer paidOvertimeMinutes(VacancyAssignmentSummary assignment, Attendance row) {
         Integer recorded = row.getOvertimeMinutes();
         if (!assignment.overtimeAllowed() || recorded == null || recorded <= 0) {
             return null;
         }
-        Instant scheduledEnd = AttendanceService.scheduledEndDateTime(row.getAttendanceDate(),
-                assignment.shiftStartTime(), assignment.shiftEndTime()).atZone(clock.getZone()).toInstant();
-        long afterShiftEnd = Math.max(0, Duration.between(scheduledEnd, row.getCheckOutAt()).toMinutes());
+        Instant overtimeFrom = AttendanceService.overtimeCountsFrom(row.getCheckInAt(), row.getAttendanceDate(),
+                assignment, clock.getZone());
+        long afterShiftEnd = Math.max(0, Duration.between(overtimeFrom, row.getCheckOutAt()).toMinutes());
         OptionalInt minimum = attendanceService.minimumOvertimeMinutes(assignment, row.getAttendanceDate());
         if (minimum.isEmpty() || afterShiftEnd < minimum.getAsInt()) {
             return null; // e.g. the check-out was edited back inside the grace or below the "starts after" hours
@@ -385,24 +386,19 @@ public class PayrollCreditSweepService {
 
     /**
      * The last day of the trial window, a label payroll saves on each credit ({@code trial}). Salary: the trial's days
-     * counted from the first employed day. Other types: as many days as it takes the scheduled shift (start to end) to
-     * cover the trial's hours, rounded up. Only called when the vacancy has a trial.
+     * counted from the first employed day. Other types: the days whole shifts take to pass the trial's hours, counted
+     * in the shift's paid minutes (plan §18 AL-8) and strictly, as the trial clock and the publish fit check count them
+     * (a 4-hour trial on 4 paid hours a day passes on day 2). Only called when the vacancy has a trial.
      */
     private static LocalDate trialWindowEnd(VacancyAssignmentSummary assignment, LocalDate start) {
         long days;
         if (assignment.vacancyType() == VacancyType.SALARY) {
             days = assignment.trialPeriodDays();
         } else {
-            long shiftMinutes = AttendanceService.shiftDurationMinutes(assignment.shiftStartTime(),
-                    assignment.shiftEndTime());
-            days = (assignment.trialPeriodHours() * 60L + shiftMinutes - 1) / shiftMinutes;
+            long paidMinutes = Math.max(1, AttendanceService.shiftOf(assignment).paidMinutes());
+            days = assignment.trialPeriodHours() * 60L / paidMinutes + 1;
         }
         return start.plusDays(days - 1);
-    }
-
-    private static boolean unitsApproved(Attendance row) {
-        return row.getUnitsApprovalStatus() == ApprovalStatus.APPROVED
-                || row.getUnitsApprovalStatus() == ApprovalStatus.SELF_APPROVED;
     }
 
     /**

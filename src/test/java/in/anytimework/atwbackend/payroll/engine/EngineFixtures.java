@@ -269,6 +269,7 @@ public final class EngineFixtures {
         private boolean night;
         private final Map<UUID, BigDecimal> already = new LinkedHashMap<>();
         private BigDecimal otHours;
+        private BigDecimal share = BigDecimal.ONE;
 
         SampleBuilder kind(CreditKind value) {
             kind = value;
@@ -346,6 +347,12 @@ public final class EngineFixtures {
             return this;
         }
 
+        /** The share of the shift worked (plan §18 AJ-8), exact: e.g. {@code share(300, 540)} for 13:00-18:00 of 9-18. */
+        SampleBuilder share(long minutesPresent, long shiftMinutes) {
+            share = BigDecimal.valueOf(minutesPresent).divide(BigDecimal.valueOf(shiftMinutes), PayCalculator.MC);
+            return this;
+        }
+
         /** The credit, a worked day unless {@link #kind} says otherwise. */
         PayInput.Credit build() {
             return build(null);
@@ -356,7 +363,7 @@ public final class EngineFixtures {
             CreditKind k = kind != null ? kind
                     : type == PayStructureType.SALARY ? CreditKind.SALARY_MONTH : CreditKind.DAY;
             return new PayInput.Credit(k, rate, hours, units, dim, shifts, minDay, age, notEligible, night, already,
-                    otHours);
+                    otHours, share);
         }
     }
 

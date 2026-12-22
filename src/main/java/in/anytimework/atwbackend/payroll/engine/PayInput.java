@@ -100,6 +100,14 @@ public record PayInput(
      *                               ceiling pays at most {@code ceiling × rate ÷ 100} a month less this. {@code null}
      *                               means nothing yet
      * @param overtimeHours          {@link CreditKind#OVERTIME} only: the approved overtime hours (0 or more)
+     * @param share                  the share of the shift the worker was present for (plan §18 AJ-8), from 0 to 1;
+     *                               1 for a whole day. It scales the earning and the minimum-wage floor of a day credit
+     *                               and of the Week-off and Festival Work credits (they are worked out on that day's
+     *                               pay), and an Hourly Flat Amount benefit (it is per hour); Piece Rate's earning stays
+     *                               per unit (only its floor scales, so a Piece Rate day outside the shift has share 0
+     *                               and no floor). Payroll sends 0 only for Piece Rate: a day of any other type with no
+     *                               minute in the shift earns nothing and gets no credit. An {@link CreditKind#OVERTIME}
+     *                               credit is per hour on the whole day's rate, so its share is always 1
      */
     public record Credit(
             CreditKind kind,
@@ -113,7 +121,8 @@ public record PayInput(
             Set<UUID> notEligibleCategoryIds,
             boolean nightShift,
             Map<UUID, BigDecimal> alreadyThisMonth,
-            BigDecimal overtimeHours) {
+            BigDecimal overtimeHours,
+            BigDecimal share) {
 
         public Credit {
             Objects.requireNonNull(kind, "kind");
@@ -131,11 +140,27 @@ public record PayInput(
             if (kind == CreditKind.OVERTIME && (overtimeHours == null || overtimeHours.signum() < 0)) {
                 throw new IllegalArgumentException("An overtime credit needs its hours (0 or more)");
             }
+            Objects.requireNonNull(share, "share");
+            if (share.signum() < 0 || share.compareTo(BigDecimal.ONE) > 0) {
+                throw new IllegalArgumentException("share must be from 0 to 1, not " + share);
+            }
+            if (kind == CreditKind.OVERTIME && share.compareTo(BigDecimal.ONE) != 0) {
+                throw new IllegalArgumentException("An overtime credit is paid per hour on the whole day's rate, so its"
+                        + " share is 1, not " + share);
+            }
             notEligibleCategoryIds = notEligibleCategoryIds == null || notEligibleCategoryIds.isEmpty()
                     ? Set.of()
                     : Collections.unmodifiableSet(new LinkedHashSet<>(notEligibleCategoryIds.stream()
                             .filter(Objects::nonNull).toList()));
             alreadyThisMonth = copyAmounts(alreadyThisMonth);
+        }
+
+        /** A whole day ({@code share} 1): what Try it, the quote and the Activate samples always work out. */
+        public Credit(CreditKind kind, BigDecimal payRate, BigDecimal hours, BigDecimal units, int daysInMonth,
+                      int workedShifts, BigDecimal minimumDailyWage, int workerAge, Set<UUID> notEligibleCategoryIds,
+                      boolean nightShift, Map<UUID, BigDecimal> alreadyThisMonth, BigDecimal overtimeHours) {
+            this(kind, payRate, hours, units, daysInMonth, workedShifts, minimumDailyWage, workerAge,
+                    notEligibleCategoryIds, nightShift, alreadyThisMonth, overtimeHours, BigDecimal.ONE);
         }
 
         /** What {@code rowId} already took this month (0 when nothing). */

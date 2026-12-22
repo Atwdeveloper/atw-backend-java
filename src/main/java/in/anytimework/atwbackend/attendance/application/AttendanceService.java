@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
@@ -28,7 +29,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -69,6 +69,9 @@ import java.util.UUID;
 public class AttendanceService {
 
     private static final Logger log = LoggerFactory.getLogger(AttendanceService.class);
+
+    /** How many present days the trial clock reads at a time; it stops at the page where the trial is passed. */
+    private static final int TRIAL_CLOCK_PAGE_SIZE = 31;
 
     private final AttendanceRepository attendances;
     private final VacancyAssignmentLookupService scheduleLookup;
@@ -197,7 +200,8 @@ public class AttendanceService {
 
         Instant now = clock.instant();
         AttendanceSettingView settings = settingService.getEffective(assignment.companyId(), fact.getAttendanceDate());
-        CheckOutComputation computation = computeCheckOut(now, fact.getAttendanceDate(), assignment, settings);
+        CheckOutComputation computation = computeCheckOut(fact.getCheckInAt(), now, fact.getAttendanceDate(), assignment,
+                settings);
 
         fact.recordCheckOut(now, latitude, longitude, mockLocation, deviceId, true, verification.score(), computation.overtimeMinutes());
         if (computation.routeReason() != null && fact.getApprovalStatus() == ApprovalStatus.NOT_REQUIRED) {
@@ -352,9 +356,17 @@ public class AttendanceService {
     }
 
     /**
-     * Trial-period pass/fail, determined purely by cumulative ELAPSED WORKED TIME (never wall-clock
+     * Trial-period pass/fail, determined purely by cumulative PAID WORKED TIME (never wall-clock
      * calendar time) - see this method's own threshold derivation in {@link #trialThresholdMinutes}.
      * {@code true} when no trial is configured at all (trivially satisfied - there is nothing to pass).
+     *
+     * <p>Plan §18 AL-8 (fixes a 22 Dec bug): each final day ({@link #isFinalWorkedDay}) counts its share of the
+     * shift's paid minutes (the paid minutes × the minutes present inside the shift ÷ the shift's minutes: time before
+     * the shift, after it and an unpaid lunch never count), the same measure payroll pays by and the publish fit check
+     * uses. A day still waiting for approval counts nothing yet, and overtime never counts. Each paid-leave day counts
+     * one shift's paid minutes. Both sides are compared multiplied by the shift's minutes, in whole numbers, so a part
+     * day's share is never rounded and an exact tie is never pushed over the line. The present days are read in date
+     * order, a page at a time, and the reading stops as soon as the trial is passed.</p>
      * A query, not an action: this never pays anyone or mutates anything (the actual financial
      * consequence is explicitly a later payroll phase's job) - callers re-evaluate it whenever they need
      * the current answer (e.g. at the same point the 3-consecutive-absence auto-exit fires, per the
@@ -364,34 +376,54 @@ public class AttendanceService {
     @Transactional(readOnly = true)
     public boolean isTrialPassed(UUID vacancyApplicationId) {
         VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
-        Long thresholdMinutes = trialThresholdMinutes(assignment);
+        PayrollIngestionRequest.Shift shift = shiftOf(assignment);
+        Long thresholdMinutes = trialThresholdMinutes(assignment, shift);
         if (thresholdMinutes == null) {
             return true;
         }
-        BigDecimal presentMinutes = attendances.sumPresentWorkedMinutes(vacancyApplicationId);
+        boolean pieceRate = assignment.vacancyType() == VacancyType.PIECE_RATE;
+        long span = shift.spanMinutes();
+        long paidMinutes = shift.paidMinutes();
+        // Everything below is in paid minutes × span (whole numbers): a day present m minutes inside the shift counts
+        // paidMinutes × m ÷ span paid minutes, so × span it is paidMinutes × m, exact.
+        long target = Math.multiplyExact(thresholdMinutes, span);
         long onLeavePaidDays = attendances.countByVacancyApplicationIdAndStatus(vacancyApplicationId, AttendanceStatus.ON_LEAVE_PAID);
-        long shiftMinutes = shiftDurationMinutes(assignment.shiftStartTime(), assignment.shiftEndTime());
-        BigDecimal totalWorkedMinutes = presentMinutes.add(BigDecimal.valueOf(onLeavePaidDays * shiftMinutes));
+        long counted = Math.multiplyExact(onLeavePaidDays, paidMinutes * span);
         // Strictly GREATER than the threshold, not >= - the governing spec's own worked example is explicit:
         // for a 4-hour trial, 4h00m of worked time is "not yet passed", only 4h01m (and beyond) "is passed".
-        return totalWorkedMinutes.compareTo(BigDecimal.valueOf(thresholdMinutes)) > 0;
+        if (counted > target) {
+            return true;
+        }
+        for (int page = 0; ; page++) {
+            List<Attendance> rows = attendances.findByVacancyApplicationIdAndStatusOrderByAttendanceDateAsc(
+                    vacancyApplicationId, AttendanceStatus.PRESENT, PageRequest.of(page, TRIAL_CLOCK_PAGE_SIZE));
+            for (Attendance row : rows) {
+                if (isFinalWorkedDay(row, pieceRate)) {
+                    counted += paidMinutes * Math.min(minutesInShift(assignment, row), span);
+                    if (counted > target) {
+                        return true;
+                    }
+                }
+            }
+            if (rows.size() < TRIAL_CLOCK_PAGE_SIZE) {
+                return false;
+            }
+        }
     }
 
     /**
-     * {@code SALARY} vacancies express their trial in DAYS - interpreted as that many equivalent
-     * scheduled-shift-lengths of worked time (a judgment call: the governing spec gives a worked HOURS
-     * example for the "other" types but never spells out how a day-based SALARY trial converts to
-     * elapsed-worked-time; multiplying the configured day count by this vacancy's own shift duration is the
-     * only reading that keeps "elapsed WORKED time, not calendar time" self-consistent across both
-     * variants - flagged for explicit confirmation). Every other type expresses its trial directly in
-     * HOURS. {@code null} when this vacancy has no trial configured at all for its own type.
+     * The trial's length in paid minutes (plan §18 AL-8, the measure the publish fit check uses). {@code SALARY}
+     * vacancies express their trial in DAYS - that many of the shift's paid minutes (start to end less an unpaid lunch,
+     * AJ-7), the reading that keeps "elapsed WORKED time, not calendar time" self-consistent across both variants.
+     * Every other type expresses its trial directly in HOURS. {@code null} when this vacancy has no trial configured at
+     * all for its own type.
      */
-    private Long trialThresholdMinutes(VacancyAssignmentSummary assignment) {
+    private static Long trialThresholdMinutes(VacancyAssignmentSummary assignment, PayrollIngestionRequest.Shift shift) {
         if (assignment.vacancyType() == VacancyType.SALARY) {
             if (assignment.trialPeriodDays() == null) {
                 return null;
             }
-            return assignment.trialPeriodDays() * shiftDurationMinutes(assignment.shiftStartTime(), assignment.shiftEndTime());
+            return assignment.trialPeriodDays() * shift.paidMinutes();
         }
         if (assignment.trialPeriodHours() == null) {
             return null;
@@ -400,14 +432,38 @@ public class AttendanceService {
     }
 
     /**
-     * The scheduled shift's length in minutes, start to end (the end is on the next day when it is at or before the
-     * start). Package-private: the payroll sweep sizes an Hourly / Daily / Piece Rate trial window with it.
+     * A checked-out day's minutes present inside its shift (plan §18 AJ-8, {@link ShiftPresence}), with the company's
+     * grace on that date: payroll pays the day by their share of the shift, and the trial clock counts the same time.
+     * Package-private: the payroll sweep hands it to payroll with each worked day.
      */
-    static long shiftDurationMinutes(LocalTime shiftStart, LocalTime shiftEnd) {
-        long startMinute = shiftStart.toSecondOfDay() / 60L;
-        long endMinute = shiftEnd.toSecondOfDay() / 60L;
-        long duration = endMinute - startMinute;
-        return duration > 0 ? duration : duration + 24 * 60L; // crosses midnight
+    long minutesInShift(VacancyAssignmentSummary assignment, Attendance row) {
+        int graceMinutes = settingService.getEffective(assignment.companyId(), row.getAttendanceDate()).graceMinutes();
+        return ShiftPresence.minutesInShift(row.getCheckInAt(), row.getCheckOutAt(), row.getAttendanceDate(),
+                assignment.shiftStartTime(), assignment.shiftEndTime(), graceMinutes, clock.getZone());
+    }
+
+    /**
+     * Whether a day is final for pay: a {@code PRESENT} row with nothing pending approval, checked out, and for Piece
+     * Rate its units approved - the days the payroll sweep credits. The trial clock counts only these (plan §18 AL-8),
+     * so a day still waiting for approval never passes a trial. Package-private: the sweep shares the units rule.
+     */
+    static boolean isFinalWorkedDay(Attendance row, boolean pieceRate) {
+        return row.getStatus() == AttendanceStatus.PRESENT
+                && row.getApprovalStatus() != ApprovalStatus.PENDING_APPROVAL
+                && row.getCheckOutAt() != null
+                && (!pieceRate || unitsApproved(row));
+    }
+
+    /** Whether a Piece Rate day's units are approved (by a second admin, or self-approved when no other admin can). */
+    static boolean unitsApproved(Attendance row) {
+        return row.getUnitsApprovalStatus() == ApprovalStatus.APPROVED
+                || row.getUnitsApprovalStatus() == ApprovalStatus.SELF_APPROVED;
+    }
+
+    /** The vacancy's shift as payroll reads it (plan §18 AJ-7). Package-private: the payroll sweep sends it too. */
+    static PayrollIngestionRequest.Shift shiftOf(VacancyAssignmentSummary assignment) {
+        return new PayrollIngestionRequest.Shift(assignment.shiftStartTime(), assignment.shiftEndTime(),
+                assignment.lunchDurationMinutes(), assignment.lunchPaid());
     }
 
     /**
@@ -474,11 +530,10 @@ public class AttendanceService {
      * date (payroll redesign step 1e, {@link VacancyPayTermsService#overtimeStartsAfterHours}); no locked value
      * (no Overtime Pay in the version, or no terms) means overtime never applies.</p>
      */
-    private CheckOutComputation computeCheckOut(Instant checkOutAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
-                                                AttendanceSettingView settings) {
-        LocalDateTime scheduledEnd = scheduledEndDateTime(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime());
-        Instant scheduledEndInstant = scheduledEnd.atZone(clock.getZone()).toInstant();
-        long minutesPastShiftEnd = Duration.between(scheduledEndInstant, checkOutAt).toMinutes();
+    private CheckOutComputation computeCheckOut(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate,
+                                                VacancyAssignmentSummary assignment, AttendanceSettingView settings) {
+        Instant overtimeFrom = overtimeCountsFrom(checkInAt, attendanceDate, assignment, clock.getZone());
+        long minutesPastShiftEnd = Duration.between(overtimeFrom, checkOutAt).toMinutes();
 
         if (minutesPastShiftEnd < 0 || minutesPastShiftEnd <= settings.graceMinutes()) {
             return new CheckOutComputation(null, null);
@@ -513,6 +568,17 @@ public class AttendanceService {
             return OptionalInt.empty();
         }
         return OptionalInt.of((int) Math.max(settings.graceMinutes() + 1L, startsAfterHours.getAsInt() * 60L));
+    }
+
+    /**
+     * Where overtime starts counting: the scheduled shift end, or the check-in when the worker only came after it (time
+     * before the check-in was never worked). Package-private: the payroll sweep re-checks paid overtime from it.
+     */
+    static Instant overtimeCountsFrom(Instant checkInAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
+                                      ZoneId zone) {
+        Instant scheduledEnd = scheduledEndDateTime(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime())
+                .atZone(zone).toInstant();
+        return checkInAt != null && checkInAt.isAfter(scheduledEnd) ? checkInAt : scheduledEnd;
     }
 
     /**

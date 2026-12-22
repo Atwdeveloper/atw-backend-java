@@ -258,8 +258,16 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             kinds.add(CreditType.SALARY_DAY);
             return kinds;
         }
-        kinds.add(salary ? CreditType.SALARY_DAY : CreditType.DAY);
-        if (day.weekOff()) {
+        // A worked day with no minute inside the shift (checked in after the shift ended) earns nothing for its time:
+        // its share is 0 (plan §18 AJ-8), so it has no day or week-off credit and only its overtime can still be paid.
+        // Two exceptions: Piece Rate is paid per approved unit, whenever they were made; and a Salary week-off is paid
+        // whole whether or not the worker came (AI-3), so its Salary day stays.
+        boolean pieceRate = request.vacancyType() == PayStructureType.PIECE_RATE;
+        boolean timePaid = day.anyTimeInShift() || pieceRate;
+        if (timePaid || (salary && day.weekOff())) {
+            kinds.add(salary ? CreditType.SALARY_DAY : CreditType.DAY);
+        }
+        if (day.weekOff() && timePaid) {
             kinds.add(CreditType.WEEK_OFF_WORK);
         }
         if (request.overtimeAllowed() && day.overtimeMinutes() != null && day.overtimeMinutes() > 0) {

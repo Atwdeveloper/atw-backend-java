@@ -29,7 +29,7 @@ record CreditSnapshot(PaySettings settings, MonthDays monthDays, Facts facts,
     /**
      * The facts of one credit.
      *
-     * @param hours             the hours the engine used (empty for Salary)
+     * @param hours             the hours of one whole shift the engine used (empty for Salary)
      * @param overtimeHours     an overtime credit's hours
      * @param workerAge         the age the statutory age rules used (0 when the date of birth is missing)
      * @param dateOfBirthMissing whether the age is a stand-in because no date of birth is on file
@@ -37,10 +37,12 @@ record CreditSnapshot(PaySettings settings, MonthDays monthDays, Facts facts,
      * @param inTrialWindow     the trial label
      * @param trialPaid         whether the vacancy pays its trial whatever the outcome
      * @param trialPassed       whether the trial had passed when the credit was made
+     * @param minutesInShift    a worked day's minutes present inside the shift (empty for a paid day off)
+     * @param share             the share of the shift the credit paid (plan §18 AJ-8; 1 for a whole day and overtime)
      */
     record Facts(BigDecimal payRate, BigDecimal hours, BigDecimal units, int daysInMonth, int workedShifts,
                  boolean nightShift, BigDecimal minimumDailyWage, int workerAge, boolean dateOfBirthMissing,
                  BigDecimal overtimeHours, Map<UUID, BigDecimal> alreadyThisMonth, boolean inTrialWindow,
-                 boolean trialPaid, boolean trialPassed) {
+                 boolean trialPaid, boolean trialPassed, Integer minutesInShift, BigDecimal share) {
     }
 }

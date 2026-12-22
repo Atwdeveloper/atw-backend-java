@@ -34,8 +34,8 @@ those.
 >   salary. Unpaid absences get nothing. (This fixes the old bug where Salary week-offs were never paid.)
 > - **Worked week-off:** the normal day credit **plus** an extra `WEEK_OFF_WORK` credit.
 > - **Overtime:** approved overtime becomes its own `OVERTIME` credit (only when the vacancy allows
->   overtime), never more than the time from the scheduled shift end to the check-out (and nothing when that
->   time is within the grace or below the "starts after" hours).
+>   overtime), never more than the time from the scheduled shift end (or the check-in, when later) to the
+>   check-out (and nothing when that time is within the grace or below the "starts after" hours).
 > - **Trial:** a trial day is a normal credit with `trial = true` (the `TRIAL` credit type is gone). An unpaid
 >   trial keeps its credits `HELD`; **passed → released** (`OPEN`), **not passed when the assignment
 >   finishes → forfeited**.
@@ -521,7 +521,7 @@ exactly per the business spec's worked example:
 | Leaves **before** scheduled shift end | actual time (no grace applied) | none |
 | Leaves **within grace** after shift end | scheduled shift end | none |
 | Leaves **beyond grace**, but not enough extra time to count as overtime | still only scheduled shift end | none |
-| Leaves beyond grace **and** meets the configured overtime minimum | full actual time past shift end is recorded as `overtime_minutes` | routed to approval only if the company's overtime mode is `MANUAL` |
+| Leaves beyond grace **and** meets the configured overtime minimum | full actual time past shift end is recorded as `overtime_minutes` (since step 1h counted from the check-in when the worker came after the shift end: in 19:00, out 21:00 after an 18:00 end = 120 minutes) | routed to approval only if the company's overtime mode is `MANUAL` |
 
 ### 3.3 Manual entry, bulk entry, and "forgotten checkout"
 
@@ -588,9 +588,14 @@ decrement `headcount_filled` and raise an auto-refill signal.
 
 ### 3.6 Trial pass/fail
 
-`isTrialPassed` — purely about **cumulative worked time**, never wall-clock calendar time. A `SALARY`
-vacancy's trial is expressed in **days** (interpreted as that many equivalent shift-lengths of worked time);
-every other type expresses it directly in **hours**. The trial is "passed" only once worked time is
+`isTrialPassed` — purely about **cumulative paid worked time**, never wall-clock calendar time. A `SALARY`
+vacancy's trial is expressed in **days** (that many of the shift's paid minutes: start to end minus an unpaid
+lunch); every other type expresses it directly in **hours**. Since step 1h (plan §18 AL-8, a 22 Dec bug fix) each
+day counts its share of the shift's paid minutes — the same measure payroll pays by and the publish fit check
+uses — so time before or after the shift and an unpaid lunch never count, overtime never counts, and a day still
+waiting for approval (or, for Piece Rate, for its units) counts nothing yet. A paid-leave day counts one shift's
+paid minutes. *Example:* an 8-hour trial on a 9:00–18:00 shift with a 1-hour unpaid lunch is not passed by one
+full day (480 paid minutes, not more than 8 hours); it used to be (540 minutes counted). The trial is "passed" only once worked time is
 *strictly greater* than the threshold (per the business spec's own worked example: exactly 4h00m is "not
 yet passed," only 4h01m+ is). This is re-evaluated fresh every time it's asked — it never gets written down
 as a one-time flag. Since step 1g the unit is enforced when the vacancy is saved (the other unit is refused,
@@ -804,9 +809,21 @@ uses), called by the credit writer `payroll/credit/application/PayrollCreditServ
 1. **Find the rules on the credit date:** the vacancy's locked Pay Structure version and values
    (`vacancy_pay_structure`), the statutory versions, the minimum wage and the Payroll Settings. If one is
    missing, the day stops with a message saying what to set up — nothing is guessed.
-2. **Earning:** Daily = the day rate (the shift's paid hours = the shift minus an unpaid lunch; no half-day);
-   Hourly = rate × the actual check-in → check-out hours, never more than the paid hours; Piece Rate = approved
-   units × rate; Salary = salary ÷ days in the month (always calendar days in step 1f).
+2. **Earning:** Daily = the day rate; Hourly = rate × the shift's paid hours (the shift minus an unpaid lunch);
+   Piece Rate = approved units × rate; Salary = salary ÷ days in the month (always calendar days in step 1f).
+   Since step 1h a **part day** earns its **share of the shift** (plan §18 AJ-8): the minutes present inside the
+   shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion; Piece Rate still earns
+   per unit, and the minimum-wage floor shrinks by the same share. Attendance works the minutes out
+   (`ShiftPresence`): a check-in before the shift or within the grace counts from the shift start, a later one
+   from its own minute; leaving early counts to the check-out; nothing after the shift end counts (that is
+   overtime). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch (540 minutes), 15-minute grace:
+   13:00–18:00 → ₹444.44; 9:16–18:00 → ₹776.30; 9:00–17:00 → ₹711.11; a Salary day of ₹1,000 worked 13:00–18:00 →
+   ₹555.56. A % or multiple-of-rate Week-off Work Pay is worked out on the part day's pay too, and an Hourly flat
+   amount per hour is paid per paid hour worked; a flat amount per day, per shift or per week-off is paid whole
+   (plan §18 AM-6, for review). Overtime's hourly rate is always the whole day's. A worked day with no minute
+   inside the shift earns no day credit, except Piece Rate (its approved units are paid, with no minimum-wage
+   floor) and a Salary week-off (paid whole as a week-off, like one not worked; working part of it adds Week-off
+   Work Pay on that part).
 3. **Split the pay rate** (Pay Rate Breakup): Basic Pay's % (never below the minimum-wage floor), then the
    allowances, the benefits **Included** inside the rate, and the Balance of Pay Rate (whatever is left).
 4. **Extra Pay:** night allowance on a night shift is a line of the day credit; week-off work, overtime and
@@ -913,7 +930,7 @@ the pay that goes to the wallet (gross minus the part sent to funds), and both a
 credit date:
 1. The wallet pay minus the day's minimum-wage floor (never push someone below minimum wage) — only while
    `MIN_WAGE_WALL` is On (seeded On). For Daily the floor is pro-rated to the paid hours (a deliberate step-1f
-   change that matches the publish check).
+   change that matches the publish check), and since step 1h a part day's floor shrinks by its share of the shift.
 2. `MAX_TOTAL_DEDUCTION_PERCENT` of the wallet pay (seeded 50%: never take more than half a day's pay).
 
 If the requested deductions exceed what's allowed, each is scaled down (the last takes the rounding remainder)
@@ -1216,7 +1233,7 @@ out with the engine (§4.5) from the Daily Pay Structure version `vac-0001` lock
 payroll_credit:
   id = credit-0001, vacancy_application_id = app-0001, worker_id = worker-ramesh
   attendance_id = att-0001, credit_date = 2026-01-05, credit_type = DAY
-  trial = true                 ← 5 Jan is inside the 4-hour trial window (1 shift of 9 h)
+  trial = true                 ← 5 Jan is inside the 4-hour trial window (one shift's paid hours pass 4 h)
   gross_amount = 700.000000    ← the sum of the earning lines below
   worker_statutory_total = the Employee PF + Employee ESIC lines
   fund_total = 0               ← Daily: Bonus and EL are paid with each credit (to the wallet)

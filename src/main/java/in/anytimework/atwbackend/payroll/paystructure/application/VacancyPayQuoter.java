@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.paystructure.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
@@ -24,7 +25,6 @@ import in.anytimework.atwbackend.shared.api.ApiError;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
@@ -200,16 +200,10 @@ final class VacancyPayQuoter {
     /**
      * The shift's paid time in whole minutes (plan §18 AJ-7): start to end (an end at or before the start is the next
      * day) minus the lunch break when it is unpaid. Can be 0 or less for a nonsense shift; the caller refuses that.
+     * The one formula is {@link PayrollIngestionRequest.Shift#paidMinutes}, which the credits and the trial clock use.
      */
     static long paidMinutes(LocalTime start, LocalTime end, int lunchMinutes, boolean lunchPaid) {
-        long minutes = Duration.between(start, end).toMinutes();
-        if (minutes <= 0) {
-            minutes += 24 * 60;
-        }
-        if (!lunchPaid) {
-            minutes -= Math.max(0, lunchMinutes);
-        }
-        return minutes;
+        return new PayrollIngestionRequest.Shift(start, end, Math.max(0, lunchMinutes), lunchPaid).paidMinutes();
     }
 
     /** {@link #paidMinutes} as hours (to {@link PayCalculator#MC}'s 34 digits: 7 h 40 min is 7.666…7). */
