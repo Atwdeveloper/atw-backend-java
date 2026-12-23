@@ -45,7 +45,8 @@ public final class ShiftCalendar {
      * <p><b>Never goes back</b>: day 1 is never dated before the acceptance date. A worker accepted at 01:00 on 2 Dec onto
      * a 22:00-06:00 shift starts with the shift of 2 Dec (at 22:00 that evening), not with the shift of 1 Dec that is
      * still running at 01:00. (So day 1 is also never before the vacancy's pay terms start: they start on the day it
-     * was published, and no worker is accepted before that.)</p>
+     * was published, or for a vacancy published before the payroll redesign on its first day (V80), and no worker
+     * is accepted before either.)</p>
      *
      * <p>Not limited to the vacancy's end date: when the worker was accepted after the last shift ended, day 1 is after
      * the end date, so the assignment has no employed day at all. Callers check for that.</p>

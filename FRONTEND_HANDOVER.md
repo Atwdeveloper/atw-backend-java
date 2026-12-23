@@ -1,433 +1,685 @@
-# ATW Backend — Frontend Integration Guide
+# ATW Backend: Frontend Handover (start here)
 
-Everything the admin-panel frontend needs to integrate with the backend: base URL, the auth flow
-(including two new security behaviors you must handle), every endpoint with real request/response
-examples, and the full error-code reference.
+**Updated 23 Dec 2026** for the payroll redesign deploy of 23 Dec 2026 (Phase 1, steps 1a to 1h-3).
 
-Ready-to-import Postman collections + a shared environment live in `postman/` in this repo, split by
-module rather than bundled into one file:
+This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
+which document answers which question, and the rules every screen follows. The details live in the documents it
+links to; this page does not repeat them. It replaces `docs/frontend-handover-update.md`, which is now archived.
 
-| Collection | Covers |
-|---|---|
-| `ATW-Auth-Account.postman_collection.json` | Login, 2FA, token refresh/logout, password reset, invite acceptance, and the caller's own account self-service |
-| `ATW-RBAC-Staff.postman_collection.json` | Permission catalog, role management, and full staff account administration (profile/address/KYC/bank-detail) |
-| `ATW-Masterdata.postman_collection.json` | Geography, departments, industries, designations, skills, skill categories, and minimum wage rates |
-| `ATW-Health.postman_collection.json` | The unauthenticated health check |
-| `ATW-Vacancy.postman_collection.json` | Vacancy lifecycle — full endpoint reference in `docs/vacancy-api.md` |
-| `ATW-Attendance.postman_collection.json` | Attendance approval/reporting — full endpoint reference in `docs/attendance-api.md` |
-| `ATW-Payroll.postman_collection.json` | Payroll credits/processing — full endpoint reference in `docs/payroll-api.md` |
+**Contents**
 
-Import alongside the one shared `ATW-Local.postman_environment.json` — every request matches
-this document exactly, and the Login/Verify OTP/Refresh requests auto-save tokens into the environment
-via their Tests scripts, so you can click through the whole flow without copy-pasting tokens by hand
-even though it's a different collection than the one you started in.
-
-All examples below were captured against a real running instance of this exact codebase, not written
-from the spec — the shapes are exact.
+1. Start here: what changed on 23 Dec 2026
+2. Environments, Swagger and Postman
+3. The documents map
+4. Conventions every screen needs
+5. After the deploy: Retry now and approvals
+6. Not built yet: do not build
+7. Backend follow-ups proposed, and the workaround for each
+8. Swagger caveats
+9. Reference: login and sessions
+10. Reference: staff, roles, masterdata and the other modules
 
 ---
 
-## 1. Base URL
+## 1. Start here: what changed on 23 Dec 2026
 
-| Environment | Base URL |
+The backend has finished the payroll redesign Phase 1 up to step 1h-3:
+
+- **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
+  the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
+- **Statutory Components.** PF, ESIC and the other statutory rows are dated versions that a Super Admin manages.
+- **Payroll Settings and Deduction Types** replace the old payroll rates and settings.
+- **Credits are lines.** A payroll credit has one earning line per Pay Structure component and one statutory line
+  per statutory row, instead of fixed Basic/HRA/PF/ESIC columns.
+- **The approvals queue.** Attendance requests wait in one queue. A second admin approves or rejects them
+  (maker-checker), one at a time or in bulk.
+- **Background crediting and the credited lock.** A day is credited to payroll a moment after it becomes final, and
+  from then on its attendance is locked. Each credit has a payroll month (`payrollMonth`): the month it is paid in.
+
+**When it reaches Azure dev.** These changes reach Azure dev with the payroll redesign deploy of 23 Dec 2026.
+Until then Azure dev runs the old API (database version V66). To check, open Swagger on Azure dev (section 2):
+after the deploy it lists `/api/v1/admin/payroll/pay-structures`, and `/api/v1/admin/payroll-rates` is gone.
+
+**How much changes, compared with Azure dev today:**
+
+| Operations | Count |
 |---|---|
-| Local dev | `http://localhost:8080` |
-| Azure (once deployed) | *(ask backend/DevOps for the Container App's public URL)* |
+| Removed | 28 |
+| Added | 46 |
+| Changed (request, response or rules) | 46 |
 
-Every endpoint below is versioned: the full path is `{baseUrl}/api/v1/admin/...` (not `/api/admin/...`
-— if you integrated before this changed, update every call site, see §6).
+Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
+edits. Every removed, added and changed endpoint, with the replacement for each removed one:
+[docs/frontend-api-changes.md](docs/frontend-api-changes.md). (A diff run before the 23 Dec merge also showed 6
+Uniform order endpoints as changed. They are not: the merge kept their worker contact fields.)
 
-Live, interactive API docs are also always available directly from the running server:
-`GET /swagger-ui.html` and the raw OpenAPI spec at `GET /v3/api-docs`.
+**What breaks in `atw-admin` the moment the deploy lands** (branch `dev-test`). The full file-by-file list is in
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md). The main items:
+
+| Screen | What happens |
+|---|---|
+| Daily Attendance: Approve Day, Approve Units | Those endpoints are gone. Decisions go through the approvals queue (`/api/v1/admin/attendance/approvals`) |
+| Deductions | Create gives 400: `deductionTypeId` is now required. Sorting by type gives 400. The type filter is now `deductionTypeIds` |
+| Payroll → Configuration | All four tabs call removed APIs. Replace it with the Payroll Setup screens |
+| Vacancy → Field Config | Removed, with no replacement: the vacancy type rules drive the form |
+| Vacancy create and update | The old pay fields (`bonusPercent`, `elAmount`, the overtime fields, `nightAllowanceAmount`, `payoutFrequency`) are ignored, so their values are lost. Send `payValues` |
+| Vacancy view: cost preview and snapshot | Every field they read was removed |
+| Payroll credits, credit detail, payslip, salary sheet, ECR | They show "N/A": `grossEarning` is now `grossAmount`, and the fixed columns became `earnings[]` and `statutory[]` lines |
+| Sweep result | The answer is now an object with counts, `problems[]` and `waiting[]`, not a number |
+| Attendance approval badges and counters | Empty: the decisions now live in `approvals[]` |
+| Company attendance settings | The grace range came from the removed payroll rates API (section 7, item 4) |
+
+**Permissions.** 15 permission codes were deleted and 2 were added (section 4.6).
+
+**Delete the legacy money maths.** The old Laravel salary pages (`salaryCalculationUtils.js`, the salary config and
+salary structure pages, deduction settings and the legacy Payroll menu) calculate money in the browser. Delete them
+and never port them: every amount comes from the API.
+
+**Make the screens look like the mockups.** The new and changed payroll and attendance screens must look and behave
+like the two clickable mockups (section 3). Each mockup screen carries a badge. "Live on Azure dev" means it is built
+and available once the deploy lands. "Coming later (<step>)" means do not build it yet.
+
+**Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
+`companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
+again" or "Enter manually" on a day whose `entryMethod` is `ONLINE_PUNCH`: the server refuses to replace a
+face-verified check-in.
 
 ---
 
-## 2. Response envelope — every endpoint, always
+## 2. Environments, Swagger and Postman
+
+| | Local | Azure dev |
+|---|---|---|
+| Base URL | `http://localhost:8080` | `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io` |
+| Swagger UI | `/swagger-ui/index.html` | `/swagger-ui/index.html` |
+| OpenAPI JSON | `/v3/api-docs` | `/v3/api-docs` |
+| Health | `/actuator/health` | `/actuator/health` |
+| Login code (OTP) | E-mailed. A local run may also return it as `testOtp` (section 9.8) | E-mailed only |
+| Browser origins allowed (CORS) | `http://localhost:3000` by default | `http://localhost:3000` |
+
+- Every API path starts with `/api/v1`. Admin endpoints are under `/api/v1/admin/...`; the two geography lookups
+  are under `/api/v1/masterdata/...`.
+- Swagger UI, the OpenAPI JSON and the health check need no login. `/swagger-ui.html` redirects to
+  `/swagger-ui/index.html`.
+- **CORS.** Browsers may call Azure dev only from `http://localhost:3000` (credentials are allowed and the
+  `X-Correlation-Id` header is readable). Any other origin is refused with 403. To call Azure dev from a deployed
+  frontend, ask the backend lead to add its origin.
+- **Your account.** Ask the backend lead for an admin account on Azure dev and for the permissions your screens
+  need. Never put a password, an OTP or a token in a document, a Postman file or a commit.
+- **Shared data.** Everyone shares Azure dev's data. Some actions can't be undone: activating a Pay Structure draft,
+  creating a statutory category, closing a month. Try them only on data you created for the test.
+
+### 2.1 Postman
+
+Import every file in `postman/`: twelve collections and two environments. Choose the environment in Postman's
+environment selector; every request uses `{{baseUrl}}`.
+
+| File | What it covers |
+|---|---|
+| `ATW-Local.postman_environment.json` | `baseUrl` = `http://localhost:8080`, plus the ids the requests save as you go |
+| `ATW-Azure-Dev.postman_environment.json` | The same, with `baseUrl` = Azure dev. No credentials or tokens are stored in it |
+| `ATW-Health.postman_collection.json` | The public health check |
+| `ATW-Auth-Account.postman_collection.json` | Login (password, then OTP), resend OTP, refresh, logout, forgot and reset password, accept invite; my profile, my permissions, change password |
+| `ATW-RBAC-Staff.postman_collection.json` | The permission catalogue, roles, and staff with their profile, address, KYC and bank detail |
+| `ATW-Masterdata.postman_collection.json` | Geography, departments, industries, skill categories, designations (with the gross pay cap), skills, minimum wage rates |
+| `ATW-Company.postman_collection.json` | Company profile, status, GST verification, addresses, deletion |
+| `ATW-Worker.postman_collection.json` | Worker profile, status, designations and skills, KYC bridge, photo, address, bank detail, statutory detail, notes, deletion |
+| `ATW-Worker-KYC.postman_collection.json` | Worker intake with Aadhaar e-KYC, and manual KYC |
+| `ATW-Worker-FaceAuth.postman_collection.json` | Face enrollment and Identify Face |
+| `ATW-Vacancy.postman_collection.json` | Vacancies, publish, cost preview, status history, type rules, assigning and removing workers, refill signals |
+| `ATW-Attendance.postman_collection.json` | Check-in and check-out, company attendance settings, manual entry, forgotten check-out, day history, units, reports, the approvals queue, leave, and the payroll sweep (Retry now) |
+| `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions, anomalies, month close, reports |
+| `ATW-Uniform.postman_collection.json` | Dress types, catalogue items, uniform settings, orders |
+
+**Logging in to Azure dev from Postman:**
+
+1. Choose the **ATW Backend - Azure Dev** environment. Type your user name or e-mail into `adminUsernameOrEmail` and your password
+   into `adminPassword`, as the **Current value** only. The Initial value is saved into the file and can end up in
+   git.
+2. Run **Auth › Login (step 1 - password)**. It saves `challengeId`.
+3. Type the code from the e-mail into `testOtp` (Current value) and run **Auth › Verify OTP (step 2 - 2FA)**. It
+   saves `accessToken` and `refreshToken`, which every collection uses.
+4. The access token lasts 15 minutes. After that, run **Auth › Refresh Token**.
+
+---
+
+## 3. The documents map
+
+| Document | What it is for | When to read it |
+|---|---|---|
+| `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between Azure dev today (V66) and the deploy (V80), with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
+| [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
+| [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
+| [docs/payroll-operations-mockup.html](docs/payroll-operations-mockup.html) | Companion clickable mockup: approvals queue, attendance day, daily report, monthly register, manual entry, payroll credits, Retry now, month close, reports, designation pay settings | The visual target for those screens |
+| [docs/vacancy-api.md](docs/vacancy-api.md), [docs/attendance-api.md](docs/attendance-api.md), [docs/payroll-api.md](docs/payroll-api.md) | The endpoint references: every field, rule and error text | When you wire an API call |
+| [docs/admin-auth-api.md](docs/admin-auth-api.md) | Auth, account, permission catalogue, staff and roles | Login, staff and roles screens |
+| [docs/uniform-module-guide.md](docs/uniform-module-guide.md) | The uniform module | Uniform screens |
+| [FRONTEND_FEATURE_GUIDE.md](FRONTEND_FEATURE_GUIDE.md) | Why Vacancy, Attendance and Payroll behave as they do, with status colours, icons and layout guidance | Before you design a screen in those modules |
+| [VACANCY_ATTENDANCE_PAYROLL_GUIDE.md](VACANCY_ATTENDANCE_PAYROLL_GUIDE.md) | The backend learning guide: tables and flows | Optional background |
+| [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) | The redesign's business plan. §18 holds the business decisions, §20 the frontend impact | When a business rule is unclear |
+| Swagger UI and `postman/` | Try any endpoint | Any time |
+
+Company, Worker, KYC and Face have no separate document: use Swagger and their Postman collections, where every
+request has a description. If two documents disagree, trust the module reference (vacancy, attendance, payroll, auth,
+uniform), check the real response, and tell the backend lead.
+
+---
+
+## 4. Conventions every screen needs
+
+### 4.1 The response envelope
+
+Every endpoint answers with the same wrapper:
 
 ```json
-// success
-{ "success": true, "data": { /* payload, shape varies per endpoint */ } }
+{ "success": true, "data": { } }
 
-// failure
-{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "...", "fieldErrors": [...], "timestamp": "...", "traceId": "..." } }
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "fieldErrors": [ { "field": "name", "message": "must not be blank" } ],
+    "timestamp": "2026-12-23T05:30:00Z",
+    "traceId": "3d6f0a52-8c1e-4b7a-9f2d-61c5e8a4b913"
+  }
+}
 ```
 
-- `error.code` is the stable, machine-readable string to `switch` on — never parse `error.message`
-  to decide behavior (it's for display only).
-- `error.fieldErrors` is only present on `VALIDATION_ERROR` from a request body: an array of
-  `{field, message}`.
-- `error.traceId` — include this if a user reports a bug; it's in the server logs too.
+- `data` is left out on an error, and `error` on success. An action with nothing to return answers
+  `{ "success": true }`.
+- **Null fields are left out** of every response, so treat a missing field as `null`.
+- Switch on `error.code`, never on `error.message`. Show `error.message` as sent: the texts are written for admins.
+- `traceId` also comes back as the `X-Correlation-Id` response header. Log it, and put it in bug reports.
+- Send JSON bodies with `Content-Type: application/json`. Uploads are `multipart/form-data`, with the file in the
+  part named `file`.
+- The server ignores JSON fields and query parameters it does not know. A stale field is not refused, it is lost,
+  so remove old fields on purpose. (An old enum value in a query parameter is refused: 400 "Invalid value for
+  parameter 'x'".)
+
+### 4.2 Errors and `fieldErrors`
+
+`fieldErrors` comes with:
+
+- 400 `VALIDATION_ERROR` "Request validation failed": the body broke a field rule;
+- 422 `BUSINESS_RULE_VIOLATION` when the server reports several rule problems at once (the Pay Structure component
+  form does this).
+
+Show each `fieldErrors[].message` next to the input named by `field`. Show an entry whose `field` is null or
+missing, or names no input on the screen, at the top of the form.
+
+Every error code, with its HTTP status:
+
+| HTTP | `error.code` | When | What the screen does |
+|---|---|---|---|
+| 400 | `VALIDATION_ERROR` | The request failed validation: "Request validation failed" (with `fieldErrors`), "Missing parameter 'x'", "Invalid value for parameter 'x'", "Cannot sort by 'x'. Allowed fields: …", "Uploaded file is too large", or a specific message such as an unknown id | Show `fieldErrors` by their inputs, otherwise the message |
+| 400 | `MALFORMED_REQUEST` | "Request body is missing or malformed": unreadable JSON, an unknown enum code, or a plain `boolean` or `integer` field left out of the body (section 7, item 7) | A frontend bug: fix the request |
+| 401 | `UNAUTHENTICATED` | No token, or an expired, malformed or badly signed one | Refresh once (9.2) and retry; if the refresh fails, go to login |
+| 401 | `UNAUTHORIZED` | Login failed ("Invalid credentials", "Account is disabled."), or the refresh token is expired, revoked or reused | Show the message. After a failed refresh, go to login |
+| 401 | `SESSION_REVOKED` | "This session is no longer valid. Please sign in again." The password was changed or reset, or the account was disabled | Log out at once. Do not refresh (9.4) |
+| 403 | `ACCESS_DENIED` | "You do not have permission to perform this action" | See 4.6 |
+| 403 | `MUST_CHANGE_PASSWORD` | "You must change your password before continuing." | Go to the change-password screen (9.3) |
+| 404 | `RESOURCE_NOT_FOUND` | A record named in the path or body doesn't exist; the message says which | Show the message and refresh the list |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong URL in the frontend |
+| 405 | `METHOD_NOT_ALLOWED` | "HTTP method not supported for this endpoint" | A frontend bug |
+| 409 | `CONFLICT` | A duplicate ("This conflicts with an existing record (e.g. a duplicate email, username, or name)", or a specific text); "This record was changed by someone else just now - please refresh and try again"; a stale Pay Structure draft (4.7); a delete refused because the row is still in use | Show the message. For a change made by someone else, reload |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | "Content-Type must be application/json" | Send JSON, or multipart where the endpoint says so |
+| 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the action; the message says why. It may carry `fieldErrors` | Show the message (and `fieldErrors`) as sent |
+| 422 | `DAY_CREDITED` (new) | The attendance day is already credited to payroll, so it is locked ([docs/attendance-api.md](docs/attendance-api.md) §2.4). Nothing is saved | Show the message and refresh the row: its `credited` is now true |
+| 422 | `CHECK_IN_CLOSED` (new) | A check-in outside every shift's check-in window. Nothing is saved | Show the message |
+| 422 | `CHECK_OUT_CLOSED` (new) | A check-out after the day's check-out closed. The day **was** flagged as a forgotten check-out and now waits for an approver | Show the message and refresh the day |
+| 429 | `RATE_LIMITED` | "Too many requests. Please try again later." (the public auth endpoints, 9.8) | Ask the admin to wait a moment |
+| 500 | `PAYROLL_RATE_NOT_CONFIGURED` (new meaning) | A Payroll Setting has no value for the date needed: a setup gap on ATW's side | Show the message. A Super Admin fixes it in Payroll Setup → Payroll Settings |
+| 500 | `INTERNAL_ERROR` | "An unexpected error occurred" | A generic error with the `traceId`. A known case: a month-close action in the wrong state (section 7, item 5) |
+
+Most bulk actions (bulk status, bulk delete, bulk approve) answer 200 with `{successCount, failures: [{id, reason}]}`.
+Show each failure with its reason.
+
+### 4.3 Lists and pagination
+
+- Paged lists take `page` (from 0), `size` (default 100, at most 500) and `sort=field,asc` or `sort=field,desc`
+  (repeat `sort` for a second key).
+- They answer `data: {content, page, size, totalElements, totalPages, first, last}`. Read `data.content`.
+- Each list sorts only by the fields its Swagger description names. Any other field gives 400 "Cannot sort by 'x'.
+  Allowed fields: …". Exception: a few lists name no sort fields and check none yet: the daily attendance report
+  (`GET /api/v1/admin/attendance/reports/daily`), a vacancy's applications
+  (`GET /api/v1/admin/vacancies/{vacancyId}/applications`), leave applications, refill signals, the company,
+  vacancy and worker status histories, and worker notes. Sort them only by `createdAt` (the daily report also by
+  `checkInAt`): another field, such as `workerName`, can give 500 `INTERNAL_ERROR`. The histories and notes always
+  come newest first; the other four have no default order, so send a `sort`.
+- A multi-value filter repeats its parameter: `?statuses=ACTIVE&statuses=INACTIVE`.
+- A few lists are not paged and return a plain array (for example the monthly attendance register and the
+  geography lookups). Swagger shows which.
+
+### 4.4 Dates and times (IST)
+
+- Dates are `yyyy-MM-dd` and months `yyyy-MM`. They are calendar days in India time (IST). Show them as they are.
+  Don't pass a date through `new Date("2026-12-05")`, which reads it as midnight UTC.
+- Timestamps (such as `checkInAt` or `createdAt`) are UTC with a `Z`, for example `"2026-12-05T03:56:00Z"`. Show
+  them in IST (`Asia/Kolkata`, UTC+5:30): that one is 09:26 on 5 Dec 2026.
+- When you send a timestamp (a manual entry's check-in, for example), convert the IST time the admin picked to UTC
+  and send it with a `Z`.
+- The server's "today" is the IST date, and a month has ended when it has ended in India.
+
+### 4.5 Money
+
+- Show every amount exactly as the API sends it, formatted for display: 2 decimals, Indian digit grouping and ₹.
+  For example, `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })` shows `1234567.5` as
+  `₹12,34,567.50`.
+- Credits and their lines carry 6 decimals (`935.861111`). Round them to 2 decimals for display only.
+- **Never calculate money in the browser.** Don't add up rows, subtract, split or re-round: every total comes from
+  the API. Report totals are rounded on their own, so a column need not add up to its total exactly. Show the API's
+  figure.
+- Show Hourly amounts with 3 decimals in a pay quote and in Try it, as the setup mockup does; see
+  [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md).
+- The admin payslip shows `companyStatutory[]` in a separate "Paid by the company, for information" block, as the
+  setup mockup does (decided 24 Dec). The company pays those amounts, so they never reduce the worker's `totalNet`.
+
+### 4.6 Permissions and the Super Admin
+
+- Each protected endpoint checks a permission code, `module.action` (for example `attendance.approve`). Swagger's
+  description of each endpoint names it, and so do the module references.
+- After login, call `GET /api/v1/admin/account/my-permissions`. It returns the admin's codes, or `["*"]` for a Super
+  Admin: treat `"*"` as every code. (`atw-admin`'s `hasPermission` already does.)
+- **Detecting a Super Admin.** Read `admin.superAdmin` (true or false) from the login answer or from
+  `GET /api/v1/admin/account/me`; `"*"` from my-permissions means the same. A Super Admin's `authorities` is
+  `["SUPER_ADMIN"]`. A role that holds every code is still not a Super Admin.
+- **25 endpoints are Super Admin only.** No permission code opens them, so gate them on `admin.superAdmin`, never on
+  a code:
+
+| Area (base path) | Super Admin only |
+|---|---|
+| Pay Structures (`/api/v1/admin/payroll/pay-structures`) | Every draft write: start, copy from, add, save, validate, delete and switch a component, order, statutory categories, activation check, activate, discard (12) |
+| Statutory Components (`/api/v1/admin/payroll/statutory-categories`) | Create a category, preview a change, add a version, cancel an upcoming version (4) |
+| Payroll Settings (`/api/v1/admin/payroll/settings`) | Preview, schedule a change, cancel a scheduled change (3) |
+| Designation statutory switches (`/api/v1/admin/payroll/designations/{designationId}/statutory`) | Set a switch, remove an upcoming one (2) |
+| Designation gross pay cap | `PUT /api/v1/admin/masterdata/designations/{id}/gross-pay-cap` (1) |
+| Company attendance settings | `PUT /api/v1/admin/attendance/settings/{companyId}` (1) |
+| Uniform settings (`/api/v1/admin/uniform/settings`) | Create a setting, change its status (2) |
+
+- Deduction Types also need a Super Admin for a type that needs no approval: creating one with
+  `needsApproval: false`, or switching approval off. The refusal is the same 403.
+- **Not Super Admin:** vacancy pay terms (`GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms`), the pay
+  options and the cost preview need `vacancy.view`.
+- **New codes**, given to no role by the migrations: `payroll.setup_view` (read the Payroll Setup screens, Try it
+  included) and `payroll.deduction_type_manage` (manage Deduction Types). A Super Admin grants them on the Roles
+  screen. Build the Roles screen from `GET /api/v1/admin/permissions`, so new codes appear without a code change.
+- **Deleted codes**; stop checking them: `vacancy.view_applicants`, `vacancy.assign_worker`,
+  `vacancy.manage_field_config`; `pay_component.view`, `.create`, `.toggle_status`;
+  `pay_component_statutory_mapping.view`, `.create`, `.toggle_status`; `payroll_rate.view`, `.create`,
+  `.toggle_status`; `payroll_setting.view`, `.create`, `.toggle_status`.
+- **The 403 text.** Every refusal is 403 `ACCESS_DENIED` with the same message, "You do not have permission to
+  perform this action". It never says why, not even "Super Admin only". So hide or disable what the admin can't
+  do, label the Super-Admin-only actions, and still handle a 403.
+
+### 4.7 The 409 revision conflict on Pay Structure drafts
+
+- Each Pay Structure has a `revision`. Every draft write sends it back as `expectedRevision`: in the body, or as a
+  query parameter on the two DELETEs (discard the draft, delete a component), for example
+  `DELETE /api/v1/admin/payroll/pay-structures/{id}/draft?expectedRevision=7`. Leaving it out of a DELETE gives 400
+  "Missing parameter 'expectedRevision'".
+- Each successful write moves `revision` up by one. Read the new value from the answer (`data.draft.revision` after a
+  write) and send it with the next write.
+- A stale value gives 409 `CONFLICT` "Someone else changed this draft just now. Reload it and try again.", and
+  nothing changes. Reload the structure and its draft, show what changed, and let the admin redo the change. Never
+  retry automatically.
+- Starting a draft when one exists gives 409 "This Pay Structure already has a draft. Open it, or discard it first."
+- Details: [docs/payroll-api.md](docs/payroll-api.md) §6.10.1.
 
 ---
 
-## 3. Auth flow
+## 5. After the deploy: Retry now and approvals
 
-### 3.1 Login is two steps (password, then email OTP)
+### 5.1 What the deploy does to Azure dev's data
 
-```
-POST /api/v1/admin/auth/login  {usernameOrEmail, password}
-     -> {otpRequired: true, challengeId}        (the normal case — 2FA is on by default)
-     -> {otpRequired: false, tokens: {...}}      (only if the backend has OTP disabled)
+The deploy migrates Azure dev's data. Only payroll starts again:
 
-POST /api/v1/admin/auth/verify-otp  {challengeId, otp}
-     -> {accessToken, tokenType, expiresIn, refreshToken, admin: {...}}
-```
+- Companies, workers (with KYC and face), vacancies and attendance stay.
+- Each published vacancy gets its Pay Structure's default pay terms (V73), starting on the vacancy's first day: the
+  earliest of its start date, its first attendance day and its publish day (V80), so all of its existing attendance
+  can be credited. Its old pay values (bonus %, EL, overtime terms, night allowance) and cost snapshots are gone. In
+  the pay terms answer such a period shows `quoteSnapshot: {"backfilled": true}` and
+  `changedBy: {"name": "System", "userType": "SYSTEM"}`.
+- All payroll credits, credit deductions, anomalies and month closes are deleted, on purpose: the new engine makes
+  the credits again (5.2). One-time deductions are marked not applied, so the new credits apply them.
+- Each vacancy's payout frequency is reset from its type: Salary is MONTHLY, every other type DAILY. WEEKLY no longer
+  exists.
+- A trial saved in the wrong unit is cleared (Salary keeps days, the other types keep hours).
 
-When `otpRequired` is `true`, show an OTP-entry screen and call `verify-otp` with the code the admin
-received by email. **Check `admin.mustChangePassword` immediately** on the response from either
-`verify-otp` or a direct login — see 3.3.
+### 5.2 Press Retry now once, right after the deploy
 
-### 3.2 Using the access token
+After the deploy the Credits, Reports, Anomalies and Month close screens are empty. Right after it, one admin with
+`payroll.run_sweep` presses Retry now once: `POST /api/v1/admin/payroll/credits/sweep` (Postman: **Attendance ›
+Payroll Sweep › Run the Payroll-Credit Sweep**). It credits the existing attendance on the new engine. It is safe to
+run again: a day is never credited twice.
 
-Attach it to every other request: `Authorization: Bearer <accessToken>`.
+Know what the first press also does, because it runs the attendance rules that had nothing to run them before:
 
-- Lifetime is short (**15 minutes** by default) — call `/api/v1/admin/auth/refresh` when you get a 401
-  `UNAUTHENTICATED` and the refresh token is still presumably live, then retry the original request
-  once with the new access token.
-- `refresh` **rotates**: it returns a *new* refresh token and immediately invalidates the one you
-  sent. Always overwrite your stored refresh token with the new one — reusing an old one after it's
-  been rotated returns 401 `UNAUTHORIZED` ("Refresh token has expired or been revoked").
-- A refresh token lives 7 days by default, but logging out, a password change/reset, or an admin
-  being disabled revokes it immediately regardless of that expiry.
-- **Reuse of an already-rotated refresh token kills the whole session, not just that request.** If
-  your app ever accidentally sends a stale refresh token (e.g. a race between two tabs both reading
-  the same stored token before either writes the rotated one back), the server treats that replay as
-  a possible theft signal and revokes every token descended from it — including the one the *other*
-  tab just received. Both calls then get 401 `UNAUTHORIZED` and the user must log in again. Avoid
-  this by serializing refresh calls client-side (e.g. one in-flight refresh promise shared across
-  tabs/requests) rather than letting two happen concurrently.
+- every missed past working day of an active assignment is recorded as an absence;
+- an assignment whose worker missed `AUTO_EXIT_ABSENCE_DAYS` working days in a row (Payroll Settings; 3 as seeded)
+  ends with reason `AUTO_EXIT_ABSENCE`, and one whose worker never came on day 1 ends with `DAY1_NO_SHOW`;
+- finished assignments with every day credited are settled.
 
-### 3.3 `mustChangePassword` — a hard gate, not a suggestion
+On Azure dev this means the test assignments whose workers stopped checking in will end. That is the business rule
+working, not an error; start new assignments to keep testing. The deploy was tested on a copy of real local data
+(470 attendance days): the first press credited 473 days (worked days plus Salary paid week-offs) with no problems,
+recorded 22 absences, ended 10 stale assignments, settled 11, and left 3 days waiting (2 for an approval, 1 for its
+Piece Rate units).
 
-If `admin.mustChangePassword` is `true` (set for a newly-bootstrapped super-admin, and reusable for
-future "force password change" cases), **every endpoint except these two returns 403
-`MUST_CHANGE_PASSWORD`** until the password is changed:
-- `GET /api/v1/admin/account/me`
-- `POST /api/v1/admin/account/change-password`
+### 5.3 Then press Retry now every day until step 1h-4
 
-Frontend behavior: on login/verify-otp, if `mustChangePassword` is true, redirect straight to a
-change-password screen and block navigation elsewhere until `change-password` succeeds. Don't rely on
-catching the 403 reactively everywhere — check the flag proactively right after auth.
+A worked day is credited in the background a moment after it becomes final. These things still happen only when
+someone presses Retry now, until step 1h-4 adds background jobs:
 
-### 3.4 `SESSION_REVOKED` — treat exactly like a 401, log the user out
+- recording missed working days as absences, and the day-1 no-show and auto-exit that follow from them;
+- paying a Salary worker's week-off days;
+- retrying credits that failed in the background;
+- forfeiting a failed trial's held credits;
+- settling finished assignments.
 
-A **valid, unexpired, correctly-signed** access token can still be rejected with 401
-`SESSION_REVOKED` if, since it was issued: the admin changed/reset their password, or the admin's
-account was disabled. This is deliberate — it's what lets a password change immediately invalidate
-every other device's session instead of waiting up to 15 minutes. Handle it exactly like
-`UNAUTHENTICATED`: clear local tokens and send the user to the login screen (do **not** try to
-silently refresh — the refresh token was revoked too).
+So the admin app needs a Retry now button (the mockup's Retry now screen), and an admin should press it once a day.
+It answers counts, plus `problems[]` (one message per failed assignment) and `waiting[]` (the first day each
+assignment waits at, with a reason: `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING` or
+`FIRST_DAY_PENDING`). Each list holds the first 100 entries; `problemCount` and `waitingCount` give the totals. A
+waiting day is normal. A Salary worker's paid week-off also waits while an earlier working day is still open (for
+example a manual entry waiting for approval); the next Retry now after that day is decided pays it. Details:
+[docs/attendance-api.md](docs/attendance-api.md) §4.6.
 
-### 3.5 Forgot / reset password
+### 5.4 Approvals: maker-checker
 
-```
-POST /api/v1/admin/auth/forgot-password  {email}
-     -> always {success: true} (never reveals whether the email exists — don't message otherwise)
-
-(admin clicks the emailed link: {FRONTEND_BASE_URL}/admin/reset-password?token=<token>)
-Your route should read `token` from the query string and POST it below.
-
-POST /api/v1/admin/auth/reset-password  {token, newPassword}
-     -> {success: true}
-```
-
-On success, every other session for that admin (every device's access + refresh token), every other
-outstanding reset link, and any pending login-OTP for that admin are all invalidated too — not just
-the one link used.
-
-### 3.6 Logout
-
-```
-POST /api/v1/admin/auth/logout  {refreshToken}
-     -> always {success: true}, even if the token was already invalid
-```
-
-Also discard the access token client-side immediately — the backend can't force-expire it faster
-than the `SESSION_REVOKED` mechanism above would (which logout doesn't trigger), so it stays
-technically valid until it naturally expires (≤15 min). For admin-initiated logout this residual
-window is accepted; it is not a concern for a user-initiated "log me out."
-
-### 3.7 Rate limiting — `login`, `forgot-password`, `reset-password`, `accept-invite`
-
-These four public endpoints are capped per IP (**10 requests/minute by default**, independent of
-and in addition to the existing per-challenge OTP attempt/resend limits). Over the cap: `429`
-`RATE_LIMITED`. Show a generic "too many attempts, please wait a moment" message — there's no
-`Retry-After` header yet, so don't try to count down precisely.
-
-### 3.8 Local dev without SMTP: OTP in the response
-
-If the backend you're pointed at has `ADMIN_OTP_IN_RESPONSE=true` (local dev default, never true in
-a real deployment), `login`'s and `resend-otp`'s responses include an extra `testOtp` field with the
-plaintext code, so you can complete the login flow without reading the server log or a real inbox.
-Treat it as present-or-absent: when it's `null`/absent (every real deployment), fall back to the
-normal "check your email" UI.
+- These wait in the approvals queue: manual entries, forgotten check-outs, Piece Rate units, and, when the company's
+  mode for them is MANUAL, late arrivals, normal days, overtime and week-off work. The queue is
+  `GET /api/v1/admin/attendance/approvals` (`attendance.view`), with the waiting count at
+  `GET /api/v1/admin/attendance/approvals/summary`.
+- An admin with `attendance.approve` approves (`POST .../approvals/{approvalId}/approve`), rejects with a reason
+  (`POST .../approvals/{approvalId}/reject`, `{reason}`, 1 to 500 characters) or approves up to 200 at once
+  (`POST .../approvals/bulk-approve`, `{approvalIds}`).
+- **Maker-checker.** The admin who made a request can't decide it: 422 "You made this request, so a different admin
+  must decide it." Two exceptions:
+  - the admin who flagged a forgotten check-out may approve it;
+  - when no other active admin can approve (no other Super Admin and no other admin with `attendance.approve`), the
+    request is `SELF_APPROVED` at once and never reaches the queue. Forgotten check-outs are never self-approved.
+- A forgotten check-out can't be rejected: approve it, moving the check-out earlier if needed.
+- On a credited day only overtime and week-off work can still be decided; anything else gives 422 `DAY_CREDITED`.
+- Until a company portal exists, ATW admins decide everything.
+- To try the queue on Azure dev you need two admin accounts: one makes the request, the other (a Super Admin or an
+  admin with `attendance.approve`) decides it.
+- The full rules: [docs/attendance-api.md](docs/attendance-api.md) §2.2, §2.3 and §4.7.
 
 ---
 
-## 4. Endpoint reference
+## 6. Not built yet: do not build
 
-### Auth — `/api/v1/admin/auth/**` (public, no token)
+The mockups may show these with a "Coming later" badge. Build none of them: no button, menu item or placeholder
+(decided 24 Dec: "Coming later" means "do not build").
 
-| Method & path | Body | Success (200) |
+| Item | When |
+|---|---|
+| Background jobs: the nightly close-out and credits, the hourly forgotten check-out, the failed-credit retry, the billing-day `SYSTEM_APPROVED` decisions, the overtime warning when settings change | Step 1h-4, next. Until then: Retry now (5.3) |
+| The Salary money state Pending / Released, and "Release last month" | Step 1i |
+| Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
+| Statutory change impact counts and notices, arrears, payslip rounding lines, the Fixed month-days adjustment | Phase 2 |
+| The festival calendar and Festival Pay (`FESTIVAL_WORK`), corrections (`CORRECTION`) | Phase 2. Until then a credited day stays locked. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec) |
+| Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
+| Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
+| The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
+| A worker applying to a vacancy | Not built: admins assign workers directly |
+| The wallet module | Not built. `PENDING_WALLET_CREDIT` is a credit's last status today |
+| Leave "silently approved" when its date arrives | No trigger: a pending leave stays pending until an admin decides it |
+| Admin documents, "resend invite", an audit-log read API | Not built |
+
+---
+
+## 7. Backend follow-ups proposed, and the workaround for each
+
+These are proposed to the backend lead and are **not built**. Until they are, use the workaround.
+
+| # | Gap | Workaround |
 |---|---|---|
-| `POST /login` | `{usernameOrEmail, password}` | `{otpRequired, challengeId?, tokens?, testOtp?}` — `testOtp` only in local/test, see 3.8 |
-| `POST /verify-otp` | `{challengeId, otp}` | `AuthTokens` (see 4.1) |
-| `POST /resend-otp` | `{challengeId}` | `{challengeId, testOtp?}` — **new** challenge id; the old one stops working immediately |
-| `POST /refresh` | `{refreshToken}` | `AuthTokens` |
-| `POST /logout` | `{refreshToken}` | `{success:true}` |
-| `POST /forgot-password` | `{email}` | `{success:true}` (always) |
-| `POST /reset-password` | `{token, newPassword}` | `{success:true}` |
-| `POST /accept-invite` | `{token, password}` | `{success:true}` — completes a staff invite (see the Staff table below), setting that account's first real password |
+| 1 | The approvals queue item has no `credited` flag and no "the check-out was face-verified" flag | Offer the actions. When the server refuses, show its 422 text as sent (`DAY_CREDITED`, or the refusal to reject a manual entry whose day has a face-verified check-out) and refresh the row |
+| 2 | The payroll credits list has `workerId` and `companyId` but no names | Collect the distinct ids on the page and look each one up once (`GET /api/v1/admin/workers/{id}`, `workers.view`; `GET /api/v1/admin/companies/{id}`, `company.view`), then cache them. Never call once per row. Those lists have no "by ids" filter |
+| 3 | The attendance report row has no `vacancyType`, which Record units needs (Piece Rate only) | When the report is filtered by `vacancyId`, read `vacancyType` from `GET /api/v1/admin/vacancies/{id}`. Otherwise show the server's 422 "Units-completed can only be recorded for a PIECE_RATE assignment." as sent |
+| 4 | The company attendance settings need the grace range, which is a Payroll Setting (`payroll.setup_view`) | Only a Super Admin can save the settings, and a Super Admin can read `GET /api/v1/admin/payroll/settings` (`GRACE_PERIOD_MIN_MINUTES`, `GRACE_PERIOD_MAX_MINUTES`). Load the range in the editor only; others see the saved value. The server checks it anyway: 400 "graceMinutes must be between … and … minutes (platform-configured range)." |
+| 5 | A month-close action in the wrong state answers 500 `INTERNAL_ERROR`, not 422 | Read the state first: `GET /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}` (`payroll.close_month`; a 404 means still `OPEN`). Offer Close earnings only when `OPEN`, Close fully only when `EARNINGS_CLOSED`, and nothing when `FULLY_CLOSED` |
+| 6 | A few lists check no sort fields (4.3): an unknown sort field gives 500 `INTERNAL_ERROR`, not 400 | Sort them only by `createdAt` (the daily report also by `checkInAt`) |
+| 7 | A body field Swagger shows as a plain `boolean` or `integer` can be required without being listed as required: leaving it out gives 400 `MALFORMED_REQUEST` "Request body is missing or malformed", with no field named | Always send these fields, `0` and `false` included. Vacancy create and edit: `headcountRequired`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `overtimeAllowed`, `transportSafetyConfirmed`, `trialPeriodPaid`, `autoRefillEnabled`. Cost preview: `lunchDurationMinutes`, `lunchPaid`, `overtimeAllowed`. Attendance settings: `graceMinutes`. Company address: `primary`. Aadhaar OTP: `consentGiven`. Bulk deductions: `recurring` |
 
-#### 4.1 `AuthTokens` shape (from `verify-otp` and `refresh`)
+---
+
+## 8. Swagger caveats
+
+1. **Every response is wrapped** in the envelope (4.1), even where Swagger shows a bare type. For example,
+   my-permissions really answers `{ "success": true, "data": ["attendance.view", "..."] }`.
+2. **Lists show a `pageable` object.** It is really three query parameters: `page`, `size` and `sort` (4.3). In
+   "Try it out", delete the placeholder `sort` value, or the call fails with 400 "Cannot sort by …" (a 500 on the
+   few lists in 4.3 that check no sort fields).
+3. **Multipart form fields appear as query parameters**: check-in and check-out (`latitude`, `longitude`,
+   `mockLocation`, `deviceId`) and face enrollment (`consentGiven`). Send them as form fields next to `file`.
+4. **Null fields are left out** of real responses, although Swagger lists them. And some plain `boolean` and
+   `integer` body fields are required although Swagger doesn't list them as required (section 7, item 7).
+5. **The payroll redesign's schemas.** Springdoc merged some records that share a name and typed a few fields
+   loosely: `Category`, `Line`, `Overtime`, `StatutoryRow`, `StatutoryVersionUsed`, a `snapshot` shown as a string,
+   the Payroll Setting `value`, the gross pay cap's 200 body, and the bulk id lists' size (1 to 200 ids; an empty
+   list is refused). The deploy carries documentation fixes for these. If a schema still disagrees with a module
+   reference, trust the module reference and the real response, and tell the backend lead. Don't generate types
+   from those schemas without checking them.
+
+---
+
+## 9. Reference: login and sessions
+
+The full request and response shapes are in [docs/admin-auth-api.md](docs/admin-auth-api.md).
+
+### 9.1 Login is two steps: password, then the e-mailed code
+
+```
+POST /api/v1/admin/auth/login       {usernameOrEmail, password}
+     -> {otpRequired: true, challengeId}        the normal case
+     -> {otpRequired: false, tokens: {...}}     only where OTP is switched off
+POST /api/v1/admin/auth/verify-otp  {challengeId, otp}
+     -> AuthTokens {accessToken, tokenType, expiresIn, refreshToken, admin}
+```
+
+The code has 6 digits and is valid for 10 minutes. Check `admin.mustChangePassword` straight after login (9.3).
+
+`AuthTokens` (made-up example):
 
 ```json
 {
-  "accessToken": "eyJhbGciOiJIUzI1NiJ9...",
+  "accessToken": "<access token>",
   "tokenType": "Bearer",
   "expiresIn": 900,
-  "refreshToken": "9snFfxiOXlAuP1uh_zT664rYZT17xOoZ1KiSX8OYs8c",
+  "refreshToken": "<refresh token>",
   "admin": {
-    "id": "72a4b2bf-b03e-43c7-ba99-6e042639b7e5",
-    "username": "superadmin",
-    "email": "superadmin@anytimework.in",
-    "fullName": "Platform Super Admin",
-    "superAdmin": true,
-    "roles": [],
-    "authorities": ["SUPER_ADMIN"],
+    "id": "6f1c2a9e-0b7d-4e3a-9c5f-2d8e4b1a7c30",
+    "username": "ops.sample",
+    "email": "ops.sample@example.com",
+    "fullName": "Sample Operator",
+    "superAdmin": false,
+    "roles": ["Payroll Operator"],
+    "authorities": ["attendance.view", "attendance.approve", "payroll.view_credits"],
     "mustChangePassword": false
   }
 }
 ```
 
-A non-super-admin's `authorities` is a real list of permission codes (e.g.
-`["admin_staff.view","admin_roles.view",...]`) instead of `["SUPER_ADMIN"]`; `roles` lists their assigned role
-names.
+For a Super Admin, `superAdmin` is `true` and `authorities` is `["SUPER_ADMIN"]`. `GET /api/v1/admin/account/me`
+returns the same `admin` object.
 
-### Account — `/api/v1/admin/account/**` (requires `Authorization: Bearer`)
+### 9.2 Tokens, refresh and reuse
 
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /me` | — | `AdminProfile` (same shape as `AuthTokens.admin`) | Always allowed, even under `mustChangePassword` |
-| `GET /my-permissions` | — | `string[]` | `["*"]` for a super-admin — treat as all-access, don't match it against a code list |
-| `POST /change-password` | `{currentPassword, newPassword}` | `{success:true}` | **Invalidates the current access token immediately** — see 3.4. Re-authenticate right after. |
+- Send `Authorization: Bearer <accessToken>` on every call outside `/api/v1/admin/auth/`.
+- The access token lasts 15 minutes (`expiresIn: 900`). On 401 `UNAUTHENTICATED`, call
+  `POST /api/v1/admin/auth/refresh` with `{refreshToken}` once, then retry the request once.
+- Refresh **rotates**: the answer has a new refresh token, and the old one stops working. Always store the new one.
+- The refresh token lasts 7 days, but logout, a password change or reset, or a disabled account revokes it at once.
+- **Reusing an already-rotated refresh token ends the whole session.** The server treats it as theft and revokes
+  every token of that session, including the one another tab just received; both calls get 401 `UNAUTHORIZED`. So
+  run one refresh at a time: share one in-flight refresh promise across tabs and requests.
 
-### Admin — permission-gated
+### 9.3 `mustChangePassword` is a hard gate
 
-| Method & path | Permission required | Body | Success (200) |
-|---|---|---|---|
-| `GET /api/v1/admin/permissions` | `admin_roles.view` | — | `[{module, permissions:[{code, action, label}]}]` — for building a role-editor matrix |
+While `admin.mustChangePassword` is true, every endpoint except `GET /api/v1/admin/account/me` and
+`POST /api/v1/admin/account/change-password` answers 403 `MUST_CHANGE_PASSWORD`, my-permissions included. Send the
+admin straight to change password after login, and block the rest of the app until it succeeds.
 
-### Staff — `/api/v1/admin/staff/**` (requires `admin_staff.*` permission)
+### 9.4 `SESSION_REVOKED`: log out
 
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /` | — (`page`, `size`, `sort` query params) | `PageResponse<AdminStaffResponse>` | `admin_staff.view` |
-| `GET /{id}` | — | `AdminStaffResponse` | `admin_staff.view` |
-| `POST /` | `{username?, email, fullName, phone?, roleIds[]}` | `AdminStaffResponse` | `admin_staff.create`. No password field — the account gets a random, never-disclosed one and an invite email with a set-password link (`/admin/accept-invite?token=...`, see Auth table's `/accept-invite`). No `superAdmin` field; that's bootstrap-only. |
-| `PUT /{id}` | `{username?, fullName, phone?, roleIds[]}` | `AdminStaffResponse` | `admin_staff.edit`. Full replace of roles. Email isn't editable here. |
-| `POST /{id}/status` | `{status: "ACTIVE"\|"DISABLED"}` | `AdminStaffResponse` | `admin_staff.toggle_status`. Disabling immediately revokes every session for that admin. Rejects targeting your own account or a super-admin account (`422 BUSINESS_RULE_VIOLATION`). |
-| `DELETE /{id}` | — | `{success:true}` | `admin_staff.delete`. Same self/super-admin guard as above. |
+A valid, unexpired token can still get 401 `SESSION_REVOKED` after a password change or reset, or when the account
+is disabled. Clear the tokens and go to login. Don't try to refresh: the refresh token was revoked too.
 
-`AdminStaffResponse`: `{id, username, email, fullName, phone, superAdmin, status, roles:[{id,name}], lastLoginAt, createdAt}`.
+### 9.5 Forgot and reset password
 
-#### Staff sub-resources — profile / KYC / bank detail
+```
+POST /api/v1/admin/auth/forgot-password  {email}             -> always {success: true}
+e-mailed link: {FRONTEND_BASE_URL}/admin/reset-password?token=<token>    (valid 30 minutes, single use)
+POST /api/v1/admin/auth/reset-password   {token, newPassword} -> {success: true}
+```
 
-Separate from the core staff record above: optional, filled in progressively (none of these fields
-are required when creating a staff member). Each is a plain get/replace pair under
-`/api/v1/admin/staff/{id}/...`.
+Your reset page reads `token` from the query string. A bad or used link gives 400 "Invalid or expired reset link". A
+reset signs the admin out everywhere and cancels their other reset links and pending login codes.
 
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /{id}/profile` | — | `AdminUserProfileResponse` | `admin_staff.view`. `{dateOfBirth, gender}` — any/all null until set |
-| `PUT /{id}/profile` | `{dateOfBirth?, gender?}` | `AdminUserProfileResponse` | `admin_staff.edit` |
-| `GET /{id}/address` | — | `AdminUserAddressResponse` | `admin_staff.view`. `{line1, line2, stateId, cityId, pincode, latitude, longitude, formattedAddress}` — `stateId`/`cityId` reference the Masterdata geography lookups (§4, below); `latitude`/`longitude`/`formattedAddress` are groundwork for a future geocoding integration and always `null` today. Returns an all-null object (not a 404) if nothing's been saved yet. `line1`/`line2` encrypted at rest. |
-| `PUT /{id}/address` | `{line1?, line2?, stateId?, cityId?, pincode?}` | `AdminUserAddressResponse` | `admin_staff.edit`. Full replace. An unknown `stateId`/`cityId` returns `400 VALIDATION_ERROR`, same as every other foreign-key check in this API. Targeting a super-admin account is rejected separately with `422 BUSINESS_RULE_VIOLATION`. |
-| `GET /{id}/kyc` | — | `AdminUserKycResponse` | `admin_staff.view`. `{aadhaarNumber, panNumber, uanNumber, pfNumber, esicNumber}` — **masked** (e.g. `"********9012"`) unless the caller also holds `admin_staff.view_kyc` |
-| `PUT /{id}/kyc` | `{aadhaarNumber?, panNumber?, uanNumber?, pfNumber?, esicNumber?}` | `AdminUserKycResponse` (masked per the same rule) | `admin_staff.edit`. Values are encrypted at rest; no format validation beyond a length cap |
-| `GET /{id}/bank-detail` | — | `AdminUserBankDetailResponse` | `admin_staff.view`. `{accountHolderName, bankName, accountNumber, ifscCode, branchName}` — `accountNumber` is **masked** unless the caller also holds `admin_staff.view_bank_details` |
-| `PUT /{id}/bank-detail` | `{accountHolderName?, bankName?, accountNumber?, ifscCode?, branchName?}` | `AdminUserBankDetailResponse` (masked per the same rule) | `admin_staff.edit`. `accountNumber` is encrypted at rest |
+### 9.6 Staff invites
 
-`admin_staff.view_kyc` / `admin_staff.view_bank_details` are separate, narrower permissions from `admin_staff.view` —
-currently only the Senior Developer and Junior Developer roles hold them (same scoping as the
-existing `workers.view_wallet`-style permissions). A caller with `admin_staff.view` alone can see that KYC
-data *exists* but not the unmasked numbers. Build the UI to show masked values by default and treat
-an unmasked response as a privileged view, not the normal case.
+A new staff account gets an invite e-mail linking to `{FRONTEND_BASE_URL}/admin/accept-invite?token=<token>` (valid
+3 days). Your page posts `POST /api/v1/admin/auth/accept-invite` with `{token, password}`, which sets the first
+password. A bad or used link gives 400 "Invalid or expired invite link".
 
-### Roles — `/api/v1/admin/roles/**` (requires `admin_roles.*` permission)
+### 9.7 Logout
 
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /` | — | `AdminRoleResponse[]` | `admin_roles.view` |
-| `GET /{id}` | — | `AdminRoleResponse` | `admin_roles.view` |
-| `POST /` | `{name, description?, permissionCodes[]}` | `AdminRoleResponse` | `admin_roles.create`. `409 CONFLICT` on a duplicate name; `400 VALIDATION_ERROR` on an unknown permission code; `422 BUSINESS_RULE_VIOLATION` if `permissionCodes` includes anything the caller doesn't hold themselves (can't define a role more powerful than your own account — super-admin exempt). |
-| `PUT /{id}` | `{name, description?, permissionCodes[]}` | `AdminRoleResponse` | `admin_roles.edit`. Full replace of permissions. Same `422` cases as Create, plus if the role is a system role. |
-| `DELETE /{id}` | — | `{success:true}` | `admin_roles.delete`. `422` if a system role, `409 CONFLICT` if staff members are still assigned to it. |
+`POST /api/v1/admin/auth/logout` with `{refreshToken}` always answers success. Drop the access token too: it stays
+valid until it expires, at most 15 minutes later.
 
-`AdminRoleResponse`: `{id, name, description, systemRole, permissionCodes[]}`.
+### 9.8 Limits, and the local `testOtp`
 
-Staff role assignment (`POST`/`PUT /api/v1/admin/staff`) has the identical "can't grant beyond your own permissions" rule on `roleIds`, for the same reason. If a `PUT /{id}` on staff actually changes which roles that person holds (not just a name/phone edit), it immediately invalidates every one of *that staff member's* sessions — they're logged out everywhere and must log in again to pick up the new permission set, the same way disabling an account already does.
+- `login`, `verify-otp`, `resend-otp`, `forgot-password`, `reset-password` and `accept-invite` each accept 10
+  requests a minute from one IP address; then 429 `RATE_LIMITED`. There is no `Retry-After` header.
+- A wrong or expired code gives 400 "Invalid or expired verification code". After 5 wrong codes even the right one
+  is refused (422 "Too many invalid attempts. Please request a new code.") until the admin gets a new code.
+- Resend: wait 60 seconds between resends (422 "Please wait before requesting another code.") and resend at most 3
+  times per login (422 "Too many resend attempts. Please start over by logging in again."). `resend-otp` returns a
+  new `challengeId`; the old one stops working.
+- On a local run, the login and resend answers may include the code as `testOtp`. Azure never sends it. Never build
+  behaviour on it.
 
-### Masterdata — Geography — `/api/v1/masterdata/**` (requires `Authorization: Bearer`, no specific permission)
+### 9.9 Auth and account endpoints
 
-Read-only address-form dropdowns, identical for every actor — not nested under `/admin`.
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /states` | — | `StateSummary[]` | `{id, name, code}` — all 36 Indian states/UTs, seeded, never created via API |
-| `GET /states/{stateId}/cities` | — | `CitySummary[]` | `{id, name}` — district-grain data (784 districts) that ATW's API calls "city" as a product-vocabulary choice. An unknown `stateId` returns `[]`, **not** a 404 — there's no existence check on this particular read. |
-
-### Masterdata — admin resources — `/api/v1/admin/masterdata/**` (requires `Authorization: Bearer` + the matching permission below)
-
-Reference/lookup data for the rest of the platform: ATW's internal org departments, the industry → designation → skill hierarchy vacancies are posted under, skill-category groupings used for minimum-wage lookups, and effective-dated statutory minimum wage rates. A full Postman collection with worked examples for every endpoint below (including error cases) lives in `postman/ATW-Masterdata.postman_collection.json`.
-
-**Conventions shared by every resource below:** `status` is always `"ACTIVE"`/`"INACTIVE"`; there's **no DELETE endpoint anywhere in this group** — `POST /{id}/status` (an explicit target, not a blind toggle) is the only way to retire a row; icon uploads (Industries/Designations/Skills only) are always a separate `PUT`/`DELETE /{id}/image` pair, never part of the create/update body.
-
-#### Departments (`department.*`)
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /departments` | — | `DepartmentResponse[]` | `department.view` |
-| `GET /departments/{id}` | — | `DepartmentResponse` | `department.view` |
-| `POST /departments` | `{name}` | `DepartmentResponse` | `department.create`. `409 CONFLICT` on duplicate name |
-| `PUT /departments/{id}` | `{name}` | `DepartmentResponse` | `department.edit` |
-| `POST /departments/{id}/status` | `{status}` | `DepartmentResponse` | `department.toggle_status` |
-
-`DepartmentResponse`: `{id, name, status}`. ATW's internal org structure (which team a staff member belongs to) — unrelated to Industries below.
-
-#### Industries (`industry.*`)
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /industries` | — | `IndustryResponse[]` | `industry.view`. `imageUrl` always `null` on list — see Notes below |
-| `GET /industries/{id}` | — | `IndustryResponse` | `industry.view`. Resolves a real `imageUrl` here |
-| `POST /industries` | `{name, code}` | `IndustryResponse` | `industry.create`. `409 CONFLICT` on duplicate name **or** duplicate code |
-| `PUT /industries/{id}` | `{name, code}` | `IndustryResponse` | `industry.edit`. Same conflict rules |
-| `POST /industries/{id}/status` | `{status}` | `IndustryResponse` | `industry.toggle_status` |
-| `PUT /industries/{id}/image` | multipart, field `file` | `IndustryResponse` | `industry.edit`. See image rules below |
-| `DELETE /industries/{id}/image` | — | `IndustryResponse` | `industry.edit`. Not an error if there was no image |
-
-`IndustryResponse`: `{id, name, code, status, imageUrl}`.
-
-**Icon upload rules (identical for Industries/Designations/Skills):** allowed content types are **`image/png`, `image/jpeg`, `image/webp` only** — `image/svg+xml` is deliberately excluded (an SVG can embed `<script>` and would be re-served as-is, a stored-XSS risk). Max **2MB**. The declared `Content-Type` is cross-checked against the file's actual leading bytes — a mismatch is `400 VALIDATION_ERROR` ("File content does not match declared content type..."), not silently trusted. Uploading when an image already exists replaces it. `imageUrl` is a short-lived (~15 min) signed URL — re-fetch via `GET /{id}` rather than caching it; **list endpoints never resolve it** (always `null`), for performance — only `GET /{id}` does.
-
-#### Designations (`designation.*`)
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /designations?industryId=` | — | `DesignationResponse[]` | `designation.view`. `industryId` filter optional |
-| `GET /designations/{id}` | — | `DesignationResponse` | `designation.view` |
-| `POST /designations` | `{name, industryIds[], skillCategoryId?}` | `DesignationResponse` | `designation.create`. `industryIds` must have **≥1** entry — `400 VALIDATION_ERROR` "At least one industry must be selected." if empty. `409 CONFLICT` on duplicate name. |
-| `PUT /designations/{id}` | `{name, industryIds[]}` | `DesignationResponse` | `designation.edit`. **No `skillCategoryId` field** — see Notes below |
-| `POST /designations/{id}/status` | `{status}` | `DesignationResponse` | `designation.toggle_status` |
-| `PUT /designations/{id}/image`, `DELETE /designations/{id}/image` | — | `DesignationResponse` | `designation.edit`. Same rules as Industries |
-| `PUT /designations/{id}/skill-category` | `{skillCategoryId}` | `DesignationResponse` | `designation.edit`. `skillCategoryId` required here (unlike on Create) |
-| `DELETE /designations/{id}/skill-category` | — | `DesignationResponse` | `designation.edit`. Clears it to `null` |
-
-`DesignationResponse`: `{id, name, status, imageUrl, industries: IndustrySummary[], skillCategoryId}`, `IndustrySummary`: `{id, name, code}`.
-
-A job title a vacancy is posted under. `skillCategoryId` is optional and used purely for minimum-wage resolution. **It's a dedicated assign/clear endpoint, not part of Update, on purpose** — otherwise a caller updating just the name/industries, without thinking to re-send a previously-assigned `skillCategoryId`, would silently wipe it back to `null`.
-
-#### Skills (`skill.*`)
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /skills?designationId=` | — | `SkillResponse[]` | `skill.view`. `designationId` filter optional |
-| `GET /skills/{id}` | — | `SkillResponse` | `skill.view` |
-| `POST /skills` | `{name, designationId}` | `SkillResponse` | `skill.create`. `409 CONFLICT` on duplicate name **scoped to that designation only** — see Notes |
-| `PUT /skills/{id}` | `{name, designationId}` | `SkillResponse` | `skill.edit`. Changing `designationId` moves the skill |
-| `POST /skills/{id}/status` | `{status}` | `SkillResponse` | `skill.toggle_status` |
-| `PUT /skills/{id}/image`, `DELETE /skills/{id}/image` | — | `SkillResponse` | `skill.edit`. Same rules as Industries |
-
-`SkillResponse`: `{id, name, designationId, status, imageUrl}`.
-
-**Uniqueness is per-designation, not global** — unlike every other name-uniqueness rule in this module, the same skill name can legitimately exist under two different designations.
-
-#### Skill Categories (`skill_category.*`)
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /skill-categories` | — | `SkillCategoryResponse[]` | `skill_category.view` |
-| `GET /skill-categories/{id}` | — | `SkillCategoryResponse` | `skill_category.view` |
-| `POST /skill-categories` | `{name, code}` | `SkillCategoryResponse` | `skill_category.create`. `409 CONFLICT` on duplicate name or code |
-| `PUT /skill-categories/{id}` | `{name, code}` | `SkillCategoryResponse` | `skill_category.edit` |
-| `POST /skill-categories/{id}/status` | `{status}` | `SkillCategoryResponse` | `skill_category.toggle_status` |
-
-`SkillCategoryResponse`: `{id, name, code, status}`. Purely a minimum-wage grouping (e.g. "Skilled", "Unskilled") — not part of the industry/designation/skill chain itself.
-
-#### Minimum Wage Rates (`minimum_wage.*`)
-
-The statutory minimum daily wage for a (state, skill category) pair — **effective-dated and immutable**. A rate change is always a brand-new row with its own `effectiveFrom`; there is **no edit endpoint for the rate value at all**, only create (a new version), a status toggle, and reads. This is the one resource in the whole Masterdata module that's paginated (it's append-only and grows without bound), and the one DTO that denormalizes human-readable names alongside ids.
-
-| Method & path | Body | Success (200) | Notes |
-|---|---|---|---|
-| `GET /minimum-wage-rates?stateId=&skillCategoryId=&page=&size=&sort=` | — | `PageResponse<MinimumWageRateResponse>` | `minimum_wage.view`. Both filters optional. Default sort `effectiveFrom,desc` |
-| `GET /minimum-wage-rates/{id}` | — | `MinimumWageRateResponse` | `minimum_wage.view` |
-| `GET /minimum-wage-rates/effective?stateId=&skillCategoryId=&asOf=` | — | `MinimumWageRateResponse` | `minimum_wage.view`. `asOf` (ISO date) optional, defaults to today **in IST**. Resolves whichever version was/is actually in force on that date. `404 RESOURCE_NOT_FOUND` if nothing was configured yet as of that date |
-| `POST /minimum-wage-rates` | `{stateId, skillCategoryId, minDailyRate, effectiveFrom}` | `MinimumWageRateResponse` | `minimum_wage.create`. **`409 CONFLICT`** if an ACTIVE version already exists for that exact (state, category, effectiveFrom) — deactivate it first if correcting a mistake, then re-create; a deactivated row's date can be reused |
-| `POST /minimum-wage-rates/{id}/status` | `{status}` | `MinimumWageRateResponse` | `minimum_wage.toggle_status`. The **only** way to retract/correct a wrongly-entered rate |
-
-`MinimumWageRateResponse`: `{id, stateId, stateName, skillCategoryId, skillCategoryName, minDailyRate, effectiveFrom, status}`.
-
-### Health — public
-
-| Method & path | Notes |
-|---|---|
-| `GET /actuator/health` | `{"status":"UP"}`. Component detail (db/redis/mail) only shows to an authenticated caller. |
+| Method and path | Body | `data` in the answer |
+|---|---|---|
+| `POST /api/v1/admin/auth/login` | `{usernameOrEmail, password}` | `{otpRequired, challengeId?, tokens?, testOtp?}` |
+| `POST /api/v1/admin/auth/verify-otp` | `{challengeId, otp}` | `AuthTokens` |
+| `POST /api/v1/admin/auth/resend-otp` | `{challengeId}` | `{challengeId, testOtp?}`: a new challenge |
+| `POST /api/v1/admin/auth/refresh` | `{refreshToken}` | `AuthTokens` |
+| `POST /api/v1/admin/auth/logout` | `{refreshToken}` | none |
+| `POST /api/v1/admin/auth/forgot-password` | `{email}` | none |
+| `POST /api/v1/admin/auth/reset-password` | `{token, newPassword}` | none |
+| `POST /api/v1/admin/auth/accept-invite` | `{token, password}` | none |
+| `GET /api/v1/admin/account/me` | | the `admin` object |
+| `GET /api/v1/admin/account/my-permissions` | | the permission codes, or `["*"]` for a Super Admin |
+| `POST /api/v1/admin/account/change-password` | `{currentPassword, newPassword}` | none. It signs the admin out everywhere, this session included: log in again |
 
 ---
 
-## 5. Error code reference
+## 10. Reference: staff, roles, masterdata and the other modules
 
-| HTTP | `error.code` | When | Frontend handling |
+### 10.1 Staff: `/api/v1/admin/staff`
+
+| Method and path | Permission | Notes |
+|---|---|---|
+| `GET /` | `admin_staff.view` | Paged. Filters: `status`, `roleId`, `stateId`, `cityId` (each repeatable), `superAdmin` (true or false), `search` (name, e-mail, user name, phone) |
+| `GET /filter-options` | `admin_staff.view` | `{states, cities, roles}` that staff actually use today. Build the list's filter dropdowns from it |
+| `GET /{id}` | `admin_staff.view` | |
+| `POST /` | `admin_staff.create` | `{username?, email, fullName, phone?, roleIds[]}`. No password: the new admin gets an invite e-mail (9.6). There is no `superAdmin` field |
+| `PUT /{id}` | `admin_staff.edit` | `{username?, fullName, phone?, roleIds[]}`. Replaces the roles; changing them signs that admin out everywhere. The e-mail can't be edited |
+| `POST /{id}/status` | `admin_staff.toggle_status` | `{status: "ACTIVE" or "DISABLED"}`. Disabling signs that admin out everywhere |
+| `DELETE /{id}` | `admin_staff.delete` | A soft delete: the e-mail and user name can be used again |
+| `GET` and `PUT /{id}/profile`, `/{id}/address`, `/{id}/kyc`, `/{id}/bank-detail` | read `admin_staff.view`, write `admin_staff.edit` | Optional details, each replaced whole. The address answers all-null (not 404) until it is saved |
+
+- Edits, status changes and deletes are refused (422) on a Super Admin account; status changes and deletes also on
+  your own account.
+- KYC numbers and the bank account number come back masked (for example `"********9012"`) unless the caller also
+  holds `admin_staff.view_kyc` or `admin_staff.view_bank_details`. Show masked values by default.
+- `AdminStaffResponse`: `{id, username, email, fullName, phone, superAdmin, status, roles: [{id, name}],
+  lastLoginAt, createdAt, city, state}`. `city` and `state` come from the saved address.
+
+### 10.2 Roles: `/api/v1/admin/roles`
+
+| Method and path | Permission | Notes |
+|---|---|---|
+| `GET /` | `admin_roles.view` | Paged: read `data.content`. Filters `search` and `systemRole` (true or false) |
+| `GET /{id}` | `admin_roles.view` | |
+| `POST /` | `admin_roles.create` | `{name, description?, permissionCodes[]}`. 409 on a duplicate name, 400 on an unknown code, 422 when it grants a code the caller doesn't hold (a Super Admin may grant any) |
+| `PUT /{id}` | `admin_roles.edit` | Replaces the codes. The same rules, plus 422 on a system role |
+| `DELETE /{id}` | `admin_roles.delete` | 422 on a system role, 409 while staff still hold it |
+| `GET /api/v1/admin/permissions` | `admin_roles.view` | The catalogue: `[{module, permissions: [{code, action, label}]}]`. Build the role editor from it |
+
+`AdminRoleResponse`: `{id, name, description, systemRole, permissionCodes[]}`. Assigning roles to staff follows the
+same rule: nobody can grant more than they hold.
+
+### 10.3 Masterdata
+
+**Geography** (any signed-in admin; no permission code): `GET /api/v1/masterdata/states` answers
+`[{id, name, code}]` (the 36 states and union territories), and `GET /api/v1/masterdata/states/{stateId}/cities`
+answers `[{id, name}]` (districts; an unknown state gives `[]`, not 404).
+
+**Admin resources** under `/api/v1/admin/masterdata/`:
+
+| Resource | Path | Permissions | Create body |
 |---|---|---|---|
-| 400 | `VALIDATION_ERROR` | Bad request body (annotation or business validation) | Show `fieldErrors` inline next to the relevant field(s) |
-| 400 | `MALFORMED_REQUEST` | Missing/unparseable JSON body | Bug on your side — check the request |
-| 401 | `UNAUTHENTICATED` | Missing, malformed, expired, or bad-signature access token | Try `/refresh`; if that also fails, go to login |
-| 401 | `UNAUTHORIZED` | Login credential failure, or a dead/revoked/reused refresh token | Show the message (safe to display); for refresh failures, go to login |
-| 401 | `SESSION_REVOKED` | Token signature is fine, but the session was killed elsewhere (password changed/reset, account disabled) | **Log out immediately** (3.4) — do not try to refresh |
-| 403 | `ACCESS_DENIED` | Authenticated but missing the required permission | Hide/disable the triggering UI; this means a UI bug if the user shouldn't have seen the action at all |
-| 403 | `MUST_CHANGE_PASSWORD` | Must change password before using anything else | Redirect to change-password (3.3) |
-| 404 | `RESOURCE_NOT_FOUND` | A referenced record doesn't exist | |
-| 404 | `NOT_FOUND` | No such route | Likely a frontend URL typo |
-| 405 | `METHOD_NOT_ALLOWED` | Wrong HTTP method | |
-| 409 | `CONFLICT` | Duplicate/conflicting state | |
-| 415 | `UNSUPPORTED_MEDIA_TYPE` | Wrong/missing `Content-Type` | Always send `application/json` |
-| 422 | `BUSINESS_RULE_VIOLATION` | A business rule, not raw validation (e.g. "too many invalid OTP attempts", "please wait before requesting another code", "too many resend attempts") | Show `error.message` directly — it's written to be user-facing |
-| 429 | `RATE_LIMITED` | Too many requests to `login`/`forgot-password`/`reset-password`/`accept-invite` from this IP (see 3.7) | Generic "too many attempts, try again shortly" |
-| 500 | `INTERNAL_ERROR` | Unexpected server error | Generic "something went wrong," and report `traceId` if you have a bug-report channel |
+| Departments (ATW's own teams) | `departments` | `department.*` | `{name}` |
+| Industries | `industries` | `industry.*` | `{name}`. The server makes the `code` (`IND0000001`) |
+| Skill categories (for minimum wages) | `skill-categories` | `skill_category.*` | `{name}`. The server makes the `code` (`SKC0000001`) |
+| Designations | `designations` | `designation.*` | `{name, industryIds[], primaryIndustryId, skillCategoryId?}` |
+| Skills | `skills` | `skill.*` | `{name, designationId}`. A name is unique within its designation |
+| Minimum wage rates | `minimum-wage-rates` | `minimum_wage.*` | `{stateId, skillCategoryId, minDailyRate, effectiveFrom}` |
 
-### Worth knowing: OTP and password-reset limits (so you can design the UI around them)
+- `status` is `ACTIVE` or `INACTIVE`. `POST /{id}/status` with `{status}` sets one; `POST /bulk-status` with
+  `{ids, status}` sets many.
+- Lists are paged and take `statuses` and `search`, plus their own filters: designations `industryIds` and
+  `skillCategoryIds`, skills `designationIds`, minimum wage rates `stateIds` and `skillCategoryIds` (no `search`).
+- Delete: `DELETE /{id}` and `POST /bulk-delete` with `{ids}` exist for departments, industries, skill categories,
+  designations and skills. A row still in use gives 409 with the reason, and bulk delete lists it in `failures`.
+  Minimum wage rates can't be deleted.
+- Designations: `primaryIndustryId` is required on create and update, and must be one of `industryIds`. Update takes
+  `{name, industryIds[], primaryIndustryId}` and never touches the skill category: set or clear it with
+  `PUT`/`DELETE /designations/{id}/skill-category`. `PUT /designations/{id}/gross-pay-cap` with
+  `{maxDailyGrossPayCap}` is **Super Admin only**; null removes the cap, otherwise it must be above 0. The response
+  also has `industries[].primary`, `skillCategoryName` and `maxDailyGrossPayCap`. The PF, ESIC and gratuity switches
+  moved to `/api/v1/admin/payroll/designations/{designationId}/statutory`.
+- Minimum wage rates are dated and never edited: a change is a new row with its own `effectiveFrom`. To correct a
+  mistake, set the wrong row `INACTIVE` and create it again (409 while an active row exists for the same state,
+  category and date). Also: `GET /current` (the current rate for every state and category), `GET /effective` with
+  `stateId`, `skillCategoryId` and an optional `asOf` (the rate in force on that date; today in IST by default; 404
+  when there is none), and `GET /filter-options`.
+- **Images and file URLs** (industries, designations, skills): upload with `PUT /{id}/image` (multipart, part
+  `file`) and remove with `DELETE /{id}/image`. PNG, JPEG or WebP only (no SVG), at most 2 MB, and the file's bytes
+  must match its declared type. `imageUrl` is a signed link that expires after about 15 minutes: read it from
+  `GET /{id}` when you show the image, and don't store it. Lists never fill it in. A worker's photo
+  (`PUT /api/v1/admin/workers/{id}/photo`) follows the same signed-link rule.
 
-- Wrong OTP codes are capped (**5 by default**) — the 6th+ attempt, even with the *correct* code,
-  returns 422 `BUSINESS_RULE_VIOLATION` until the admin requests a brand-new code via resend or a
-  fresh login.
-- Resending an OTP has a cooldown (**60s by default**) and a cap on total resends per login attempt
-  (**3 by default**) — both surface as 422 `BUSINESS_RULE_VIOLATION`. Disable the "resend" button for
-  the cooldown period client-side as a UX nicety (the server enforces it regardless).
-- A password-reset link is valid for **30 minutes** by default and single-use.
+### 10.4 The other modules
 
----
+| Module | Base path | Where the details are |
+|---|---|---|
+| Companies | `/api/v1/admin/companies` | Swagger; `ATW-Company` |
+| Workers | `/api/v1/admin/workers` | Swagger; `ATW-Worker` |
+| Worker intake and KYC | `/api/v1/admin/workers/intake`, `/api/v1/admin/workers/{workerId}/kyc` | Swagger; `ATW-Worker-KYC` |
+| Face enrollment and Identify Face | `/api/v1/admin/workers/{workerId}/face-enrollment`, `/api/v1/admin/face-identify` | Swagger; `ATW-Worker-FaceAuth` |
+| Vacancies | `/api/v1/admin/vacancies` | [docs/vacancy-api.md](docs/vacancy-api.md); `ATW-Vacancy` |
+| Attendance, approvals, leave, Retry now | `/api/v1/admin/attendance`, `/api/v1/admin/leave-applications`, `/api/v1/admin/payroll/credits/sweep` | [docs/attendance-api.md](docs/attendance-api.md); `ATW-Attendance` |
+| Payroll and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
+| Uniform | `/api/v1/admin/uniform/...` | [docs/uniform-module-guide.md](docs/uniform-module-guide.md); `ATW-Uniform` |
 
-## 6. Things that changed recently (if you integrated against an earlier version)
+Worth knowing from the worker round (still true):
 
-- **Every path now starts with `/api/v1/` instead of `/api/`** (e.g. `/api/v1/admin/auth/login`) —
-  update every call site. This is the only breaking change in this update; nothing else about the
-  existing endpoints' request/response shapes changed.
-- New: **Staff** (`/api/v1/admin/staff/**`, including the profile/KYC/bank-detail sub-resources) and
-  **Roles** (`/api/v1/admin/roles/**`) admin CRUD, and **`POST /api/v1/admin/auth/accept-invite`** to
-  complete a staff invite — see §4.
-- New: `429 RATE_LIMITED` on the public auth endpoints (3.7), `testOtp` on login/resend-otp in
-  local/test (3.8), and reuse of an already-rotated refresh token now revokes the whole session (3.2).
-- `admin.mustChangePassword` is a new field on every profile/token response — handle it (3.3).
-- `SESSION_REVOKED` is a new 401 error code, distinct from `UNAUTHENTICATED`/`UNAUTHORIZED` — handle
-  it the same way (log out), but it's worth distinguishing in logs/analytics since it means "killed
-  elsewhere," not "token just expired."
-- `resend-otp` now actually invalidates the previous challenge immediately (it used to still work
-  briefly after a resend) and now has a total-resend cap it didn't have before.
-- New: **Masterdata** (`/api/v1/masterdata/**` for public geography dropdowns, and
-  `/api/v1/admin/masterdata/**` for Departments/Industries/Designations/Skills/Skill Categories/
-  Minimum Wage Rates admin CRUD) — see §4. Also new: **`GET`/`PUT /api/v1/admin/staff/{id}/address`**,
-  split out of the staff profile. If you integrated against the old profile shape, update any call
-  site expecting `addressLine`/`pincode` on `AdminUserProfileResponse` — those two fields were removed from
-  profile and now live on the new address sub-resource with real `stateId`/`cityId` foreign keys.
+- The KYC permission codes are `workers.kyc.view`, `workers.kyc.submit` and `workers.kyc.view_sensitive`. There is
+  no `kyc` group any more.
+- `POST /api/v1/admin/workers/bank-detail/check` checks a bank account before a worker exists. It is advisory and
+  saves nothing; only `POST /api/v1/admin/workers/{id}/bank-detail/verify` marks a worker's account verified.
+- Face enrollment answers 409 `CONFLICT` when the photo matches a face already enrolled to a different worker. Show
+  it apart from the 400 and 422 cases.
+- Identify Face (`POST /api/v1/admin/face-identify`, `faceauth.identify`) finds which enrolled worker a photo
+  matches. `matched: false` is a normal answer, not an error.
+- Workers no longer have a `departmentId`; departments are only ATW's own teams.

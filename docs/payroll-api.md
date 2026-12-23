@@ -19,6 +19,9 @@ in the next month that isn't, and a month can be closed only once it has ended. 
 changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
+- **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
+  (it serves this redesigned API once the payroll redesign deploy of 23 Dec 2026 lands; until then it runs the
+  old API). Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
 - **Content type:** `application/json` for all requests/responses
@@ -443,7 +446,7 @@ Request — all query params optional except pagination:
 | `creditDateFrom` | ISO-8601 date | first work date to include |
 | `creditDateTo` | ISO-8601 date | last work date to include |
 | `payrollMonth` | `yyyy-MM` | **New in step 1h-3.** Only the credits paid in that month (their `payrollMonth`), whatever their work date. Combinable with `creditDateFrom` / `creditDateTo`, which filter the work date |
-| `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `payrollMonth` (since step 1h-3), `creditType`, `status`, `netAmount`, `createdAt`. Global ceiling: default page size 100, max 500. |
+| `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `payrollMonth` (since step 1h-3), `creditType`, `status`, `netAmount`, `createdAt`. Default page size 100, max 500. |
 
 Every filter is independently optional and AND-combined — an absent filter is simply never applied (not
 "match nothing"); with every filter absent, the query is genuinely unfiltered.
@@ -728,7 +731,7 @@ Request — all optional: `companyId`, `workerId` (UUID), `deductionTypeIds: Set
 `createdAt` — row creation time, **not** any business-effective date), plus standard Pageable. Allowed
 `sort` values: `amount`, `recurring`, `approvalStatus`, `createdAt`.
 
-> **No default sort:** the controller method's `Pageable` parameter carries **no `@PageableDefault`
+> **No default sort:** the controller method's `Pageable` parameter carries **no `@SortDefault`
 > annotation**, and the service passes it straight through. Calling this endpoint with no `?sort=` returns
 > database-decided (effectively unsorted) order. (The endpoint description used to claim `createdAt,desc`;
 > it now says "no default sort".) Flagged in Open Questions.
@@ -851,7 +854,7 @@ Business rules: pure lookup — never creates the row. Does **not** check whethe
 (no `CompanyLookupService` call at all on this one endpoint) — an unknown `companyId` produces the exact
 same 404 as a real company that simply has no close activity yet.
 
-Errors: `RESOURCE_NOT_FOUND` ("No month-close record yet for this company and month — nothing has been
+Errors: `RESOURCE_NOT_FOUND` ("No month-close record yet for this company and month - nothing has been
 closed."), `VALIDATION_ERROR` (bad `companyId`/`yearMonth`).
 
 #### `POST /{companyId}/{yearMonth}/close-earnings`
@@ -1425,6 +1428,9 @@ statutory base and the 50% add-back is now each Pay Structure's own setting.
 
 ### 6.9 Statutory components (payroll redesign, step 1a) — `/api/v1/admin/payroll/statutory-categories`
 
+> **Screen:** build it to look like the clickable mockup [payroll-redesign-mockup.html](payroll-redesign-mockup.html)
+> (v3.4); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
+>
 > **Read by the credit engine.** The old payroll rates are gone (`V70`). Since step 1f every credit saves one
 > statutory line per row worked out, with the rate row it used (`statutoryComponentRateId`, §6.1), version in
 > force on the credit date (a category or row Inactive on the date counts as 0; no version in force is an
@@ -1528,8 +1534,8 @@ compared with the version before. Cancelling warns about any later change made w
 `NONE` = paisa) — with `workerDeductionBefore/After` (WORKER rows, deducted from the payout) and
 `companyCostBefore/After` (COMPANY rows, added to the bill). On ₹10,000, switching off Admin Charges takes the
 company cost from ₹1,300 to ₹1,250. The sample is deliberately simple (no age rules, no 50% add-back, no caps
-across companies — `notes` says so). Counts of affected vacancies, workers and companies arrive with steps
-1d/1e.
+across companies — `notes` says so). Counts of affected vacancies, workers and companies are not built yet:
+they come in Phase 2 ("Impact previews and notices to companies").
 
 Errors (beyond the cross-cutting set): `VALIDATION_ERROR` (missing/oversized fields, too many digits, a bad
 `code` format, more than 50 rows, `sampleMonthlyBase` not above 0, a bad `asOf`), `RESOURCE_NOT_FOUND`
@@ -1543,6 +1549,9 @@ two Super Admins saving at once are checked one after the other; `CONFLICT` is o
 
 ### 6.10 Pay Structures (payroll redesign, step 1b) — `/api/v1/admin/payroll/pay-structures`
 
+> **Screen:** build it to look like the clickable mockup [payroll-redesign-mockup.html](payroll-redesign-mockup.html)
+> (v3.4); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
+>
 > **Now used for real pay.** Since redesign step 1e a vacancy locks its Pay Structure version and values at
 > publish (§6.12), and since **step 1f every payroll credit is worked out from those locked terms** (one earning
 > line per component, §6.1). Activating a new version changes the pay of vacancies published after it; a
@@ -1806,8 +1815,8 @@ under the lock. Any ⛔ line gives 422: every block line is a `fieldErrors` entr
 Otherwise the draft becomes `ACTIVE` from that date, read-only forever: `activatedAt` now, `activatedBy` the
 caller, `note` the typed note (trimmed) or, when it is blank, the draft's note. The ⚠️ lines come back in
 `warnings` (`severity` `WARN`, `componentId` = the line's first component). Message: `{Type} v{N} activated from
-{dd-MMM-yyyy}. Running vacancies keep their version: use “Vacancy pay terms → Move” to move them.` (that screen
-is not built yet; plan §10 "Vacancy pay terms").
+{dd-MMM-yyyy}. Running vacancies keep their version.` (moving a running vacancy to a newer version is Phase 2;
+plan §10 "Vacancy pay terms").
 
 **#15 Discard** `?expectedRevision=`. Deletes the draft, its rows and every component created only in it;
 activated versions are not touched. The next draft reuses the number, and names used only in the discarded
@@ -2142,8 +2151,12 @@ with a floor of ₹283, overtime at ₹125 an hour, and Week-off and Festival Pa
 test class also covers Examples 2, 3 and 12.
 
 **Not in 1b:** an activated version that starts in the future can't be cancelled (there is no endpoint; the
-statutory screen has one), and the collections in `postman/` have no Pay Structure requests yet (the same as
-§6.9).
+statutory screen has one).
+
+**Postman (added 23 Dec 2026):** the Payroll Setup folder of `postman/ATW-Payroll.postman_collection.json` has
+requests for the 17 Pay Structure endpoints (this section) and the 6 Statutory endpoints (§6.9). Activating a
+draft and creating a statutory category can't be undone, so those two sit apart in "Permanent actions (run by
+hand only)" sub-folders: never run them on shared Azure dev data.
 
 ---
 
@@ -2263,6 +2276,10 @@ expectedWorkedShifts, expectedUnits}`. `payValues` is a list of `{componentId, v
 company's picks; anything left out gets its default). `expectedWorkedShifts` (Salary, default 26) and
 `expectedUnits` (Piece Rate, default 1) only shape the quote.
 
+Always send `lunchDurationMinutes`, `lunchPaid` and `overtimeAllowed`, 0 and `false` included. Swagger doesn't list
+them as required, but a body without one of them is refused with 400 `MALFORMED_REQUEST` "Request body is missing
+or malformed", which names no field.
+
 Refusals (422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem; the message is the problem itself when
 there is one, else a count):
 
@@ -2270,9 +2287,9 @@ there is one, else a count):
   Pay is sent twice."*; `payValues[0].value` *"Festival Pay must be between 1× and 3×."*, *"… is fixed at …"*,
   *"… can have at most 4 decimals."*; `payValues[0].startsAfterHours` *"Only Overtime Pay has “starts after”
   hours."*, *"Overtime must start after 0 to 4 hours."*;
-- the shift and the quote inputs: `shiftEndTime` *"The shift has no paid hours: check the shift times and the unpaid
-  lunch."*; `payRate` *"Enter a pay rate above 0."*; `expectedWorkedShifts` *"Worked shifts must be from 0 to 31."*;
-  `expectedUnits` *"Enter the pieces made: 0 or more."*;
+- the shift: `shiftEndTime` *"The shift has no paid hours: check the shift times and the unpaid lunch."* (a `payRate`
+  below 0.01, an `expectedWorkedShifts` outside 0 to 31 or a negative `expectedUnits` is refused earlier, by 400
+  `VALIDATION_ERROR` with `fieldErrors`, because the request's own field rules run first);
 - the minimum wage: `designationId` *"Unknown designation."* or *"This designation has no skill category, so its
   minimum wage can't be found."*; `companyAddressId` *"Can't find the state of this company address …"*; *"No
   minimum wage rate is configured for this state and skill category on 21-Dec-2026. Configure one first."*;
@@ -2346,10 +2363,11 @@ check-in limits it). Examples:
 #### `GET /vacancies/{vacancyId}/pay-terms`
 
 `VacancyPayTermsView`: `{vacancyId, periods: [...]}`, oldest first. Each period: `{id, effectiveFrom, changeKind,
-reason, changedBy: {id, name}, createdAt, payStructureVersionId, versionNo, values: [{componentId, name, value,
+reason, changedBy: {id, name, userType}, createdAt, payStructureVersionId, versionNo, values: [{componentId, name, value,
 unitLabel, startsAfterHours}], quoteSnapshot}`. Step 1e writes only `changeKind: PUBLISH` (effective the publish
 day, IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A backfilled period (V73) has
-`quoteSnapshot: {"backfilled": true}` and `changedBy: null`. 404 `This vacancy has no pay terms: it is not
+`quoteSnapshot: {"backfilled": true}` and `changedBy: {"name": "System", "userType": "SYSTEM"}` (no `id`), and starts
+on the vacancy's first day: the earliest of its start date, its first attendance day and its publish day (V80). 404 `This vacancy has no pay terms: it is not
 published, or it doesn't exist.`
 
 **What reads the lock:** attendance check-out takes Overtime Pay's "starts after" hours from the period in force on
@@ -2485,7 +2503,7 @@ because it may not be what the business actually wants.
    that date on; only `creditDateTo` = up to that date; both = between them. (§6.1)
 
 6. **`GET /admin/deductions`'s own description claims a default sort of `createdAt,desc`, but the code has no
-   `@PageableDefault` on this one endpoint** (every sibling list endpoint in this module does). Calling it
+   `@SortDefault` on this one endpoint** (every sibling list endpoint in this module does). Calling it
    with no `?sort=` returns database-decided order, not `createdAt,desc`. This looks like a missing
    annotation rather than intentional. (§6.2)
 

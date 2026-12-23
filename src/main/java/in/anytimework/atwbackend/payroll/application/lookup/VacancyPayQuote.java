@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -69,22 +71,29 @@ public record VacancyPayQuote(
     }
 
     /** One earning line, as the engine wrote it ({@code section}: PAY_RATE_BREAKUP, BENEFITS or EXTRA_PAY). */
+    @Schema(name = "VacancyPayQuoteLine", description = "One earning line, as the engine wrote it (`section`: "
+            + "PAY_RATE_BREAKUP, BENEFITS or EXTRA_PAY).")
     public record Line(UUID componentId, String name, String section, BigDecimal amount, String how,
                        boolean extraPayPart) {
     }
 
     /** One statutory row ({@code paidBy}: WORKER or COMPANY). */
+    @Schema(name = "VacancyPayQuoteStatutoryRow", description = "One statutory row (`paidBy`: WORKER or COMPANY).")
     public record StatutoryRow(String categoryCode, String name, String paidBy, BigDecimal base,
                                BigDecimal ratePercent, BigDecimal amount, String note) {
     }
 
     /** The engine's totals: see {@code PayResult.Totals}. {@code grandTotal} is the company's bill with GST. */
+    @Schema(name = "VacancyPayQuoteTotals", description = "The engine's totals. `grandTotal` is the company's "
+            + "bill with GST.")
     public record Totals(BigDecimal total, BigDecimal wages, BigDecimal addBack, BigDecimal workerStatutory,
                          BigDecimal companyStatutory, BigDecimal fund, BigDecimal wallet, BigDecimal companyCost,
                          BigDecimal fee, BigDecimal beforeGst, BigDecimal gst, BigDecimal grandTotal) {
     }
 
     /** What one overtime hour pays, on the Pay Structure's one Overtime base (read-only for the company). */
+    @Schema(name = "VacancyPayQuoteOvertime", description = "What one overtime hour pays, on the Pay "
+            + "Structure's one Overtime base (read-only for the company).")
     public record Overtime(UUID componentId, String name, BigDecimal perHour, BigDecimal multiplier,
                            String baseNames, int startsAfterHours) {
     }
@@ -106,6 +115,8 @@ public record VacancyPayQuote(
     }
 
     /** One statutory category version the quote used. */
+    @Schema(name = "VacancyPayQuoteStatutoryVersionUsed", description = "One statutory category version the "
+            + "quote used.")
     public record StatutoryVersionUsed(UUID categoryId, String code, String name, UUID versionId,
                                        LocalDate effectiveFrom) {
     }

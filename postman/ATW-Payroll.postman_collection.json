@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ATW Backend — Payroll",
-    "description": "# ATW Backend — Payroll\n\nAdmin-console-only surface over ATW's financial engine: the read-only per-credit ledger produced from attendance (as each day becomes final since step 1h-3, and by the\nattendance-module sweep), the Payroll Setup screens that feed it (Payroll Settings, Deduction Types, designation statutory switches; statutory\ncomponents and Pay Structures are documented in `docs/payroll-api.md` §6.9–§6.10), company-side worker deductions\nwith maker-checker approval for the types that need it, the Sec 9.5 live anomaly worklist, the Sec 9.2 two-step month-close state machine, and\nthe four Sec 9.4 reports (pay slip, earning calendar, salary sheet, ECR/ESIC file data).\n\nThere is currently no worker-facing or company-facing portal auth anywhere in this codebase - every endpoint\nbelow is reachable only by an authenticated admin holding the specific permission code it requires (or a\nsuper-admin). This module is entirely **read / configure / resolve**: the only things that ever CREATE a\n`PayrollCredit` row are payroll's credit writer, as each attendance day becomes final (since step 1h-3), and the attendance\nmodule's own sweep, its \"retry now\" (a different controller/module, not in this collection); the Month Close actions below only ever ADVANCE an existing row's `status` - nothing here can\nfabricate or recompute a credit's own figures.\n\n**Run order:** get a bearer token first (Login / Verify OTP in `ATW-Auth-Account`), then from `ATW-Company`\ncreate a company (`{{companyId}}`) and from `ATW-Worker` create a worker (`{{workerId}}`) if you don't already\nhave one. Every Payroll Setting, deduction type and statutory\nvalue this module reads is already seeded by this codebase's own Flyway migrations (`V68`, `V70`, `V71`, `V72`, `V78`) -\n**Payroll Settings**, **Deduction Types** and **Designation Statutory Switches** are runnable immediately (the\nswitches need a `{{designationId}}` from `ATW-Masterdata`), nothing needs manual setup first. A real `PayrollCredit` row, however, is only ever produced from real attendance - in the background as each day becomes final (since step\n1h-3), or by the payroll sweep (`ATW-Attendance` -> **Payroll Sweep**), so **Payroll Credits**, **Month Close**, and **Reports** below show realistic, illustrative\nexample responses rather than a request chain you can run end-to-end purely from this collection - populate\n`{{payrollCreditId}}` from a real `List Payroll Credits` call once your environment has credited some attendance.\n\n**Shared conventions across every request in this collection:**\n- Every endpoint requires `Authorization: Bearer {{accessToken}}` **and** its own specific permission code\n  (shown at the top of each request's own description) - there is no endpoint here usable by a bare\n  authenticated caller, and none reachable by a worker/company portal account (none exists yet).\n- A super-admin bypasses every permission check below - but precisely: `shared.security.PermissionChecker`\n  (the bean every `@PreAuthorize(\"@authz.has('...')\")` check in this module calls) only ever tests for the\n  literal granted authority `SUPER_ADMIN`. There is no `\"*\"` wildcard bypass anywhere in that class.\n- **Every money field in every example response below is illustrative, invented sample data - it is\n  internally consistent (since payroll step 1f the credit and report examples use the payroll plan's Example 1,\n  a Daily ₹1,000 day: a credit's earning lines add up to its `grossAmount`, and `grossAmount -\n  workerStatutoryTotal - fundTotal - totalDeductionsApplied = netAmount`; a pay slip's month totals foot\n  against its own lines) but it is\n  NOT a real computed payroll result. Never recompute, validate, or rely on a real figure against these\n  example numbers.**\n- Payroll Settings and designation switches are dated and never edited in place: a change is a new row from\n  a **future** date, with a reason, and only a change that hasn't started yet can be cancelled (`DELETE`).\n  Deduction types are edited in place and never deleted (Active/Inactive, an explicit target status, never a\n  blind toggle).\n- One shared response DTO is used for both List and single-Get on every resource in this module (this\n  codebase's locked list-vs-view DTO rule), with one exception since payroll step 1f: **Payroll Credits** - the\n  list returns the light `PayrollCreditResponse` and Get returns `PayrollCreditDetailResponse` with the\n  credit's lines, because reading the lines for every list row would cost extra queries per row. Every other\n  row here is either a flat scalar mapping or already batch-resolved cheaply enough that a lighter list shape\n  was never justified.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`.\n\n## Error codes that can appear on (almost) any endpoint\n\nProduced centrally - by `GlobalExceptionHandler`, Spring Security's own filters, or the admin session-policy\nfilter that runs before a controller is even reached - so they are not re-documented on every individual\nrequest below; only a request's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` body field failed Bean Validation, a path/query value didn't fit its type, a required query parameter is missing (`Missing parameter '...'`), or a service-level input/sort check failed. |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON. |\n| `UNSUPPORTED_MEDIA_TYPE` | 415 | Wrong `Content-Type` on a request with a body (must be `application/json`). |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version/active status has moved on since it was issued. |\n| `MUST_CHANGE_PASSWORD` | 403 | The token is flagged must-change-password and this path isn't one of the two exempted account paths. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific permission code the endpoint requires. |\n| `RESOURCE_NOT_FOUND` | 404 | The id/company/worker named in the request doesn't exist. |\n| `METHOD_NOT_ALLOWED` | 405 | Right path, wrong HTTP verb. |\n| `CONFLICT` | 409 | An `ACTIVE` row already exists for this exact (type/key, `effectiveFrom`) combination, a unique `code` is already taken, or a concurrent update raced this one. |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically valid but violates a business/state rule (e.g. deciding a deduction that needs no approval or is not pending, resolving an anomaly twice, closing a month that hasn't ended). |\n| `INTERNAL_ERROR` | 500 | Unexpected failure - including, in this module specifically, a month closed twice/out of order (a plain `IllegalStateException`, deliberately **not** typed as a 422 - see **Month Close**'s own description). A month that hasn't ended yet is a real 422 `BUSINESS_RULE_VIOLATION` since step 1h-3. A request missing a required query parameter is NOT a 500: it is a 400 `VALIDATION_ERROR` (`GlobalExceptionHandler` handles Spring's `MissingServletRequestParameterException`). |\n\n`RATE_LIMITED` is NOT realistically reachable on any endpoint in this collection - this codebase's own rate\nlimiter (`AuthRateLimitFilter`) is scoped only to the public, abuse-prone admin auth endpoints (login/OTP/\nreset/invite), confirmed by reading that filter directly; it never runs against an already-bearer-token-gated\npath like the ones below.\n\n## Running this collection\n\n1. Run **Login** / **Verify OTP** from `ATW-Auth-Account.postman_collection.json` to populate `{{accessToken}}`.\n2. From `ATW-Company.postman_collection.json`: create a company (`{{companyId}}`).\n3. From `ATW-Worker.postman_collection.json`: create a worker (`{{workerId}}`).\n4. **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches** are runnable immediately\n   (seeded by migration). Run **List Deduction Types** before **Deductions** - it saves `{{deductionTypeId}}`.\n   Schedule/cancel actions need a Super Admin token.\n5. **Payroll Credits**, **Month Close**, and **Reports** read or advance whatever `PayrollCredit` rows the\n   attendance module has already produced for `{{companyId}}`/`{{workerId}}` (since step 1h-3 a day is credited in\n   the background as soon as it becomes final; the sweep is the retry) - run that sweep\n   first (`ATW-Attendance` -> **Payroll Sweep**) if your environment has none yet; otherwise treat this collection's\n   own example responses as illustrative only.\n6. **Deductions** and **Anomalies** can be exercised against `{{companyId}}`/`{{workerId}}` at any time -\n   Deductions' maker-checker flow (a type that needs approval, e.g. Custom) needs a SECOND admin account (a different `{{accessToken}}`) to\n   decide what the first admin created.\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `payroll.*` (incl. `payroll.setup_view`,\n  `payroll.deduction_type_manage`) and `deduction.*` permissions this collection exercises.\n  None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them).\n- **ATW-Company.postman_collection.json** - `{{companyId}}` is created there.\n- **ATW-Worker.postman_collection.json** - `{{workerId}}` is created there.\n- **ATW-Vacancy.postman_collection.json** - the vacancy-publish flow this module's statutory values, settings and switches feed\n  (minimum-wage floor, bonus floor, employer PF/ESIC/gratuity, the gross-pay cap); vacancy applications/\n  assignments (`vacancyApplicationId`) are not yet a built, callable flow anywhere in this codebase.\n",
+    "description": "# ATW Backend — Payroll\n\nAdmin-console-only surface over ATW's financial engine: the read-only per-credit ledger produced from attendance (as each day becomes final since step 1h-3, and by the\nattendance-module sweep), the Payroll Setup screens that feed it (the **Payroll Setup** folder's Pay Structures and Statutory Components, then\nPayroll Settings, Deduction Types and designation statutory switches; `docs/payroll-api.md` §6.6, §6.7 and §6.9–§6.11),\ncompany-side worker deductions\nwith maker-checker approval for the types that need it, the Sec 9.5 live anomaly worklist, the Sec 9.2 two-step month-close state machine, and\nthe four Sec 9.4 reports (pay slip, earning calendar, salary sheet, ECR/ESIC file data).\n\nThere is currently no worker-facing or company-facing portal auth anywhere in this codebase - every endpoint\nbelow is reachable only by an authenticated admin holding the specific permission code it requires (or a\nsuper-admin). This module is entirely **read / configure / resolve**: the only things that ever CREATE a\n`PayrollCredit` row are payroll's credit writer, as each attendance day becomes final (since step 1h-3), and the attendance\nmodule's own sweep, its \"retry now\" (a different controller/module, not in this collection); the Month Close actions below only ever ADVANCE an existing row's `status` - nothing here can\nfabricate or recompute a credit's own figures.\n\n**Run order:** get a bearer token first (Login / Verify OTP in `ATW-Auth-Account`), then from `ATW-Company`\ncreate a company (`{{companyId}}`) and from `ATW-Worker` create a worker (`{{workerId}}`) if you don't already\nhave one. Every Pay Structure, statutory value, Payroll Setting and\ndeduction type this module reads is already seeded by this codebase's own Flyway migrations (`V68`, `V69`, `V70`, `V71`, `V72`, `V78`) -\n**Payroll Setup** (Pay Structures, Statutory), **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches** are runnable immediately (the\nswitches need a `{{designationId}}` from `ATW-Masterdata`), nothing needs manual setup first. A real `PayrollCredit` row, however, is only ever produced from real attendance - in the background as each day becomes final (since step\n1h-3), or by the payroll sweep (`ATW-Attendance` -> **Payroll Sweep**), so **Payroll Credits**, **Month Close**, and **Reports** below show realistic, illustrative\nexample responses rather than a request chain you can run end-to-end purely from this collection - populate\n`{{payrollCreditId}}` from a real `List Payroll Credits` call once your environment has credited some attendance.\n\n**Shared conventions across every request in this collection:**\n- Every endpoint requires `Authorization: Bearer {{accessToken}}` **and** its own specific permission code\n  (shown at the top of each request's own description) - there is no endpoint here usable by a bare\n  authenticated caller, and none reachable by a worker/company portal account (none exists yet).\n- A super-admin bypasses every permission check below - but precisely: `shared.security.PermissionChecker`\n  (the bean every `@PreAuthorize(\"@authz.has('...')\")` check in this module calls) only ever tests for the\n  literal granted authority `SUPER_ADMIN`. There is no `\"*\"` wildcard bypass anywhere in that class.\n- **Every money field in every example response below is illustrative, invented sample data - it is\n  internally consistent (since payroll step 1f the credit and report examples use the payroll plan's Example 1,\n  a Daily ₹1,000 day: a credit's earning lines add up to its `grossAmount`, and `grossAmount -\n  workerStatutoryTotal - fundTotal - totalDeductionsApplied = netAmount`; a pay slip's month totals foot\n  against its own lines) but it is\n  NOT a real computed payroll result. Never recompute, validate, or rely on a real figure against these\n  example numbers.**\n- Payroll Settings and designation switches are dated and never edited in place: a change is a new row from\n  a **future** date, with a reason, and only a change that hasn't started yet can be cancelled (`DELETE`).\n  Deduction types are edited in place and never deleted (Active/Inactive, an explicit target status, never a\n  blind toggle).\n- One shared response DTO is used for both List and single-Get on every resource in this module (this\n  codebase's locked list-vs-view DTO rule), with one exception since payroll step 1f: **Payroll Credits** - the\n  list returns the light `PayrollCreditResponse` and Get returns `PayrollCreditDetailResponse` with the\n  credit's lines, because reading the lines for every list row would cost extra queries per row. Every other\n  row here is either a flat scalar mapping or already batch-resolved cheaply enough that a lighter list shape\n  was never justified.\n\nEvery JSON endpoint is versioned under `/api/v1/` and returns the same envelope:\n\n```\n{ \"success\": boolean, \"data\": <payload> | null, \"error\": <ApiError> | null }\n```\n\n`ApiError` shape: `{\"code\": string, \"message\": string, \"fieldErrors\": [{\"field\",\"message\"}] | null, \"timestamp\": ISO-8601 string, \"traceId\": string | null}`.\n\n## Error codes that can appear on (almost) any endpoint\n\nProduced centrally - by `GlobalExceptionHandler`, Spring Security's own filters, or the admin session-policy\nfilter that runs before a controller is even reached - so they are not re-documented on every individual\nrequest below; only a request's *specific* codes/triggers are.\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A `@Valid` body field failed Bean Validation, a path/query value didn't fit its type, a required query parameter is missing (`Missing parameter '...'`), or a service-level input/sort check failed. |\n| `MALFORMED_REQUEST` | 400 | Request body is missing or isn't valid JSON. |\n| `UNSUPPORTED_MEDIA_TYPE` | 415 | Wrong `Content-Type` on a request with a body (must be `application/json`). |\n| `UNAUTHENTICATED` | 401 | No bearer token presented at all, or it's malformed/expired/signature-invalid. |\n| `SESSION_REVOKED` | 401 | The token parses fine, but the admin's security version/active status has moved on since it was issued. |\n| `MUST_CHANGE_PASSWORD` | 403 | The token is flagged must-change-password and this path isn't one of the two exempted account paths. |\n| `ACCESS_DENIED` | 403 | Authenticated, but lacking the specific permission code the endpoint requires. |\n| `RESOURCE_NOT_FOUND` | 404 | The id/company/worker named in the request doesn't exist. |\n| `METHOD_NOT_ALLOWED` | 405 | Right path, wrong HTTP verb. |\n| `CONFLICT` | 409 | An `ACTIVE` row already exists for this exact (type/key, `effectiveFrom`) combination, a unique `code` is already taken, or a concurrent update raced this one. |\n| `BUSINESS_RULE_VIOLATION` | 422 | Input is syntactically valid but violates a business/state rule (e.g. deciding a deduction that needs no approval or is not pending, resolving an anomaly twice, closing a month that hasn't ended). |\n| `INTERNAL_ERROR` | 500 | Unexpected failure - including, in this module specifically, a month closed twice/out of order (a plain `IllegalStateException`, deliberately **not** typed as a 422 - see **Month Close**'s own description). A month that hasn't ended yet is a real 422 `BUSINESS_RULE_VIOLATION` since step 1h-3. A request missing a required query parameter is NOT a 500: it is a 400 `VALIDATION_ERROR` (`GlobalExceptionHandler` handles Spring's `MissingServletRequestParameterException`). |\n\n`RATE_LIMITED` is NOT realistically reachable on any endpoint in this collection - this codebase's own rate\nlimiter (`AuthRateLimitFilter`) is scoped only to the public, abuse-prone admin auth endpoints (login/OTP/\nreset/invite), confirmed by reading that filter directly; it never runs against an already-bearer-token-gated\npath like the ones below.\n\n## Running this collection\n\n1. Run **Login** / **Verify OTP** from `ATW-Auth-Account.postman_collection.json` to populate `{{accessToken}}`.\n2. From `ATW-Company.postman_collection.json`: create a company (`{{companyId}}`).\n3. From `ATW-Worker.postman_collection.json`: create a worker (`{{workerId}}`).\n4. **Payroll Setup** (Pay Structures, Statutory), **Payroll Settings**, **Deduction Types** and **Designation\n   Statutory Switches** are runnable immediately (seeded by migration). Run **List Deduction Types** before\n   **Deductions** - it saves `{{deductionTypeId}}`. Payroll Setup writes and the schedule/cancel actions need a\n   Super Admin token. Never send the two *Permanent actions (run by hand only)* sub-folders on the shared Azure\n   dev without agreement, and untick them in the Collection Runner (a folder run includes its sub-folders).\n5. **Payroll Credits**, **Month Close**, and **Reports** read or advance whatever `PayrollCredit` rows the\n   attendance module has already produced for `{{companyId}}`/`{{workerId}}`. Since step 1h-3 a day is credited in\n   the background as soon as it becomes final (a check-out, an approval or rejection, a self-approved manual\n   entry, recorded units). The sweep (`ATW-Attendance` -> **Payroll Sweep**, the \"retry now\") retries a failed\n   credit and does what no event does yet: the attendance close-out (absences), Salary week-offs, a failed unpaid\n   trial's forfeit and settling finished assignments. Until step 1h-4 adds\n   the background jobs, an admin runs it once a day, and once right after a deploy that cleared the credits (the\n   payroll redesign deploy of 23 Dec 2026: migration `V74` deleted every credit of the old engine). That first run\n   records the missed working days as absences, which ends the assignments whose workers stopped checking in\n   (`AUTO_EXIT_ABSENCE`, `DAY1_NO_SHOW`): on the shared Azure dev, expect stale test assignments to end. Until your\n   environment has credits, treat this collection's own example responses as illustrative only.\n6. **Deductions** and **Anomalies** can be exercised against `{{companyId}}`/`{{workerId}}` at any time -\n   Deductions' maker-checker flow (a type that needs approval, e.g. Custom) needs a SECOND admin account (a different `{{accessToken}}`) to\n   decide what the first admin created.\n\n## Documentation cross-references\n\n- **ATW-Auth-Account.postman_collection.json** - login/2FA; needed for `{{accessToken}}` before anything here will work.\n- **ATW-RBAC-Staff.postman_collection.json** - grant a role the `payroll.*` (incl. `payroll.setup_view`,\n  `payroll.deduction_type_manage`) and `deduction.*` permissions this collection exercises.\n  None are auto-granted to any role by default (super-admin bypass covers access until a human assigns them).\n- **ATW-Company.postman_collection.json** - `{{companyId}}` is created there.\n- **ATW-Worker.postman_collection.json** - `{{workerId}}` is created there.\n- **ATW-Vacancy.postman_collection.json** - the vacancy-publish flow this module's statutory values, settings and switches feed\n  (minimum-wage floor, bonus floor, employer PF/ESIC/gratuity, the gross-pay cap); vacancy applications/\n  assignments (`vacancyApplicationId`) come from its **Vacancy Applications** folder (Directly Assign Worker).\n",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -331,6 +331,1279 @@
                 }
               ],
               "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Payroll credit not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Payroll Setup",
+      "description": "**Payroll Setup → Pay Structures and Statutory Components** (payroll redesign steps 1a and 1b; `docs/payroll-api.md` §6.9 and §6.10; Swagger tags `Payroll Setup - Pay Structures` and `Payroll Setup - Statutory`). 17 Pay Structures requests and 6 Statutory requests, added for the frontend handover of 23 Dec 2026. The other three Payroll Setup screens are the top-level folders right below this one: **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches**.\n\n**Who:** in these two folders every read (and Pay Structures' Try It) needs `payroll.setup_view`; every write is **Super Admin only** - no permission code grants it, and anyone else gets `403 ACCESS_DENIED`. The migrations give `payroll.setup_view` to no role (`V68`): a Super Admin grants it through the roles screens (`ATW-RBAC-Staff`). A screen can tell a Super Admin by `GET /api/v1/admin/account/my-permissions` returning `[\"*\"]`.\n\n**Shared Azure dev:** each folder's run order leaves nothing behind (Pay Structures: ... Start a Draft → edits → Discard; Statutory: ... Change from a Date → Cancel a Future Change). The two permanent requests (Activate a Pay Structure draft, Create a Statutory Category) sit last, in sub-folders named *Permanent actions (run by hand only)*. A Collection Runner run of a folder includes its sub-folders, so untick them in the Runner, and never send them on Azure dev without agreement.\n\nNo saved example responses yet: the response shapes are in `docs/payroll-api.md` §6.9 and §6.10 and in Swagger UI. Every example value in these requests is illustrative dev test data, not a payroll or statutory rule.",
+      "item": [
+        {
+          "name": "Pay Structures",
+          "description": "**Payroll Setup → Pay Structures** (payroll redesign step 1b; `docs/payroll-api.md` §6.10; Swagger tag `Payroll Setup - Pay Structures`).\n\nONE global Pay Structure per vacancy type (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`), each seeded with v1 `ACTIVE` from 01-Jan-2026 (`V69`). Every change goes through the structure's one `DRAFT`: start it, edit it, then activate it from a date. An activated version is read-only forever.\n\n**Who:** the reads (List, Form Rules, History, One Version) and Try It need `payroll.setup_view`; every draft action, Check a Component Form and Activation Checks included, is **Super Admin only** (anyone else gets `403 ACCESS_DENIED`).\n\n**Revision rule:** every draft write sends the structure's `revision` back as `expectedRevision` (a body field; a required query parameter on the two DELETEs). A stale value gives `409 CONFLICT` `Someone else changed this draft just now. Reload it and try again.` and nothing changes. This folder's Tests script keeps `{{payStructureRevision}}` current after every response that carries it, and saves `{{payStructureDraftVersionId}}` from every draft response.\n\n**Run order:** List → Form Rules → History / One Version / Try It → Start a Draft (or Copy, instead) → Check a Component Form → Add → Save → Reorder → Status → Switch Statutory → Delete → Activation Checks → Discard. This order leaves nothing behind. **Activate** is in the sub-folder *Permanent actions (run by hand only)*, placed last. A Collection Runner run of this folder includes that sub-folder: right after Discard there is no draft, so Activate is refused with `404` `This Pay Structure has no draft. Start one first.` and nothing is activated, but untick it in the Runner anyway.\n\nNo saved example responses yet: the shapes are in `docs/payroll-api.md` §6.10 (§6.10.7 is a worked Try-it example) and in Swagger UI. Example values are illustrative dev test data, not payroll rules.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Keep {{payStructureRevision}} current (every draft write, validate, activation check, discard, form rules).",
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  try {",
+                  "    const d = pm.response.json().data || {};",
+                  "    if (d.draft && d.draft.revision !== undefined) {",
+                  "      pm.environment.set('payStructureRevision', d.draft.revision);",
+                  "      if (d.draft.state === 'DRAFT') pm.environment.set('payStructureDraftVersionId', d.draft.versionId);",
+                  "    } else if (d.revision !== undefined) {",
+                  "      pm.environment.set('payStructureRevision', d.revision);",
+                  "    }",
+                  "  } catch (e) { /* non-JSON or error body: nothing to keep */ }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "item": [
+            {
+              "name": "List Pay Structures",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures"
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\n`PayStructureSummaryResponse[]`, a plain list (not paged) in type order Salary, Daily, Hourly, Piece Rate: `id`, `vacancyType`, `label`, `name`, `rateUnit`, `revision`, `lastChangedAt`, `lastChangedBy`, `inForce` `{versionId, versionNo, effectiveFrom}`, `upcoming[]` and `draft` `{versionId, versionNo, createdAt, createdBy}` (left out when there is none: null fields are omitted).\n\nThe test saves `{{payStructureId}}` (the DAILY row), `{{payStructureRevision}}`, `{{payStructureVersionId}}` (its in-force version), `{{payStructureDraftVersionId}}` (its draft, when there is one) and `{{sourcePayStructureId}}` (the HOURLY row, for Copy).\n\n**Errors:** `401 UNAUTHENTICATED`, `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});",
+                      "const body = pm.response.json();",
+                      "if (body.success && Array.isArray(body.data)) {",
+                      "  const pick = t => body.data.find(r => r.vacancyType === t);",
+                      "  const daily = pick('DAILY'), hourly = pick('HOURLY');",
+                      "  if (daily) {",
+                      "    pm.environment.set('payStructureId', daily.id);",
+                      "    pm.environment.set('payStructureRevision', daily.revision);",
+                      "    if (daily.inForce) pm.environment.set('payStructureVersionId', daily.inForce.versionId);",
+                      "    if (daily.draft) pm.environment.set('payStructureDraftVersionId', daily.draft.versionId);",
+                      "  }",
+                      "  if (hourly) pm.environment.set('sourcePayStructureId', hourly.id);",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Form Rules of a Vacancy Type",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/form-rules?vacancyType=DAILY",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "form-rules"
+                  ],
+                  "query": [
+                    {
+                      "key": "vacancyType",
+                      "value": "DAILY"
+                    }
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\nEverything the component dialog and Try It need, so the screen hardcodes no rule: `sections`, `kinds` (each kind's methods while Included and while Not included, `availableForType`, `canBeInactive`, ...), `methods`, `events`, `legalLimits` (in force today, with the next scheduled change), `fieldLimits`, `statutoryCategories` (the tick columns and the switch row), `tryIt` (the Try-it inputs with their sample defaults), `structureId`, `revision` and `draft` (the draft's \"Of which components?\" lists, when a draft exists).\n\nThe test saves `{{gratuityCategoryId}}` (used by *Switch Statutory Categories On or Off*).\n\n**Errors:** `400 VALIDATION_ERROR` `Missing parameter 'vacancyType'` / `Invalid value for parameter 'vacancyType'`, `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});",
+                      "const d = pm.response.json().data || {};",
+                      "const g = (d.statutoryCategories || []).find(c => c.code === 'GRATUITY');",
+                      "if (g) pm.environment.set('gratuityCategoryId', g.statutoryCategoryId);"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "History of a Pay Structure",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/versions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "versions"
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\n`PayStructureVersionSummaryResponse[]`, newest first, the draft included (a discarded draft is not kept): `versionId`, `versionNo`, `state` (`DRAFT`/`ACTIVE`), `effectiveFrom`, `inForce`, `upcoming`, `activatedAt`, `activatedBy`, `note`, `createdAt`, `createdBy`.\n\n**Errors:** `404 RESOURCE_NOT_FOUND` `Pay Structure not found.`, `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "One Version in Full",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/versions/{{payStructureVersionId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "versions",
+                    "{{payStructureVersionId}}"
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\n`PayStructureVersionResponse`: the three `sections` with their `components` (each with a stable `componentId`, the same in every version), each section's `pctUse` (the 100% check, Pay Rate Breakup and Benefits), the statutory switch row (`statutoryCategories`), \"Statutory in words\" (`statutoryText`), `checks` (`blocks` / `warnings`, drafts only) and the structure's current `revision`.\n\n**Errors:** `404 RESOURCE_NOT_FOUND` `Pay Structure not found.` / `Pay Structure version not found.` (also for a version of another structure), `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Try It - One Sample Credit",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/versions/{{payStructureVersionId}}/try",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "versions",
+                    "{{payStructureVersionId}}",
+                    "try"
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`. **Saves nothing.**\n\nOne sample credit worked out by the engine for an activated version or a draft (put `{{payStructureDraftVersionId}}` in the URL for the draft). Required: `payRate`, `minimumDailyWage` (and `units` for Piece Rate). Defaults: `hours` 8 (Daily, Piece Rate) or 1 (Hourly), `daysInMonth` 30, `workedShifts` 26 (Salary), `workerAge` 30, `esicEligible` true, `nightShift` false, `employeePfAlreadyThisMonth` 0, `serviceFeePercent` 8, `asOf` today for a draft (the later of today and its date for an activated version); `companyValues` (`componentId` → number) defaults to each company choice's default. Amounts carry 6 decimals: show them as sent, never recompute.\n\n**Errors:** `400 VALIDATION_ERROR` (the number size guard: `Must have at most 15 digits before the decimal point and 20 after it.`), `400 MALFORMED_REQUEST`, `404 RESOURCE_NOT_FOUND` `Pay Structure version not found.`, `422 BUSINESS_RULE_VIOLATION` with one `fieldErrors` entry per bad input (e.g. field `hours`: `Hours must be above 0 and at most 24.`; a company value's field is `companyValues[<componentId>]`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"payRate\": 1000,\n  \"minimumDailyWage\": 283,\n  \"hours\": 8,\n  \"daysInMonth\": 31,\n  \"workerAge\": 30,\n  \"esicEligible\": true,\n  \"nightShift\": false,\n  \"employeePfAlreadyThisMonth\": 0,\n  \"serviceFeePercent\": 8\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Start a Draft",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nStarts the structure's one draft as a copy of the activated version with the highest number (even one that starts in the future), numbered one above the highest version. Nothing changes for anyone until the draft is activated. Returns `PayStructureDraftResponse` `{draft, componentId, message, warnings}`; `message` e.g. `Draft v2 started as a copy of v1.`\n\n**Errors:** `403 ACCESS_DENIED`, `404 RESOURCE_NOT_FOUND` `Pay Structure not found.`, `409 CONFLICT` `This Pay Structure already has a draft. Open it, or discard it first.` or a stale `expectedRevision`, `400 VALIDATION_ERROR` (missing `expectedRevision`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Copy Another Vacancy Type into the Draft",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/copy-from/{{sourcePayStructureId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "copy-from",
+                    "{{sourcePayStructureId}}"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nUse it *instead of* Start a Draft. Creates the draft when there is none, otherwise **replaces its content** with the source type's activated version with the highest number. Matching components keep this type's own identity (built-ins by kind, others by name); Overtime Pay never goes into Piece Rate; a base item with no place here is removed and listed in `warnings`. The statutory switch row becomes the source's. Copy never refuses on rule problems: the draft's `checks` lists them and Activate blocks until they are fixed.\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` `Pick another vacancy type to copy from.` (source = target), `404 RESOURCE_NOT_FOUND` `Pay Structure not found.`, `409` stale revision, `403 ACCESS_DENIED`.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Check a Component Form Without Saving",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/components/validate",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "components",
+                    "validate"
+                  ]
+                },
+                "description": "**Super Admin only.** Saves nothing, locks nothing.\n\n\"What would Save say?\" for the form as typed: `ok`, `problems` (exactly what Save would refuse with, same texts and fields) and `warnings`, each with a stable `code`, plus the draft's full rule check after the save (`checks`), `pctUse`, `methods`, `baseCandidates`, `formulaText` and `limitsText`. `revision` is unchanged and rule problems never make it a 422. Send `componentId` to check an edit of an existing component (`section` is then ignored); `requestId` is echoed back so the screen can drop answers that arrive out of order.\n\n**Errors:** `400 VALIDATION_ERROR` `Pick the section of the new component.`, `404 RESOURCE_NOT_FOUND` (unknown structure or component, or `This Pay Structure has no draft. Start one first.`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"section\": \"PAY_RATE_BREAKUP\",\n  \"requestId\": \"ui-1\",\n  \"name\": \"Shift Allowance\",\n  \"payslipName\": \"Shift\",\n  \"calculationMethod\": \"PCT_OF_PAY_RATE\",\n  \"value\": 5,\n  \"countsAsWages\": true,\n  \"statutoryCategoryIds\": [],\n  \"baseComponentIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Add a Component to the Draft",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/components",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "components"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nAdds a plain component: an Allowance (`PAY_RATE_BREAKUP`), an Other Benefit (`BENEFITS`) or an Other Extra Pay (`EXTRA_PAY`); built-ins can't be added. An allowance takes only the % methods. The new component is Active and goes at the end of its section (an allowance: last before the balance). The response's `componentId` is the new component; `message` e.g. `Added Shift Allowance in the draft.` (plus a sentence when a new allowance is missing from a base that holds the balance).\n\nThe test saves `{{payStructureComponentId}}` and `{{allowanceIdsJson}}` (the draft's allowances in reverse order, for *Reorder the Allowances*).\n\n**Errors:** `400 VALIDATION_ERROR` (missing `section` / `expectedRevision`), `400 MALFORMED_REQUEST` (an unknown enum value), `404` (no draft), `409` stale revision, `422 BUSINESS_RULE_VIOLATION` with one `fieldErrors` entry per problem, `field` being the request property (e.g. `name`, `value`, `baseComponentIds`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"section\": \"PAY_RATE_BREAKUP\",\n  \"expectedRevision\": {{payStructureRevision}},\n  \"name\": \"Shift Allowance\",\n  \"payslipName\": \"Shift\",\n  \"calculationMethod\": \"PCT_OF_PAY_RATE\",\n  \"value\": 5,\n  \"countsAsWages\": true,\n  \"statutoryCategoryIds\": [],\n  \"baseComponentIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});",
+                      "const d = pm.response.json().data || {};",
+                      "if (d.componentId) pm.environment.set('payStructureComponentId', d.componentId);",
+                      "if (d.draft) {",
+                      "  const breakup = (d.draft.sections || []).find(s => s.code === 'PAY_RATE_BREAKUP');",
+                      "  const ids = breakup ? breakup.components.filter(c => c.kind === 'ALLOWANCE').map(c => c.componentId) : [];",
+                      "  pm.environment.set('allowanceIdsJson', JSON.stringify(ids.reverse()));",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Save an Edited Component",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/components/{{payStructureComponentId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "components",
+                    "{{payStructureComponentId}}"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nSend the whole form as the dialog shows it (no `section`). Saved exactly as the rule checker cleaned it: company limits are dropped in the Pay Rate Breakup, an empty limit becomes the value and an empty payslip name the name. A save is judged on what it changes: problems other components already had never refuse it. `message` e.g. `Saved changes to Shift Allowance in the draft.`\n\n**Errors:** `404 RESOURCE_NOT_FOUND` `Pay Structure component not found.`, `409` stale revision, `422 BUSINESS_RULE_VIOLATION` with one `fieldErrors` entry per problem.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"expectedRevision\": {{payStructureRevision}},\n  \"name\": \"Shift Allowance\",\n  \"payslipName\": \"Shift Allowance\",\n  \"calculationMethod\": \"PCT_OF_PAY_RATE\",\n  \"value\": 4,\n  \"countsAsWages\": true,\n  \"statutoryCategoryIds\": [],\n  \"baseComponentIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Reorder the Allowances",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/order",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "order"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nEvery allowance of the draft exactly once, inactive ones included, top to bottom; Basic Pay stays first and the balance last, so neither is listed. `{{allowanceIdsJson}}` is a JSON array saved by *Add a Component to the Draft* (run it first). `message`: `Saved the new allowance order in the draft.`\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` `The order must list every allowance of this draft exactly once.` (field `allowanceIds`) or `Can’t use this order: …` (e.g. `Can’t use this order: Shift Allowance uses House Rent Allowance, which is worked out after it.`, field `baseComponentIds`), `409` stale revision, `400 VALIDATION_ERROR` (missing `allowanceIds`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"allowanceIds\": {{allowanceIdsJson}},\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Make a Component Active or Inactive",
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/components/{{payStructureComponentId}}/status",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "components",
+                    "{{payStructureComponentId}}",
+                    "status"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nStatus is saved per version, in the draft. `message` e.g. `Shift Allowance is now inactive in the draft.` Making a component inactive is otherwise never refused: what it affects (for example a base item that now counts as ₹0) comes back in `warnings`, and Activate blocks later if it must.\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` (a `fieldErrors` entry with no `field`) when Basic Pay, the Balance of Pay Rate, Statutory Bonus or Earned Leave is made inactive, or when a Pay Rate Breakup or Benefits row made active again would push the inside of the pay rate over 100%; `409` stale revision; `400 VALIDATION_ERROR` (missing `active`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"active\": false,\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Switch Statutory Categories On or Off",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/statutory-categories",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "statutory-categories"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nChanges only the listed categories (1 to 50 entries); the others keep their value. Switching on is refused for a category that is inactive in the law with no scheduled change that makes it active; switching off is always allowed. `message` e.g. `Gratuity switched off for Daily in the draft.`\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` `{name} is inactive in the law, so it can’t be switched on.` / `Unknown statutory category.` (field `categories`), `409` stale revision, `400 VALIDATION_ERROR` (missing or empty `categories`).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"categories\": [\n    { \"statutoryCategoryId\": \"{{gratuityCategoryId}}\", \"enabled\": false }\n  ],\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Delete a Component from the Draft",
+              "request": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/components/{{payStructureComponentId}}?expectedRevision={{payStructureRevision}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "components",
+                    "{{payStructureComponentId}}"
+                  ],
+                  "query": [
+                    {
+                      "key": "expectedRevision",
+                      "value": "{{payStructureRevision}}"
+                    }
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nOnly a plain component added in this draft, in no activated version and in no other component's \"Of which components?\" list (otherwise make it inactive). `message` e.g. `Deleted Shift Allowance from the draft.`\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` `{name} is a built-in, so it can’t be deleted.` (plus ` Make it inactive instead.` when it can be made inactive) / `{name} is in an activated version, so it can’t be deleted. Make it inactive instead.` / `{name} is in the base of {names}. Untick it there first.`; `404` `Pay Structure component not found.`; `400 VALIDATION_ERROR` `Missing parameter 'expectedRevision'`; `409` stale revision."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Activation Checks for a Date",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/activation-check",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft",
+                    "activation-check"
+                  ]
+                },
+                "description": "**Super Admin only.** Saves nothing.\n\nThe Activate dialog's list, read-only and without the lock: `items[]` (`status` `OK` / `WARN` / `BLOCK`, `text`, `code`, `componentIds[]`), `canActivate`, `blockCount`, `warnCount` and `revision` (the lock token now, for the Activate call). A body is required; `effectiveFrom` may be null (\"not chosen yet\": the checks are read as of today and the date line blocks).\n\n**Errors:** `404 RESOURCE_NOT_FOUND` (unknown structure, or `This Pay Structure has no draft. Start one first.`), `403 ACCESS_DENIED`.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"effectiveFrom\": \"2027-04-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Discard the Draft",
+              "request": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft?expectedRevision={{payStructureRevision}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "pay-structures",
+                    "{{payStructureId}}",
+                    "draft"
+                  ],
+                  "query": [
+                    {
+                      "key": "expectedRevision",
+                      "value": "{{payStructureRevision}}"
+                    }
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nDeletes the draft, its rows and every component created only in it; activated versions are untouched, and the next draft reuses the number. Returns the structure's list row (`PayStructureSummaryResponse`) with `message` `Draft discarded.` and the new `revision`.\n\n**Errors:** `404` `This Pay Structure has no draft. Start one first.`, `409` stale revision, `400 VALIDATION_ERROR` `Missing parameter 'expectedRevision'`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Permanent actions (run by hand only)",
+              "description": "Activating is permanent: an activated version can't be cancelled. Kept last so a Runner run reaches it only after Discard, when there is no draft to activate. Untick it in the Runner.",
+              "item": [
+                {
+                  "name": "Activate the Draft from a Date (PERMANENT)",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/api/v1/admin/payroll/pay-structures/{{payStructureId}}/draft/activate",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "api",
+                        "v1",
+                        "admin",
+                        "payroll",
+                        "pay-structures",
+                        "{{payStructureId}}",
+                        "draft",
+                        "activate"
+                      ]
+                    },
+                    "description": "**Super Admin only. PERMANENT.**\n\nThe draft becomes `ACTIVE` from `effectiveFrom` (today, IST, or later, and after every activated version's date) and is read-only forever: there is no endpoint to cancel an activated version. Vacancies published on or after that date get it; running vacancies keep their version. Runs the activation checks again under the lock. `message` starts `{Type} v{N} activated from {dd-MMM-yyyy}.`; the WARN lines come back as `warnings`. Run it by hand only, and never on the shared Azure dev without agreement.\n\n**Errors:** `422 BUSINESS_RULE_VIOLATION` with one `fieldErrors` entry (no `field`) per BLOCK line, `409` stale revision, `404` `This Pay Structure has no draft. Start one first.`, `400 VALIDATION_ERROR` (missing `effectiveFrom` / `expectedRevision`).",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"effectiveFrom\": \"2027-04-01\",\n  \"note\": \"Dev test activation\",\n  \"expectedRevision\": {{payStructureRevision}}\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Status code is 2xx', function () {",
+                          "  pm.response.to.be.success;",
+                          "});",
+                          "pm.test('Envelope has success:true', function () {",
+                          "  const res = pm.response.json();",
+                          "  pm.expect(res.success).to.eql(true);",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "response": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Statutory",
+          "description": "**Payroll Setup → Statutory Components** (payroll redesign step 1a; `docs/payroll-api.md` §6.9; Swagger tag `Payroll Setup - Statutory`).\n\nONE global copy of the statutory law, one tab per category: EPF, ESIC and Gratuity are seeded (in force from 01-Jan-2026, `V68`), plus any category a Super Admin adds. Every change is a new **version of the whole category from a date**; a version is never edited, and only a future one can be cancelled. A change is a **full snapshot**: list every existing row exactly once by `componentId` (switch a row off with `active: false`, never leave it out).\n\n**Who:** reads need `payroll.setup_view`; preview, change, cancel and create are **Super Admin only**.\n\n**Run order:** List → History → Preview → Change from a Date → Cancel a Future Change. This order leaves nothing behind. *Create a Statutory Category* is in the sub-folder *Permanent actions (run by hand only)*, placed last: a category can't be deleted, and a Collection Runner run of this folder includes that sub-folder, so untick it in the Runner.\n\nNo saved example responses yet: the shapes and examples are in `docs/payroll-api.md` §6.9 and in Swagger UI. **Example values are illustrative dev test data** (the EDLI 0.5% → 0.75% change is `docs/payroll-api.md`'s own example), not real statutory notifications.",
+          "item": [
+            {
+              "name": "List Statutory Categories",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "statutory-categories"
+                  ],
+                  "query": [
+                    {
+                      "key": "asOf",
+                      "value": "2027-04-01",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\n`StatutoryCategoryResponse[]` in tab order: `id`, `code`, `name`, `displayOrder`, `inForce` (the version in force on `asOf`; null when the category only starts later) and `upcoming[]` (later versions, oldest first; cancelled ones are not listed). Each version carries every row in display order. Optional `asOf` (a date, default today, IST).\n\nThe test saves `{{statutoryCategoryId}}` (EPF) and the five EPF row ids `{{epfEmployeePfId}}`, `{{epfEmployerEpfId}}`, `{{epfEmployerEpsId}}`, `{{epfEdliId}}` and `{{epfAdminChargesId}}`, found by their seeded names.\n\n**Errors:** `400 VALIDATION_ERROR` (a bad `asOf`), `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});",
+                      "const body = pm.response.json();",
+                      "const epf = (body.data || []).find(c => c.code === 'EPF');",
+                      "if (epf) {",
+                      "  pm.environment.set('statutoryCategoryId', epf.id);",
+                      "  const rows = (epf.inForce && epf.inForce.rows) || [];",
+                      "  const id = n => (rows.find(r => r.name === n) || {}).componentId || '';",
+                      "  pm.environment.set('epfEmployeePfId', id('Employee PF'));",
+                      "  pm.environment.set('epfEmployerEpfId', id('Employer EPF'));",
+                      "  pm.environment.set('epfEmployerEpsId', id('Employer EPS'));",
+                      "  pm.environment.set('epfEdliId', id('EDLI'));",
+                      "  pm.environment.set('epfAdminChargesId', id('Admin Charges'));",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "A Category's History",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories/{{statutoryCategoryId}}/versions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "statutory-categories",
+                    "{{statutoryCategoryId}}",
+                    "versions"
+                  ]
+                },
+                "description": "**Permission:** `payroll.setup_view`.\n\n`StatutoryVersionResponse[]`: every version, newest date first, cancelled ones included (`status` `ACTIVE` / `CANCELLED`), with who made each change, when and why (`createdBy`, `createdAt`, `reason`) and every row (`componentId`, `rateId`, `displayOrder`, `name`, `paidBy`, `reportField`, `active`, `ratePercent`, `wageCeiling`, `stopAtAge`, `moveToComponentId`, `moveToName`, `rounding`).\n\n**Errors:** `404 RESOURCE_NOT_FOUND` `Statutory category not found`, `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Preview a Change (saves nothing)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories/{{statutoryCategoryId}}/versions/preview?sampleMonthlyBase=10000",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "statutory-categories",
+                    "{{statutoryCategoryId}}",
+                    "versions",
+                    "preview"
+                  ],
+                  "query": [
+                    {
+                      "key": "sampleMonthlyBase",
+                      "value": "10000"
+                    }
+                  ]
+                },
+                "description": "**Super Admin only.** Saves nothing.\n\nSame body and the same checks as *Change from a Date* (a 422 with the problem list if any fail). Returns `StatutoryPreviewResponse`: `changes[]` in plain words (e.g. `Rate of EDLI: 0.5% → 0.75%.`), `warnings[]` and `sample` (every row before and after on `sampleMonthlyBase`, default 10000, with `workerDeductionBefore` / `workerDeductionAfter`, `companyCostBefore` / `companyCostAfter` and `notes`). The sample is simple: no age rules, no 50% add-back, no caps across companies.\n\n**Errors:** `400 VALIDATION_ERROR` (missing or oversized fields, too many digits, more than 50 rows, or `sampleMonthlyBase must be above 0.`), `400 MALFORMED_REQUEST`, `403 ACCESS_DENIED` (not a Super Admin), `404 RESOURCE_NOT_FOUND` `Statutory category not found`, `422 BUSINESS_RULE_VIOLATION` (the rules of *Change from a Date*, one `fieldErrors` entry per problem).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"effectiveFrom\": \"2027-04-01\",\n  \"lateNotice\": false,\n  \"reason\": \"Dev test only: EDLI 0.5% -> 0.75% (illustrative, not a real notification)\",\n  \"categoryActive\": true,\n  \"eligibilityRule\": \"EVERYONE\",\n  \"eligibilityPeriod\": \"MONTH\",\n  \"applyFiftyPercentRule\": true,\n  \"rows\": [\n    {\n      \"componentId\": \"{{epfEmployeePfId}}\",\n      \"name\": \"Employee PF\",\n      \"paidBy\": \"WORKER\",\n      \"reportField\": \"ECR: employee share\",\n      \"active\": true,\n      \"ratePercent\": 12,\n      \"wageCeiling\": 15000,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEmployerEpfId}}\",\n      \"name\": \"Employer EPF\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: employer EPF\",\n      \"active\": true,\n      \"ratePercent\": 3.67,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEmployerEpsId}}\",\n      \"name\": \"Employer EPS\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: EPS\",\n      \"active\": true,\n      \"ratePercent\": 8.33,\n      \"stopAtAge\": 58,\n      \"moveToComponentId\": \"{{epfEmployerEpfId}}\",\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEdliId}}\",\n      \"name\": \"EDLI\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: EDLI\",\n      \"active\": true,\n      \"ratePercent\": 0.75,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfAdminChargesId}}\",\n      \"name\": \"Admin Charges\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: admin charges\",\n      \"active\": true,\n      \"ratePercent\": 0.5,\n      \"rounding\": \"UP\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Change from a Date",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories/{{statutoryCategoryId}}/versions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "statutory-categories",
+                    "{{statutoryCategoryId}}",
+                    "versions"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nSaves a new version of the whole category from `effectiveFrom`: its rules plus EVERY row. List each existing row once by `componentId` (switch a row off with `active: false`, never leave it out); a row without `componentId` is new. Returns `StatutoryChangeResponse` `{categoryId, categoryCode, categoryName, version, warnings[]}`; the test saves `{{statutoryVersionId}}`. Every credit on or after that date uses it, so on the shared Azure dev run *Cancel a Future Change* right after.\n\n**Rules** (422, one `fieldErrors` entry per problem, with keys such as `effectiveFrom`, `lateNotice`, `reason`, `wageLimit`, `rows`, `rows[3].ratePercent`): a future date (from tomorrow, IST) unless `lateNotice: true` (never before the category's first version); one live version per date; rate 0-100% (a new row above 0); wage ceiling above 0; an age rule needs both `stopAtAge` and `moveToComponentId` (another existing row of the same category, paid by the same side, which stays active); at least one active row while the category is active; row names unique across all categories. Warnings (never blocking) come back in `warnings`.\n\n**Errors:** `400 VALIDATION_ERROR` (missing or oversized fields, too many digits, more than 50 rows), `400 MALFORMED_REQUEST`, `403 ACCESS_DENIED` (not a Super Admin), `404 RESOURCE_NOT_FOUND` `Statutory category not found`, `422 BUSINESS_RULE_VIOLATION` (the rules above).",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"effectiveFrom\": \"2027-04-01\",\n  \"lateNotice\": false,\n  \"reason\": \"Dev test only: EDLI 0.5% -> 0.75% (illustrative, not a real notification)\",\n  \"categoryActive\": true,\n  \"eligibilityRule\": \"EVERYONE\",\n  \"eligibilityPeriod\": \"MONTH\",\n  \"applyFiftyPercentRule\": true,\n  \"rows\": [\n    {\n      \"componentId\": \"{{epfEmployeePfId}}\",\n      \"name\": \"Employee PF\",\n      \"paidBy\": \"WORKER\",\n      \"reportField\": \"ECR: employee share\",\n      \"active\": true,\n      \"ratePercent\": 12,\n      \"wageCeiling\": 15000,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEmployerEpfId}}\",\n      \"name\": \"Employer EPF\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: employer EPF\",\n      \"active\": true,\n      \"ratePercent\": 3.67,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEmployerEpsId}}\",\n      \"name\": \"Employer EPS\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: EPS\",\n      \"active\": true,\n      \"ratePercent\": 8.33,\n      \"stopAtAge\": 58,\n      \"moveToComponentId\": \"{{epfEmployerEpfId}}\",\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfEdliId}}\",\n      \"name\": \"EDLI\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: EDLI\",\n      \"active\": true,\n      \"ratePercent\": 0.75,\n      \"rounding\": \"UP\"\n    },\n    {\n      \"componentId\": \"{{epfAdminChargesId}}\",\n      \"name\": \"Admin Charges\",\n      \"paidBy\": \"COMPANY\",\n      \"reportField\": \"ECR: admin charges\",\n      \"active\": true,\n      \"ratePercent\": 0.5,\n      \"rounding\": \"UP\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});",
+                      "const d = pm.response.json().data || {};",
+                      "if (d.version && d.version.id) pm.environment.set('statutoryVersionId', d.version.id);"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Cancel a Future Change",
+              "request": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories/{{statutoryCategoryId}}/versions/{{statutoryVersionId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "statutory-categories",
+                    "{{statutoryCategoryId}}",
+                    "versions",
+                    "{{statutoryVersionId}}"
+                  ]
+                },
+                "description": "**Super Admin only.**\n\nCancels a live version whose date is still ahead (never the category's only version). It stays in the history as `CANCELLED` and its date is free again. Returns `StatutoryChangeResponse`; `warnings` names any later change made while this one was scheduled.\n\n**Errors:** `404 RESOURCE_NOT_FOUND` `Statutory category not found` / `Statutory version not found` (also for a version of another category); `422 BUSINESS_RULE_VIOLATION` `This change was already cancelled.` / `This version is in force since 01-Jan-2026. A version in force can't be cancelled; replace it with a newer change instead.` / `This is the category's only version, so it can't be cancelled.`; `403 ACCESS_DENIED`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Status code is 2xx', function () {",
+                      "  pm.response.to.be.success;",
+                      "});",
+                      "pm.test('Envelope has success:true', function () {",
+                      "  const res = pm.response.json();",
+                      "  pm.expect(res.success).to.eql(true);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "Permanent actions (run by hand only)",
+              "description": "A statutory category can't be deleted. Kept last; a Runner run of the Statutory folder includes this sub-folder, so untick it in the Runner.",
+              "item": [
+                {
+                  "name": "Create a Statutory Category (PERMANENT)",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "url": {
+                      "raw": "{{baseUrl}}/api/v1/admin/payroll/statutory-categories",
+                      "host": [
+                        "{{baseUrl}}"
+                      ],
+                      "path": [
+                        "api",
+                        "v1",
+                        "admin",
+                        "payroll",
+                        "statutory-categories"
+                      ]
+                    },
+                    "description": "**Super Admin only. PERMANENT:** there is no endpoint to delete a category.\n\nBody `{code, name, firstVersion}`: `code` is new, matches `^[A-Z][A-Z0-9_]*$` (at most 30 characters) and never changes; `name` is new (case and spaces ignored); every row name is unused in every other category; the first version must be active, and its date in the future unless `lateNotice`. An age rule can only point at a row that already exists, so add it in a later change. A new category starts OFF in every Pay Structure. The test saves `{{newStatutoryCategoryId}}`. Run it by hand only, and never on the shared Azure dev without agreement; the example is a made-up dev test category, not a real statutory rule.\n\n**Errors:** `400 VALIDATION_ERROR` (missing or oversized fields, a `code` that is not capital letters, digits and _, too many digits, more than 50 rows), `400 MALFORMED_REQUEST`, `403 ACCESS_DENIED` (not a Super Admin), `422 BUSINESS_RULE_VIOLATION` (the rules of *Change from a Date* on `firstVersion`, plus field `code` `The code DEV_TEST_FUND is already used by Dev Test Fund.` or field `name` `A category called \"Dev Test Fund\" already exists (names ignore case and spaces).`).",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"code\": \"DEV_TEST_FUND\",\n  \"name\": \"Dev Test Fund\",\n  \"firstVersion\": {\n    \"effectiveFrom\": \"2027-04-01\",\n    \"lateNotice\": false,\n    \"reason\": \"Dev test category - not a real statutory rule\",\n    \"categoryActive\": true,\n    \"eligibilityRule\": \"EVERYONE\",\n    \"eligibilityPeriod\": \"MONTH\",\n    \"applyFiftyPercentRule\": false,\n    \"rows\": [\n      {\n        \"name\": \"Dev Test Fund (worker)\",\n        \"paidBy\": \"WORKER\",\n        \"reportField\": \"Not in any file\",\n        \"active\": true,\n        \"ratePercent\": 0.1,\n        \"rounding\": \"NONE\"\n      }\n    ]\n  }\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Status code is 2xx', function () {",
+                          "  pm.response.to.be.success;",
+                          "});",
+                          "pm.test('Envelope has success:true', function () {",
+                          "  const res = pm.response.json();",
+                          "  pm.expect(res.success).to.eql(true);",
+                          "});",
+                          "const d = pm.response.json().data || {};",
+                          "if (d.categoryId) pm.environment.set('newStatutoryCategoryId', d.categoryId);"
+                        ]
+                      }
+                    }
+                  ],
+                  "response": []
+                }
+              ]
             }
           ]
         }
@@ -2024,7 +3297,7 @@
                 "pay-terms"
               ]
             },
-            "description": "**Permission:** `vacancy.view`.\n\nA published vacancy's **locked pay terms**, oldest period first: the Pay Structure version, the complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote saved at publish (`quoteSnapshot`, same shape as Cost Preview). Publishing writes the first period (`changeKind: PUBLISH`, effective the publish day in IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A vacancy published before step 1e has a backfilled period with that version's default values, `quoteSnapshot: {\"backfilled\": true}` and no `changedBy`.\n\nAttendance takes Overtime Pay's \"starts after\" hours from the period in force on the attendance date. Needs `{{vacancyId}}` of a published vacancy (ATW-Vacancy -> Create Vacancy, then Publish Vacancy).\n\nNull fields are left out of the real JSON (a missing key means `null`); the saved example shows some of them for completeness.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No pay terms: not published, or no such vacancy | `RESOURCE_NOT_FOUND` | 404 |"
+            "description": "**Permission:** `vacancy.view`.\n\nA published vacancy's **locked pay terms**, oldest period first: the Pay Structure version, the complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote saved at publish (`quoteSnapshot`, same shape as Cost Preview). Publishing writes the first period (`changeKind: PUBLISH`, effective the publish day in IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A vacancy published before step 1e has a backfilled period (migration `V73`) with that version's default values, `quoteSnapshot: {\"backfilled\": true}` and `changedBy: {\"name\": \"System\", \"userType\": \"SYSTEM\"}` (no `id`). It starts on the vacancy's first day: the earliest of its start date, its first attendance day and its publish day (migration `V80`), so all of its attendance can be credited.\n\nAttendance takes Overtime Pay's \"starts after\" hours from the period in force on the attendance date. Needs `{{vacancyId}}` of a published vacancy (ATW-Vacancy -> Create Vacancy, then Publish Vacancy).\n\nNull fields are left out of the real JSON (a missing key means `null`); the saved example shows some of them for completeness.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No pay terms: not published, or no such vacancy | `RESOURCE_NOT_FOUND` | 404 |"
           },
           "response": [
             {
@@ -2629,7 +3902,7 @@
                 }
               ]
             },
-            "description": "**Permission:** `deduction.view`.\n\nThe \"monthly list for admin\" screen the spec requires for approval deductions, usable for every type in\npractice. Filter by type with `deductionTypeIds` (repeat for several; step 1c replaced `types`). Allowed `sort`\nvalues: amount, approvalStatus, createdAt, recurring (`deductionType` is no longer sortable). `createdFrom`/`createdTo` filter\nagainst `createdAt` (row-creation time, not any business-effective date).\n\n**Confirmed from the controller source, worth flagging explicitly:** unlike every other list endpoint in this\ncollection, this one's `Pageable` parameter carries no `@PageableDefault` annotation at all, and the service\npasses it straight through with no fallback. Its own `@Operation` doc claims \"Default sort is `createdAt,\ndesc`\", but that default is not actually wired up in code - calling this endpoint with no `sort` query\nparameter returns database-decided (effectively unordered) results, not `createdAt,desc`. Pass `sort=\ncreatedAt,desc` explicitly if you want that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| A query param fails to bind to its type (bad UUID, unrecognized enum token, non-ISO-8601 date) | `VALIDATION_ERROR` | 400 |\n"
+            "description": "**Permission:** `deduction.view`.\n\nThe \"monthly list for admin\" screen the spec requires for approval deductions, usable for every type in\npractice. Filter by type with `deductionTypeIds` (repeat for several; step 1c replaced `types`). Allowed `sort`\nvalues: amount, approvalStatus, createdAt, recurring (`deductionType` is no longer sortable). `createdFrom`/`createdTo` filter\nagainst `createdAt` (row-creation time, not any business-effective date).\n\n**Confirmed from the controller source, worth flagging explicitly:** unlike every other list endpoint in this\ncollection, this one's `Pageable` parameter carries no `@SortDefault` annotation at all, and the service\npasses it straight through with no fallback. Its own `@Operation` doc claims \"Default sort is `createdAt,\ndesc`\", but that default is not actually wired up in code - calling this endpoint with no `sort` query\nparameter returns database-decided (effectively unordered) results, not `createdAt,desc`. Pass `sort=\ncreatedAt,desc` explicitly if you want that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| A query param fails to bind to its type (bad UUID, unrecognized enum token, non-ISO-8601 date) | `VALIDATION_ERROR` | 400 |\n"
           },
           "event": [
             {

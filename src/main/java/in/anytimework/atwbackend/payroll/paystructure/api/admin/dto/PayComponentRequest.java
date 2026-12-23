@@ -42,6 +42,9 @@ public record PayComponentRequest(
      * Overtime Pay's "starts after" hours: all three are needed, as whole hours from 0 to 24 (design D11). Decimals
      * on purpose, so {@code 1.5} reaches the checker and gets its message.
      */
+    @Schema(name = "PayComponentStartsAfterHours", description = "Overtime Pay's \"starts after\" hours: all "
+            + "three are needed, as whole hours from 0 to 24. Decimals are accepted on purpose, so 1.5 reaches "
+            + "the rule checker and gets its own message.")
     public record StartsAfterHours(
             @Schema(example = "1") @StructuralNumber BigDecimal defaultHours,
             @Schema(example = "0") @StructuralNumber BigDecimal minHours,

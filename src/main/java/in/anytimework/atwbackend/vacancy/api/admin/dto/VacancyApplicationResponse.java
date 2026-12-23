@@ -26,7 +26,7 @@ public record VacancyApplicationResponse(
         @Schema(nullable = true) Instant respondedAt,
         @Schema(nullable = true, description = "Null while this assignment is still active.") Instant assignmentEndedAt,
         @Schema(nullable = true) AssignmentEndedReason assignmentEndedReason,
-        @Schema(nullable = true, description = "Null while this assignment is still active.") ActorRef assignmentEndedBy,
+        @Schema(description = "Null while this assignment is still active.") ActorRef assignmentEndedBy,
         @Schema(nullable = true) WorkerRemovalReason removalReason,
         @Schema(nullable = true, description = "1-5. Null when not required - see the remove-worker endpoint's own docs.") Integer exitRating,
         @Schema(description = "True only when the removal was due to the company itself (e.g. suspension), not the worker's fault.") boolean companyCaused,

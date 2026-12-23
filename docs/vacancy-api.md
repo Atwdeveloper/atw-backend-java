@@ -575,6 +575,7 @@ from a dedicated Postgres sequence) and returned in the response.
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | A Bean Validation failure from the table above (missing required field, non-positive amount, `endDate` before `startDate`, digit/scale/decimal-min violation) — comes back with `fieldErrors`. |
 | `VALIDATION_ERROR` | 400 | `companyId` unknown or not currently `ACTIVE`; `companyAddressId` doesn't belong to `companyId`; `designationId` unknown; the trial in the wrong unit (`trialPeriodHours` on `SALARY`, `trialPeriodDays` on any other type — item 4). |
+| `MALFORMED_REQUEST` | 400 | A plain `boolean` or `int` field left out of the body: `headcountRequired`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `overtimeAllowed`, `transportSafetyConfirmed`, `trialPeriodPaid`, `autoRefillEnabled`. Swagger doesn't list them as required, and the 400 names no field: always send them, `0` and `false` included (checked at runtime on 24 Dec). |
 | `MALFORMED_REQUEST` | 400 | An unknown enum literal anywhere in the body (`vacancyType`, or a `weekOffDays` entry that isn't a real day-of-week name) — Jackson rejects this while deserializing, before Bean Validation runs, so it is this code, not `VALIDATION_ERROR`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | `trialPeriodDays` exceeds `TRIAL_MAX_DAYS_SALARY` (`SALARY` only) or `trialPeriodHours` exceeds `TRIAL_MAX_HOURS_OTHER` (non-`SALARY` only) — the message explains which cap and the exact limit; a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`, item 2). |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The relevant trial-cap Payroll Setting (`TRIAL_MAX_DAYS_SALARY`/`TRIAL_MAX_HOURS_OTHER`) has **no configured value at all** for today. **Important:** this is reachable from Create (and Update while `DRAFT`), not only Publish, the moment the matching trial field is supplied — a genuine configuration gap on ATW's own side, not something the caller's input could have avoided. |
@@ -630,7 +631,7 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Bean Validation failures, as Create; while `DRAFT`, the trial in the wrong unit (Create, item 4). |
-| `MALFORMED_REQUEST` | 400 | An unknown enum literal in the body, as Create. |
+| `MALFORMED_REQUEST` | 400 | An unknown enum literal in the body, or a plain `boolean` or `int` field left out of it, as Create. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
 | `BUSINESS_RULE_VIOLATION` | 422 | An actual change to any Tier 1/Tier 2 field (§3.2), `payValues` and the trial included; `payRate` decreased, `headcountRequired` decreased (or set below `headcountFilled`, in any status), or `endDate` moved earlier, once published; once published, a `startDate` moved later that leaves the trial no room (item 3); while `DRAFT`: trial-period cap exceeded (see Create), a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`). |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Same trial-cap rate-missing condition as Create (while `DRAFT` only — on Update a published vacancy's trial is never re-checked against its cap; the fit re-check on a later start reads no setting). |
@@ -749,10 +750,9 @@ list; there's no single-row GET to compare it against (§7). **Status: 200 OK.**
 2. At most **2 rows per vacancy today** (`null → DRAFT` at creation, `DRAFT → PUBLISHED` at publish) —
    `CANCELLED`/`COMPLETED` have no implemented transition anywhere (§3.1), so no further rows are possible
    yet.
-3. **Unverified asymmetry, flagged rather than guessed:** unlike `GET /` (list), this endpoint's incoming
-   `sort` parameter is **not** checked against an allowlist. An unknown `sort` property name here was not
-   exercised against a live database for this document — see §8, Open Question 2, before assuming it fails
-   as cleanly as `GET /`'s does.
+3. **Sort:** unlike `GET /` (list), this endpoint's incoming `sort` parameter is **not** checked against an
+   allowlist. An unknown `sort` property, such as `workerName`, gives 500 `INTERNAL_ERROR` "An unexpected error
+   occurred" (checked at runtime on 24 Dec; §8, Open Question 2). Sort only by `createdAt`.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1011,10 +1011,9 @@ this module, endpoint by endpoint:
 
 1. *(Obsolete since step 1g.)* Was about `VacancyTypeFieldConfigService`'s Javadoc row count (corrected in
    step 1e); Field Config, that service included, was deleted by `V76`.
-2. **`GET /{id}/status-history`'s `sort` parameter is not run through the same allowlist `GET /` uses**
-   (confirmed by reading both service methods side by side). Whether an unknown `sort` property here fails
-   cleanly with `400` or falls through to the generic `500 INTERNAL_ERROR` catch-all was not exercised
-   against a live database for this document — flagging rather than guessing.
+2. *(Answered 24 Dec.)* **`GET /{id}/status-history`'s `sort` parameter is not run through the same allowlist
+   `GET /` uses.** An unknown `sort` property falls through to the generic `500 INTERNAL_ERROR` catch-all
+   (checked at runtime). Backend follow-up: check the sort list and answer 400, as `GET /` does.
 3. *(Resolved in step 1e; tightened in step 1g.)* The overtime terms now come from the Pay Structure's
    Overtime Pay (its value and "starts after" hours), and since step 1g `overtimeAllowed=true` is refused unless
    the version in force has an active Overtime Pay with a value (§5.1), so it can no longer leave them unset.
@@ -1047,7 +1046,7 @@ this module, endpoint by endpoint:
 10. **`CompanyRef.companyCode` (§4.1) is always `null` on every response in this document this phase** —
     the underlying view only batch-resolves the company's display name, not its code. A known, flagged
     limitation in the code itself, not a bug.
-11. **`GET /{vacancyId}/applications` has no explicit default sort** — no `@PageableDefault` on the
+11. **`GET /{vacancyId}/applications` has no explicit default sort** — no `@SortDefault` on the
     endpoint, and the repository query behind it has no baked-in `ORDER BY` either. Row order is
     unspecified unless the caller passes an explicit `sort` query param.
 12. **Known gap: assignments with no working day, made before the 23 Dec follow-up** (a worker accepted after

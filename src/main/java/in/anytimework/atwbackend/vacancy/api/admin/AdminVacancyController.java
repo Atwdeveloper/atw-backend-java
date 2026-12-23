@@ -32,7 +32,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -215,7 +215,7 @@ public class AdminVacancyController {
             @RequestParam(required = false) UUID companyId,
             @RequestParam(required = false) Set<UUID> designationId,
             @RequestParam(required = false) String search,
-            @PageableDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         VacancySearchCriteria criteria = new VacancySearchCriteria(status, vacancyType, companyId, designationId, search);
         return ApiResponse.ok(mapPage(vacancyService.list(criteria, pageable), AdminVacancyController::toResponse));
     }

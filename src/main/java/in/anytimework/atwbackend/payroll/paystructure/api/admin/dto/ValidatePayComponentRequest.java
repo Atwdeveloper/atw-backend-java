@@ -35,7 +35,7 @@ public record ValidatePayComponentRequest(
         @Schema(nullable = true) @Size(max = 100) List<UUID> baseComponentIds,
         @Schema(nullable = true) Boolean applyBonusCeiling,
         @Schema(nullable = true) PayEvent paidWhen,
-        @Schema(nullable = true) @Valid PayComponentRequest.StartsAfterHours startsAfterHours
+        @Valid PayComponentRequest.StartsAfterHours startsAfterHours
 ) {
     /** The form part, for the one mapping to the rule checker's input (the same one add and edit use). */
     public PayComponentRequest form() {

@@ -44,7 +44,7 @@ public record AddPayComponentRequest(
         @Schema(description = "Other Extra Pay only: EVERY_SHIFT, NIGHT_SHIFT, WEEK_OFF_WORKED or FESTIVAL_WORKED.",
                 nullable = true)
         PayEvent paidWhen,
-        @Schema(description = "Overtime Pay only.", nullable = true) @Valid
+        @Schema(description = "Overtime Pay only.") @Valid
         PayComponentRequest.StartsAfterHours startsAfterHours
 ) {
     /** The form part, for the one mapping to the rule checker's input. */

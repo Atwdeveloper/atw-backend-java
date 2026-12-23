@@ -14,7 +14,7 @@ import java.util.UUID;
 public record ActorRef(
         @Schema(description = "The acting admin/company user's id, or null for a SYSTEM-triggered action.",
                 nullable = true) UUID id,
-        @Schema(description = "Display name, or \"System\" for a SYSTEM-triggered action.", example = "Rahul Prajapat")
+        @Schema(description = "Display name, or \"System\" for a SYSTEM-triggered action.", example = "Asha Verma")
         String name,
         @Schema(description = "The kind of actor - ADMIN, SYSTEM (automatic, no principal involved), or "
                 + "COMPANY.") ActorType userType

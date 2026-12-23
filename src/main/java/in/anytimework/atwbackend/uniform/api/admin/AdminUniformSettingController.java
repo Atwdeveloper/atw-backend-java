@@ -17,7 +17,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -65,7 +65,7 @@ public class AdminUniformSettingController {
     public ApiResponse<PageResponse<UniformSettingResponse>> list(
             @RequestParam(required = false) Set<UniformSettingType> settingTypes,
             @RequestParam(required = false) Set<ActiveStatus> statuses,
-            @PageableDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
         PageResponse<UniformSettingView> page = uniformSettingService.list(new UniformSettingSearchCriteria(settingTypes, statuses), pageable);
         return ApiResponse.ok(mapPage(page, AdminUniformSettingController::toResponse));
     }

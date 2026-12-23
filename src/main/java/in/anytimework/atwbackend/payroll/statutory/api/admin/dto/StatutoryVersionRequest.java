@@ -42,8 +42,8 @@ public record StatutoryVersionRequest(
         @NotNull EligibilityPeriod eligibilityPeriod,
         @Schema(description = "Whether the 50% wage rule applies to this category.", example = "true")
         @NotNull Boolean applyFiftyPercentRule,
-        @Schema(description = "Every row of the category (existing rows by componentId) plus any new rows. At most "
-                + "50 (a technical limit).")
+        @Schema(description = "Every row of the category (existing rows by componentId) plus any new rows: 1 to "
+                + "50 (50 is a technical limit).")
         @NotEmpty @Size(max = 50) List<@NotNull @Valid StatutoryRowRequest> rows
 ) {
 }

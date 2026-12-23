@@ -17,8 +17,9 @@ import java.util.UUID;
 /**
  * One period of a vacancy's pay terms (plan §9.3): from {@link #effectiveFrom}, the vacancy is paid by the Pay
  * Structure version {@link #payStructureVersionId} with the values in {@link VacancyPayComponentValue}. Publishing
- * creates the first period; later periods (Phase 2) are new rows. A period is never edited, so every column is
- * {@code updatable = false}.
+ * creates the first period (migration V73 backfilled one for each vacancy published before the redesign, and V80
+ * moved its start to the vacancy's first day); later periods (Phase 2) are new rows. The application never edits a
+ * period, so every column is {@code updatable = false}.
  *
  * <p>{@link #quoteSnapshot} is the cost quote the publish checks used, as JSON text (Jackson writes it in
  * {@code VacancyPayTermsServiceImpl}; Postgres stores JSONB): the cost of one unit and the statutory, settings and

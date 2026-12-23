@@ -22,9 +22,9 @@ public record PayStructureSummaryResponse(
         long revision,
         @Schema(description = "When a draft write last changed this structure.") Instant lastChangedAt,
         @Schema(description = "Who did it (\"System\" for the starting data).") ActorRef lastChangedBy,
-        @Schema(description = "The version in force today.", nullable = true) VersionRef inForce,
+        @Schema(description = "The version in force today.") VersionRef inForce,
         @Schema(description = "Activated versions that start after today, earliest first.") List<VersionRef> upcoming,
-        @Schema(description = "The draft, if one exists.", nullable = true) DraftRef draft,
+        @Schema(description = "The draft, if one exists.") DraftRef draft,
         @Schema(description = "The toast text of the action that returned this row (Discard: `Draft discarded.`).",
                 nullable = true)
         String message

@@ -19,8 +19,7 @@ public record PayStructureVersionSummaryResponse(
         @Schema(description = "The version in force today.") boolean inForce,
         @Schema(description = "An activated version that starts after today.") boolean upcoming,
         @Schema(nullable = true) Instant activatedAt,
-        @Schema(description = "Who activated it (\"System\" for the starting data); empty for the draft.",
-                nullable = true)
+        @Schema(description = "Who activated it (\"System\" for the starting data); empty for the draft.")
         ActorRef activatedBy,
         @Schema(nullable = true) String note,
         Instant createdAt,

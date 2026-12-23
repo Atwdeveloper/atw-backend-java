@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * The impact preview of a change, before saving. Counts of affected vacancies, workers and companies are added in
- * steps 1d/1e, once the pay engine and the vacancy locks exist.
+ * The impact preview of a change, before saving. Counts of affected vacancies, workers and companies are not built
+ * yet: they come with Phase 2's impact previews and notices to companies.
  */
 public record StatutoryPreviewResponse(
         @Schema(description = "What changes compared with the version it follows, in plain words.")

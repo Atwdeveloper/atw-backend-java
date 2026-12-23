@@ -15,7 +15,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -91,7 +91,7 @@ public class AdminPayrollCreditController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateTo,
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM") YearMonth payrollMonth,
-            @PageableDefault(sort = "creditDate", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "creditDate", direction = Sort.Direction.DESC) Pageable pageable) {
         PayrollCreditSearchCriteria criteria = new PayrollCreditSearchCriteria(companyId, workerId,
                 vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth);
         PageResponse<PayrollCreditView> page = creditQueryService.list(criteria, pageable);

@@ -20,7 +20,7 @@ public record CompanyResponse(
         @Schema(nullable = true) String gstVerificationRef,
         CompanyStatus status,
         @Schema(nullable = true) String statusReason,
-        @Schema(nullable = true) CompanyOwnerRef owner,
+        CompanyOwnerRef owner,
         List<CompanyAddressResponse> addresses,
         Instant createdAt
 ) {

@@ -16,7 +16,9 @@ redesign step 1f.)
 
 **Companion references already in the repo** (API-contract level detail, endpoint-by-endpoint):
 `docs/vacancy-api.md`, `docs/attendance-api.md`, `docs/payroll-api.md`, `FRONTEND_FEATURE_GUIDE.md`, and the
-3 Postman collections under `postman/`. This guide is the "why and how it fits together" layer underneath
+Postman collections under `postman/` (for these three modules: `ATW-Vacancy`, `ATW-Attendance` and
+`ATW-Payroll`; the folder holds 12 collections plus a Local and an Azure dev environment). The frontend team's
+entry point is `FRONTEND_HANDOVER.md`. This guide is the "why and how it fits together" layer underneath
 those.
 
 > **Payroll redesign step 1e (21 Dec 2026).** A vacancy no longer carries its own pay terms (bonus %, EL,
@@ -482,6 +484,8 @@ replacements:
 
 Already-published vacancies were backfilled with a `PUBLISH` period on the version in force on their publish date,
 with that version's **default** values (`quote_snapshot = {"backfilled": true}`); their old values were not kept.
+V80 then moved each backfilled period's start back to the vacancy's first day (the earliest of its start date, its
+first attendance day and its publish date), so attendance from before the publish date can be credited.
 
 **Example row** (what we'll follow through the rest of this guide):
 
@@ -578,12 +582,16 @@ active," as explained in §2.7.
 | UNIQUE (`vacancy_id`) WHERE `status='OPEN'` | | at most one open signal per vacancy at a time |
 | audit columns | | |
 
-#### `vacancy_cancellation_tier`, `vacancy_cancellation`, `vacancy_lock_override_log` — schema only, not wired
+#### `vacancy_lock_override_log` — schema only, not wired
 
-These three tables exist (so a future migration doesn't need to add columns later) but have **zero service
-logic behind them yet** — no controller calls them. They're placeholders for Phase 2 (cancellation fee
-tiers, the cancellation record itself, and a future admin "override a locked field, with a reason" audit
-log). Don't be surprised these appear empty in a running database — that's expected, not a bug.
+This table exists but has **zero service logic behind it yet** (its entity is `VacancyLockOverrideLog`) — no
+controller writes it. It is the placeholder for a Phase 2 admin "override a locked field, with a reason" audit
+log. Don't be surprised it is empty in a running database — that's expected, not a bug.
+
+(`vacancy_cancellation_tier` and `vacancy_cancellation`, the two other V45 placeholders, were dropped by
+`V67__cleanup_unused_placeholders.sql` before the payroll redesign started. No code ever used them; the
+redesign's Phase 2 Cancellation Compensation replaces them, with the windows kept in the Payroll Setting
+`CANCELLATION_WINDOWS`.)
 
 #### A small but important cross-module addition: `company_address`
 
@@ -1815,8 +1823,10 @@ confirmation — collected here in one place since you asked to be told about an
    demand only** (e.g. by an admin action or a future cron). The plan's step 1h-4 adds the background jobs
    (hourly forgotten check-outs, nightly close-out and credits, billing-day system approvals —
    `docs/payroll-redesign-plan.md` §18 AJ-18); how they run in Azure is still an infrastructure decision for you.
-6. **Cancellation (Vacancy "Phase 2")** — `vacancy_cancellation`/`vacancy_cancellation_tier` tables exist
-   with no logic behind them. A published vacancy today can only be extended, never cancelled or shortened.
+6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
+   placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
+   the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
+   extended, never cancelled or shortened.
 7. **`FESTIVAL_WORK` and `CORRECTION` credit types, and `CreditType.CORRECTION`'s "a correction after
    month-close is a new credit in a later month"** are named in the schema/enum but have no wired caller yet
    (festival work waits for the company festival calendar; corrections, the Fixed month-days adjustment and

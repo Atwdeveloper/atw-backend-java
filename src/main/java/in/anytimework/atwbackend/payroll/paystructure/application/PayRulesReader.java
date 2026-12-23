@@ -76,7 +76,8 @@ public class PayRulesReader {
     /**
      * A vacancy's terms in force on {@code date}: the lock period that started on or before it, its Pay Structure
      * version, and the company's values in force (every active Benefit and Extra Pay component that has a value).
-     * Empty when the vacancy has no period on that date (not published yet, or the date is before its publish date).
+     * Empty when the vacancy has no period on that date (not published yet, or the date is before its first period:
+     * the publish day, or the vacancy's first day for a period backfilled by V73 and moved by V80).
      */
     public Optional<LockedTerms> lockedTerms(UUID vacancyId, PayStructureType type, LocalDate date) {
         Objects.requireNonNull(vacancyId, "vacancyId");

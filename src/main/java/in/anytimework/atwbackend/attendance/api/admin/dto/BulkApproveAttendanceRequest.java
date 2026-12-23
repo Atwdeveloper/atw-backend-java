@@ -10,7 +10,8 @@ import java.util.UUID;
 
 /** The requests one bulk approval approves as they stand (at most 200). */
 public record BulkApproveAttendanceRequest(
-        @Schema(description = "The decision ids (approval.id in the queue) to approve.")
+        @Schema(description = "The decision ids (approval.id in the queue) to approve: 1 to 200 per call (an "
+                + "empty list is refused with 400 VALIDATION_ERROR); a repeated id is approved once.")
         @NotEmpty @Size(max = 200) List<@NotNull UUID> approvalIds
 ) {
 }

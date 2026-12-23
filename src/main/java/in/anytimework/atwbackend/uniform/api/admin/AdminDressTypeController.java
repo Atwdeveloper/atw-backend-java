@@ -18,7 +18,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -57,7 +57,7 @@ public class AdminDressTypeController {
     public ApiResponse<PageResponse<DressTypeResponse>> list(
             @RequestParam(required = false) Set<ActiveStatus> statuses,
             @RequestParam(required = false) String search,
-            @PageableDefault(sort = "name", direction = Sort.Direction.ASC) Pageable pageable) {
+            @SortDefault(sort = "name", direction = Sort.Direction.ASC) Pageable pageable) {
         return ApiResponse.ok(dressTypeService.list(new DressTypeSearchCriteria(statuses, search), pageable));
     }
 

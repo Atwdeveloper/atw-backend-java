@@ -1,3 +1,8 @@
+> **Archived (23 Dec 2026): superseded by [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).** This page is kept
+> for history only and is not updated. Parts of it are out of date: for example, the `kyc` permission group is
+> now `workers.kyc.view`, `workers.kyc.submit` and `workers.kyc.view_sensitive`, and the payroll redesign is not
+> covered. Start at FRONTEND_HANDOVER.md.
+
 # Frontend Handover Update — Worker / KYC / Face Enrollment + API Doc Refresh
 
 This is a short, plain-language summary of everything that changed in the backend's API documentation

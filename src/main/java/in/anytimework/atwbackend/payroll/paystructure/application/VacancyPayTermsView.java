@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.payroll.paystructure.application;
 
 import in.anytimework.atwbackend.payroll.paystructure.domain.VacancyPayChangeKind;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -24,7 +25,13 @@ public record VacancyPayTermsView(UUID vacancyId, List<Period> periods) {
      */
     public record Period(UUID id, LocalDate effectiveFrom, VacancyPayChangeKind changeKind, String reason,
                          ActorRef changedBy, Instant createdAt, UUID payStructureVersionId, Integer versionNo,
-                         List<Value> values, Object quoteSnapshot) {
+                         List<Value> values,
+                         @Schema(types = {"object"},
+                                 additionalProperties = Schema.AdditionalPropertiesValue.TRUE,
+                                 description = "The cost quote saved with the period, as it was saved: "
+                                         + "the `VacancyPayQuote` the publish used, or "
+                                         + "`{\"backfilled\": true}` for a period the V73 migration backfilled.")
+                         Object quoteSnapshot) {
     }
 
     /** One locked value; {@code name} and {@code unitLabel} are the version's. */

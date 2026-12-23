@@ -9,7 +9,8 @@ import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-@Schema(description = "One value the company picks for a Benefit or Extra Pay component (from GET /pay-options).")
+@Schema(name = "VacancyCostPreviewPayValueRequest", description = "One value the company picks for a Benefit or "
+        + "Extra Pay component in the vacancy cost preview (from GET /api/v1/admin/payroll/pay-options).")
 public record VacancyPayValueRequest(
         @Schema(description = "The component id from the pay options.") @NotNull UUID componentId,
         @Schema(description = "In the component's unit: %, ₹, × or days. Must be inside its limits.", example = "2")

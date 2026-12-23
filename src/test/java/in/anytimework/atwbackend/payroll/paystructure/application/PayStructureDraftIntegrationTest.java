@@ -481,7 +481,7 @@ class PayStructureDraftIntegrationTest {
         assertThat(v.revision()).as("Activate bumps the revision too (D16)").isEqualTo(before + 1)
                 .isEqualTo(revision(dailyId));
         assertThat(res.message()).isEqualTo("Daily v2 activated from " + PayText.date(tomorrow) + ". Running "
-                + "vacancies keep their version: use “Vacancy pay terms → Move” to move them.");
+                + "vacancies keep their version.");
         assertThat(res.warnings()).extracting(RuleProblemResponse::code, RuleProblemResponse::severity,
                 RuleProblemResponse::message).containsExactly(tuple(RuleCodes.OT_BELOW_MIN, RuleProblem.Severity.WARN,
                 OT_WARNING));

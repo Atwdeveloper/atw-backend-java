@@ -59,8 +59,11 @@ public record PayrollCreditDetailResponse(
         @Schema(description = "What each worker deduction actually took from this credit (after the walls), with "
                 + "its reason.")
         List<DeductionAmount> deductions,
-        @Schema(type = "object", description = "The settings and facts the engine used, as saved with the credit "
-                + "(settings, monthDays, facts, statutoryVersions, eligibility, structureNotes).")
+        @Schema(types = {"object"}, additionalProperties = Schema.AdditionalPropertiesValue.TRUE,
+                description = "The settings and facts the engine used, saved with the credit: a JSON object with "
+                        + "`settings`, `monthDays`, `facts`, `statutoryVersions`, `eligibility` and "
+                        + "`structureNotes`. For support and audit screens: show it as read-only JSON and build "
+                        + "no logic on its inner keys.")
         Object snapshot
 ) {
     public static PayrollCreditDetailResponse from(PayrollCreditDetailView d) {

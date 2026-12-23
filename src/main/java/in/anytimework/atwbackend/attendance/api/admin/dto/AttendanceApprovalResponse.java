@@ -22,7 +22,7 @@ public record AttendanceApprovalResponse(
                 + "SYSTEM_APPROVED, REJECTED, or CANCELLED (retired before anyone decided it: replaced by a newer request, "
                 + "or no longer applying after a manual entry or a rejected one).")
         ApprovalStatus status,
-        @Schema(nullable = true, description = "The admin who asked (entered the day or units, or flagged the forgotten "
+        @Schema(description = "The admin who asked (entered the day or units, or flagged the forgotten "
                 + "check-out); null when the worker's own punch or the system asked.")
         ActorRef requestedBy,
         Instant requestedAt,
@@ -36,7 +36,7 @@ public record AttendanceApprovalResponse(
         Instant enteredCheckInAt,
         @Schema(nullable = true, description = "MANUAL_ENTRY only: the check-out the entry gave the day, if any.")
         Instant enteredCheckOutAt,
-        @Schema(nullable = true, description = "Who decided; \"System\" for a system decision; null while pending or "
+        @Schema(description = "Who decided; \"System\" for a system decision; null while pending or "
                 + "once cancelled.")
         ActorRef decidedBy,
         @Schema(nullable = true) Instant decidedAt,

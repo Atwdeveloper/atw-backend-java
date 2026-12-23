@@ -23,8 +23,8 @@ public record PayrollSettingResponse(
         boolean changesOnlyFromFirstOfMonth,
         @Schema(description = "What the setting is used for, in plain words.") String usedFor,
         @Schema(description = "CHOICE only: the allowed values in screen order.") List<Choice> choices,
-        @Schema(description = "NUMBER only: the limits.", nullable = true) Limits limits,
-        @Schema(description = "The value in force on the asked date; absent when there is none.", nullable = true)
+        @Schema(description = "NUMBER only: the limits.") Limits limits,
+        @Schema(description = "The value in force on the asked date; absent when there is none.")
         PayrollSettingRowResponse current,
         @Schema(description = "Changes scheduled after the asked date, nearest first.")
         List<PayrollSettingRowResponse> upcoming) {

@@ -60,7 +60,8 @@ import java.util.UUID;
  * reason) - never a direct repository/entity reference, this codebase's standing cross-module-reference
  * convention - and the {@code VacancyAssignmentEndedEvent} every ending publishes: {@link VacancyAssignmentEndedListener}
  * then flags the worker's open day ({@link #flagForgottenCheckouts}, plan §18 AO-Q3). Depends on the leave module ONLY
- * through {@link LeaveLookup} - see that interface's own Javadoc for why it is currently a no-op placeholder.</p>
+ * through {@link LeaveLookup}, which {@code LeaveApplicationService} implements - see that interface's own Javadoc for
+ * why it is a port.</p>
  *
  * <p><b>Decisions</b> (payroll redesign step 1h-2, plan §18 AL-2): what a day needs approved is a set of
  * {@code AttendanceApproval} rows ({@link AttendanceApprovals}), one per subject: a late arrival or a normal day in

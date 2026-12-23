@@ -12,8 +12,7 @@ public record StatutoryCategoryResponse(
         String code,
         String name,
         int displayOrder,
-        @Schema(description = "The version in force on the asked date; null if the category only starts later.",
-                nullable = true)
+        @Schema(description = "The version in force on the asked date; null if the category only starts later.")
         StatutoryVersionResponse inForce,
         @Schema(description = "Changes scheduled after the asked date, oldest first (cancelled ones are not listed).")
         List<StatutoryVersionResponse> upcoming

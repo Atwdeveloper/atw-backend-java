@@ -15,7 +15,7 @@ import java.util.List;
         + "and by GET /api/v1/admin/attendance/{attendanceId}/history.")
 public record ManualAttendanceResponse(
         AttendanceReportRowResponse row,
-        @Schema(nullable = true, description = "The admin who entered the day by hand; null for an online punch or a "
+        @Schema(description = "The admin who entered the day by hand; null for an online punch or a "
                 + "system-recorded absence.")
         ActorRef recordedBy,
         @Schema(description = "Every decision ever made on the day, replaced ones included, oldest request first. The "

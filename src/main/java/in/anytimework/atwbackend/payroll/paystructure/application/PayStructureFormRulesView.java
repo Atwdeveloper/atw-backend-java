@@ -21,7 +21,7 @@ import java.util.UUID;
  * twin hint) comes from validate instead.
  *
  * @param asOf         the date the legal limits and the law are read on (today, IST)
- * @param cancellation always {@code null} in step 1b: the cancellation windows arrive with Payroll Settings (1c)
+ * @param cancellation always {@code null}: the cancellation windows are the Payroll Setting CANCELLATION_WINDOWS
  * @param draft        the draft's base candidates, or {@code null} when there is no draft
  */
 public record PayStructureFormRulesView(

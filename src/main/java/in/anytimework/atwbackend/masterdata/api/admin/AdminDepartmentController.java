@@ -23,7 +23,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -109,7 +109,7 @@ public class AdminDepartmentController {
             @RequestParam(required = false) String search,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description "
                     + "for the default size/sort and the allowed `sort` properties.")
-            @PageableDefault(sort = "name") Pageable pageable) {
+            @SortDefault(sort = "name") Pageable pageable) {
         return ApiResponse.ok(departmentService.list(new DepartmentSearchCriteria(statuses, search), pageable));
     }
 
@@ -215,7 +215,7 @@ public class AdminDepartmentController {
                             }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:00:00Z", "traceId": "a1b2c3d4e5f60718" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:00:00Z", "traceId": "a1b2c3d4e5f60718" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkUpdateStatus(@Valid @RequestBody BulkUpdateDepartmentStatusRequest request) {
         return ApiResponse.ok(departmentService.bulkUpdateStatus(request.ids(), request.status()));
@@ -264,7 +264,7 @@ public class AdminDepartmentController {
                             }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:00:00Z", "traceId": "a1b2c3d4e5f60718" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:00:00Z", "traceId": "a1b2c3d4e5f60718" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkDelete(@Valid @RequestBody BulkIdsRequest request) {
         return ApiResponse.ok(departmentService.bulkDelete(request.ids()));

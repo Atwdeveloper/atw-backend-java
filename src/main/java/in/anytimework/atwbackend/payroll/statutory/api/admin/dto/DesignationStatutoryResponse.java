@@ -12,14 +12,15 @@ import java.util.UUID;
 public record DesignationStatutoryResponse(UUID designationId, String designationName, LocalDate asOf,
                                            List<Category> categories) {
 
-    @Schema(description = "One statutory category for this designation.")
+    @Schema(name = "DesignationStatutoryCategory", description = "One statutory category for this designation.")
     public record Category(
             UUID statutoryCategoryId,
             @Schema(example = "EPF") String code,
             @Schema(example = "EPF") String name,
             @Schema(description = "The switch in force on `asOf`. With no row the category is On (the default).")
             boolean enabled,
-            @Schema(description = "The row in force, or null when there is none (On by default).", nullable = true)
+            @Schema(description = "The row in force; absent when there is none (the category is then On, the "
+                    + "default).")
             DesignationSwitchRowResponse current,
             @Schema(description = "Scheduled changes after `asOf`, oldest first.")
             List<DesignationSwitchRowResponse> upcoming) {

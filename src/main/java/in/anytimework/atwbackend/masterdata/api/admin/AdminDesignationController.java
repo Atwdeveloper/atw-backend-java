@@ -26,7 +26,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -109,7 +109,7 @@ public class AdminDesignationController {
             @Parameter(description = "Case-insensitive substring match against `name`. Omit to skip this filter.", example = "Mason")
             @RequestParam(required = false) String search,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description.")
-            @PageableDefault(sort = "name") Pageable pageable) {
+            @SortDefault(sort = "name") Pageable pageable) {
         return ApiResponse.ok(designationService.list(
                 new DesignationSearchCriteria(industryIds, skillCategoryIds, statuses, search), pageable));
     }
@@ -149,7 +149,7 @@ public class AdminDesignationController {
                             { "success": true, "data": { "id": "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b", "name": "Mason", "status": "ACTIVE", "imageUrl": null, "industries": [ { "id": "6f5e4d3c-2b1a-4f8e-9d7c-6b5a4f3e2d1c", "name": "Construction", "code": "IND0000001", "primary": true } ], "skillCategoryId": null, "skillCategoryName": null }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`industryIds` was empty, or referenced an unknown industry/skill-category id",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "At least one industry must be selected.", "fieldErrors": null, "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }"""))),
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "industryIds", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "A designation with this name already exists",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
                             { "success": false, "data": null, "error": { "code": "CONFLICT", "message": "A designation named 'Mason' already exists.", "fieldErrors": null, "timestamp": "2026-11-01T10:10:30Z", "traceId": "e5f6071829303a4b" } }""")))
@@ -212,7 +212,7 @@ public class AdminDesignationController {
                             { "success": true, "data": { "successCount": 1, "failures": [ { "id": "99999999-9999-4999-8999-999999999999", "reason": "Not found" } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkUpdateStatus(@Valid @RequestBody BulkUpdateDesignationStatusRequest request) {
         return ApiResponse.ok(designationService.bulkUpdateStatus(request.ids(), request.status()));
@@ -255,7 +255,7 @@ public class AdminDesignationController {
                             { "success": true, "data": { "successCount": 1, "failures": [ { "id": "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b", "reason": "Cannot delete this designation because it may still have skills or workers assigned to it. Reassign or remove those first, or deactivate it instead." } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:10:00Z", "traceId": "d4e5f6071829303a" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkDelete(@Valid @RequestBody BulkIdsRequest request) {
         return ApiResponse.ok(designationService.bulkDelete(request.ids()));
@@ -363,8 +363,10 @@ public class AdminDesignationController {
             The PF/ESIC/Gratuity switches moved to `/api/v1/admin/payroll/designations/{designationId}/statutory` \
             (dated, Super Admin).""")
     @ApiResponses({
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Gross pay cap updated",
-                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = DesignationResponse.class), examples = @ExampleObject(value = """
+            // No mediaType and no schema: useReturnTypeSchema documents the return type, the ApiResponse envelope.
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+                    description = "Gross pay cap updated", useReturnTypeSchema = true,
+                    content = @Content(examples = @ExampleObject(value = """
                             { "success": true, "data": { "id": "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b", "name": "Mason", "status": "ACTIVE", "imageUrl": null, "industries": [ { "id": "6f5e4d3c-2b1a-4f8e-9d7c-6b5a4f3e2d1c", "name": "Construction", "code": "IND0000001", "primary": true } ], "skillCategoryId": null, "skillCategoryName": null, "maxDailyGrossPayCap": 25000.00 }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`maxDailyGrossPayCap` was zero or negative",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """

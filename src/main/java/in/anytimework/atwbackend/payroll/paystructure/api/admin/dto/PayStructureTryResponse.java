@@ -56,7 +56,7 @@ public record PayStructureTryResponse(
         @Schema(description = "The statutory rows of every applied category, worker and company.")
         List<StatutoryRow> statutoryRows,
         Totals totals,
-        @Schema(description = "Overtime per hour; null when the version has no active Overtime Pay.", nullable = true)
+        @Schema(description = "Overtime per hour; null when the version has no active Overtime Pay.")
         Overtime overtime,
         @Schema(description = "Paid per event (Extra Pay), in display order.") List<PaidPerEvent> paidPerEvent,
         @Schema(description = "Warnings and notes, verbatim.") List<Note> notes
@@ -77,14 +77,17 @@ public record PayStructureTryResponse(
             Map<UUID, BigDecimal> companyValues) {
     }
 
+    @Schema(name = "PayStructureTryAssumption")
     public record Assumption(String label, String value, @Schema(nullable = true) String note) {
     }
 
+    @Schema(name = "PayStructureTryStatutoryVersionUsed")
     public record StatutoryVersionUsed(UUID statutoryCategoryId, String code, String name, UUID versionId,
                                        LocalDate effectiveFrom) {
     }
 
     /** One earning line. */
+    @Schema(name = "PayStructureTryLine", description = "One earning line.")
     public record Line(
             UUID componentId,
             String name,
@@ -102,6 +105,7 @@ public record PayStructureTryResponse(
     }
 
     /** One statutory row. */
+    @Schema(name = "PayStructureTryStatutoryRow", description = "One statutory row.")
     public record StatutoryRow(
             UUID statutoryCategoryId,
             String categoryCode,
@@ -116,6 +120,7 @@ public record PayStructureTryResponse(
             @Schema(nullable = true) String note) {
     }
 
+    @Schema(name = "PayStructureTryTotals")
     public record Totals(
             @Schema(description = "Gross for the worker.") BigDecimal total,
             BigDecimal wages,
@@ -131,6 +136,7 @@ public record PayStructureTryResponse(
             @Schema(description = "Total bill.") BigDecimal grandTotal) {
     }
 
+    @Schema(name = "PayStructureTryOvertime")
     public record Overtime(UUID componentId, BigDecimal perHour, BigDecimal multiplier,
                            @Schema(example = "Basic Pay") String baseNames, int startsAfterHours) {
     }

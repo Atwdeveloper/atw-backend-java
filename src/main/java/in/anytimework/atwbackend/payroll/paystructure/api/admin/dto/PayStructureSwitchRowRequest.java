@@ -16,12 +16,13 @@ import java.util.UUID;
  * keep their value.
  */
 public record PayStructureSwitchRowRequest(
-        @Schema(description = "The categories to change, in the order the toast should name them.")
+        @Schema(description = "The categories to change (1 to 50), in the order the toast should name them.")
         @NotEmpty @Size(max = 50) List<@NotNull @Valid Category> categories,
         @Schema(description = "The lock token (design D16).", example = "4")
         @NotNull Long expectedRevision
 ) {
     /** One switch. */
+    @Schema(name = "PayStructureSwitchRowCategory", description = "One switch.")
     public record Category(
             @NotNull UUID statutoryCategoryId,
             @Schema(description = "On or off for this vacancy type.") @NotNull Boolean enabled) {

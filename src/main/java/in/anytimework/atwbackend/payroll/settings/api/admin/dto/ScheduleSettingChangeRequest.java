@@ -16,7 +16,7 @@ import java.time.LocalDate;
 public record ScheduleSettingChangeRequest(
         @Schema(description = "The setting.", example = "NORMAL_WORKING_DAY_HOURS")
         @NotNull PayrollSettingKey key,
-        @Schema(description = """
+        @Schema(implementation = Object.class, types = {"number", "string", "object", "array"}, description = """
                 The new value, shaped by the setting's `type`: NUMBER → a number (`9`); CHOICE → one of the \
                 setting's `choices[].value` (`"BLOCK"`); MONTH_DAYS → `{"mode": "CALENDAR"}` or \
                 `{"mode": "FIXED", "days": 26}`; TIME_WINDOW → `{"start": "22:00", "end": "06:00"}`; \

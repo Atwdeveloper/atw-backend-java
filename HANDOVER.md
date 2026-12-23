@@ -396,7 +396,7 @@ empty V17 table (V21).
 ## 7. Validate the deployment (smoke test)
 
 Once running, against the app's public URL `<BASE>` (replace `<challengeId>`/`<otp>`/`<token>` with
-real values returned by each step — see **FRONTEND_HANDOVER.md** for the full endpoint reference):
+real values returned by each step — see **FRONTEND_HANDOVER.md**, the frontend entry point that links to every module's API reference):
 
 ```bash
 # 1. Health
@@ -462,7 +462,7 @@ dockerized Postgres/Redis/the app itself — see §9) and produces exactly the r
   just at its natural 15-minute expiry.
 - **Refresh-token reuse is detected, not just rejected.** Replaying a token that was already rotated
   away (not merely expired) revokes every token in that session's rotation chain, not just the
-  replayed one — see FRONTEND_HANDOVER.md §3.2.
+  replayed one — see FRONTEND_HANDOVER.md §9.2.
 - **OTP brute-force is rate-limited and the limit is actually enforced** (persists across concurrent
   attempts too) — 5 wrong codes locks the challenge; resends are cooldown- and count-limited. On top
   of that, `login`/`verify-otp`/`resend-otp`/`forgot-password`/`reset-password`/`accept-invite` now
@@ -530,7 +530,7 @@ quirk, unrelated to the app or to how Azure's build pipeline will behave.
 - **Business-date calculations (e.g. minimum-wage effective-dating) use `Asia/Kolkata` explicitly**
   (`ClockConfig`), independent of the container host's or JVM's default timezone — no `TZ` env var is
   needed for "today" to resolve correctly against Indian statutory dates.
-- See **FRONTEND_HANDOVER.md** for the complete API reference (every endpoint, every error code) and
+- See **FRONTEND_HANDOVER.md** (the frontend entry point: every error code, and links to each module's endpoint reference) and
   **postman/** for ready-to-import Postman collections, split by module (Auth & Account, RBAC &
   Staff, Masterdata, Health, Worker, Worker-KYC, Worker-FaceAuth, Company, Vacancy, Attendance, and
   Payroll) rather than bundled into one file — both are kept current as the API evolves. The Company

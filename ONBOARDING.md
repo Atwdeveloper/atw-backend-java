@@ -59,7 +59,11 @@ the same shape rather than inventing a new one.
   `payroll-api.md`, `vacancy-api.md`, `uniform-module-guide.md`, frontend handover notes).
 - `postman/*.postman_collection.json` — one collection per module, kept in sync with the real
   API; a good second source of truth for request/response shape alongside the OpenAPI docs.
-- `FRONTEND_HANDOVER.md` / `FRONTEND_FEATURE_GUIDE.md` / `VACANCY_ATTENDANCE_PAYROLL_GUIDE.md`
+- `FRONTEND_HANDOVER.md` — the frontend team's entry point. It links to the API change guide
+  (`docs/frontend-api-changes.md`), the atw-admin change list (`docs/frontend-atw-admin-changes.md`),
+  the payroll UI guide (`docs/payroll-ui-guide.md`) and the two clickable mockups
+  (`docs/payroll-redesign-mockup.html`, `docs/payroll-operations-mockup.html`).
+- `FRONTEND_FEATURE_GUIDE.md` / `VACANCY_ATTENDANCE_PAYROLL_GUIDE.md`
   — business-flow explanations written for the frontend side; useful for understanding *why*
   an API looks the way it does.
 - `HANDOVER.md` — Azure deployment/secrets contract. **This is owner-managed infrastructure

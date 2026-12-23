@@ -1296,6 +1296,7 @@ Business rules:
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Invalid `status` enum literal. |
 | `VALIDATION_ERROR` | 400 | `attendanceDate` omitted entirely: `Missing parameter 'attendanceDate'`. Spring's own parameter binding refuses it before the service's own "required" check runs (a 500 before payroll step 1b, §7). |
+| `INTERNAL_ERROR` | 500 | A `sort` on a field the stored attendance row doesn't have, for example `workerName` (the response adds it per page): this report checks no sort list (no `SortValidation`). Sort by a column such as `checkInAt` or `createdAt`. With no `sort` the rows come in no set order. |
 
 #### GET `/reports/monthly`
 
@@ -1393,8 +1394,9 @@ Business rules:
 Query params: `vacancyApplicationId` (**required**, no default), plus standard `page`/`size`/`sort`.
 
 **Response:** `ApiResponse<PageResponse<LeaveApplicationResponse>>` — every leave application **ever**
-recorded against this one assignment, newest first by default; no status or date-range filter exists on
-this endpoint. **Status: 200 OK.**
+recorded against this one assignment, in no set order unless you send a `sort` such as `createdAt,desc` (no
+sort list is checked: a field the stored row lacks gives 500 `INTERNAL_ERROR`); no status or date-range filter
+exists on this endpoint. **Status: 200 OK.**
 
 | Code | HTTP | Why |
 |---|---|---|

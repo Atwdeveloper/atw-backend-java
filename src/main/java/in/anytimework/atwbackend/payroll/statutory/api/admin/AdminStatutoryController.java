@@ -102,7 +102,8 @@ public class AdminStatutoryController {
             changes in plain words, the warnings, and every row worked out on a sample monthly base \
             (`sampleMonthlyBase`, default 10000) before and after - e.g. switching off Admin Charges saves the \
             company ₹50 a month on ₹10,000. The sample is simple: no age rules, no 50% add-back, no caps across \
-            companies. Counts of affected vacancies, workers and companies arrive with steps 1d/1e.""")
+            companies. Counts of affected vacancies, workers and companies are not built yet: they come with \
+            Phase 2's impact previews and notices to companies.""")
     public ApiResponse<StatutoryPreviewResponse> preview(
             @PathVariable UUID id,
             @Parameter(description = "Monthly base for the sample (above 0). Default 10000.")

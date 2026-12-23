@@ -697,7 +697,7 @@
               "code": 400,
               "_postman_previewlanguage": "json",
               "header": [{"key": "Content-Type", "value": "application/json"}],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"ids: must not be empty\",\n    \"fieldErrors\": [ { \"field\": \"ids\", \"message\": \"must not be empty\" } ],\n    \"timestamp\": \"2026-11-21T10:00:00Z\",\n    \"traceId\": \"071829303a4b5c6d\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [ { \"field\": \"ids\", \"message\": \"must not be empty\" } ],\n    \"timestamp\": \"2026-11-21T10:00:00Z\",\n    \"traceId\": \"071829303a4b5c6d\"\n  }\n}"
             }
           ]
         },
@@ -1228,7 +1228,7 @@
               "code": 400,
               "_postman_previewlanguage": "json",
               "header": [{"key": "Content-Type", "value": "application/json"}],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"ids: must not be empty\",\n    \"fieldErrors\": [ { \"field\": \"ids\", \"message\": \"must not be empty\" } ],\n    \"timestamp\": \"2026-11-21T10:00:00Z\",\n    \"traceId\": \"293a4b5c6d7e0f18\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [ { \"field\": \"ids\", \"message\": \"must not be empty\" } ],\n    \"timestamp\": \"2026-11-21T10:00:00Z\",\n    \"traceId\": \"293a4b5c6d7e0f18\"\n  }\n}"
             }
           ]
         }

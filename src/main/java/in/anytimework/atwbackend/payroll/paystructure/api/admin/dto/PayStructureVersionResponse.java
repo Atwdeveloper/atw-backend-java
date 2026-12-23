@@ -34,11 +34,10 @@ public record PayStructureVersionResponse(
         @Schema(description = "The version in force today.") boolean inForce,
         @Schema(description = "An activated version that starts after today.") boolean upcoming,
         @Schema(nullable = true) Instant activatedAt,
-        @Schema(nullable = true) ActorRef activatedBy,
+        ActorRef activatedBy,
         @Schema(nullable = true) String note,
         @Schema(description = "The structure's draft lock token (design D16).") long revision,
-        @Schema(description = "Drafts only: the full rule check. Activate refuses while `blocks` is not empty.",
-                nullable = true)
+        @Schema(description = "Drafts only: the full rule check. Activate refuses while `blocks` is not empty.")
         Checks checks,
         List<Section> sections,
         @Schema(description = "The values hidden from companies (lower limit = upper limit), if any.", nullable = true)
@@ -54,7 +53,7 @@ public record PayStructureVersionResponse(
     public record Section(
             PaySection code,
             @Schema(example = "1) Pay Rate Breakup") String title,
-            @Schema(description = "The 100% check; Pay Rate Breakup and Benefits only.", nullable = true)
+            @Schema(description = "The 100% check; Pay Rate Breakup and Benefits only.")
             PctUseResponse pctUse,
             List<Component> components) {
     }
@@ -81,8 +80,8 @@ public record PayStructureVersionResponse(
             List<BaseRef> baseComponents,
             boolean applyBonusCeiling,
             @Schema(nullable = true) PayEvent paidWhen,
-            @Schema(description = "What an Extra Pay item is paid for.", nullable = true) Event event,
-            @Schema(description = "Overtime Pay only.", nullable = true) StartsAfterHours startsAfterHours,
+            @Schema(description = "What an Extra Pay item is paid for.") Event event,
+            @Schema(description = "Overtime Pay only.") StartsAfterHours startsAfterHours,
             @Schema(example = "50% of Pay Rate, never below minimum wage") String formulaText,
             @Schema(description = "\"Company can choose\".", example = "1× – 3× · default 2× · starts after 0–4 h "
                     + "(default 1)")
@@ -104,6 +103,9 @@ public record PayStructureVersionResponse(
     public record Event(PayEvent code, String label, String unit) {
     }
 
+    @Schema(name = "PayStructureVersionStartsAfterHours", description = "Overtime Pay's \"starts after\" "
+            + "hours, in whole hours: the default the company starts from, and the lower and upper limits it may "
+            + "choose between.")
     public record StartsAfterHours(int defaultHours, int minHours, int maxHours) {
         static StartsAfterHours from(StartsAfter s) {
             return s == null ? null : new StartsAfterHours(s.defaultHours(), s.minHours(), s.maxHours());

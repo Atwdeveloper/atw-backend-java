@@ -33,12 +33,13 @@ public record PayStructureFormRulesResponse(
         FieldLimits fieldLimits,
         List<StatutoryCategory> statutoryCategories,
         TryIt tryIt,
-        @Schema(description = "Always empty in step 1b: the cancellation windows arrive with Payroll Settings (1c).",
+        @Schema(description = "Always null, so the key never appears in the JSON. The cancellation windows are "
+                + "the Payroll Setting `CANCELLATION_WINDOWS`: read them from GET /api/v1/admin/payroll/settings.",
                 nullable = true)
         Object cancellation,
         UUID structureId,
         @Schema(description = "The draft lock token (design D16): send it with Start a draft and Copy.") long revision,
-        @Schema(description = "The draft's base candidates, if a draft exists.", nullable = true) Draft draft
+        @Schema(description = "The draft's base candidates, if a draft exists.") Draft draft
 ) {
     public record SectionRule(PaySection code, @Schema(example = "1) Pay Rate Breakup") String title,
                               @Schema(example = "Pay Rate Breakup") String shortTitle,
@@ -116,6 +117,7 @@ public record PayStructureFormRulesResponse(
                              @Schema(nullable = true) Boolean defaultChecked) {
     }
 
+    @Schema(name = "PayStructureFormRulesAssumption")
     public record Assumption(String label, String value, @Schema(nullable = true) String note) {
     }
 

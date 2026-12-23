@@ -38,7 +38,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -125,7 +125,7 @@ public class AdminCompanyController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate createdTo,
             @RequestParam(required = false) Set<UUID> stateId,
             @RequestParam(required = false) Set<UUID> cityId,
-            @PageableDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         CompanySearchCriteria criteria = new CompanySearchCriteria(status, industryId, search, gstVerified,
                 createdFrom, createdTo, stateId, cityId);
         return ApiResponse.ok(mapPage(companyService.list(criteria, pageable), AdminCompanyController::toSummaryResponse));

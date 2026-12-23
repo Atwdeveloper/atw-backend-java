@@ -37,7 +37,7 @@ public record UpdatePayComponentRequest(
         @Schema(nullable = true) @Size(max = 100) List<UUID> baseComponentIds,
         @Schema(description = "Statutory Bonus only.", nullable = true) Boolean applyBonusCeiling,
         @Schema(description = "Other Extra Pay only.", nullable = true) PayEvent paidWhen,
-        @Schema(description = "Overtime Pay only.", nullable = true) @Valid
+        @Schema(description = "Overtime Pay only.") @Valid
         PayComponentRequest.StartsAfterHours startsAfterHours
 ) {
     /** The form part, for the one mapping to the rule checker's input. */

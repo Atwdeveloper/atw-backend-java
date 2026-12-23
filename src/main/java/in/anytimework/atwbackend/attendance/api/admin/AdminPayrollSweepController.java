@@ -49,7 +49,8 @@ public class AdminPayrollSweepController {
             absences). `absencesRecorded` counts these rows.
             2. **Retry the credits up to yesterday:** visits every accepted assignment whose payroll isn't settled \
             yet and walks its employed days from the day after its **settled mark** (every day up to the mark is \
-            credited, or pays nothing) up to **yesterday** (today may still be going on), crediting what isn't \
+            credited, or pays nothing) up to **yesterday** (today may still be going on), or up to the day before \
+            while yesterday's shift crossing midnight is still running, crediting what isn't \
             credited yet: worked days (approved, checked out, Piece Rate units approved), and on a Salary vacancy \
             every week-off too, so a full month pays the whole salary. Absences and leave earn no credit. Overtime \
             is paid only when the vacancy allows it, and never for more than the time from the scheduled shift end \

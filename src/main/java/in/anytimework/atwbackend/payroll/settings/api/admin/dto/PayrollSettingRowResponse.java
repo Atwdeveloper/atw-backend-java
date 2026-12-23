@@ -14,7 +14,13 @@ import java.util.UUID;
 public record PayrollSettingRowResponse(
         @Schema(description = "Use it to cancel a future change.") UUID id,
         PayrollSettingKey key,
-        @Schema(description = "The value in the same shape a request sends (see the request's `value`).")
+        @Schema(types = {"number", "string", "object", "array"}, description = """
+                The value, shaped by the setting's `type` (the shape a change request sends): NUMBER → a \
+                number (`8`); CHOICE → one of the setting's `choices[].value` (`"WARN"`); MONTH_DAYS → \
+                `{"mode": "CALENDAR"}` or `{"mode": "FIXED", "days": 26}`; TIME_WINDOW → \
+                `{"start": "22:00", "end": "06:00"}`; CANCELLATION_WINDOWS → a list of windows such as \
+                `{"withinHours": 24, "percent": 25}`, the first one without `withinHours`. Absent only when \
+                the stored row doesn't fit its type (a data bug the server logs).""")
         Object value,
         @Schema(description = "How the screen prints it.", example = "8 hours") String displayValue,
         LocalDate effectiveFrom,
