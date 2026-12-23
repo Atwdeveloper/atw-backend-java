@@ -103,10 +103,11 @@ public class Attendance extends BaseEntity {
 
     /**
      * True once this day was flagged as a forgotten check-out ({@link #markForgottenCheckout}): {@link #checkOutAt} was
-     * pre-filled with the shift end because the worker never checked out. A permanent fact about the day (payroll
-     * redesign step 1h-2): it stays true after an approver moves the time earlier or an admin enters the day again, so
-     * the check-out of a flagged day can never move later than the shift end by any path (plan §18 AJ-13; plan answer
-     * 3: a forgotten check-out stays capped at the shift end).
+     * pre-filled with the day's limit because the worker never checked out - the shift end, or the moment the
+     * assignment ended when that came earlier (plan §18 AO-Q3; an extension clash keeps the shift end). A permanent
+     * fact about the day (payroll redesign step 1h-2): it stays true after an approver moves the time earlier or an
+     * admin enters the day again, so the check-out of a flagged day can never move later than that limit by any path
+     * (plan §18 AJ-13; plan answer 3: a forgotten check-out stays capped at the shift end).
      */
     @Column(name = "check_out_prefilled", nullable = false)
     private boolean checkOutPrefilled;
@@ -231,10 +232,11 @@ public class Attendance extends BaseEntity {
      * Re-applies a manual entry onto an ALREADY-EXISTING row for this same (vacancyApplicationId, attendanceDate): a
      * close-out absence the worker did come for after all, an earlier manual entry being corrected, or a rejected entry
      * entered again (plan §18 AN-2). The service refuses a row with a face-verified check-in, and checks a flagged
-     * forgotten check-out's shift-end cap, before calling this. {@code checkInAt}/{@code checkOutAt} each overwrite the
+     * forgotten check-out's cap (the shift end, or the moment the assignment ended when that came earlier), before
+     * calling this. {@code checkInAt}/{@code checkOutAt} each overwrite the
      * existing value only when non-null (a caller correcting one side need not resupply the other);
      * {@code overtimeMinutes} is worked out by the service from the resulting times. {@link #checkOutPrefilled} is NOT
-     * cleared: a flagged day stays capped at the shift end (see that field).
+     * cleared: a flagged day stays capped at its limit (see that field).
      */
     public void reapplyManualEntry(Instant checkInAt, Instant checkOutAt, Integer overtimeMinutes, UUID recordedByAdminId,
                                    boolean bulkEntry) {
@@ -252,9 +254,10 @@ public class Attendance extends BaseEntity {
     }
 
     /**
-     * Marks this day as a forgotten check-out: pre-fills {@link #checkOutAt} with {@code prefilledCheckOutAt} (the shift
-     * end - never an observed time, there is none), sets {@link #checkOutPrefilled}, and records no overtime (a
-     * forgotten check-out stays capped at the shift end). Its {@code FORGOTTEN_CHECKOUT} decision is an
+     * Marks this day as a forgotten check-out: pre-fills {@link #checkOutAt} with {@code prefilledCheckOutAt} (the day's
+     * limit: the shift end, or the moment the assignment ended when that came earlier, never before the check-in - never
+     * an observed time, there is none), sets {@link #checkOutPrefilled}, and records no overtime (a forgotten check-out
+     * stays capped at that limit). Its {@code FORGOTTEN_CHECKOUT} decision is an
      * {@code AttendanceApproval} the service opens. {@code entryMethod} is deliberately left UNCHANGED - if the
      * check-in was a real {@code ONLINE_PUNCH}, it stays that (see {@link EntryMethod}'s own Javadoc).
      */
@@ -266,7 +269,8 @@ public class Attendance extends BaseEntity {
 
     /**
      * Moves a forgotten check-out's pre-filled time as part of its approval - a dumb setter: the service checks the
-     * "between the check-in and the shift end" rule (TR-ATT-31) and writes the {@code AttendanceAdjustment} audit row
+     * "between the check-in and the day's limit" rule (TR-ATT-31; the limit is the shift end, or the moment the
+     * assignment ended when that came earlier, plan §18 AO-Q3) and writes the {@code AttendanceAdjustment} audit row
      * first. {@link #checkOutPrefilled} stays true: it records that the time originated as a system stand-in.
      */
     public void editCheckOutAt(Instant newCheckOutAt) {
@@ -288,7 +292,7 @@ public class Attendance extends BaseEntity {
      * on the rejected {@code MANUAL_ENTRY} decision. {@code entryMethod} stays {@code MANUAL} (where the row came from);
      * an admin may enter a corrected manual entry for the day ({@link #reapplyManualEntry}). {@link #checkOutPrefilled}
      * stays as it is: a day that had a forgotten check-out keeps that mark, so a corrected entry stays capped at the
-     * shift end (plan §18 AO-5). Never for a day whose check-out was face-verified: that punch proves the worker was
+     * day's limit (plan §18 AO-5, AO-Q3). Never for a day whose check-out was face-verified: that punch proves the worker was
      * there and would be lost (the service refuses such a rejection first, plan §18 AO-17).
      */
     public void rejectManualEntry(AttendanceStatus absentStatus) {

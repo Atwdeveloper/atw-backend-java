@@ -28,7 +28,9 @@ public record AttendanceReportRowResponse(
         EntryMethod entryMethod,
         @Schema(nullable = true) Instant checkInAt,
         @Schema(nullable = true) Instant checkOutAt,
-        @Schema(description = "True if checkOutAt is a system-stamped stand-in (the vacancy's scheduled shift-end) because the worker never actually checked out.")
+        @Schema(description = "True if checkOutAt is a system-stamped stand-in (the vacancy's scheduled shift-end, or "
+                + "the moment the assignment ended when that came earlier) because the worker never actually checked "
+                + "out.")
         boolean checkOutPrefilled,
         @Schema(nullable = true) Integer overtimeMinutes,
         boolean bulkEntry,

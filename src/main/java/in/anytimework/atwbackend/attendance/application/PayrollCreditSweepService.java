@@ -60,13 +60,16 @@ import java.util.stream.Collectors;
  *
  * <p><b>One assignment</b> ({@link #sweepOne}), all dates in the clock's zone (IST):</p>
  * <ol>
- *   <li><b>Employed window.</b> It starts on the first employed day: the later of the day the worker was assigned and
- *       the vacancy's start date. It ends on the vacancy's end date, or earlier on the leaving day of an ended
+ *   <li><b>Employed window.</b> It starts on day 1 ({@link VacancyAssignmentSummary#firstEmployedDay}, plan §18
+ *       AO-Q4): the first shift whose check-in window was still open when the worker was accepted, never dated before
+ *       the acceptance date - the acceptance date, or the vacancy's start date when that is later, or the next date when
+ *       that shift had already ended. A worker accepted after the vacancy's last shift ended has an empty window: nothing
+ *       is credited and the assignment settles. It ends on the vacancy's end date, or earlier on the leaving day of an ended
  *       assignment: a day-1 no-show has no employed day at all; an auto-exit ends on the absence that triggered it
  *       (the latest attendance row on or before the ending); any other ending ends on the day it happened when the
  *       worker has an attendance row that day, else on the day before. The leaving day never depends on when a
  *       background job happened to run (plan §18 AI-4).</li>
- *   <li><b>Days walked.</b> From the day after the latest credit (or the first employed day) to the last shift that has
+ *   <li><b>Days walked.</b> From the day after the latest credit (or day 1) to the last shift that has
  *       ended or the end of the window, whichever comes first: today may still be going on, and a shift crossing
  *       midnight still takes yesterday's check-in until its end today (the close-out's boundary, plan §18 AO-9). The
  *       days' attendance rows and their decisions are read from one snapshot.</li>
@@ -210,7 +213,7 @@ public class PayrollCreditSweepService {
             throw new BusinessRuleException("This application was never accepted, so it has no payroll to sweep.");
         }
         ZoneId zone = clock.getZone();
-        LocalDate start = AttendanceService.firstEmployedDay(assignment, zone);
+        LocalDate start = assignment.firstEmployedDay(zone);
         LocalDate employedEnd = lastEmployedDay(vacancyApplicationId, assignment, start, zone);
         // A shift is walked once it has ended, like the close-out: one crossing midnight still takes yesterday's
         // check-in until its end today (AO-9).
@@ -231,9 +234,10 @@ public class PayrollCreditSweepService {
             Shift shift = AttendanceService.shiftOf(assignment);
             // A day-1 no-show gets nothing at all (AI-4; once ended, leavingDay walks nothing), so a Salary week-off
             // before the worker's first attendance waits for day 1 instead of being paid now: day 1 may still turn out
-            // a no-show (step 1f review). Today's check-in counts as attendance.
+            // a no-show (step 1f review). Today's check-in counts as attendance. Without a working day in the window
+            // (every day a week-off, or none before the vacancy's end) there is no day-1 no-show to wait for.
             boolean beforeDayOne = type == PayStructureType.SALARY && !ended
-                    && hasWorkingDay(assignment, start, employedEnd)
+                    && assignment.firstWorkingDay(zone) != null
                     && attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
             Walk walk = new Walk(vacancyApplicationId, assignment, type, shift, ended, trialOn, trialPassed,
                     trialOn ? trialWindowEnd(assignment, start) : null, beforeDayOne);
@@ -348,23 +352,6 @@ public class PayrollCreditSweepService {
     }
 
     /**
-     * Whether the employed window from {@code start} to {@code end} ({@code null} = open) has a working day (not a
-     * week-off). Looks at most one week ahead, so a week of nothing but week-offs can't loop.
-     */
-    private static boolean hasWorkingDay(VacancyAssignmentSummary assignment, LocalDate start, LocalDate end) {
-        LocalDate last = start.plusDays(6);
-        if (end != null && end.isBefore(last)) {
-            last = end;
-        }
-        for (LocalDate date = start; !date.isAfter(last); date = date.plusDays(1)) {
-            if (!assignment.weekOffDays().contains(date.getDayOfWeek())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * The last employed day, or {@code null} while there is none yet (not ended and no vacancy end date): the vacancy's
      * end date, or the leaving day of an ended assignment when that comes first.
      */
@@ -432,7 +419,7 @@ public class PayrollCreditSweepService {
 
     /**
      * The last day of the trial window, a label payroll saves on each credit ({@code trial}). Salary: the trial's days
-     * counted from the first employed day. Other types: the days whole shifts take to pass the trial's hours, counted
+     * counted from day 1. Other types: the days whole shifts take to pass the trial's hours, counted
      * in the shift's paid minutes (plan §18 AL-8) and strictly, as the trial clock and the publish fit check count them
      * (a 4-hour trial on 4 paid hours a day passes on day 2). Only called when the vacancy has a trial.
      */

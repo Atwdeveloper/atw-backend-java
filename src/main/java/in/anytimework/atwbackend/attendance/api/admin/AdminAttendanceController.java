@@ -70,13 +70,25 @@ public class AdminAttendanceController {
             window holds it (a night shift belongs to the date it STARTS; when two windows overlap, the next \
             shift wins). Outside every window: **422 `CHECK_IN_CLOSED`**, nothing saved.
 
-            **Validation (422 unless noted):** the assignment must exist and currently be ACTIVE; a day still \
-            open (checked in, not checked out) refuses the check-in until its check-out closes \
-            (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS` after its shift end) - after that it is flagged as a forgotten \
-            check-out and this check-in goes ahead; the shift's date must be one of the assignment's working \
-            days; no attendance record may already exist for that date; the photo must 1:1-match the \
-            assigned worker (checked last, via the face-auth module, which may itself reject the photo for \
-            quality/liveness - 422 either way).
+            **Validation (422 unless noted):** the assignment must exist (404 otherwise) and currently be \
+            ACTIVE; a day still open (checked in, not checked out) refuses the check-in ("check out first") \
+            until its check-out closes (its closing time - see Check out) - after that it is flagged as a \
+            forgotten check-out and this check-in goes ahead; the shift's date must be one of the \
+            assignment's working days, from day 1 to the vacancy's end date; no attendance record may \
+            already exist for that date; the photo must 1:1-match the assigned worker (via the face-auth \
+            module, which may itself reject the photo for quality/liveness - 422 either way). Last, the \
+            assignment is read once more: if it ended during the face check, the check-in is refused as not \
+            active and nothing is saved.
+
+            **Day 1** is the first shift whose check-in window was still open when the worker was accepted: \
+            the acceptance date (IST), or the vacancy's start date when that is later - unless that shift \
+            had already ended at the acceptance; then the next date. It is never dated before the acceptance \
+            date. A worker accepted at 01:00 on 2 Dec onto a 22:00-06:00 vacancy starts with the shift of \
+            2 Dec (22:00 that evening): a check-in at 01:30 for the shift of 1 Dec, still running, is refused \
+            ("The shift of 1 Dec 2026 is outside this assignment's working days (2 Dec 2026 to ...): the \
+            worker was accepted at 01:00 on 2 Dec 2026, too late for that shift."). A worker accepted after \
+            the vacancy's last shift ended has no working day at all ("This assignment has no working days: \
+            ...").
 
             **Decisions opened** (`approvals` in the response): `LATE_ARRIVAL` for a check-in after the grace \
             when the company's late-arrival mode is MANUAL, otherwise `NORMAL_DAY` when its normal-day mode is \
@@ -107,13 +119,28 @@ public class AdminAttendanceController {
             overtime-threshold computation exactly as specified; recorded overtime opens an `OVERTIME` \
             decision when the company's overtime mode is MANUAL (the default).
 
-            **The cut-off:** a check-out is taken until `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting, \
-            4 by default) after the shift end. At or after it: **422 `CHECK_OUT_CLOSED`** - and the day IS \
-            flagged as a forgotten check-out (check-out set to the shift end, no overtime, waiting for an \
-            approver, who may move it earlier). That flag is saved even though the request failed.
+            **The closing time:** a day takes its check-out until the EARLIER of its shift end plus \
+            `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting, 4 by default) and the moment the next \
+            date's check-in opens (that shift's start minus `EARLIEST_CHECK_IN_HOURS`, 2 by default) - never \
+            before its own shift end. The cut-off is the value in force on the shift's date, the earliest \
+            check-in the one in force on the next date, and the next date counts even when the worker can't \
+            work it (a week-off, or after the vacancy's last day). With 4 and 2 hours: 09:00-18:00 closes at \
+            22:00; 22:00-06:00 at 10:00 the next day; a 20-hour 06:00-02:00 shift at 04:00, when the next \
+            check-in opens; a 24-hour 08:00-08:00 shift at its end, 08:00. At or after the closing time: \
+            **422 `CHECK_OUT_CLOSED`** - and the day IS flagged as a forgotten check-out (check-out set to \
+            the shift end, no overtime, waiting for an approver, who may move it earlier). That flag is saved \
+            even though the request failed.
 
-            **Validation (422):** the assignment must exist; an open check-in must exist to complete; the \
-            photo must 1:1-match the assigned worker.""")
+            **After the assignment ended** (removed, auto-exit, day-1 no-show, extension clash) no check-out \
+            is taken. Moments after the ending, in the background, the day still open is flagged as a \
+            forgotten check-out, pre-filled at the shift end, or at the moment the assignment ended when \
+            that came earlier (an extension clash keeps the shift end). A check-out attempt then gets 422 \
+            "No open check-in to check out of on this assignment (it ended at ...)." - or, if it comes \
+            before that background step, **422 `CHECK_OUT_CLOSED`** naming the ending, and the attempt \
+            flags the day itself (that flag is saved).
+
+            **Validation (422 unless noted):** the assignment must exist (404 otherwise); an open check-in \
+            must exist to complete; the photo must 1:1-match the assigned worker.""")
     @Parameter(name = "vacancyApplicationId", description = "The worker's active assignment id.")
     @PostMapping(value = "/{vacancyApplicationId}/check-out", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("@authz.has('attendance.record')")

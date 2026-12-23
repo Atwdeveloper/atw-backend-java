@@ -47,7 +47,8 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
 
     /**
      * The vacancy's shift (plan §18 AJ-7: one shift for all the vacancy's days). Its paid minutes are the one formula
-     * the publish quote, the trial fit check, the credits and the trial clock all use.
+     * the publish quote, the trial fit check, the credits and the trial clock all use, and {@link #checkOutWindow} is
+     * the one rule for how long after its end a shift still takes its check-out (AO-Q1, AO-Q2).
      *
      * @param lunchMinutes the lunch break in minutes (0 for none)
      */
@@ -92,6 +93,46 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             long span = spanMinutes();
             return minutesInShift >= span ? BigDecimal.ONE
                     : BigDecimal.valueOf(minutesInShift).divide(BigDecimal.valueOf(span), PayCalculator.MC);
+        }
+
+        /**
+         * How long after its end a shift still takes its check-out (plan §18 AL-10, AO-Q1): the forgotten check-out
+         * cut-off, or less when the next date's check-in opens sooner, and never less than 0 (a day never stops taking
+         * its check-out before its own shift ends). The next shift starts 24 hours after this one starts, so its
+         * check-in opens 24 h less this shift's span less the earliest check-in hours after this shift ends.
+         *
+         * <p>The ONE closing-time formula: attendance stops taking day D's check-out at its shift end plus this window
+         * (AO-Q1), and vacancy publish refuses overtime whose "starts after" hours don't fit inside it (AO-Q2), so the
+         * two can never disagree. Exact to the second; the lunch plays no part. Every day is 24 hours: the app's zone
+         * (Asia/Kolkata) has no daylight saving.</p>
+         *
+         * <p><em>Example:</em> 06:00 to 02:30 (a span of 20 h 30 min) with a 4-hour cut-off and a 2-hour earliest
+         * check-in: the next shift's check-in opens at 04:00, so the window is min(4 h, 24 h - 20 h 30 min - 2 h) =
+         * 1 h 30 min. A 09:00 to 18:00 shift has the whole 4 hours.</p>
+         *
+         * @param start                       the shift start
+         * @param end                         the shift end: the next day when at or before {@code start}, so an end
+         *                                    equal to the start is a 24-hour shift
+         * @param cutOffHours                 the forgotten check-out cut-off in force on the shift's date
+         * @param nextDayEarliestCheckInHours the earliest check-in in force on the next date (its shift's check-in)
+         * @throws IllegalArgumentException when either number of hours is negative
+         */
+        public static Duration checkOutWindow(LocalTime start, LocalTime end, int cutOffHours,
+                                              int nextDayEarliestCheckInHours) {
+            Objects.requireNonNull(start, "start");
+            Objects.requireNonNull(end, "end");
+            if (cutOffHours < 0 || nextDayEarliestCheckInHours < 0) {
+                throw new IllegalArgumentException("Hours must not be negative, not a cut-off of " + cutOffHours
+                        + " and an earliest check-in of " + nextDayEarliestCheckInHours);
+            }
+            Duration span = Duration.between(start, end);
+            if (!span.isPositive()) {
+                span = span.plusDays(1);
+            }
+            Duration untilNextCheckIn = Duration.ofDays(1).minus(span).minusHours(nextDayEarliestCheckInHours);
+            Duration cutOff = Duration.ofHours(cutOffHours);
+            Duration window = untilNextCheckIn.compareTo(cutOff) < 0 ? untilNextCheckIn : cutOff;
+            return window.isNegative() ? Duration.ZERO : window;
         }
     }
 

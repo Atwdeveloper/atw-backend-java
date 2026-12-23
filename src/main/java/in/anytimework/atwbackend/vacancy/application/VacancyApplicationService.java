@@ -7,6 +7,8 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
+import in.anytimework.atwbackend.vacancy.application.lookup.ShiftCalendar;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
@@ -17,6 +19,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.WorkerRemovalReason;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -24,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,16 +71,19 @@ public class VacancyApplicationService {
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final VacancyRefillSignalService refillSignalService;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public VacancyApplicationService(VacancyApplicationRepository applications, VacancyRepository vacancies,
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
-                                     VacancyRefillSignalService refillSignalService, Clock clock) {
+                                     VacancyRefillSignalService refillSignalService, ApplicationEventPublisher events,
+                                     Clock clock) {
         this.applications = applications;
         this.vacancies = vacancies;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
         this.refillSignalService = refillSignalService;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -95,6 +102,8 @@ public class VacancyApplicationService {
      *       {@link BusinessRuleException} (a clean, deliberate check ahead of
      *       {@code uq_vacancy_application_vacancy_worker_accepted}, rather than letting a concurrent
      *       duplicate attempt fail as a raw database constraint violation).</li>
+     *   <li>A worker assigned now has a working day left (plan §18 AO-Q4, {@link #requireWorkingDayLeft}) - otherwise
+     *       {@link BusinessRuleException}.</li>
      * </ol>
      * On success: increments {@code headcountFilled}, and - only the very first time this vacancy ever
      * gets an accepted application - calls {@link Vacancy#markFirstApplicant}. Both the new application
@@ -121,6 +130,7 @@ public class VacancyApplicationService {
         }
 
         Instant now = clock.instant();
+        requireWorkingDayLeft(vacancy, now);
         VacancyApplication application = applications.save(new VacancyApplication(vacancyId, workerId, adminActorId, now));
 
         boolean isFirstEverAcceptedApplication = vacancy.getFirstApplicantAt() == null;
@@ -135,10 +145,34 @@ public class VacancyApplicationService {
     }
 
     /**
+     * Refuses a direct assign that would leave the worker no working day (plan §18 AO-Q4). Their day 1 is the first
+     * shift whose check-in window is still open at {@code acceptedAt} ({@link ShiftCalendar#firstEmployedDay}: today's,
+     * the next day's once today's shift has ended, or the vacancy's start date when that is later); {@code acceptedAt}
+     * is the instant saved as the application's {@code respondedAt}, so the check and the assignment agree. The first
+     * working day from day 1 (week-off days skipped) must not be after the vacancy's end date: otherwise the assignment
+     * would take a slot while no day of it could ever be worked or paid. Runs under the vacancy-row lock
+     * {@link #directAssign} holds.
+     */
+    private void requireWorkingDayLeft(Vacancy vacancy, Instant acceptedAt) {
+        LocalDate dayOne = ShiftCalendar.firstEmployedDay(acceptedAt, vacancy.getStartDate(), vacancy.getShiftStartTime(),
+                vacancy.getShiftEndTime(), clock.getZone());
+        LocalDate firstWorkingDay = ShiftCalendar.firstWorkingDayOnOrAfter(dayOne,
+                VacancyService.toWeekOffDaySet(vacancy.getWeekOffDays()));
+        if (firstWorkingDay == null) {
+            throw new BusinessRuleException("This vacancy has no working day: every day of the week is a week-off.");
+        }
+        if (firstWorkingDay.isAfter(vacancy.getEndDate())) {
+            throw new BusinessRuleException("This vacancy has no working day left: a worker assigned now could first work on "
+                    + firstWorkingDay + ", after its end date (" + vacancy.getEndDate()
+                    + "). Extend the vacancy's end date first.");
+        }
+    }
+
+    /**
      * Ends a worker's currently-active assignment on this vacancy - company/admin-initiated, independent
      * of attendance (the attendance-driven endings, {@link AssignmentEndedReason#AUTO_EXIT_ABSENCE}/
-     * {@link AssignmentEndedReason#DAY1_NO_SHOW}, are a later phase's job, not this method's - see that
-     * enum's own Javadoc). Finds the currently-active row ({@code status = ACCEPTED},
+     * {@link AssignmentEndedReason#DAY1_NO_SHOW}, are the attendance close-out's, through
+     * {@code VacancyAssignmentLookupServiceImpl#endAssignment} - see that enum's own Javadoc). Finds the currently-active row ({@code status = ACCEPTED},
      * {@code assignmentEndedAt} still null) for this exact (vacancy, worker) pair -
      * {@link BusinessRuleException} if none exists (404-shaped in spirit, but this codebase's convention
      * is that "no row matches this business state" throws {@code BusinessRuleException}, the same choice
@@ -152,6 +186,10 @@ public class VacancyApplicationService {
      * itself (e.g. suspension), not the worker's fault. {@code reason} follows the identical
      * required-unless-{@code companyCaused} rule. Decrements {@code vacancy.headcountFilled} - see this
      * class's own Javadoc for why no auto-refill search happens here.</p>
+     *
+     * <p>Its last step publishes {@link VacancyAssignmentEndedEvent} (plan §18 AO-Q3) with the same instant it records as
+     * {@code assignment_ended_at}; the attendance module flags the worker's open day as a forgotten check-out once this
+     * transaction commits. A refused removal publishes nothing.</p>
      */
     @Transactional
     public VacancyApplicationView removeWorker(UUID vacancyId, UUID workerId, WorkerRemovalReason reason,
@@ -170,12 +208,14 @@ public class VacancyApplicationService {
             }
         }
 
-        application.recordCompanyRemoval(clock.instant(), reason, exitRating, companyCaused, adminActorId);
+        Instant endedAt = clock.instant();
+        application.recordCompanyRemoval(endedAt, reason, exitRating, companyCaused, adminActorId);
         applications.save(application);
 
         vacancy.decrementHeadcountFilled();
         vacancies.save(vacancy);
         refillSignalService.triggerIfEligible(vacancy, AssignmentEndedReason.COMPANY_REMOVAL);
+        events.publishEvent(new VacancyAssignmentEndedEvent(application.getId(), AssignmentEndedReason.COMPANY_REMOVAL, endedAt));
 
         return toView(application);
     }

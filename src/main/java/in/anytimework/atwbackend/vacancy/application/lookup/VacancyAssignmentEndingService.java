@@ -27,6 +27,10 @@ import java.util.UUID;
 public interface VacancyAssignmentEndingService {
 
     /**
+     * Ends the worker's currently-active assignment on this vacancy for {@code reason}, and publishes
+     * {@link VacancyAssignmentEndedEvent} as its last step (plan §18 AO-Q3), delivered once the caller's transaction
+     * commits. Every ending other than a company removal must come through here, so the event is never skipped.
+     *
      * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException if {@code vacancyId} doesn't exist
      * @throws in.anytimework.atwbackend.shared.exception.BusinessRuleException if the worker has no currently-active assignment on this vacancy
      */

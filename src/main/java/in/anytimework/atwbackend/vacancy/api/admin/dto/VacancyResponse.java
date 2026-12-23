@@ -64,7 +64,7 @@ public record VacancyResponse(
         @Schema(description = "Whether this vacancy automatically keeps seeking a replacement when a worker who joined later leaves a filled slot.")
         boolean autoRefillEnabled,
         @Schema(nullable = true) BigDecimal minimumRating,
-        @Schema(nullable = true, description = "Stamped the moment the first worker joins this vacancy. Always null this phase - no application flow exists yet.")
+        @Schema(nullable = true, description = "Stamped the moment the first worker joins this vacancy (its first accepted application); null until then.")
         Instant firstApplicantAt,
         @Schema(nullable = true, description = "Stamped once, by Publish. Null for a DRAFT vacancy.") Instant publishedAt,
         @Schema(description = "Non-fatal warnings raised by Publish (e.g. Overtime below the legal multiplier, or a "

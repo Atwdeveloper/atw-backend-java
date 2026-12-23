@@ -319,15 +319,25 @@ public class AdminVacancyController {
                after the Benefits inside it must reach the minimum wage (Daily/Hourly on one shift, Salary \
                on a month of the "salary minimum-wage check: days" setting; Piece Rate is not checked); \
                Bonus must reach its legal minimum and Salary EL (days of pay) its floor; `overtimeAllowed` \
-               needs an active Overtime Pay. Every problem comes back in one 422 (`fieldErrors`). Overtime \
-               below the legal multiplier only warns.
+               needs an active Overtime Pay, and that overtime must be recordable: it is recorded only from a \
+               check-out, so its "starts after" hours must be shorter than the time a check-out is still taken \
+               after the shift end (attendance's check-out closing time, on today's \
+               `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` and `EARLIEST_CHECK_IN_HOURS`; equal is out of reach too) - \
+               else "No overtime can be recorded on this vacancy: ...", naming only the fixes that would each \
+               help (lower "starts after", turn overtime off, shorten the shift, or ask a Super Admin to change \
+               a setting). Every problem comes back in one 422 (`fieldErrors`). Overtime below the legal \
+               multiplier only warns.
             4. **The trial**: within today's cap (the "trial max days (Salary)" / "trial max hours" setting; \
                the draft may have been saved under a higher one), and it **must fit** inside the working days a \
-               worker can still join for: from the later of `startDate` and today to `endDate`, minus \
-               `weekOffDays`. A worker passes a trial only by working longer than it, so the vacancy must offer \
-               more: more working days than a Salary trial's days, or, for another type, more paid time \
-               (working days x the shift's paid time, the quote's `payableHours`, compared in whole minutes) \
-               than the trial's hours. A trial no worker could ever pass is refused (422).
+               worker can still join for: from day 1 of a worker joining now (the later of `startDate` and \
+               today, or the next day once that day's shift has ended) to `endDate`, minus `weekOffDays`. A \
+               worker passes a trial only by working longer than it, so the vacancy must offer more: more \
+               working days than a Salary trial's days, or, for another type, more paid time (working days x \
+               the shift's paid time, the quote's `payableHours`, compared in whole minutes) than the trial's \
+               hours. A trial no worker could ever pass is refused (422) - also when a worker joining now \
+               would start after `endDate`: "The trial (4 hours) doesn't fit this vacancy: a worker joining \
+               now would start on 2026-12-01, after its end date (2026-11-30), so no worker can work it. \
+               Extend the vacancy."
             5. **Gross-pay cap, SALARY/DAILY only**: the quote's gross pay per day (pay rate plus the \
                Benefits paid on top; Salary divided by the check days) against the designation's daily cap. \
                When set and exceeded: `WARN` allows publishing with a warning in `warnings`; `BLOCK` \
@@ -354,7 +364,13 @@ public class AdminVacancyController {
 
             A `DRAFT` is quoted on today's Pay Structure version with its `payValues`; a published vacancy \
             (`locked: true`) on the version and values payroll locked at publish, with its CURRENT \
-            `payRate` and today's law and settings.""")
+            `payRate` and today's law and settings.
+
+            `quote.blocks` lists the problems that would refuse a publish (empty when there are none) - for \
+            example "No overtime can be recorded on this vacancy: ..." when overtime's "starts after" hours \
+            don't fit before the day's check-out closes (see Publish, step 3). A published vacancy can show \
+            that block too, after a Payroll Settings change put its overtime out of reach; it stays \
+            published.""")
     @Parameter(name = "id", description = "Vacancy id.")
     @GetMapping("/{id}/cost-preview")
     @PreAuthorize("@authz.has('vacancy.view')")

@@ -63,10 +63,11 @@ import java.util.stream.Collectors;
  * (flagging is not entering attendance), so whoever flagged one may approve it.</p>
  *
  * <p><b>What a decision does.</b> Approving a day-level request lets the day be paid; overtime may be approved for fewer
- * minutes, units for fewer units; a forgotten check-out may be moved earlier (never later than the shift end), the edit
- * logged. Rejecting (always with a reason) depends on the subject: a manual entry makes the day an absence (AN-2), a
- * late arrival or normal day stays paid but flagged (AN-3), overtime pays nothing, week-off work pays its hours without
- * the week-off extra, units pay 0 (AN-4). A forgotten check-out can't be rejected (MS §0.4).</p>
+ * minutes, units for fewer units; a forgotten check-out may be moved earlier (never later than the pre-filled check-out:
+ * the shift end, or the moment the assignment ended when that came earlier, plan §18 AO-Q3), the edit logged.
+ * Rejecting (always with a reason) depends on the subject: a manual entry makes the day an absence (AN-2), a late
+ * arrival or normal day stays paid but flagged (AN-3), overtime pays nothing, week-off work pays its hours without the
+ * week-off extra, units pay 0 (AN-4). A forgotten check-out can't be rejected (MS §0.4).</p>
  *
  * <p><b>Locking.</b> Approve and reject lock the day's {@code attendance} row first, then the decision - the order every
  * writer uses, so two admins deciding the same day queue up instead of racing.</p>
@@ -192,7 +193,8 @@ public class AttendanceApprovalService {
      * Approves a pending request. The optional figures must match its subject (anything else is refused with 400):
      * {@code approvedMinutes} for overtime (1 to the minutes recorded; default all of them - reject it to pay none),
      * {@code approvedUnits} for units (0 to the units recorded; default all of them), and {@code checkOutAt} for a
-     * forgotten check-out (between the check-in and the shift end; default the pre-filled shift end; a change is logged).
+     * forgotten check-out (between the check-in and its limit - the shift end, or the moment the assignment ended when
+     * that came earlier, plan §18 AO-Q3; default the check-out as pre-filled; a change is logged).
      */
     @Transactional
     public AttendanceApprovalQueueItem approve(UUID approvalId, UUID adminId, Integer approvedMinutes,
@@ -242,7 +244,7 @@ public class AttendanceApprovalService {
     }
 
     /**
-     * Approves several requests as they stand (overtime and units in full, a forgotten check-out at the shift end), each
+     * Approves several requests as they stand (overtime and units in full, a forgotten check-out as pre-filled), each
      * in its own transaction: one that fails (already decided, the admin's own request, ...) is reported and the others
      * still go through.
      */
@@ -342,14 +344,18 @@ public class AttendanceApprovalService {
         return new Decided(decision, day, assignment);
     }
 
-    /** A forgotten check-out moved earlier on approval: between the check-in and the shift end (TR-ATT-31), logged. */
+    /**
+     * A forgotten check-out moved earlier on approval (TR-ATT-31, AJ-13), logged: between the check-in and the day's limit
+     * ({@link AttendanceService#forgottenCheckoutLimit}: the shift end, or the moment the assignment ended when that came
+     * earlier, plan §18 AO-Q3 - where the flag pre-filled it), so never later than the pre-fill.
+     */
     private void moveForgottenCheckOut(Attendance day, VacancyAssignmentSummary assignment, Instant checkOutAt,
                                        UUID adminId) {
-        Instant shiftEnd = attendanceService.shiftEndAt(day.getAttendanceDate(), assignment);
-        if (checkOutAt.isBefore(day.getCheckInAt()) || checkOutAt.isAfter(shiftEnd)) {
+        ForgottenCheckoutLimit limit = attendanceService.forgottenCheckoutLimit(day.getAttendanceDate(), assignment);
+        if (checkOutAt.isBefore(day.getCheckInAt()) || checkOutAt.isAfter(limit.at())) {
             throw new BusinessRuleException("A forgotten check-out must be between the check-in ("
-                    + attendanceService.timeText(day.getCheckInAt()) + ") and the shift end ("
-                    + attendanceService.timeText(shiftEnd) + ").");
+                    + attendanceService.timeText(day.getCheckInAt()) + ") and " + limit.label() + " ("
+                    + attendanceService.timeText(limit.at()) + ").");
         }
         String oldValue = day.getCheckOutAt() == null ? null : day.getCheckOutAt().toString();
         adjustments.save(new AttendanceAdjustment(day.getId(), "check_out_at", oldValue, checkOutAt.toString(), adminId,

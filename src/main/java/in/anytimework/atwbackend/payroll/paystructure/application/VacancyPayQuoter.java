@@ -21,12 +21,15 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.paystructure.domain.StartsAfter;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.ApiError;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,6 +54,11 @@ import java.util.UUID;
  * (the 4-hour ₹200 day gives ₹45.28 an hour). It fails exactly when the engine would add a minimum-wage top-up.
  * Daily and Hourly are checked on the quoted shift; Salary on a month of the "salary minimum-wage check: days"
  * setting (26); Piece Rate is not checked.</p>
+ *
+ * <p><strong>Overtime out of reach</strong> (plan §18 AO-Q2): overtime is recorded only from a check-out, and a
+ * check-out is taken only for {@link PayrollIngestionRequest.Shift#checkOutWindow} after the shift end (the forgotten
+ * check-out cut-off, or less when the next shift's check-in opens sooner, AO-Q1). Overtime whose "starts after" hours
+ * don't fit inside that window can never be recorded, so it is a block, checked on today's two settings.</p>
  */
 final class VacancyPayQuoter {
 
@@ -63,6 +71,12 @@ final class VacancyPayQuoter {
 
     private static final BigDecimal SIXTY = BigDecimal.valueOf(60);
     private static final BigDecimal TOLERANCE = new BigDecimal("1E-9");
+    private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
+    /** The settings' own limits (12 and 0 hours): AO-Q2's advice names a settings change only when one would help. */
+    private static final int MAX_CUT_OFF_HOURS =
+            PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS.numberRule().max().intValueExact();
+    private static final int MIN_EARLIEST_CHECK_IN_HOURS =
+            PayrollSettingKey.EARLIEST_CHECK_IN_HOURS.numberRule().min().intValueExact();
 
     private VacancyPayQuoter() {
     }
@@ -224,11 +238,14 @@ final class VacancyPayQuoter {
      * @param payableHours      the shift's paid hours (used by Daily, Hourly and Piece Rate)
      * @param minWageCheckDays  the "salary minimum-wage check: days" setting; {@code null} unless Salary
      * @param limits            the legal limits on {@code asOf}
+     * @param checkOutLimits    the forgotten check-out cut-off and the earliest check-in on {@code asOf} (AO-Q2);
+     *                          {@link CheckOutLimits#none()} when the vacancy doesn't allow overtime (nothing is read)
      */
     record Context(UUID versionId, int versionNo, LocalDate asOf, PayStructureSpec spec, List<String> structureNotes,
                    StatutoryLaw law, PaySettings settings, VacancyPayFacts facts, BigDecimal minimumDailyWage,
                    boolean nightShift, BigDecimal payableHours, BigDecimal minWageCheckDays, LegalLimits limits,
-                   List<InForce> values, List<VacancyPayQuote.StatutoryVersionUsed> statutoryVersions) {
+                   CheckOutLimits checkOutLimits, List<InForce> values,
+                   List<VacancyPayQuote.StatutoryVersionUsed> statutoryVersions) {
 
         Context {
             Objects.requireNonNull(spec, "spec");
@@ -238,6 +255,7 @@ final class VacancyPayQuoter {
             values = List.copyOf(values);
             statutoryVersions = List.copyOf(statutoryVersions);
             limits = limits == null ? LegalLimits.none() : limits;
+            checkOutLimits = checkOutLimits == null ? CheckOutLimits.none() : checkOutLimits;
         }
 
         PayStructureType type() {
@@ -274,6 +292,7 @@ final class VacancyPayQuoter {
         if (facts.overtimeAllowed() && overtimeValue == null) {
             blocks.add(overtimeNotOffered(type));
         }
+        overtimeOutOfReach(ctx, overtimeValue, blocks);
         if (minimumWage.applies() && !minimumWage.passed()) {
             blocks.add(minimumWage.message());
         }
@@ -390,6 +409,104 @@ final class VacancyPayQuoter {
                 }
             }
         }
+    }
+
+    /**
+     * Plan §18 AO-Q2: a block when the vacancy allows overtime that can never be recorded. Overtime needs a check-out
+     * at least its "starts after" hours past the shift end, and a check-out is taken only until
+     * {@link PayrollIngestionRequest.Shift#checkOutWindow} after the shift end (the formula attendance closes a day
+     * with, AO-Q1). Attendance counts whole minutes, so "starts after" equal to the window is out of reach too. Checked
+     * on the two settings on the quote's date; one with no value then is a block naming it. The company's grace is not
+     * counted: it is the company's own choice and may change after publish. Nothing is checked when the vacancy doesn't
+     * allow overtime or its version has none to offer (AJ-5's block covers that).
+     *
+     * <p>The text is the fact plus only the fixes that each make the overtime reachable on their own, so it reads right
+     * in the cost preview, in the publish refusal and in a published vacancy's preview: lowering "starts after" (when
+     * the company may pick it), else turning overtime off; then the setting or the shift that limits the window. The
+     * cut-off limits it on ordinary shifts (a tie with the next shift's check-in included); on very long shifts the
+     * next shift's check-in opens first, even before the shift ends (then no check-out is taken after the end).</p>
+     */
+    private static void overtimeOutOfReach(Context ctx, InForce overtime, List<String> blocks) {
+        if (!ctx.facts().overtimeAllowed() || overtime == null || overtime.startsAfterHours() == null) {
+            return;
+        }
+        Integer cutOff = ctx.checkOutLimits().cutOffHours();
+        Integer earliest = ctx.checkOutLimits().earliestCheckInHours();
+        String on = " on " + PayText.date(ctx.asOf()) + ".";
+        if (cutOff == null) {
+            blocks.add("No value for “" + PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS.label() + "”" + on);
+        }
+        if (earliest == null) {
+            blocks.add("No value for “" + PayrollSettingKey.EARLIEST_CHECK_IN_HOURS.label() + "”" + on);
+        }
+        if (cutOff == null || earliest == null) {
+            return;
+        }
+        LocalTime start = ctx.facts().shiftStartTime();
+        LocalTime end = ctx.facts().shiftEndTime();
+        int startsAfter = overtime.startsAfterHours();
+        Duration window = PayrollIngestionRequest.Shift.checkOutWindow(start, end, cutOff, earliest);
+        if (reachable(startsAfter, window)) {
+            return;
+        }
+        List<String> fixes = new ArrayList<>(List.of(lowerOrTurnOff(overtime, window)));
+        String fact;
+        if (window.equals(Duration.ofHours(cutOff))) {
+            fact = "it starts after " + startsAfter + " h, but a check-out is taken only until " + cutOff
+                    + " h after the shift end (the “" + PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS.label()
+                    + "” in Payroll Settings)";
+            if (reachable(startsAfter,
+                    PayrollIngestionRequest.Shift.checkOutWindow(start, end, MAX_CUT_OFF_HOURS, earliest))) {
+                fixes.add("ask a Super Admin to raise the cut-off");
+            }
+        } else {
+            String nextCheckIn = "the next shift’s check-in opens " + (earliest == 0 ? "at its start"
+                    : earliest + (earliest == 1 ? " hour" : " hours") + " before it starts") + " (the “"
+                    + PayrollSettingKey.EARLIEST_CHECK_IN_HOURS.label() + "” in Payroll Settings)";
+            fact = window.isZero()
+                    ? "this " + HH_MM.format(start) + "-" + HH_MM.format(end) + " shift takes no check-out after its"
+                      + " end, because " + nextCheckIn
+                    : "it starts after " + startsAfter + " h, but a check-out is taken only until "
+                      + windowText(window) + " after the shift end, when " + nextCheckIn;
+            if (startsAfter < cutOff) {
+                fixes.add("shorten the shift"); // a short enough shift leaves the whole cut-off
+            }
+            if (earliest > MIN_EARLIEST_CHECK_IN_HOURS && reachable(startsAfter,
+                    PayrollIngestionRequest.Shift.checkOutWindow(start, end, cutOff, MIN_EARLIEST_CHECK_IN_HOURS))) {
+                fixes.add("ask a Super Admin to lower the earliest check-in");
+            }
+        }
+        int last = fixes.size() - 1;
+        String anyFix = last == 0 ? fixes.get(0)
+                : String.join(", ", fixes.subList(0, last)) + " or " + fixes.get(last);
+        blocks.add("No overtime can be recorded on this vacancy: " + fact + ". " + anyFix + ".");
+    }
+
+    /** Whether overtime starting {@code hours} after the shift end can be recorded before the window closes. */
+    private static boolean reachable(int hours, Duration window) {
+        return Duration.ofHours(hours).compareTo(window) < 0;
+    }
+
+    /**
+     * The company's own fix: lowering "starts after" to the most whole hours still inside the window, when it may pick
+     * that many (an editable range reaching that low); otherwise turning overtime off.
+     */
+    private static String lowerOrTurnOff(InForce overtime, Duration window) {
+        ComponentSpec c = overtime.component();
+        if (window.isPositive() && startsAfterEditable(c)) {
+            long highest = window.minusNanos(1).toHours(); // the most whole hours strictly inside the window
+            if (highest >= c.startsAfter().minHours()) {
+                return "Lower “starts after” to " + highest + " h";
+            }
+        }
+        return "Turn overtime off";
+    }
+
+    /** A window shorter than the cut-off, in whole minutes: {@code 3 h}, {@code 1 h 30 min}, {@code 45 min}. */
+    private static String windowText(Duration window) {
+        long hours = window.toHours();
+        int minutes = window.toMinutesPart();
+        return hours == 0 ? minutes + " min" : minutes == 0 ? hours + " h" : hours + " h " + minutes + " min";
     }
 
     /** The pay rate plus the Benefits paid on top: every line except Extra Pay and the Extra Pay parts. */

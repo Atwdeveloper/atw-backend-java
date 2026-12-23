@@ -22,7 +22,9 @@ public record VacancyPayValueRequest(
         @Schema(description = "In the component's unit (%, ₹, ×, days). Must be inside its limits; at most 4 "
                 + "decimals.", example = "2") @NotNull @Digits(integer = 10, fraction = 4) BigDecimal value,
         @Schema(description = "Overtime Pay only: overtime starts after this many hours past the shift. Omit for "
-                + "the default.", example = "1", nullable = true) @Min(0) @Max(24) Integer startsAfterHours) {
+                + "the default. It must be shorter than the time a check-out is still taken after the shift end, or "
+                + "no overtime can ever be recorded: the cost preview then shows a block and publish refuses it.",
+                example = "1", nullable = true) @Min(0) @Max(24) Integer startsAfterHours) {
 
     public VacancyPayValue toValue() {
         return new VacancyPayValue(componentId, value, startsAfterHours);

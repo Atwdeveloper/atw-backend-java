@@ -55,10 +55,12 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     /**
      * Locked read of this assignment's OPEN days (checked in, not yet checked out), oldest first - normally none or
      * one. Check-out completes the open day through this (the caller only knows "check me out now"; a night shift's
-     * date was fixed at check-in), and check-in refuses while one is still before its cut-off or flags it as a
-     * forgotten check-out once past it (payroll redesign step 1h-2). A close-out absence has no check-in, so it is
-     * never "open" (before step 1h-2 the check-in guard missed that and refused every check-in after an absence).
-     * Served by {@code idx_attendance_open_check_in}. Serializes two concurrent punches of the same assignment.
+     * date was fixed at check-in), and check-in refuses while one still takes its check-out or flags it as a
+     * forgotten check-out once that has closed (payroll redesign step 1h-2, plan §18 AO-Q1). A close-out absence has
+     * no check-in, so it is never "open" (before step 1h-2 the check-in guard missed that and refused every check-in
+     * after an absence). Served by {@code idx_attendance_open_check_in}. Serializes two concurrent punches of the same
+     * assignment. The ending's listener locks an ended assignment's open days through it too, to flag them as forgotten
+     * check-outs ({@code AttendanceService#flagForgottenCheckouts}, plan §18 AO-Q3).
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "

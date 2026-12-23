@@ -10,7 +10,9 @@ split is gone. **Step 1g (22 Dec 2026)** adds vacancy form rules: a vacancy may 
 Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no longer be made inactive. **Step 1h-2
 (22 Dec 2026)** moves attendance approvals onto separate decisions (`docs/attendance-api.md` §2.2): what payroll
 pays for overtime, Piece Rate units and week-off work now follows them, and Payroll Settings has two new keys.
-Read the "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
+**The follow-up to step 1h-2 (23 Dec 2026)** makes those two keys set one check-out closing time, and the vacancy
+pay quote now blocks overtime that could never be recorded. Read the "Changes in the follow-up to step 1h-2",
+"Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -21,6 +23,37 @@ Read the "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking cha
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
 
+> ## Changes in the follow-up to step 1h-2 (23 Dec 2026)
+>
+> The answers to the step 1h-2 review's questions AO-Q1 to AO-Q4 (plan `docs/payroll-redesign-plan.md` §18 AO). No payroll
+> endpoint or response field changed: two settings texts changed, and the vacancy pay quote has one new block. The
+> attendance side is in `docs/attendance-api.md`, the vacancy side in `docs/vacancy-api.md`.
+>
+> 1. **The two check-out settings set one closing time** (plan §18 AO-Q1). A day stops taking its check-out at the
+>    **earlier** of its shift end + `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (the value in force on that day) and the
+>    moment the **next** date's check-in opens (its shift start − `EARLIEST_CHECK_IN_HOURS`, the value in force on
+>    that next date), never before its own shift end. With the seeds (4 h and 2 h) nothing changes for shifts of up
+>    to 18 hours: 09:00–18:00 closes at 22:00, 22:00–06:00 at 10:00 the next morning. A 20-hour shift 06:00–02:00
+>    closes at 04:00, when the next check-in opens, and a 24-hour shift 08:00–08:00 closes at its end. Both keys'
+>    `usedFor` texts say so now (§6.6, §7). A new "Earliest check-in" value from a date also moves the closing time
+>    of the day before that date.
+> 2. **A new quote block: overtime that can never be recorded** (plan §18 AO-Q2). Overtime is recorded only at a
+>    check-out, so when Overtime Pay's "starts after" hours don't fit before the closing time, the quote has a
+>    block: shown in the cost previews, refused at publish, and shown in a published vacancy's preview. With the
+>    seeds it blocks only the company's highest pick, 4 h, on shifts of up to 18 hours: *"No overtime can be
+>    recorded on this vacancy: it starts after 4 h, but a check-out is taken only until 4 h after the shift end
+>    (the “Forgotten check-out cut-off” in Payroll Settings). Lower “starts after” to 3 h or ask a Super Admin to
+>    raise the cut-off."* (§6.12)
+> 3. **An ended assignment's open day no longer waits for ever** (plan §18 AO-Q3). When an assignment ends while
+>    the worker is checked in, the open day is flagged as a forgotten check-out, pre-filled at the shift end or at
+>    the moment the assignment ended when that came earlier (after an extension clash always the shift end). The
+>    sweep then lists the day as `APPROVAL_PENDING` until an approver settles it, and credits it after that.
+>    (`docs/attendance-api.md`)
+> 4. **Day 1 for a late acceptance** (plan §18 AO-Q4). The sweep and the close-out start an assignment on its
+>    day 1: the first shift whose check-in was still open when the worker was accepted, never dated before the
+>    acceptance date. A worker accepted at 20:00 onto a 09:00–18:00 vacancy starts the next day, so the day of the
+>    acceptance is neither an absence nor a day-1 no-show. (`docs/attendance-api.md` §4.6)
+
 > ## Changes in step 1h-2 (22 Dec 2026)
 >
 > Attendance approvals (plan `docs/payroll-redesign-plan.md` §18 AL-2, AN, AO). No payroll endpoint or response
@@ -29,7 +62,8 @@ Read the "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking cha
 >
 > 1. **Payroll Settings: 26 keys.** New `EARLIEST_CHECK_IN_HOURS` (how long before a shift starts its check-in
 >    opens; 2 hours, whole 0 to 12) and `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (how long after a shift ends a check-out
->    is still taken; 4 hours, whole 1 to 12), group "Attendance & vacancy", both from 01-Jan-2026 (`V78`). (§6.6, §7)
+>    is still taken; since the follow-up above, less when the next day's check-in opens sooner; 4 hours, whole 1
+>    to 12), group "Attendance & vacancy", both from 01-Jan-2026 (`V78`). (§6.6, §7)
 > 2. **What payroll pays follows the attendance decisions.** An `OVERTIME` credit pays the minutes an approver
 >    allowed (perhaps fewer than recorded; no `OVERTIME` credit when the overtime was rejected; the recorded minutes
 >    when the company's overtime mode is Auto). A Piece Rate day pays the units an approver allowed (0 when they
@@ -289,7 +323,7 @@ below.
 |---|---|---|
 | `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Since step 1h a part day is paid by its **share of the shift** (plan §18 AJ-8): the minutes present inside the shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion. A check-in within the grace counts from the shift start; time before the shift or after its end is never paid here (after the end only overtime pays). Daily = day rate × share; Hourly = rate × the shift's paid hours × share; Piece Rate = units × rate (only its minimum-wage floor shrinks by the share). Since step 1h-2 the Piece Rate units are the **approved** units: the count an approver allowed on the day's `UNITS` decision (perhaps fewer than recorded), or 0 when the units were rejected — the minimum-wage top-up still applies then when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (plan §18 AN-4). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch, present 13:00–18:00 → 300/540 × ₹800 = ₹444.44. A worked day with no minute inside the shift gets no day credit, only its overtime (counted from the check-in), except a Piece Rate day, whose approved units are still paid (with no minimum-wage floor). | Yes |
 | `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in). | Yes |
-| `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). | Yes |
+| `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). Overtime is recorded only at a check-out, and a day takes its check-out only until its closing time (the earlier of the shift end + the cut-off and the next date's check-in opening, `docs/attendance-api.md` §2.1); a forgotten check-out records none. Since the follow-up to step 1h-2, publish refuses a vacancy whose overtime could never be recorded before that time (§6.12). | Yes |
 | `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
 | `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
 | `CORRECTION` | A later fix of an earlier credit (`correctsCreditId` points at it). | **No** — Phase 2 |
@@ -1142,6 +1176,11 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 > 01-Jan-2026 (`V78`): **`EARLIEST_CHECK_IN_HOURS`** ("Earliest check-in", 2 hours, whole 0 to 12) and
 > **`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`** ("Forgotten check-out cut-off", 4 hours, whole 1 to 12). **26 keys** now
 > (§7). What they do: `docs/attendance-api.md` §2.1.
+>
+> **Follow-up to step 1h-2 (23 Dec, plan §18 AO-Q1, AO-Q2):** together the two keys set a day's check-out
+> **closing time**: the earlier of the shift end + the cut-off and the next date's check-in opening, never before
+> the shift end. Vacancy publish refuses overtime that could never be recorded before it (§6.12). Both `usedFor`
+> texts say so (§7).
 
 **One list of dated settings** for everything that isn't statutory law: month & time, legal limits,
 deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged) and
@@ -1207,10 +1246,13 @@ the calendar days for now; the preview text then ends with `Payroll pays calenda
 month-end adjustment arrives (Phase 2).`
 
 Who reads them: attendance (grace period, auto-exit, and since step 1h-2 the **earliest check-in** — check-ins and
-manual entries outside a shift's window are refused — and the **forgotten check-out cut-off** — a check-out after
-it is refused and the day is flagged; both read as in force on the shift's date), vacancy (auto-refill, trial caps, salary minimum-wage
-check days, normal hours, bonus legal minimum, gross pay cap enforcement, **night shift window** — no longer
-hardcoded), the **credit engine** since step 1f (normal working-day hours, bonus base ceiling, GST, the Piece
+manual entries outside a shift's window are refused, read as in force on the shift's date — and the **forgotten
+check-out cut-off**; since the follow-up to step 1h-2 the two set a day's check-out **closing time**: the earlier of
+the shift end + the cut-off in force on the shift's date and the next date's check-in opening, with the earliest
+check-in in force on that next date, never before the shift end; a check-out after it is refused and the day is
+flagged), vacancy (auto-refill, trial caps, salary minimum-wage check days, normal hours, bonus legal minimum, gross
+pay cap enforcement, **night shift window** — no longer hardcoded; since the follow-up to step 1h-2 also the earliest
+check-in and the cut-off in force today, for the publish quote's overtime block, §6.12), the **credit engine** since step 1f (normal working-day hours, bonus base ceiling, GST, the Piece
 Rate minimum-wage top-up, the two Bonus/EL payout choices — "with each credit" or "into the fund" — the night
 shift window, Month days (saved in each credit's snapshot), **maximum total deductions** and the
 **minimum-wage wall**), and Pay Structures (legal limits, Try it assumptions). A missing value for a key a
@@ -2053,7 +2095,8 @@ or `Piece Rate`):
 { "field": "overtimeAllowed", "message": "Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off." }
 ```
 
-The minimum wage and the legal limits are not checked on save; they wait for publish (the quote's `blocks`).
+The minimum wage, the legal limits and (since the follow-up to step 1h-2) whether overtime can be recorded are not
+checked on save; they wait for publish (the quote's `blocks`).
 
 As in §6.10, **null fields are left out of the JSON**: where a table below says a field is `null`, the key is
 missing from the real response (the examples show it for completeness).
@@ -2116,10 +2159,12 @@ there is one, else a count):
   minimum wage can't be found."*; `companyAddressId` *"Can't find the state of this company address …"*; *"No
   minimum wage rate is configured for this state and skill category on 21-Dec-2026. Configure one first."*;
 - a missing Payroll Setting the quote needs (normal hours, service fee, GST, the Salary check days, the night
-  window).
+  window). For a vacancy that allows overtime, a missing cut-off or earliest check-in is not a refusal but a block
+  (see "The overtime block" below).
 
-The **blocks** a publish would refuse (minimum wage, a legal limit and, since step 1g, `overtimeAllowed: true`
-without an active Overtime Pay) are **not** refusals here: the quote returns them in `blocks`, so the form can
+The **blocks** a publish would refuse (minimum wage, a legal limit, since step 1g `overtimeAllowed: true` without
+an active Overtime Pay and, since the follow-up to step 1h-2, overtime that can never be recorded) are **not**
+refusals here: the quote returns them in `blocks`, so the form can
 show them next to the numbers. (Saving the vacancy does refuse `overtimeAllowed`, see above.)
 
 **Response: `VacancyPayQuote`** (also inside the vacancy cost preview and saved as the lock's `quoteSnapshot`):
@@ -2139,7 +2184,7 @@ show them next to the numbers. (Saving the vacancy does refuse `overtimeAllowed`
 | `overtime` | When overtime is allowed and the version has an active Overtime Pay: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`. |
 | `paidPerEvent` | Try it's "Paid per event" rows, `{componentId, name, event, amount, how, used, note}`. `used: false` with a note when the vacancy can't have the event (no week-off days, overtime not allowed, not a night shift). |
 | `valuesUsed` | Every value in force: `{componentId, name, value, unitLabel, startsAfterHours, chosen}` (`chosen` = the company's pick). |
-| `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting and, since step 1g, `overtimeAllowed: true` without an active Overtime Pay (the save check's text: `Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.`). Publish refuses with every block in one 422: one `fieldErrors` entry each, `field` null; the message is the block itself when there is one, else `The vacancy can't be published yet: N problems. Fix them and try again.` |
+| `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting, since step 1g `overtimeAllowed: true` without an active Overtime Pay (the save check's text: `Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.`) and, since the follow-up to step 1h-2, overtime that can never be recorded (see "The overtime block" below). Publish refuses with every block in one 422: one `fieldErrors` entry each, `field` null; the message is the block itself when there is one, else `The vacancy can't be published yet: N problems. Fix them and try again.` |
 | `warnings` | Allowed but worth showing: Overtime below the legal multiplier. |
 | `notes` | The engine's notes, as in Try it. |
 | `statutoryVersions` | `{categoryId, code, name, versionId, effectiveFrom}` of each statutory category applied. |
@@ -2148,6 +2193,37 @@ show them next to the numbers. (Saving the vacancy does refuse `overtimeAllowed`
 Worked check (plan §6.3, `VacancyPayQuoterTest`): Daily ₹200, a 4-hour shift, minimum wage ₹283.04 a day →
 `minimumWage.hourlyWageAfterBenefits` **₹45.28**, passed (minimum ₹35.38). Daily ₹150 on the same shift fails with
 `minimumPayRate` **160.39**. Daily ₹1,000, 8 hours → `totals.wallet` 936.25, `grandTotal` 1,398.65 (plan Example 1).
+
+**The overtime block** (follow-up to step 1h-2, plan §18 AO-Q2). Overtime is recorded only at a check-out, and a day
+takes its check-out only until its **closing time**: the earlier of the shift end + the "Forgotten check-out cut-off"
+and the moment the next shift's check-in opens (its start − the "Earliest check-in"), never before the shift end
+(`docs/attendance-api.md` §2.1). So a check-out can come at most this long after the shift end: the cut-off, or
+24 h − the shift's length − the earliest check-in when that is shorter, and never less than 0. Overtime Pay's
+"starts after" hours must be **less** than that; equal is too late, because the check-out must come before the
+closing time. Otherwise the quote has a block. The rules:
+
+- Checked only when the vacancy allows overtime and the version has an active Overtime Pay (without one, the
+  step 1g block above applies instead). A vacancy without overtime reads neither setting.
+- Checked on the two settings in force on the quote's date (today), never on changes scheduled later. The
+  company's grace is not counted: it is the company's own choice and may change after publish.
+- With the seeds (cut-off 4 h, earliest check-in 2 h) a check-out is taken until 4 h after the end of any shift of
+  up to 18 hours, so only "starts after" 4 h, the company's highest pick, is blocked.
+- Not checked when a vacancy is saved. Shown in the cost previews (`POST /cost-preview` and the vacancy's own),
+  refused at publish (422, one `fieldErrors` entry with `field` null, like every block), and shown in a published
+  vacancy's preview, which uses today's settings: if a Super Admin later lowers the cut-off or raises the earliest
+  check-in, a published vacancy's preview can show the block. The vacancy stays published and its locked "starts
+  after" doesn't change. (A warning when such a settings change is scheduled comes with step 1h-4.)
+
+The text is the fact, then only the fixes that each make the overtime reachable on their own: lower "starts after"
+(when the company may pick that low), else turn overtime off; raise the cut-off (when the cut-off limits the time
+and its 12-hour maximum would help); shorten the shift or lower the earliest check-in (when the next shift's
+check-in limits it). Examples:
+
+- `No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out is taken only until 4 h after the shift end (the “Forgotten check-out cut-off” in Payroll Settings). Lower “starts after” to 3 h or ask a Super Admin to raise the cut-off.` (the seeded settings, a 09:00–18:00 shift)
+- `No overtime can be recorded on this vacancy: it starts after 2 h, but a check-out is taken only until 1 h 30 min after the shift end, when the next shift’s check-in opens 2 hours before it starts (the “Earliest check-in” in Payroll Settings). Lower “starts after” to 1 h, shorten the shift or ask a Super Admin to lower the earliest check-in.` (a 06:00–02:30 shift)
+- `No overtime can be recorded on this vacancy: this 08:00-08:00 shift takes no check-out after its end, because the next shift’s check-in opens 2 hours before it starts (the “Earliest check-in” in Payroll Settings). Turn overtime off or shorten the shift.` (a 24-hour shift)
+- A setting with no value on the quote's date: `No value for “Forgotten check-out cut-off” on 21-Dec-2026.` (or
+  `“Earliest check-in”`); the overtime is not checked further until both have a value.
 
 #### `GET /vacancies/{vacancyId}/pay-terms`
 
@@ -2198,8 +2274,8 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 | | `BONUS_EL_PAYOUT_SALARY` | Bonus & EL payout: Salary | CHOICE, same | Into the fund |
 | Alerts | `GROSS_PAY_CAP_ENFORCEMENT` | Gross pay cap enforcement | CHOICE `WARN`/`BLOCK` | Warn |
 | Attendance & vacancy | `GRACE_PERIOD_DEFAULT_MINUTES` / `_MIN_` / `_MAX_` | Grace period: default / minimum / maximum | NUMBER, minutes | 30 / 0 / 60 |
-| | `EARLIEST_CHECK_IN_HOURS` | Earliest check-in (how long before a shift starts its check-in opens; a check-in outside every shift's window is refused) | NUMBER, hours (whole, 0 to 12) | 2 (`V78`, step 1h-2) |
-| | `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | Forgotten check-out cut-off (how long after a shift ends a check-out is still taken; after that the day is flagged as a forgotten check-out) | NUMBER, hours (whole, 1 to 12) | 4 (`V78`, step 1h-2) |
+| | `EARLIEST_CHECK_IN_HOURS` | Earliest check-in (how long before a shift starts its check-in opens. A check-in outside every shift's window is refused, and the day before stops taking its check-out then (never before its own shift ends); vacancy publish refuses overtime that could never be recorded before that) | NUMBER, hours (whole, 0 to 12) | 2 (`V78`, step 1h-2) |
+| | `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | Forgotten check-out cut-off (how long after a shift ends a check-out is still taken (less when the next day's check-in opens sooner); after that the day is flagged as a forgotten check-out, and vacancy publish refuses overtime that could never be recorded before it) | NUMBER, hours (whole, 1 to 12) | 4 (`V78`, step 1h-2) |
 | | `AUTO_EXIT_ABSENCE_DAYS` | Auto-exit absence days | NUMBER, days | 3 |
 | | `AUTO_REFILL_MIN_DAYS_REMAINING` | Auto-refill minimum days remaining | NUMBER, days | 7 |
 | | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | NUMBER, days | 2 |

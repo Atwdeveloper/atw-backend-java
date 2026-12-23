@@ -34,7 +34,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -49,7 +48,7 @@ import java.util.UUID;
 
 /**
  * Core of the attendance module: online check-in/check-out capture (with 1:1 face verification), the shift's punch
- * windows (step 1h-2: the earliest check-in and the forgotten check-out cut-off, {@link ShiftWindow}), grace-window
+ * windows (step 1h-2: from the earliest check-in to the check-out closing time, {@link ShiftWindow}), grace-window
  * late-arrival/overtime computation, absence derivation for days nobody punched in for ({@link #closeOutMissedDays},
  * feeding the 3-consecutive-absence auto-exit and day-1-no-show rules), and trial-period pass/fail determination
  * ({@link #isTrialPassed}). Zero permission checks (the controller's job, same precedent as {@code VacancyService}/
@@ -58,8 +57,9 @@ import java.util.UUID;
  * <p>Depends on the vacancy module ONLY through {@link VacancyAssignmentLookupService} (reads) and
  * {@link VacancyAssignmentEndingService} (the one write, ending an assignment for an attendance-driven
  * reason) - never a direct repository/entity reference, this codebase's standing cross-module-reference
- * convention. Depends on the leave module ONLY through {@link LeaveLookup} - see that interface's own
- * Javadoc for why it is currently a no-op placeholder.</p>
+ * convention - and the {@code VacancyAssignmentEndedEvent} every ending publishes: {@link VacancyAssignmentEndedListener}
+ * then flags the worker's open day ({@link #flagForgottenCheckouts}, plan §18 AO-Q3). Depends on the leave module ONLY
+ * through {@link LeaveLookup} - see that interface's own Javadoc for why it is currently a no-op placeholder.</p>
  *
  * <p><b>Decisions</b> (payroll redesign step 1h-2, plan §18 AL-2): what a day needs approved is a set of
  * {@code AttendanceApproval} rows ({@link AttendanceApprovals}), one per subject: a late arrival or a normal day in
@@ -82,6 +82,9 @@ public class AttendanceService {
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter TIME_ON_DATE = DateTimeFormatter.ofPattern("HH:mm 'on' d MMM yyyy", Locale.ENGLISH);
+
+    /** Why a check-in is refused on an assignment that isn't active: checked first, and again after the face. */
+    private static final String NOT_ACTIVE = "This assignment is not currently active (already ended, or never accepted).";
 
     private final AttendanceRepository attendances;
     private final AttendanceApprovals approvals;
@@ -128,17 +131,24 @@ public class AttendanceService {
      * <ol>
      *   <li>The assignment exists and is ACTIVE (status ACCEPTED, not ended) - otherwise
      *       {@link ResourceNotFoundException}/{@link BusinessRuleException}.</li>
-     *   <li>Its open days (checked in, never checked out) are locked: one still before its forgotten check-out cut-off
-     *       refuses the check-in ("check out first"); one past it is flagged as a forgotten check-out (pre-filled at the
-     *       shift end, waiting for an approver) and the check-in goes on. Until step 1h-4's hourly job, this and a late
-     *       check-out are what flag a forgotten check-out; the flag rolls back if this check-in is refused later on.</li>
+     *   <li>Its open days (checked in, never checked out) are locked: one whose check-out hasn't closed yet
+     *       ({@link #checkOutClosesAt}: the cut-off, or the next date's check-in opening when that is sooner, never
+     *       before the shift end; plan §18 AO-Q1) refuses the check-in ("check out first"); one whose check-out has
+     *       closed is flagged as a forgotten check-out (pre-filled at the shift end, waiting for an approver) and the
+     *       check-in goes on. Until step 1h-4's hourly job, this and a late check-out are what flag a forgotten
+     *       check-out; the flag rolls back if this check-in is refused later on.</li>
      *   <li>The shift the check-in belongs to ({@link ShiftWindow#shiftDateFor}): the one whose check-in window, from
      *       the earliest check-in (a Payroll Setting) before its start up to its end, holds the time; the next shift
      *       wins an overlap. Outside every window: {@link AttendanceTimeLimitException} {@code CHECK_IN_CLOSED}.</li>
-     *   <li>That date is one of the assignment's employed days (from its first employed day to the vacancy's end).</li>
+     *   <li>That date is one of the assignment's employed days ({@link #requireEmployedOn}): from day 1, the first shift
+     *       whose check-in window was still open when the worker was accepted (plan §18 AO-Q4), to the vacancy's end.</li>
      *   <li>No attendance row exists for that date yet (one calendar day = one attendance record).</li>
      *   <li>1:1 face verification against the assigned worker - last, so a request refused above never costs a
      *       face-auth call.</li>
+     *   <li>The assignment is still active, read once more fresh from the database
+     *       ({@link VacancyAssignmentLookupService#isActive}, plan §18 AO-Q3): the face call can take seconds, and an
+     *       ending that committed meanwhile has already flagged the open days it saw, so a new open day saved now
+     *       would never be flagged. Refused with the same message as the first check, and nothing is saved.</li>
      * </ol>
      * The decisions the day needs are then opened: {@code LATE_ARRIVAL} for a check-in after the grace when the
      * company's late-arrival mode is Manual, else {@code NORMAL_DAY} when its normal-day mode is Manual; and
@@ -153,10 +163,10 @@ public class AttendanceService {
         requireActiveAssignment(assignment);
         Instant now = clock.instant();
         for (Attendance open : attendances.findOpenCheckInsForUpdate(vacancyApplicationId)) {
-            Instant cutOff = cutOffAt(open.getAttendanceDate(), assignment);
-            if (now.isBefore(cutOff)) {
+            Instant closesAt = checkOutClosesAt(open.getAttendanceDate(), assignment);
+            if (now.isBefore(closesAt)) {
                 throw new BusinessRuleException("Still checked in for the shift of " + DATE.format(open.getAttendanceDate())
-                        + ": check out first (check-out is taken until " + timeText(cutOff) + ").");
+                        + ": check out first (check-out is taken until " + timeText(closesAt) + ").");
             }
             flagForgottenCheckout(open, assignment, null, now);
         }
@@ -171,6 +181,9 @@ public class AttendanceService {
         FaceVerificationResult verification = faceAuthService.verify(assignment.workerId(), imageBytes, contentType);
         if (!verification.matched()) {
             throw new BusinessRuleException("Face verification failed - the photo does not match the assigned worker.");
+        }
+        if (!scheduleLookup.isActive(vacancyApplicationId)) {
+            throw new BusinessRuleException(NOT_ACTIVE); // ended during the face call (plan §18 AO-Q3)
         }
 
         Attendance fact = attendances.save(new Attendance(vacancyApplicationId, attendanceDate, now, latitude, longitude,
@@ -194,13 +207,24 @@ public class AttendanceService {
      * Completes the assignment's open day (resolved automatically - see
      * {@link AttendanceRepository#findOpenCheckInsForUpdate}; the caller never supplies an attendance id or date).
      *
-     * <p><b>The cut-off</b> (step 1h-2, plan §18 AL-10, AJ-13): a check-out at or after the shift end plus the forgotten
-     * check-out cut-off (a Payroll Setting) is refused with {@link AttendanceTimeLimitException}
-     * {@code CHECK_OUT_CLOSED}, and the day is flagged as a forgotten check-out at once (pre-filled at the shift end,
-     * waiting for an approver, who may move it earlier). The flag must survive the refusal, so this method has no
-     * transaction of its own: the work runs in one ({@link #requiresNewTransaction}) that commits, and the refusal is
-     * thrown after it. The cut-off is checked before the face check (it needs no outside call). Before this rule a
-     * next-morning check-out recorded every hour since the shift end as overtime.</p>
+     * <p><b>When the check-out closes</b> (step 1h-2, plan §18 AL-10, AJ-13, AO-Q1): a check-out at or after the day's
+     * check-out closing time ({@link #checkOutClosesAt}: the shift end plus the forgotten check-out cut-off, or the
+     * opening of the next date's check-in window when that is sooner, never before the shift end) is refused with
+     * {@link AttendanceTimeLimitException} {@code CHECK_OUT_CLOSED}, and the day is flagged as a forgotten check-out at
+     * once (pre-filled at the shift end, waiting for an approver, who may move it earlier). The flag must survive the
+     * refusal, so this method has no transaction of its own: the work runs in one ({@link #requiresNewTransaction})
+     * that commits, and the refusal is thrown after it. The closing time is checked before the face check (it needs no
+     * outside call). Before step 1h-2 a next-morning check-out recorded every hour since the shift end as overtime;
+     * before AO-Q1 a very long shift kept taking its check-out after the next shift's check-in had opened, so a worker
+     * who forgot it was told to check out first and that check-out recorded overtime nobody worked.</p>
+     *
+     * <p><b>After the assignment ended</b> (plan §18 AO-Q3) no check-out is taken at all: every open day is flagged as a
+     * forgotten check-out at its limit ({@link #forgottenCheckoutLimit}), that is committed, and the check-out is refused
+     * with {@code CHECK_OUT_CLOSED} naming the ending - with no face check and no setting read. With nothing open the
+     * refusal says when the assignment ended. The open days are locked BEFORE the assignment is read, so an ending
+     * committed before that read is always seen. One committing after it (during the face check, say) is a race the
+     * check-out wins: the check-out is recorded, and the ending's listener ({@link #flagForgottenCheckouts}), waiting
+     * on the day's lock, then finds the day closed.</p>
      *
      * <p>Otherwise the face is verified like at check-in, and the grace-window paid-to rules decide the overtime (see
      * {@link #recordedOvertimeMinutes}). Recorded overtime opens an {@code OVERTIME} decision when the company's
@@ -208,44 +232,59 @@ public class AttendanceService {
      */
     public AttendanceFactView checkOut(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
                                        Double longitude, boolean mockLocation, String deviceId) {
-        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
-        CheckOutOutcome outcome = requiresNewTransaction.execute(status -> checkOutInTransaction(assignment, imageBytes,
-                contentType, latitude, longitude, mockLocation, deviceId));
+        CheckOutOutcome outcome = requiresNewTransaction.execute(status -> checkOutInTransaction(vacancyApplicationId,
+                imageBytes, contentType, latitude, longitude, mockLocation, deviceId));
         if (outcome == null) {
             throw new IllegalStateException("The check-out transaction returned nothing");
         }
-        if (outcome.view() == null) {
-            throw AttendanceTimeLimitException.checkOutClosed("Check-out for the shift of "
-                    + DATE.format(outcome.closedDate()) + " closed at " + timeText(outcome.closedAt())
-                    + ". The day is flagged as a forgotten check-out with the check-out at the shift end ("
-                    + timeText(outcome.prefilledCheckOut()) + "); an approver may move it earlier.");
+        if (outcome.view() != null) {
+            return outcome.view();
         }
-        return outcome.view();
+        if (outcome.assignmentEndedAt() != null) {
+            throw AttendanceTimeLimitException.checkOutClosed("This assignment ended at "
+                    + timeText(outcome.assignmentEndedAt()) + ", so it takes no more check-outs. The shift of "
+                    + DATE.format(outcome.closedDate()) + " is flagged as a forgotten check-out with the check-out at "
+                    + timeText(outcome.prefilledCheckOut()) + "; an approver may move it earlier.");
+        }
+        throw AttendanceTimeLimitException.checkOutClosed("Check-out for the shift of "
+                + DATE.format(outcome.closedDate()) + " closed at " + timeText(outcome.closedAt())
+                + ". The day is flagged as a forgotten check-out with the check-out at the shift end ("
+                + timeText(outcome.prefilledCheckOut()) + "); an approver may move it earlier.");
     }
 
-    private CheckOutOutcome checkOutInTransaction(VacancyAssignmentSummary assignment, byte[] imageBytes,
-                                                  String contentType, Double latitude, Double longitude,
-                                                  boolean mockLocation, String deviceId) {
-        List<Attendance> open = attendances.findOpenCheckInsForUpdate(assignment.vacancyApplicationId());
+    private CheckOutOutcome checkOutInTransaction(UUID vacancyApplicationId, byte[] imageBytes, String contentType,
+                                                  Double latitude, Double longitude, boolean mockLocation,
+                                                  String deviceId) {
+        // Lock first, then read the assignment (plan §18 AO-Q3): an ending committed before the lock is seen. An unknown
+        // id still gets its 404 from get.
+        List<Attendance> open = attendances.findOpenCheckInsForUpdate(vacancyApplicationId);
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        Instant endedAt = assignment.assignmentEndedAt();
         if (open.isEmpty()) {
-            throw new BusinessRuleException("No open check-in to check out of on this assignment.");
+            throw new BusinessRuleException("No open check-in to check out of on this assignment"
+                    + (endedAt != null ? " (it ended at " + timeText(endedAt) + ")" : "") + ".");
         }
         Instant now = clock.instant();
+        if (endedAt != null) {
+            flagEveryOpenDay(open, assignment, now);
+            Attendance latest = open.get(open.size() - 1);
+            return CheckOutOutcome.closed(latest.getAttendanceDate(), null, latest.getCheckOutAt(), endedAt);
+        }
         Attendance target = null;
         Attendance flagged = null;
-        Instant flaggedCutOff = null;
+        Instant flaggedClosedAt = null;
         for (Attendance row : open) {
-            Instant cutOff = cutOffAt(row.getAttendanceDate(), assignment);
-            if (now.isBefore(cutOff)) {
+            Instant closesAt = checkOutClosesAt(row.getAttendanceDate(), assignment);
+            if (now.isBefore(closesAt)) {
                 target = row; // the latest open day still taking its check-out
             } else {
                 flagForgottenCheckout(row, assignment, null, now);
                 flagged = row;
-                flaggedCutOff = cutOff;
+                flaggedClosedAt = closesAt;
             }
         }
         if (target == null) {
-            return CheckOutOutcome.closed(flagged.getAttendanceDate(), flaggedCutOff, flagged.getCheckOutAt());
+            return CheckOutOutcome.closed(flagged.getAttendanceDate(), flaggedClosedAt, flagged.getCheckOutAt(), null);
         }
 
         FaceVerificationResult verification = faceAuthService.verify(assignment.workerId(), imageBytes, contentType);
@@ -265,20 +304,60 @@ public class AttendanceService {
     }
 
     /**
-     * Flags an open day as a forgotten check-out (plan §18 AJ-13, AL-10): the check-out is pre-filled with the shift end
-     * (never earlier than the check-in), no overtime is recorded (a forgotten check-out stays capped at the shift end),
-     * and a {@code FORGOTTEN_CHECKOUT} decision is opened - always for a person to approve, never self-approved
-     * (MS §7.5). Shared by check-in, check-out, the admin's "flag as forgotten" action and step 1h-4's hourly job; the
-     * caller holds the day's row lock and has checked the day is open.
+     * Flags an open day as a forgotten check-out (plan §18 AJ-13, AL-10): the check-out is pre-filled with the day's
+     * limit ({@link #forgottenCheckoutLimit}: the shift end, or the moment the assignment ended when that came earlier,
+     * plan §18 AO-Q3; never earlier than the check-in), no overtime is recorded (a forgotten check-out stays capped at
+     * that limit), and a {@code FORGOTTEN_CHECKOUT} decision is opened - always for a person to approve, never
+     * self-approved (MS §7.5). Shared by check-in, check-out, the admin's "flag as forgotten" action, the ending's
+     * listener ({@link #flagForgottenCheckouts}) and step 1h-4's hourly job; the caller holds the day's row lock and has
+     * checked the day is open.
      *
-     * @param flaggedByAdminId the admin who flagged it by hand; null when the system did (a late punch, the job)
+     * @param flaggedByAdminId the admin who flagged it by hand; null when the system did (a late punch, an ending, the
+     *                         job)
      */
     void flagForgottenCheckout(Attendance row, VacancyAssignmentSummary assignment, UUID flaggedByAdminId, Instant now) {
-        Instant shiftEnd = shiftEndAt(row.getAttendanceDate(), assignment);
-        Instant prefill = row.getCheckInAt() != null && row.getCheckInAt().isAfter(shiftEnd) ? row.getCheckInAt() : shiftEnd;
+        Instant limit = forgottenCheckoutLimit(row.getAttendanceDate(), assignment).at();
+        Instant prefill = row.getCheckInAt() != null && row.getCheckInAt().isAfter(limit) ? row.getCheckInAt() : limit;
         row.markForgottenCheckout(prefill);
         attendances.save(row);
         approvals.open(AttendanceApproval.request(row.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, flaggedByAdminId, now));
+    }
+
+    /**
+     * Flags every open day (checked in, never checked out) of an assignment that has ENDED as a forgotten check-out at
+     * its limit, and returns how many it flagged (plan §18 AO-Q3): an ended assignment takes no more check-outs, so
+     * its open day would otherwise stay open for good. Run by {@link VacancyAssignmentEndedListener} after an ending
+     * commits; step 1h-4's hourly job is to reuse it and add the running assignments' days whose check-out has closed -
+     * until then a running assignment flags nothing here.
+     *
+     * <p>Locks the open days first ({@link AttendanceRepository#findOpenCheckInsForUpdate}, the lock order every writer
+     * of a day uses: the attendance row, then its decision rows), and reads the assignment only after the lock, so a
+     * concurrent check-out, check-in or manual entry of the same days queues up behind it or in front of it. Nothing
+     * open - the usual case: the worker wasn't checked in, already checked out, or the day is already flagged - returns
+     * 0 at once without reading the assignment. Safe to repeat: a flagged day is no longer open, so a redelivered event
+     * flags nothing twice. Never locks a vacancy row.</p>
+     *
+     * @return the number of days flagged: 0 when nothing is open or the assignment has not ended
+     */
+    @Transactional
+    public int flagForgottenCheckouts(UUID vacancyApplicationId) {
+        List<Attendance> open = attendances.findOpenCheckInsForUpdate(vacancyApplicationId);
+        if (open.isEmpty()) {
+            return 0;
+        }
+        VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
+        if (assignment.assignmentEndedAt() == null) {
+            return 0; // still running: its days close at their own closing time (check-in, check-out, step 1h-4)
+        }
+        flagEveryOpenDay(open, assignment, clock.instant());
+        return open.size();
+    }
+
+    /** An ended assignment takes no more check-outs: each of its open days is flagged at its limit (plan §18 AO-Q3). */
+    private void flagEveryOpenDay(List<Attendance> open, VacancyAssignmentSummary assignment, Instant now) {
+        for (Attendance row : open) {
+            flagForgottenCheckout(row, assignment, null, now);
+        }
     }
 
     /**
@@ -288,9 +367,13 @@ public class AttendanceService {
      * ended (yesterday's, or the day before while a shift crossing midnight is still going on - step 1h-2: a shift
      * takes its check-in until it ends) or the vacancy's own end date, whichever is earlier, creating a
      * {@code SYSTEM_DERIVED} row for every non-week-off day with no punch. The walk never starts before the
-     * assignment's first employed day: the later of the day the worker was assigned and the vacancy's start date
-     * (payroll redesign step 1f - a worker assigned a week before the vacancy starts is not absent, or a day-1
-     * no-show, before it starts). No HTTP endpoint exposes this on its own; the payroll sweep
+     * assignment's day 1 ({@link VacancyAssignmentSummary#firstEmployedDay}, plan §18 AO-Q4): the first shift whose
+     * check-in window was still open when the worker was accepted, never dated before the acceptance date. A worker
+     * assigned a week before the vacancy starts is not absent, or a day-1 no-show, before it starts (step 1f); one
+     * accepted at 20:00, after that day's 09:00-18:00 shift ended, starts the next day; and an assignment whose day 1
+     * falls after the vacancy's end date has no day to close. A day-1 no-show is checked on the first working day of
+     * the employed days ({@link VacancyAssignmentSummary#firstWorkingDay}); there is none when every day is a week-off,
+     * so such an assignment never becomes one. No HTTP endpoint exposes this on its own; the payroll sweep
      * ({@link PayrollCreditSweepService#runSweep}) runs it first, and it is callable on-demand (e.g. by step 1h-4's
      * nightly job).
      *
@@ -349,12 +432,12 @@ public class AttendanceService {
         if (!assignment.active()) {
             return 0;
         }
-        LocalDate firstEmployedDay = firstEmployedDay(assignment, clock.getZone());
+        LocalDate firstEmployedDay = assignment.firstEmployedDay(clock.getZone());
         LocalDate boundary = lastEndedShiftDate(assignment, clock);
         if (assignment.vacancyEndDate() != null && assignment.vacancyEndDate().isBefore(boundary)) {
             boundary = assignment.vacancyEndDate();
         }
-        // The scan starts where payroll stands - the day after its latest credit, or the first employed day - and NOT
+        // The scan starts where payroll stands - the day after its latest credit, or day 1 - and NOT
         // after the newest attendance row: a working day missed before a later check-in must still get its absence,
         // or the payroll walk would wait at it for ever (step 1f review). Nothing before the latest credit can be
         // missing: the walk never passes a missing working day of an active assignment.
@@ -367,10 +450,10 @@ public class AttendanceService {
                 attendances.findAttendanceDatesBetween(vacancyApplicationId, resumeFrom, boundary));
         // A day-1 no-show only while the worker has no row at all (today's check-in included): a later row proves the
         // worker came, so a missed first day is then an ordinary absence. Auto-exit reads the newest rows, so filling
-        // a day behind a later check-in never ends the assignment either.
+        // a day behind a later check-in never ends the assignment either. Null (no working day: every day is a
+        // week-off) never matches, so such an assignment is never a day-1 no-show.
         boolean hadNoRowsAtAll = attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
-        LocalDate firstExpectedWorkingDay = hadNoRowsAtAll
-                ? firstNonWeekOffDayOnOrAfter(firstEmployedDay, assignment) : null;
+        LocalDate firstExpectedWorkingDay = hadNoRowsAtAll ? assignment.firstWorkingDay(clock.getZone()) : null;
 
         int created = 0;
         for (LocalDate cursor = resumeFrom; !cursor.isAfter(boundary); cursor = cursor.plusDays(1)) {
@@ -552,16 +635,6 @@ public class AttendanceService {
     }
 
     /**
-     * An assignment's first employed day: the later of the day the worker was assigned (in the clock's zone) and the
-     * vacancy's start date. Package-private: the close-out and the payroll sweep both start from it.
-     */
-    static LocalDate firstEmployedDay(VacancyAssignmentSummary assignment, ZoneId zone) {
-        LocalDate assignedOn = assignment.assignmentStartedAt().atZone(zone).toLocalDate();
-        LocalDate vacancyStart = assignment.vacancyStartDate();
-        return vacancyStart != null && vacancyStart.isAfter(assignedOn) ? vacancyStart : assignedOn;
-    }
-
-    /**
      * The newest shift date whose shift has ended: yesterday, or the day before while yesterday's shift (one crossing
      * midnight) still takes check-ins until its end today (AN-1). A shift isn't final before it ends, so the close-out
      * and the payroll sweep both stop there (step 1h-2, plan §18 AO-9). Static: the sweep calls it with its own clock.
@@ -575,9 +648,16 @@ public class AttendanceService {
 
     /**
      * Refuses a shift date payroll never walks, which would be recorded but never paid (step 1h-2): a date outside the
-     * employed days (the first employed day to the vacancy's end date), a date after the assignment ended, any date of an
-     * assignment that ended as a day-1 no-show (it earns nothing, AI-4), and any date of an application never accepted.
-     * Package-private: manual entry checks the same.
+     * employed days (day 1 to the vacancy's end date), a date after the assignment ended, any date of an assignment that
+     * ended as a day-1 no-show (it earns nothing, AI-4), and any date of an application never accepted.
+     *
+     * <p>Day 1 ({@link VacancyAssignmentSummary#firstEmployedDay}, plan §18 AO-Q4) is the first shift whose check-in
+     * window was still open when the worker was accepted, never dated before the acceptance date. When a date is before
+     * day 1 only because the worker was accepted after that shift (not because the vacancy starts later), the refusal
+     * says so; when the worker was accepted after the vacancy's last shift ended, the assignment has no working day at
+     * all and every date is refused with that reason.</p>
+     *
+     * <p>Package-private: manual entry checks the same.</p>
      */
     void requireEmployedOn(VacancyAssignmentSummary assignment, LocalDate date) {
         Instant endedAt = assignment.assignmentEndedAt();
@@ -589,11 +669,22 @@ public class AttendanceService {
             throw new BusinessRuleException("This assignment ended as a day-1 no-show on " + DATE.format(endedOn)
                     + ", so payroll pays none of its days; no day can be recorded for it.");
         }
-        LocalDate first = firstEmployedDay(assignment, clock.getZone());
+        LocalDate first = assignment.firstEmployedDay(clock.getZone());
         LocalDate last = assignment.vacancyEndDate();
+        if (last != null && first.isAfter(last)) {
+            throw new BusinessRuleException("This assignment has no working days: the worker was accepted at "
+                    + timeText(assignment.assignmentStartedAt()) + ", too late for the vacancy's last shift ("
+                    + DATE.format(last) + ").");
+        }
         if (date.isBefore(first) || (last != null && date.isAfter(last))) {
+            // Before day 1 but not before the vacancy's start: the acceptance came too late for that shift - say so.
+            LocalDate vacancyStart = assignment.vacancyStartDate();
+            boolean acceptedTooLate = date.isBefore(first) && (vacancyStart == null || !date.isBefore(vacancyStart));
+            String reason = acceptedTooLate
+                    ? ": the worker was accepted at " + timeText(assignment.assignmentStartedAt()) + ", too late for that shift."
+                    : ".";
             throw new BusinessRuleException("The shift of " + DATE.format(date) + " is outside this assignment's working days ("
-                    + DATE.format(first) + (last != null ? " to " + DATE.format(last) : " onwards") + ").");
+                    + DATE.format(first) + (last != null ? " to " + DATE.format(last) : " onwards") + ")" + reason);
         }
         if (endedOn != null && date.isAfter(endedOn)) {
             throw new BusinessRuleException("The assignment ended on " + DATE.format(endedOn) + ", so the shift of "
@@ -616,15 +707,62 @@ public class AttendanceService {
         return timeText(opens) + " to " + timeText(shiftEndAt(date, assignment));
     }
 
-    /** When the shift of {@code date} stops taking its check-out: its end plus the forgotten check-out cut-off (AL-10). */
-    Instant cutOffAt(LocalDate date, VacancyAssignmentSummary assignment) {
-        int hours = payrollSettingLookup.getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, date).intValue();
-        return ShiftWindow.cutOffAt(date, assignment.shiftStartTime(), assignment.shiftEndTime(), clock.getZone(), hours);
+    /**
+     * When the shift of {@code date} stops taking its check-out ({@link ShiftWindow#checkOutClosesAt}, plan §18 AL-10,
+     * AO-Q1): the earlier of its end plus the forgotten check-out cut-off in force on {@code date} and the opening of
+     * the next date's check-in window (the earliest check-in in force on that next date, the value
+     * {@link ShiftWindow#shiftDateFor} opens it with), never before its own end. The next calendar date counts even
+     * when the worker can't work on it (after the vacancy's last day or the assignment's end; a week-off takes a
+     * check-in anyway), so the closing depends on the vacancy's shift and the two settings alone. The one closing time
+     * every caller asks: check-in ("check out first", or flag the open day), check-out ({@code CHECK_OUT_CLOSED}) and
+     * manual entry (the check-out limit, leaving a day open); step 1h-4's hourly job must flag by it too.
+     * Package-private: manual entry reads it.
+     */
+    Instant checkOutClosesAt(LocalDate date, VacancyAssignmentSummary assignment) {
+        int cutOffHours = payrollSettingLookup.getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, date)
+                .intValue();
+        return ShiftWindow.checkOutClosesAt(date, assignment.shiftStartTime(), assignment.shiftEndTime(),
+                clock.getZone(), cutOffHours, earliestCheckInHours(date.plusDays(1)));
     }
 
     /** When the shift of {@code date} ends (the next day for a shift crossing midnight). */
     Instant shiftEndAt(LocalDate date, VacancyAssignmentSummary assignment) {
         return ShiftWindow.endAt(date, assignment.shiftStartTime(), assignment.shiftEndTime(), clock.getZone());
+    }
+
+    /**
+     * The latest check-out the shift of {@code date} can have because the assignment ended (plan §18 AO-Q3), or
+     * {@code null} while the assignment runs: the moment it ended - except after an extension clash
+     * ({@link AssignmentEndedReason#EXTENSION_CONFLICT}: the worker keeps the old end date, so the shift already running
+     * is worked to its end), where it is the later of the ending and the day's shift end. The one ending rule behind
+     * {@link #forgottenCheckoutLimit} and manual entry's check-out limit on an ended assignment. Package-private: manual
+     * entry reads it.
+     */
+    Instant endingCap(LocalDate date, VacancyAssignmentSummary assignment) {
+        Instant endedAt = assignment.assignmentEndedAt();
+        if (endedAt == null) {
+            return null;
+        }
+        if (assignment.assignmentEndedReason() == AssignmentEndedReason.EXTENSION_CONFLICT) {
+            Instant shiftEnd = shiftEndAt(date, assignment);
+            return shiftEnd.isAfter(endedAt) ? shiftEnd : endedAt;
+        }
+        return endedAt;
+    }
+
+    /**
+     * The latest check-out a forgotten check-out of the shift of {@code date} may have (plan §18 AJ-13, AO-Q3): the shift
+     * end, or the ending cap ({@link #endingCap}) when that is earlier - the moment of a removal, auto-exit or day-1
+     * no-show that came before the shift end (an ending exactly at the shift end counts as the shift end); after an
+     * extension clash always the shift end. The flag pre-fills it, an approver may only move the check-out earlier, and a
+     * manual entry over a flagged day is capped at it. Package-private: manual entry and the approvals read it.
+     */
+    ForgottenCheckoutLimit forgottenCheckoutLimit(LocalDate date, VacancyAssignmentSummary assignment) {
+        Instant shiftEnd = shiftEndAt(date, assignment);
+        Instant cap = endingCap(date, assignment);
+        return cap != null && cap.isBefore(shiftEnd)
+                ? new ForgottenCheckoutLimit(cap, true)
+                : new ForgottenCheckoutLimit(shiftEnd, false);
     }
 
     /** A time as the app shows it in messages: "18:00 on 1 Dec 2026", in the clock's zone. */
@@ -647,18 +785,9 @@ public class AttendanceService {
                 + " and closes when it ends. The next check-in opens at " + timeText(next) + ".");
     }
 
-    /** The first day on/after {@code assignmentStartDate} that is NOT one of the vacancy's own week-off days - the day-1-no-show check's own "day 1" (never literally the start date if that happens to be a week-off day). */
-    private static LocalDate firstNonWeekOffDayOnOrAfter(LocalDate assignmentStartDate, VacancyAssignmentSummary assignment) {
-        LocalDate candidate = assignmentStartDate;
-        while (assignment.weekOffDays().contains(candidate.getDayOfWeek())) {
-            candidate = candidate.plusDays(1);
-        }
-        return candidate;
-    }
-
     private static void requireActiveAssignment(VacancyAssignmentSummary assignment) {
         if (!assignment.active()) {
-            throw new BusinessRuleException("This assignment is not currently active (already ended, or never accepted).");
+            throw new BusinessRuleException(NOT_ACTIVE);
         }
     }
 
@@ -729,35 +858,26 @@ public class AttendanceService {
      */
     static Instant overtimeCountsFrom(Instant checkInAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
                                       ZoneId zone) {
-        Instant scheduledEnd = scheduledEndDateTime(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime())
-                .atZone(zone).toInstant();
+        Instant scheduledEnd = ShiftWindow.endAt(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime(), zone);
         return checkInAt != null && checkInAt.isAfter(scheduledEnd) ? checkInAt : scheduledEnd;
     }
 
     /**
-     * When the shift that starts on {@code attendanceDate} is scheduled to end (on the next day when the end is at or
-     * before the start, so an end equal to the start is a 24-hour shift). The one shift-end formula: {@link ShiftWindow},
-     * the payroll sweep's overtime cap and the forgotten check-out pre-fill all use it.
-     */
-    static LocalDateTime scheduledEndDateTime(LocalDate attendanceDate, LocalTime shiftStart, LocalTime shiftEnd) {
-        boolean crossesMidnight = !shiftEnd.isAfter(shiftStart);
-        LocalDate endDate = crossesMidnight ? attendanceDate.plusDays(1) : attendanceDate;
-        return endDate.atTime(shiftEnd);
-    }
-
-    /**
-     * What a check-out's transaction ended with: the recorded day, or (no view) the cut-off had passed and the day was
-     * flagged as a forgotten check-out ({@code closedDate}, its cut-off and its pre-filled check-out, for the message).
+     * What a check-out's transaction ended with: the recorded day, or (no view) no check-out was taken and the day
+     * ({@code closedDate}, with its pre-filled check-out, for the message) was flagged as a forgotten check-out - because
+     * its check-out had closed ({@code closedAt}), or because the assignment had ended ({@code assignmentEndedAt}, plan
+     * §18 AO-Q3; {@code closedAt} is then null).
      */
     private record CheckOutOutcome(AttendanceFactView view, LocalDate closedDate, Instant closedAt,
-                                   Instant prefilledCheckOut) {
+                                   Instant prefilledCheckOut, Instant assignmentEndedAt) {
 
         static CheckOutOutcome recorded(AttendanceFactView view) {
-            return new CheckOutOutcome(view, null, null, null);
+            return new CheckOutOutcome(view, null, null, null, null);
         }
 
-        static CheckOutOutcome closed(LocalDate date, Instant cutOff, Instant prefilledCheckOut) {
-            return new CheckOutOutcome(null, date, cutOff, prefilledCheckOut);
+        static CheckOutOutcome closed(LocalDate date, Instant closedAt, Instant prefilledCheckOut,
+                                      Instant assignmentEndedAt) {
+            return new CheckOutOutcome(null, date, closedAt, prefilledCheckOut, assignmentEndedAt);
         }
     }
 

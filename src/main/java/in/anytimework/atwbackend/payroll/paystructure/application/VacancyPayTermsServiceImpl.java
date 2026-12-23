@@ -323,11 +323,14 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         refuse(problems);
 
         PayRulesReader.PreparedLaw law = payRules.law(spec, facts.designationId(), asOf);
+        // Plan §18 AO-Q2: overtime must fit before a check-out closes. Only a vacancy allowing overtime needs the two
+        // settings, so no other vacancy reads them, nor is blocked when one has no value.
+        CheckOutLimits checkOutLimits = facts.overtimeAllowed() ? settings.checkOutLimits(asOf) : CheckOutLimits.none();
 
         VacancyPayQuoter.Context ctx = new VacancyPayQuoter.Context(version.getId(), version.getVersionNo(), asOf,
                 law.forEngine(), law.structureNotes(), law.law(), engineSettings.settings(), facts, minimumDailyWage,
                 night.get().overlaps(facts.shiftStartTime(), facts.shiftEndTime()), hours, checkDays,
-                settings.legalLimits(asOf), values, law.versionsUsed());
+                settings.legalLimits(asOf), checkOutLimits, values, law.versionsUsed());
         try {
             return VacancyPayQuoter.quote(ctx);
         } catch (IllegalStateException e) {

@@ -32,6 +32,14 @@ public interface VacancyApplicationRepository extends JpaRepository<VacancyAppli
             UUID vacancyId, UUID workerId, VacancyApplicationStatus status);
 
     /**
+     * Whether this application is an assignment that is active right now: {@code status} matches and
+     * {@code assignmentEndedAt} is still null. A query every time, so it reads the database, never an entity already
+     * loaded in the caller's persistence context. Backs {@code VacancyAssignmentLookupService#isActive} (plan §18
+     * AO-Q3), which a check-in calls once more just before it saves.
+     */
+    boolean existsByIdAndStatusAndAssignmentEndedAtIsNull(UUID id, VacancyApplicationStatus status);
+
+    /**
      * Every CURRENTLY-ACTIVE assignment on one vacancy (every worker, not just one) - backs
      * {@code VacancyService.update}'s end-date-extension overlap check: for each worker still actively
      * assigned here, it must check whether THEIR OWN other currently-active assignment(s) elsewhere would

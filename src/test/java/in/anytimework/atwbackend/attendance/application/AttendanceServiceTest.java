@@ -37,11 +37,13 @@ import org.springframework.transaction.TransactionStatus;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -51,6 +53,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -72,10 +75,16 @@ import static org.mockito.Mockito.when;
  * 4h01m passed" boundary).
  *
  * <p>Payroll redesign step 1h-2 (plan §18 AL-2, AL-10, AM-12, AN-1): the punch windows (a check-in is taken from the
- * earliest check-in before the shift start up to the shift end; a check-out until the forgotten check-out cut-off,
- * after which the day is flagged as a forgotten check-out instead) and the decisions a day needs. Its review added the
- * days that can be recorded at all ({@code requireEmployedOn}, AO-18) and the one "last ended shift" boundary the
- * close-out and the payroll sweep share ({@code lastEndedShiftDate}, AO-9, AO-19).
+ * earliest check-in before the shift start up to the shift end; a check-out until the day's check-out closes - the
+ * forgotten check-out cut-off, or the next date's check-in opening when that is sooner, AO-Q1 - after which the day is
+ * flagged as a forgotten check-out instead) and the decisions a day needs. Its review added the days that can be
+ * recorded at all ({@code requireEmployedOn}, AO-18) and the one "last ended shift" boundary the close-out and the
+ * payroll sweep share ({@code lastEndedShiftDate}, AO-9, AO-19). Step 1h-3 (plan §18 AO-Q4): day 1 is the first shift
+ * whose check-in window was still open when the worker was accepted, never dated before the acceptance date - the
+ * check-in, {@code requireEmployedOn} and the close-out all start there. Plan §18 AO-Q3: an assignment that ends flags
+ * its open day at its limit ({@code forgottenCheckoutLimit}: the shift end, or the moment of the ending when that came
+ * earlier - always the shift end after an extension clash) and takes no more check-outs; a check-in asks once more
+ * whether the assignment is active after the face check.
  * {@link AttendanceApprovals} is the real class over a mocked repository, so the tests check the decision rows actually
  * saved (a captor on {@code save}); a view's {@code approvals} list shows only what a test stubs the repository to
  * return. The two Payroll Settings the windows read are stubbed at their seeded values: 2 hours and 4 hours.</p>
@@ -110,7 +119,8 @@ class AttendanceServiceTest {
     @BeforeEach
     void punchLimitsAndTransactions() {
         // The two Payroll Settings the punch windows read, at the values V78 seeds: a shift's check-in opens 2 hours
-        // before it starts, and its check-out is taken until 4 hours after it ends (plan §18 AM-12, AL-10).
+        // before it starts, and its check-out is taken until 4 hours after it ends, or until the next date's check-in
+        // opens when that is sooner (plan §18 AM-12, AL-10, AO-Q1).
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS), any()))
                 .thenReturn(new BigDecimal("2"));
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS), any()))
@@ -176,6 +186,8 @@ class AttendanceServiceTest {
 
         void stub() {
             when(scheduleLookup.get(vacancyApplicationId)).thenReturn(build());
+            // The fresh re-check a check-in makes after the face (plan §18 AO-Q3): still active unless a test says not.
+            when(scheduleLookup.isActive(any())).thenReturn(true);
             when(vacancyPayTerms.overtimeStartsAfterHours(eq(vacancyId), any())).thenReturn(
                     overtimeMinimumHours == null ? OptionalInt.empty() : OptionalInt.of(overtimeMinimumHours));
         }
@@ -480,6 +492,54 @@ class AttendanceServiceTest {
                 .hasMessageContaining("outside this assignment's working days (1 Nov 2026 to 30 Nov 2026)");
         verify(attendances, never()).save(any());
         verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    /**
+     * Plan §18 AO-Q4: day 1 is the first shift whose check-in window was still open when the worker was accepted. A
+     * worker accepted at 17:30, before the 18:00 end, can still check in to that shift.
+     */
+    @Test
+    void checkIn_toTheShiftStillRunningWhenTheWorkerWasAccepted_isRecordedForThatDay() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(17, 30));
+        fixture.stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(17, 40)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+    }
+
+    /**
+     * Never goes back (plan §18 AO-Q4): accepted at 01:00 on Wed 2 Dec onto a 22:00-06:00 shift, the worker's day 1 is
+     * the shift of 2 Dec. The shift of 1 Dec, still running at 01:30, takes no check-in from the worker; that evening's does.
+     */
+    @Test
+    void checkIn_toTheNightShiftStillRunningWhenTheWorkerWasAcceptedAfterMidnight_isRefused_thatEveningsShiftIsDayOne() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 2), LocalTime.of(1, 0));
+        fixture.stub();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(1, 30)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 1 Dec 2026 is outside this assignment's working days (2 Dec 2026 to "
+                        + "31 Dec 2027): the worker was accepted at 01:00 on 2 Dec 2026, too late for that shift.");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+
+        AttendanceFactView view = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(21, 50)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(LocalDate.of(2026, 12, 2));
     }
 
     @Test
@@ -820,6 +880,63 @@ class AttendanceServiceTest {
                 .doesNotThrowAnyException();
         assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2027, 12, 31)))
                 .doesNotThrowAnyException();
+    }
+
+    /**
+     * Plan §18 AO-Q4: accepted at 20:00 on 1 Dec, after that day's 09:00-18:00 shift ended, the worker's day 1 is 2 Dec.
+     * A date before day 1 but not before the vacancy's start says the acceptance came too late for it; a date before
+     * the vacancy's start keeps the plain refusal.
+     */
+    @Test
+    void requireEmployedOn_aShiftThatEndedBeforeTheWorkerWasAccepted_isRefused_sayingHeWasAcceptedTooLate() {
+        AssignmentFixture fixture = dayShiftAssignment(); // the vacancy started on 1 Nov 2026
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(20, 0));
+        VacancyAssignmentSummary assignment = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 1 Dec 2026 is outside this assignment's working days (2 Dec 2026 to "
+                        + "31 Dec 2027): the worker was accepted at 20:00 on 1 Dec 2026, too late for that shift.");
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 11, 15)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 15 Nov 2026 is outside this assignment's working days (2 Dec 2026 to "
+                        + "31 Dec 2027): the worker was accepted at 20:00 on 1 Dec 2026, too late for that shift.");
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 10, 31)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The shift of 31 Oct 2026 is outside this assignment's working days (2 Dec 2026 to "
+                        + "31 Dec 2027).");
+        assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 2))).doesNotThrowAnyException();
+    }
+
+    /** ... while accepted at 17:30, before that shift ended, the same day is their day 1. */
+    @Test
+    void requireEmployedOn_theShiftStillRunningWhenTheWorkerWasAccepted_isHisDayOne() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(17, 30));
+        VacancyAssignmentSummary assignment = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        assertThatCode(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 1))).doesNotThrowAnyException();
+    }
+
+    /** Accepted after the vacancy's last shift ended (plan §18 AO-Q4): no working day at all, whatever the date. */
+    @Test
+    void requireEmployedOn_aWorkerAcceptedAfterTheVacancysLastShift_hasNoWorkingDays() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyEndDate = LocalDate.of(2026, 12, 4);
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 4), LocalTime.of(19, 0));
+        VacancyAssignmentSummary assignment = fixture.build();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON));
+
+        String refusal = "This assignment has no working days: the worker was accepted at 19:00 on 4 Dec 2026, too late "
+                + "for the vacancy's last shift (4 Dec 2026).";
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 4)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage(refusal);
+        assertThatThrownBy(() -> service.requireEmployedOn(assignment, LocalDate.of(2026, 12, 5)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage(refusal);
     }
 
     // =================================================================================================
@@ -1225,6 +1342,602 @@ class AttendanceServiceTest {
     }
 
     // =================================================================================================
+    // checkOutClosesAt - the earlier of the cut-off and the next date's check-in opening, never before the shift end
+    // (step 1h-3, plan §18 AO-Q1). Check-in and check-out both stop at it.
+    // =================================================================================================
+
+    /** A 20-hour 6:00-2:00 shift: 2 Dec's check-in opens at 4:00, before 1 Dec's 4-hour cut-off (6:00). */
+    private AssignmentFixture twentyHourShiftAssignment() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(6, 0);
+        fixture.shiftEnd = LocalTime.of(2, 0);
+        return fixture;
+    }
+
+    /** A 24-hour 8:00 shift: 2 Dec's check-in opens at 6:00, while the shift of 1 Dec still runs until 8:00. */
+    private AssignmentFixture roundTheClockAssignment() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(8, 0);
+        fixture.shiftEnd = LocalTime.of(8, 0);
+        return fixture;
+    }
+
+    /**
+     * AO-Q1's bug: this day used to take its check-out until 6:00 (2:00 plus the cut-off), so a worker who forgot it
+     * and came back at 4:00, when the next shift's check-in opens, was told to check out first - and that check-out
+     * recorded overtime nobody worked. Now the day closes as the next check-in opens: it is flagged, and the check-in
+     * goes on.
+     */
+    @Test
+    void checkIn_aVeryLongShift_whenTheNextDatesCheckInOpens_flagsTheOpenDay_andTheCheckInGoesAhead() {
+        twentyHourShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        LocalDate wednesday = LocalDate.of(2026, 12, 2);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(6, 0))); // never checked out
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(wednesday, LocalTime.of(4, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(wednesday);
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(wednesday, LocalTime.of(2, 0))); // pre-filled at the shift end
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+    }
+
+    /** Until the next date's check-in opens the day still takes its check-out (no check-in could be taken then). */
+    @Test
+    void checkIn_aVeryLongShift_beforeTheNextDatesCheckInOpens_isRefused_checkOutFirst() {
+        twentyHourShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(6, 0)));
+        stubOpenDays(open);
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(3, 59)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("Still checked in for the shift of 1 Dec 2026: check out first (check-out is taken until "
+                        + "04:00 on 2 Dec 2026).");
+        assertThat(open.getCheckOutAt()).isNull();
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkOut_aVeryLongShift_oneMinuteBeforeTheNextDatesCheckInOpens_isTaken() {
+        twentyHourShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        stubOpenDays(openPunch(tuesday, ist(tuesday, LocalTime.of(6, 0))));
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 2), LocalTime.of(3, 59));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.checkOutAt()).isEqualTo(now);
+        assertThat(view.checkOutPrefilled()).isFalse();
+        assertThat(view.overtimeMinutes()).isEqualTo(119); // from the 2:00 shift end (grace 30 min, starts after 1 h)
+    }
+
+    @Test
+    void checkOut_aVeryLongShift_whenTheNextDatesCheckInOpens_isClosed_andTheDayFlaggedAtTheShiftEnd() {
+        twentyHourShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(6, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 2), LocalTime.of(4, 0)); // the cut-off would have been 6:00
+
+        assertThatThrownBy(() -> service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessage("Check-out for the shift of 1 Dec 2026 closed at 04:00 on 2 Dec 2026. The day is flagged "
+                        + "as a forgotten check-out with the check-out at the shift end (02:00 on 2 Dec 2026); an "
+                        + "approver may move it earlier.");
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(LocalDate.of(2026, 12, 2), LocalTime.of(2, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    /**
+     * The earliest check-in in force on the NEXT date decides (it opens that date's window), not the shift date's: a
+     * settings change raises it from 2 to 3 hours from 2 Dec, so 2 Dec's check-in opens at 3:00 and 1 Dec stops taking
+     * its check-out then, not at 4:00. The cut-off is the one in force on the shift date.
+     */
+    @Test
+    void checkOut_closesWithTheNextDatesEarliestCheckIn_andTheShiftDatesCutOff() {
+        twentyHourShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        LocalDate wednesday = LocalDate.of(2026, 12, 2);
+        stubOpenDays(openPunch(tuesday, ist(tuesday, LocalTime.of(6, 0))));
+        stubMatchedFace(); // a wrong closing time would take the check-out instead of refusing it
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        when(payrollSettingLookup.getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, wednesday))
+                .thenReturn(new BigDecimal("3"));
+
+        assertThatThrownBy(() -> service(clockAt(wednesday, LocalTime.of(3, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessageStartingWith("Check-out for the shift of 1 Dec 2026 closed at 03:00 on 2 Dec 2026.");
+        verify(payrollSettingLookup).getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, tuesday);
+        verify(payrollSettingLookup).getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, wednesday);
+        verify(payrollSettingLookup, never()).getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, tuesday);
+        verify(payrollSettingLookup, never()).getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, wednesday);
+    }
+
+    /**
+     * The next calendar date closes the day whatever that date is for the assignment (plan §18 AO-Q1): a week-off still
+     * takes a check-in (week-off work), and the vacancy's last day closes the same way, so the closing is a rule of the
+     * vacancy's shift and the two settings alone.
+     */
+    @Test
+    void checkOutClosesAt_theNextCalendarDateCounts_evenAWeekOff_orAfterTheVacancysLastDay() {
+        AssignmentFixture fixture = twentyHourShiftAssignment();
+        LocalDate saturday = LocalDate.of(2026, 12, 5); // the next date is Sunday, the week-off
+        AttendanceService service = service(clockAt(saturday, LocalTime.NOON));
+
+        assertThat(service.checkOutClosesAt(saturday, fixture.build()))
+                .isEqualTo(ist(LocalDate.of(2026, 12, 6), LocalTime.of(4, 0)));
+        fixture.vacancyEndDate = LocalDate.of(2026, 12, 1);
+        assertThat(service.checkOutClosesAt(LocalDate.of(2026, 12, 1), fixture.build()))
+                .isEqualTo(ist(LocalDate.of(2026, 12, 2), LocalTime.of(4, 0)));
+    }
+
+    /** A check-in inside the next window while a 24-hour shift still runs: "check out first", until the shift end. */
+    @Test
+    void checkIn_a24HourShift_inTheNextDatesWindowWhileItsShiftStillRuns_isRefused_checkOutFirst_untilItsEnd() {
+        roundTheClockAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(8, 0)));
+        stubOpenDays(open);
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(7, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("Still checked in for the shift of 1 Dec 2026: check out first (check-out is taken until "
+                        + "08:00 on 2 Dec 2026).");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkIn_a24HourShift_atItsEnd_flagsTheOpenDay_andChecksIntoTheNextShift() {
+        roundTheClockAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        LocalDate wednesday = LocalDate.of(2026, 12, 2);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(8, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(wednesday, LocalTime.of(8, 0));
+
+        AttendanceFactView view = service(clockAt(now))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertThat(view.attendanceDate()).isEqualTo(wednesday);
+        assertThat(open.getCheckOutAt()).isEqualTo(now); // pre-filled at the shift end
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+    }
+
+    /**
+     * The approved rule has no time after a 24-hour shift's end (plan §18 AO-Q1; a later floor would keep the day open
+     * into the next shift, the very problem AO-Q1 fixes): a check-out five minutes late is refused and the day is
+     * flagged at the shift end, 8:00 (before AO-Q1 it was taken until 12:00).
+     */
+    @Test
+    void checkOut_a24HourShift_fiveMinutesAfterItsEnd_isClosed_andTheDayFlaggedAtTheShiftEnd() {
+        roundTheClockAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(8, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+        Instant now = ist(LocalDate.of(2026, 12, 2), LocalTime.of(8, 5));
+
+        assertThatThrownBy(() -> service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessage("Check-out for the shift of 1 Dec 2026 closed at 08:00 on 2 Dec 2026. The day is flagged "
+                        + "as a forgotten check-out with the check-out at the shift end (08:00 on 2 Dec 2026); an "
+                        + "approver may move it earlier.");
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(LocalDate.of(2026, 12, 2), LocalTime.of(8, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    // =================================================================================================
+    // An assignment that ends (plan §18 AO-Q3): it takes no more check-outs, and its open day is flagged at its limit -
+    // the shift end, or the moment of the ending when that came earlier (after an extension clash always the shift end).
+    // A check-in asks once more, after the face, whether the assignment is still active.
+    // =================================================================================================
+
+    /** The day-shift assignment, ended at {@code endedAt} for {@code reason} (so no longer active). */
+    private AssignmentFixture endedAssignment(Instant endedAt, AssignmentEndedReason reason) {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.active = false;
+        fixture.assignmentEndedAt = endedAt;
+        fixture.assignmentEndedReason = reason;
+        return fixture;
+    }
+
+    @Test
+    void checkIn_readsWhetherTheAssignmentIsStillActive_afterTheFace_andBeforeTheSave() {
+        dayShiftAssignment().stub();
+        stubOpenDays();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        InOrder order = inOrder(faceAuthService, scheduleLookup, attendances);
+        order.verify(faceAuthService).verify(eq(workerId), any(), anyString());
+        order.verify(scheduleLookup).isActive(vacancyApplicationId);
+        order.verify(attendances).save(any());
+    }
+
+    /** Active when the check-in started, ended while the face was being checked: refused, and nothing is saved. */
+    @Test
+    void checkIn_whenTheAssignmentEndedDuringTheFaceCheck_isRefusedAfterIt_andNothingIsSaved() {
+        dayShiftAssignment().stub();
+        stubOpenDays();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        when(scheduleLookup.isActive(vacancyApplicationId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This assignment is not currently active (already ended, or never accepted).");
+        InOrder order = inOrder(faceAuthService, scheduleLookup);
+        order.verify(faceAuthService).verify(eq(workerId), any(), anyString());
+        order.verify(scheduleLookup).isActive(vacancyApplicationId);
+        verify(attendances, never()).save(any());
+        verify(approvalRepository, never()).save(any());
+    }
+
+    /** Removed at 14:00 while checked in since 9:00: a check-out at 15:00 is refused, and the day is flagged at 14:00. */
+    @Test
+    void checkOut_afterTheAssignmentEnded_flagsTheOpenDayAtTheEnding_commitsTheFlag_andRefusesNamingTheEnding() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(15, 0));
+
+        assertThatThrownBy(() -> service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED);
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+                })
+                .hasMessage("This assignment ended at 14:00 on 1 Dec 2026, so it takes no more check-outs. The shift "
+                        + "of 1 Dec 2026 is flagged as a forgotten check-out with the check-out at 14:00 on 1 Dec 2026; "
+                        + "an approver may move it earlier.");
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(14, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertThat(open.getCheckOutFaceVerified()).isNull();
+        AttendanceApproval flag = singleSavedDecision();
+        assertPendingRequest(flag, open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        // Written in the check-out's own transaction, which commits before the refusal.
+        InOrder order = inOrder(transactionManager, attendances, approvalRepository);
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(attendances).save(open);
+        order.verify(approvalRepository).save(flag);
+        order.verify(transactionManager).commit(transactionStatus);
+        verify(transactionManager, never()).rollback(any());
+        // An ended assignment takes no check-out whatever the time: no face call, no setting read.
+        verify(faceAuthService, never()).verify(any(), any(), any());
+        verify(settingService, never()).getEffective(any(), any());
+        verify(payrollSettingLookup, never()).getNumber(any(PayrollSettingKey.class), any(LocalDate.class));
+    }
+
+    /**
+     * An extension clash at 11:00 ends the assignment too, so the check-out is refused all the same; the worker keeps the
+     * old end date and finishes the shift, so the day is flagged at the shift end (the user's decision, 22 Dec).
+     */
+    @Test
+    void checkOut_afterAnExtensionClash_isRefusedToo_andTheDayFlaggedAtTheShiftEnd() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(11, 0)), AssignmentEndedReason.EXTENSION_CONFLICT).stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(15, 0));
+
+        assertThatThrownBy(() -> service(clockAt(now))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessage("This assignment ended at 11:00 on 1 Dec 2026, so it takes no more check-outs. The shift "
+                        + "of 1 Dec 2026 is flagged as a forgotten check-out with the check-out at 18:00 on 1 Dec 2026; "
+                        + "an approver may move it earlier.");
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkOut_withNothingOpen_onAnEndedAssignment_saysWhenItEnded() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        stubOpenDays(); // the ending's listener flagged the day first
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(15, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("No open check-in to check out of on this assignment (it ended at 14:00 on 1 Dec 2026).");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    @Test
+    void checkOut_withNothingOpen_onARunningAssignment_saysJustThat() {
+        dayShiftAssignment().stub();
+        stubOpenDays();
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("No open check-in to check out of on this assignment.");
+    }
+
+    /** Inside the check-out's own transaction, the open days are locked first and the assignment is read after. */
+    @Test
+    void checkOut_locksTheOpenDaysBeforeReadingTheAssignment_insideItsTransaction() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        stubOpenDays(openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))));
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        service(clockAt(tuesday, LocalTime.of(18, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        InOrder order = inOrder(transactionManager, attendances, scheduleLookup);
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(attendances).findOpenCheckInsForUpdate(vacancyApplicationId);
+        order.verify(scheduleLookup).get(vacancyApplicationId);
+        order.verify(transactionManager).commit(transactionStatus);
+    }
+
+    @Test
+    void checkOut_unknownAssignment_isNotFound_andItsTransactionRolledBack() {
+        when(scheduleLookup.get(vacancyApplicationId)).thenThrow(new ResourceNotFoundException("Vacancy application not found"));
+        stubOpenDays();
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(18, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(transactionManager).rollback(transactionStatus);
+        verify(attendances, never()).save(any());
+    }
+
+    @Test
+    void flagForgottenCheckouts_withNothingOpen_returnsZero_withoutReadingTheAssignment() {
+        stubOpenDays();
+
+        int flagged = service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(15, 0)))
+                .flagForgottenCheckouts(vacancyApplicationId);
+
+        assertThat(flagged).isZero();
+        verify(attendances).findOpenCheckInsForUpdate(vacancyApplicationId);
+        verify(scheduleLookup, never()).get(any());
+        verify(attendances, never()).save(any());
+        verify(approvalRepository, never()).save(any());
+    }
+
+    /** A running assignment's days close at their own closing time (check-in, check-out, step 1h-4's job): none here. */
+    @Test
+    void flagForgottenCheckouts_onARunningAssignment_flagsNothing_evenPastTheDaysClosingTime() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+
+        int flagged = service(clockAt(tuesday, LocalTime.of(23, 0))) // the day's check-out closed at 22:00
+                .flagForgottenCheckouts(vacancyApplicationId);
+
+        assertThat(flagged).isZero();
+        assertThat(open.getCheckOutAt()).isNull();
+        verify(attendances, never()).save(any());
+        verify(approvalRepository, never()).save(any());
+    }
+
+    /** The main case: removed by the company at 14:00 while checked in since 9:00. A redelivered event flags nothing. */
+    @Test
+    void flagForgottenCheckouts_aRemovalDuringTheShift_flagsTheOpenDayAtTheRemoval_andARepeatFlagsNothing() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        // The locked read finds the day open the first time; once flagged it is no longer open.
+        when(attendances.findOpenCheckInsForUpdate(vacancyApplicationId)).thenReturn(List.of(open), List.of());
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(14, 0, 2)); // the listener runs just after the ending commits
+        AttendanceService service = service(clockAt(now));
+
+        assertThat(service.flagForgottenCheckouts(vacancyApplicationId)).isEqualTo(1);
+        assertThat(service.flagForgottenCheckouts(vacancyApplicationId)).isZero();
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(14, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        verify(faceAuthService, never()).verify(any(), any(), any());
+        verify(payrollSettingLookup, never()).getNumber(any(PayrollSettingKey.class), any(LocalDate.class));
+    }
+
+    /** An extension clash at 11:00: the worker keeps the old end date and finishes the shift, so 18:00. */
+    @Test
+    void flagForgottenCheckouts_anExtensionClashDuringTheShift_flagsTheOpenDayAtTheShiftEnd() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(11, 0)), AssignmentEndedReason.EXTENSION_CONFLICT).stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+
+        int flagged = service(clockAt(tuesday, LocalTime.of(11, 0))).flagForgottenCheckouts(vacancyApplicationId);
+
+        assertThat(flagged).isEqualTo(1);
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+    }
+
+    /**
+     * An auto-exit at 00:30 on 2 Dec ends the assignment long after the shift of an older open day (26 Nov, the last day
+     * the worker came): that day is flagged at its own shift end, like any forgotten check-out.
+     */
+    @Test
+    void flagForgottenCheckouts_anEndingAfterTheShiftEnd_flagsTheOpenDayAtTheShiftEnd() {
+        LocalDate thursday = LocalDate.of(2026, 11, 26);
+        Instant endedAt = ist(LocalDate.of(2026, 12, 2), LocalTime.of(0, 30));
+        endedAssignment(endedAt, AssignmentEndedReason.AUTO_EXIT_ABSENCE).stub();
+        Attendance open = openPunch(thursday, ist(thursday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+
+        assertThat(service(clockAt(endedAt)).flagForgottenCheckouts(vacancyApplicationId)).isEqualTo(1);
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(thursday, LocalTime.of(18, 0)));
+    }
+
+    /**
+     * A check-in that slipped in just after the ending (the race the re-check after the face narrows): the limit, 14:00,
+     * is before the 14:30 check-in, so the day is flagged at the check-in - 0 minutes, never a check-out before it.
+     */
+    @Test
+    void flagForgottenCheckouts_aCheckInAfterTheEnding_isFlaggedAtTheCheckIn_neverBeforeIt() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(14, 30)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+
+        service(clockAt(tuesday, LocalTime.of(15, 0))).flagForgottenCheckouts(vacancyApplicationId);
+
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(14, 30)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+    }
+
+    /** Every open day is flagged, each at its own limit: an older one at its shift end, today's at the removal. */
+    @Test
+    void flagForgottenCheckouts_flagsEveryOpenDay_eachAtItsOwnLimit() {
+        LocalDate monday = LocalDate.of(2026, 11, 30);
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        Attendance older = openPunch(monday, ist(monday, LocalTime.of(9, 0)));
+        Attendance newer = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(older, newer);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(14, 1));
+
+        int flagged = service(clockAt(now)).flagForgottenCheckouts(vacancyApplicationId);
+
+        assertThat(flagged).isEqualTo(2);
+        assertThat(older.getCheckOutAt()).isEqualTo(ist(monday, LocalTime.of(18, 0)));
+        assertThat(newer.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(14, 0)));
+        List<AttendanceApproval> decisions = savedDecisions(2);
+        assertPendingRequest(decisions.get(0), older.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        assertPendingRequest(decisions.get(1), newer.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+    }
+
+    /** A 22:00-06:00 night shift, removed at 02:00 on 2 Dec while it ran: the shift of 1 Dec is flagged at 02:00. */
+    @Test
+    void flagForgottenCheckouts_aNightShiftRemovedAfterMidnight_isFlaggedAtTheRemoval() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Instant removedAt = ist(LocalDate.of(2026, 12, 2), LocalTime.of(2, 0));
+        AssignmentFixture fixture = endedAssignment(removedAt, AssignmentEndedReason.COMPANY_REMOVAL);
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        fixture.stub();
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(22, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+
+        assertThat(service(clockAt(removedAt)).flagForgottenCheckouts(vacancyApplicationId)).isEqualTo(1);
+
+        assertThat(open.getCheckOutAt()).isEqualTo(removedAt);
+    }
+
+    @Test
+    void forgottenCheckoutLimit_isTheShiftEnd_orTheEndingWhenItCameEarlier_exceptAfterAnExtensionClash() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Instant shiftEnd = ist(tuesday, LocalTime.of(18, 0));
+        Instant at14 = ist(tuesday, LocalTime.of(14, 0));
+        AttendanceService service = service(clockAt(tuesday, LocalTime.of(23, 0)));
+
+        ForgottenCheckoutLimit running = service.forgottenCheckoutLimit(tuesday, dayShiftAssignment().build());
+        assertThat(running).isEqualTo(new ForgottenCheckoutLimit(shiftEnd, false));
+        assertThat(running.label()).isEqualTo("the shift end");
+
+        ForgottenCheckoutLimit removed = service.forgottenCheckoutLimit(tuesday,
+                endedAssignment(at14, AssignmentEndedReason.COMPANY_REMOVAL).build());
+        assertThat(removed).isEqualTo(new ForgottenCheckoutLimit(at14, true));
+        assertThat(removed.label()).isEqualTo("the moment the assignment ended");
+        assertThat(service.forgottenCheckoutLimit(tuesday,
+                endedAssignment(at14, AssignmentEndedReason.AUTO_EXIT_ABSENCE).build()))
+                .isEqualTo(new ForgottenCheckoutLimit(at14, true));
+
+        // An ending exactly at the shift end, or after it, leaves the shift end.
+        assertThat(service.forgottenCheckoutLimit(tuesday,
+                endedAssignment(shiftEnd, AssignmentEndedReason.COMPANY_REMOVAL).build()))
+                .isEqualTo(new ForgottenCheckoutLimit(shiftEnd, false));
+        assertThat(service.forgottenCheckoutLimit(tuesday,
+                endedAssignment(ist(tuesday, LocalTime.of(20, 0)), AssignmentEndedReason.COMPANY_REMOVAL).build()))
+                .isEqualTo(new ForgottenCheckoutLimit(shiftEnd, false));
+
+        // An extension clash mid-shift: the worker finishes the shift.
+        assertThat(service.forgottenCheckoutLimit(tuesday,
+                endedAssignment(ist(tuesday, LocalTime.of(11, 0)), AssignmentEndedReason.EXTENSION_CONFLICT).build()))
+                .isEqualTo(new ForgottenCheckoutLimit(shiftEnd, false));
+    }
+
+    @Test
+    void endingCap_isNoneWhileRunning_theEnding_andAfterAnExtensionClashTheLaterOfTheEndingAndTheShiftEnd() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Instant shiftEnd = ist(tuesday, LocalTime.of(18, 0));
+        Instant at11 = ist(tuesday, LocalTime.of(11, 0));
+        Instant at20 = ist(tuesday, LocalTime.of(20, 0));
+        AttendanceService service = service(clockAt(tuesday, LocalTime.of(23, 0)));
+
+        assertThat(service.endingCap(tuesday, dayShiftAssignment().build())).isNull();
+        assertThat(service.endingCap(tuesday, endedAssignment(at11, AssignmentEndedReason.COMPANY_REMOVAL).build()))
+                .isEqualTo(at11);
+        assertThat(service.endingCap(tuesday, endedAssignment(at20, AssignmentEndedReason.COMPANY_REMOVAL).build()))
+                .isEqualTo(at20);
+        assertThat(service.endingCap(tuesday, endedAssignment(at11, AssignmentEndedReason.EXTENSION_CONFLICT).build()))
+                .isEqualTo(shiftEnd);
+        assertThat(service.endingCap(tuesday, endedAssignment(at20, AssignmentEndedReason.EXTENSION_CONFLICT).build()))
+                .isEqualTo(at20);
+    }
+
+    // =================================================================================================
     // closeOutMissedDays
     // =================================================================================================
 
@@ -1602,6 +2315,137 @@ class AttendanceServiceTest {
         assertThat(created).isEqualTo(1);
         verify(attendances).save(argThat(f ->
                 f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+    }
+
+    /**
+     * Plan §18 AO-Q4: accepted at 20:00 on Tue 1 Dec, after that day's 09:00-18:00 shift ended, the worker's day 1 is
+     * Wed 2 Dec. The close-out never makes 1 Dec an absence (or a day-1 no-show); 2 Dec is, once its shift has ended.
+     */
+    @Test
+    void closeOutMissedDays_workerAcceptedAfterThatDaysShiftEnded_startsTheNextDay() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(20, 0));
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(eq(vacancyApplicationId), any()))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
+        stubSaveEchoesArgument();
+
+        // Noon on 2 Dec: the last ended shift is 1 Dec's, before day 1 - nothing to close.
+        int createdOnTheSecond = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.NOON)).closeOutMissedDays();
+
+        assertThat(createdOnTheSecond).isZero();
+        verify(attendances, never()).save(any());
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+
+        // Midnight on 3 Dec: 2 Dec's shift, their day 1, has ended without them - a day-1 no-show.
+        int createdOnTheThird = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(createdOnTheThird).isEqualTo(1);
+        verify(attendances, times(1)).save(any());
+        verify(attendances).save(argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
+    }
+
+    /** ... while accepted at 17:30, before that shift ended, 1 Dec itself is day 1: missing it is the day-1 no-show. */
+    @Test
+    void closeOutMissedDays_workerAcceptedWhileThatDaysShiftRan_missingItIsADay1NoShow() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(17, 30));
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(eq(vacancyApplicationId), any()))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.NOON)).closeOutMissedDays();
+
+        assertThat(created).isEqualTo(1);
+        verify(attendances).save(argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
+    }
+
+    /**
+     * Never goes back (plan §18 AO-Q4): accepted at 01:00 on Wed 2 Dec onto a 22:00-06:00 shift, while the shift of
+     * Tue 1 Dec still runs. Day 1 is the shift of 2 Dec: 1 Dec is never closed out, and missing 2 Dec's shift (it ends
+     * at 06:00 on 3 Dec) is the day-1 no-show.
+     */
+    @Test
+    void closeOutMissedDays_nightShiftAcceptedAfterMidnight_neverClosesOutTheShiftStillRunning() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.shiftStart = LocalTime.of(22, 0);
+        fixture.shiftEnd = LocalTime.of(6, 0);
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 2), LocalTime.of(1, 0));
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(eq(vacancyApplicationId), any()))
+                .thenReturn(Optional.empty());
+        when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
+        stubSaveEchoesArgument();
+
+        // 06:00 on 2 Dec: the shift of 1 Dec has ended, but it was never theirs.
+        assertThat(service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(6, 0))).closeOutMissedDays()).isZero();
+        verify(attendances, never()).save(any());
+
+        // 06:00 on 3 Dec: the shift of 2 Dec, their day 1, has ended without them.
+        assertThat(service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(6, 0))).closeOutMissedDays()).isEqualTo(1);
+        verify(attendances, times(1)).save(any());
+        verify(attendances).save(argThat(f ->
+                f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2)) && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
+    }
+
+    /** Accepted after the vacancy's last shift ended (plan §18 AO-Q4): no day to close and no day-1 no-show. */
+    @Test
+    void closeOutMissedDays_workerAcceptedAfterTheVacancysLastShift_hasNoDayToClose() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyEndDate = LocalDate.of(2026, 12, 4); // a Friday
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 4), LocalTime.of(19, 0));
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 7), LocalTime.NOON)).closeOutMissedDays();
+
+        assertThat(created).isZero();
+        verify(attendances, never()).save(any());
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+        // It finished normally: the run logs and skips an assignment that throws, which would also save nothing.
+        verify(transactionManager).commit(transactionStatus);
+        verify(transactionManager, never()).rollback(any());
+    }
+
+    /**
+     * Every day a week-off: no working day, so nothing is closed out and nobody becomes a day-1 no-show. (The old day-1
+     * search never stopped here, hence the timeout.)
+     */
+    @Test
+    void closeOutMissedDays_everyDayAWeekOff_returnsWithoutADay1NoShow() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.weekOffDays = EnumSet.allOf(DayOfWeek.class);
+        fixture.assignmentStartedAt = ist(LocalDate.of(2026, 12, 1), LocalTime.of(8, 0));
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        stubSaveEchoesArgument();
+
+        int created = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> service(clockAt(LocalDate.of(2026, 12, 9), LocalTime.NOON)).closeOutMissedDays());
+
+        assertThat(created).isZero();
+        verify(attendances, never()).save(any());
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+        // It finished normally: the run logs and skips an assignment that throws, which would also save nothing.
+        verify(transactionManager).commit(transactionStatus);
+        verify(transactionManager, never()).rollback(any());
     }
 
     // =================================================================================================

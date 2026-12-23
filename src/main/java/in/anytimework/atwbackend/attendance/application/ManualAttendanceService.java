@@ -60,11 +60,13 @@ import java.util.UUID;
  * self-approved at once ({@link AttendanceApprovals#otherApproverExists}).</p>
  *
  * <p><strong>Forgotten check-out.</strong> {@link #markForgottenCheckout} is the admin's "flag as forgotten" button.
- * The same flag is raised by the system when the worker checks out after the cut-off or checks in for a later shift
- * (see {@link AttendanceService}), and from step 1h-4 by an hourly job. It pre-fills the check-out with the shift end
- * (never an observed time); the approver may only move it earlier. The governing spec wants the COMPANY OWNER to
- * approve a forgotten check-out; no company-facing login exists yet, so until then any {@code attendance.approve}
- * holder does - a KNOWN, DOCUMENTED LIMITATION.</p>
+ * The same flag is raised by the system when the worker checks out, or checks in for a later shift, once the day's
+ * check-out has closed ({@link AttendanceService#checkOutClosesAt}), when the assignment ends (plan §18 AO-Q3), and from
+ * step 1h-4 by an hourly job. It pre-fills the check-out with the shift end, or the moment the assignment ended when
+ * that came earlier ({@link AttendanceService#forgottenCheckoutLimit}; never an observed time); the approver may only
+ * move it earlier. The governing spec
+ * wants the COMPANY OWNER to approve a forgotten check-out; no company-facing login exists yet, so until then any
+ * {@code attendance.approve} holder does - a KNOWN, DOCUMENTED LIMITATION.</p>
  */
 @Service
 public class ManualAttendanceService {
@@ -116,15 +118,20 @@ public class ManualAttendanceService {
      * present; an absence is derived, never entered); {@code checkOutAt} may be omitted while the shift's check-out is
      * still taken (the shift may still be going on).
      *
-     * <p>The rules (step 1h-2): no time in the future; the check-out not before the check-in, and before the shift's
-     * check-out cut-off (AL-10, the limit a punch has; plan §18 AO-15); the date one of the assignment's employed days
-     * (never after it ended, and none for a day-1 no-show: payroll walks no such day) and the check-in before the
-     * assignment ended (AO-18); the check-in inside that shift's check-in window (AN-1, the window a punch uses); a
-     * face-verified check-in is never replaced (a forgotten check-out is flagged instead), nor a day whose forgotten
-     * check-out still waits for its decision; a face-verified check-out is never changed (leaving the check-out out
-     * keeps it, and so does sending it back to the minute); a flagged forgotten check-out stays capped at the shift end
-     * and is never left open again (AO-17); and an entry without a check-out may not leave the worker checked in on two
-     * days, or on a day whose check-out has closed.</p>
+     * <p>The rules (step 1h-2): no time in the future; the check-out not before the check-in, and before the shift
+     * stops taking check-outs (AL-10, AO-Q1: the cut-off, or the next date's check-in opening when that is sooner; the
+     * limit a punch has, plan §18 AO-15) - the shift end itself always allowed, also on a day that closes at it; the
+     * date one of the assignment's employed days (from day 1, never after it
+     * ended, and none for a day-1 no-show: payroll walks no such day); the check-in not before the worker was accepted
+     * (plan §18 AO-Q4, read to the minute as the app shows both times) and before the assignment ended (AO-18); the
+     * check-in inside that shift's check-in window (AN-1, the window a punch uses); a face-verified check-in is never
+     * replaced (a forgotten check-out is flagged instead), nor a day whose forgotten check-out still waits for its
+     * decision; a face-verified check-out is never changed (leaving the check-out out keeps it, and so does sending it
+     * back to the minute); a flagged forgotten check-out stays capped at its limit (the shift end, or the moment the
+     * assignment ended when earlier) and is never left open again (AO-17); and an entry without a check-out may not leave
+     * the worker checked in on two days, or on a day whose check-out has closed. Once the assignment has ended (plan §18
+     * AO-Q3, the punch's rule) the check-out can't be after the ending - after an extension clash, after the later of the
+     * ending and the day's shift end ({@link AttendanceService#endingCap}) - and no day can be left open.</p>
      *
      * <p>The entry opens its decisions: {@code MANUAL_ENTRY} (with the times), {@code OVERTIME} when the times record
      * overtime and the company's overtime mode is Manual (plan answer 3), and {@code WEEK_OFF_WORK} on a week-off day
@@ -210,17 +217,37 @@ public class ManualAttendanceService {
                     + ", so a check-in at " + attendanceService.timeText(checkInAt) + " can't be recorded: attendance "
                     + "must start before the ending.");
         }
+        Instant acceptedAt = summary.assignmentStartedAt();
+        if (checkInAt.isBefore(acceptedAt.truncatedTo(ChronoUnit.MINUTES))) {
+            // Nobody works before they were accepted (plan §18 AO-Q4): day 1 can be the acceptance date itself, so the
+            // date check above still lets in a check-in from earlier that day. Read to the minute, as the app shows
+            // both times: a check-in typed as 17:30 for an acceptance at 17:30:40 is not "before" it.
+            throw new BusinessRuleException("The worker was accepted at " + attendanceService.timeText(acceptedAt)
+                    + ", so a check-in at " + attendanceService.timeText(checkInAt) + " can't be recorded: attendance "
+                    + "must start after the acceptance.");
+        }
         if (!attendanceService.inCheckInWindow(summary, attendanceDate, checkInAt)) {
             throw new BusinessRuleException("The check-in must be inside the check-in window of the shift of "
                     + DATE.format(attendanceDate) + " (" + attendanceService.checkInWindowText(summary, attendanceDate) + ").");
         }
         if (checkOutAt != null) {
-            // A punch can't check out after the cut-off (AL-10), so neither can an entry: no more overtime by hand than by
-            // face, and a mistyped next-morning check-out isn't recorded as a night of overtime (plan §18 AO-15).
-            Instant cutOff = attendanceService.cutOffAt(attendanceDate, summary);
-            if (!checkOutAt.isBefore(cutOff)) {
-                throw new BusinessRuleException("The check-out must be before the shift of " + DATE.format(attendanceDate)
-                        + " stops taking check-outs (" + attendanceService.timeText(cutOff) + "), the same limit a punch has.");
+            // A punch can't check out once the day's check-out has closed (AL-10, AO-Q1), so neither can an entry: no
+            // more overtime by hand than by face, and a mistyped next-morning check-out isn't recorded as a night of
+            // overtime (plan §18 AO-15). The shift end itself is always allowed: a day that closes AT its shift end (a
+            // 24-hour shift, or a long one whose next check-in opens by then) still takes its full shift by hand, as a
+            // forgotten check-out pre-filled there would.
+            Instant closesAt = attendanceService.checkOutClosesAt(attendanceDate, summary);
+            Instant shiftEnd = attendanceService.shiftEndAt(attendanceDate, summary);
+            if (checkOutAt.isAfter(shiftEnd) && !checkOutAt.isBefore(closesAt)) {
+                // An ended assignment's cap can come first: name the limit that binds (plan §18 AO-Q3).
+                requireCheckOutByTheEnding(attendanceDate, checkOutAt, summary);
+                throw new BusinessRuleException(closesAt.equals(shiftEnd)
+                        ? "The check-out can be at most the shift end (" + attendanceService.timeText(shiftEnd)
+                                + "): the shift of " + DATE.format(attendanceDate) + " stops taking check-outs at its "
+                                + "end, the same limit a punch has."
+                        : "The check-out must be before the shift of " + DATE.format(attendanceDate)
+                                + " stops taking check-outs (" + attendanceService.timeText(closesAt)
+                                + "), the same limit a punch has.");
             }
         }
 
@@ -239,6 +266,9 @@ public class ManualAttendanceService {
         }
         if (attendance != null) {
             requireReplaceable(attendance, current, enteredCheckOut, summary);
+        }
+        if (enteredCheckOut != null) {
+            requireCheckOutByTheEnding(attendanceDate, enteredCheckOut, summary);
         }
         Instant resultingCheckOut = enteredCheckOut != null ? enteredCheckOut
                 : attendance != null ? attendance.getCheckOutAt() : null;
@@ -285,32 +315,61 @@ public class ManualAttendanceService {
                     + "face-verified, which a manual entry can't replace; leave the check-out out to keep it.");
         }
         if (attendance.isCheckOutPrefilled()) {
-            Instant shiftEnd = attendanceService.shiftEndAt(attendance.getAttendanceDate(), summary);
+            // Capped where the flag pre-filled it (plan §18 AO-Q3): the shift end, or the ending when that came earlier.
+            ForgottenCheckoutLimit limit = attendanceService.forgottenCheckoutLimit(attendance.getAttendanceDate(), summary);
             if (checkOutAt == null && onFile == null) {
                 // Only a rejected entry leaves a flagged day without a check-out; opening it again would let a later
                 // punch record overtime past the shift end.
                 throw new BusinessRuleException("This day was a forgotten check-out, so it can't be left open again; "
-                        + "enter its check-out time too (no later than the shift end, "
-                        + attendanceService.timeText(shiftEnd) + ").");
+                        + "enter its check-out time too (no later than " + limit.label() + ", "
+                        + attendanceService.timeText(limit.at()) + ").");
             }
-            if (checkOutAt != null && checkOutAt.isAfter(shiftEnd)) {
+            if (checkOutAt != null && checkOutAt.isAfter(limit.at())) {
                 throw new BusinessRuleException("This day was a forgotten check-out, so its check-out can't be later than "
-                        + "the shift end (" + attendanceService.timeText(shiftEnd) + ").");
+                        + limit.label() + " (" + attendanceService.timeText(limit.at()) + ").");
             }
         }
     }
 
-    /** An entry without a check-out leaves the worker checked in: only on one day, and only while it takes a check-out. */
+    /**
+     * Once the assignment has ended, an entered check-out can't be after its ending cap ({@link AttendanceService#endingCap},
+     * plan §18 AO-Q3 - the punch takes none at all): the moment it ended, or the day's shift end when an extension clash
+     * ended it earlier (the worker keeps the old end date and finishes that shift).
+     */
+    private void requireCheckOutByTheEnding(LocalDate attendanceDate, Instant checkOutAt, VacancyAssignmentSummary summary) {
+        Instant cap = attendanceService.endingCap(attendanceDate, summary);
+        if (cap == null || !checkOutAt.isAfter(cap)) {
+            return;
+        }
+        Instant endedAt = summary.assignmentEndedAt();
+        String endedText = "The assignment ended at " + attendanceService.timeText(endedAt);
+        throw new BusinessRuleException(cap.equals(endedAt)
+                ? endedText + ", so a check-out at " + attendanceService.timeText(checkOutAt)
+                        + " can't be recorded: attendance must end by the ending."
+                : endedText + " (an extension clash), so this day's check-out can be at most its shift end ("
+                        + attendanceService.timeText(cap) + "); a check-out at " + attendanceService.timeText(checkOutAt)
+                        + " can't be recorded.");
+    }
+
+    /**
+     * An entry without a check-out leaves the worker checked in: only on one day, only while it takes a check-out, and
+     * never once the assignment has ended (plan §18 AO-Q3: it takes no more check-outs, so the day would never close).
+     */
     private void requireCanStayOpen(UUID vacancyApplicationId, LocalDate attendanceDate, VacancyAssignmentSummary summary,
                                     Instant now) {
+        Instant endedAt = summary.assignmentEndedAt();
+        if (endedAt != null) {
+            throw new BusinessRuleException("The assignment ended at " + attendanceService.timeText(endedAt)
+                    + ", so this day can't be left open; enter its check-out time too.");
+        }
         if (attendances.existsOpenCheckInOnOtherDate(vacancyApplicationId, attendanceDate)) {
             throw new BusinessRuleException("The worker is still checked in on another day; record that day's check-out "
                     + "first, or enter this day's check-out time.");
         }
-        Instant cutOff = attendanceService.cutOffAt(attendanceDate, summary);
-        if (!now.isBefore(cutOff)) {
+        Instant closesAt = attendanceService.checkOutClosesAt(attendanceDate, summary);
+        if (!now.isBefore(closesAt)) {
             throw new BusinessRuleException("The shift of " + DATE.format(attendanceDate) + " no longer takes a check-out "
-                    + "(it closed at " + attendanceService.timeText(cutOff) + "); enter the check-out time too.");
+                    + "(it closed at " + attendanceService.timeText(closesAt) + "); enter the check-out time too.");
         }
     }
 
@@ -344,10 +403,11 @@ public class ManualAttendanceService {
 
     /**
      * The admin's "flag as forgotten check-out" button (plan §18 AJ-13): for a day checked in but never checked out,
-     * once its shift has ended. Pre-fills the check-out with the shift end and opens a {@code FORGOTTEN_CHECKOUT}
-     * decision for an approver - see {@link AttendanceService#flagForgottenCheckout}. Refused for a day with no
-     * check-in, a day already checked out, and a day already flagged (step 1h-2: re-flagging used to reset an approved
-     * day).
+     * once its shift has ended - or at any time once the assignment has ended (plan §18 AO-Q3: the worker can't check out
+     * any more, so AO-8's reason to wait is gone). Pre-fills the check-out with its limit (the shift end, or the ending
+     * when that came earlier) and opens a {@code FORGOTTEN_CHECKOUT} decision for an approver - see
+     * {@link AttendanceService#flagForgottenCheckout}. Refused for a day with no check-in, a day already checked out, and
+     * a day already flagged (step 1h-2: re-flagging used to reset an approved day).
      *
      * @param flaggedByAdminId the admin pressing the button (kept on the decision as who asked)
      */
@@ -366,7 +426,7 @@ public class ManualAttendanceService {
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(attendance.getVacancyApplicationId());
         Instant now = clock.instant();
         Instant shiftEnd = attendanceService.shiftEndAt(attendance.getAttendanceDate(), summary);
-        if (now.isBefore(shiftEnd)) {
+        if (summary.assignmentEndedAt() == null && now.isBefore(shiftEnd)) {
             throw new BusinessRuleException("The shift of " + DATE.format(attendance.getAttendanceDate())
                     + " hasn't ended yet (it ends at " + attendanceService.timeText(shiftEnd)
                     + "); the worker can still check out.");

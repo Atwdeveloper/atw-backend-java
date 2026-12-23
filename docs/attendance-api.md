@@ -1,7 +1,7 @@
 # ATW Admin API — Attendance Module
 
 Reference for the admin frontend. Covers the Attendance module in full: online check-in/check-out (with the
-check-in window and the check-out cut-off), the company grace-window/approval-mode setting, manual attendance
+check-in window and the check-out closing time), the company grace-window/approval-mode setting, manual attendance
 entry, the forgotten-checkout flow, a day's full history, PIECE_RATE units, **the attendance approvals queue**
 (every decision a day waits for, in one list — **read §2.2 before building any approval UI**), the
 daily/monthly attendance reports, leave applications, the interim EL-balance tool, and the on-demand
@@ -23,12 +23,13 @@ records missed days as absences first and returns a result object — §4.6).
 >   one day with every decision ever made about it and every edit (plan §18 AO-16).
 > - **New time limits (§2.1):** a check-in outside its shift's check-in window is refused (`CHECK_IN_CLOSED`);
 >   a check-out after the cut-off is refused (`CHECK_OUT_CLOSED`) and the day is flagged as a forgotten
->   check-out. Two new Payroll Settings drive them: `EARLIEST_CHECK_IN_HOURS` (2) and
->   `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (4) (`docs/payroll-api.md` §6.6).
+>   check-out (since the AO follow-up below, the limit is the day's **closing time**, §2.1). Two new Payroll
+>   Settings drive them: `EARLIEST_CHECK_IN_HOURS` (2) and `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (4)
+>   (`docs/payroll-api.md` §6.6).
 > - **Changed rules:** manual entry (§4.2: the same window as a punch, no future times, a check-out before
->   the cut-off like a punch, can't replace a face-verified check-in, records overtime), the forgotten check-out
->   flag (§4.2), units (at most 2 decimals), bulk manual entry (at most 200; an unexpected error fails only its
->   own item).
+>   the cut-off (now the closing time) like a punch, can't replace a face-verified check-in, records
+>   overtime), the forgotten check-out flag (§4.2), units (at most 2 decimals), bulk manual entry (at most 200;
+>   an unexpected error fails only its own item).
 > - **Review fixes (plan §18 AO-17 to AO-20):** a manual entry whose day has a face-verified check-out can't be
 >   rejected, and a new entry can't change that check-out (sending it back in the same minute counts as
 >   unchanged, and a check-in after it gets a message that names the face check-out); a day that was a
@@ -42,6 +43,29 @@ records missed days as absences first and returns a result object — §4.6).
 >   decisions from one snapshot (§4.6).
 > - **Settings:** new `normalDayApprovalMode` (optional in the `PUT`); a company with no setting of its own now
 >   has overtime **`MANUAL`** (it was `AUTO`).
+
+> **Changed in the AO follow-up to step 1h-2 (23 Dec 2026)** (plan §18 AO-Q1 to AO-Q5, decided 22 Dec). No
+> endpoint, field or error code was added or removed; some limits moved and there are new refusals:
+> - **The check-out closing time (§2.1, AO-Q1):** a day stops taking its check-out at the **earlier** of its
+>   shift end plus `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` and the moment the next date's check-in opens — never
+>   before its own shift end. A 09:00–18:00 shift still closes at 22:00; a very long shift closes sooner (a
+>   24-hour shift at its own end). The messages read as before; only the time in them moves.
+> - **An ending flags the open day (§2.1, AO-Q3):** when an assignment ends while the worker is checked in (a
+>   removal, an auto-exit, a day-1 no-show or an extension clash), the system flags that day as a forgotten
+>   check-out shortly after the ending is saved. Its check-out is pre-filled at the shift end, or at the moment
+>   the assignment ended when that came earlier (an extension clash: always the shift end).
+> - **An ended assignment takes no check-out (§4.1):** the attempt flags the open day and gets
+>   `422 CHECK_OUT_CLOSED`. A check-in whose assignment ended during the face check is refused; nothing is saved.
+> - **Day 1 (§2.1, AO-Q4):** the first shift that had not ended when the worker was accepted, never dated before
+>   the acceptance date. A worker accepted after that day's shift ended starts the next day: no absence and no
+>   day-1 no-show for the day of the acceptance. A worker accepted after the vacancy's last shift has no working
+>   days. The refusals say so (§4.1).
+> - **Manual entry (§4.2):** a check-in before the acceptance is refused. On an ended assignment the check-out
+>   can't be after the ending (after an extension clash: after the day's shift end), and the day can't be left
+>   open.
+> - **Forgotten check-outs:** the flag action works before the shift end once the assignment has ended (§4.2);
+>   an approver moves the check-out only between the check-in and the pre-filled limit (§4.7).
+> - **AO-Q5 decided:** an entry for an assignment that ended as a day-1 no-show stays refused (§7 item 13).
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
@@ -116,7 +140,7 @@ typically `VALIDATION_ERROR` (400), `RESOURCE_NOT_FOUND` (404), `BUSINESS_RULE_V
 
 ## 2. Shared concepts — read this first
 
-### 2.1 One calendar day = one record; the check-in window and the check-out cut-off
+### 2.1 One calendar day = one record; the check-in window, the check-out closing time and day 1
 
 `UNIQUE(vacancy_application_id, attendance_date)` is the single most load-bearing constraint in this
 module — there is no half-day concept anywhere (a part day is still one record; since payroll step 1h it is paid by
@@ -139,25 +163,107 @@ is saved; the message says when the next window opens. Manual entries use the sa
 | 22:00–06:00 (night) | 20:00 on 5 Dec to 06:00 on 6 Dec | 01:15 on 6 Dec | 5 Dec |
 | 00:00–08:00 | 22:00 on 4 Dec to 08:00 on 5 Dec | 23:50 on 4 Dec | 5 Dec (before step 1h-2 it was dated 4 Dec, plan §18 AM-12) |
 
-**The check-out cut-off** (plan §18 AL-10, AJ-13). The shift of date D takes its check-out until its end plus
-`FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting: whole hours 1–12, seeded 4; the value in force on D) —
-22:00 the same day for a 09:00–18:00 shift, 10:00 the next morning for 22:00–06:00. After the cut-off the day
-is **flagged as a forgotten check-out**: its check-out is pre-filled with the scheduled shift end (never earlier
-than the check-in), `checkOutPrefilled` becomes `true` for good, no overtime is recorded, and a
-`FORGOTTEN_CHECKOUT` decision waits for an approver, who may move the time earlier but never later (§4.7).
-Today a day is flagged by:
+**The check-out closing time** (plan §18 AL-10, AJ-13; changed in the AO follow-up, AO-Q1). The shift of date D
+takes its check-out until its **closing time**, the **earlier** of:
 
-- a **check-out** at or after the cut-off — refused with **`422 CHECK_OUT_CLOSED`**, but **the flag is saved**
-  (the message says so);
-- a **check-in** for a later shift while a day is still open past its cut-off — the old day is flagged and the
-  check-in goes ahead (if that check-in is refused for another reason, the flag is undone with it and made
+- its end plus `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting: whole hours 1–12, seeded 4; the value in
+  force on D), and
+- the moment the **next date's** check-in opens: the start of the shift of D+1 minus `EARLIEST_CHECK_IN_HOURS`
+  (the value in force on D+1).
+
+It is never before D's own shift end. The next date counts even when the worker can't work it (a week-off, or a
+date after the vacancy's end): the closing time depends only on the vacancy's shift and the two settings. Before
+the AO follow-up it was always the end plus the cut-off, so a very long shift kept taking its check-out after the
+next shift's check-in had opened. For most shifts nothing changed (cut-off 4 h, earliest check-in 2 h):
+
+| Shift | The shift of 5 Dec closes at | Why |
+|---|---|---|
+| 09:00–18:00 | 22:00 on 5 Dec | the end plus the cut-off |
+| 22:00–06:00 (night) | 10:00 on 6 Dec | the end plus the cut-off |
+| 06:00–02:00 (20 hours) | 04:00 on 6 Dec | the check-in for the shift of 6 Dec opens then |
+| 08:00–08:00 (24 hours) | 08:00 on 6 Dec, its own end | the check-in for the shift of 6 Dec opens at 06:00, before that end |
+
+A 24-hour shift is the edge case. From 06:00 to 07:59 on 6 Dec a check-in is refused: "Still checked in for the
+shift of 5 Dec 2026: check out first (check-out is taken until 08:00 on 6 Dec 2026)." At 08:00 the open day is
+flagged and the check-in goes ahead; a check-out at 08:00 or later gets `CHECK_OUT_CLOSED`. (A manual entry
+can still record 08:00, the full shift — §4.2 rule 6.) A new
+`EARLIEST_CHECK_IN_HOURS` value from date X also moves the closing time of the shift of X-1 (a warning on such a
+settings change is planned for step 1h-4).
+
+After the closing time the day is **flagged as a forgotten check-out**: its check-out is pre-filled with the day's
+**limit** — the scheduled shift end, or the moment the assignment ended when that came earlier (below) — never
+earlier than the check-in. `checkOutPrefilled` becomes `true` for good, no overtime is recorded, and a
+`FORGOTTEN_CHECKOUT` decision waits for an approver, who may move the time earlier but never past the limit
+(§4.7). Today a day is flagged by:
+
+- a **check-out** at or after the closing time — refused with **`422 CHECK_OUT_CLOSED`**, but **the flag is
+  saved** (the message says so);
+- a **check-in** for a later shift while a day is still open past its closing time — the old day is flagged and
+  the check-in goes ahead (if that check-in is refused for another reason, the flag is undone with it and made
   again at the next punch, plan §18 AO-8);
-- the admin's **flag** action, `POST /{attendanceId}/forgotten-checkout` (§4.2), once the shift has ended.
+- the **end of the assignment** (since the AO follow-up, below);
+- the admin's **flag** action, `POST /{attendanceId}/forgotten-checkout` (§4.2), once the shift has ended — or
+  at any time once the assignment has ended.
 
-From step 1h-4 an hourly job flags open days past their cut-off as well (plan §18 AJ-13, AJ-18); until then a
-day stays open until one of the three happens. While a day is still open **before** its cut-off, a new
+From step 1h-4 an hourly job flags open days past their closing time as well (plan §18 AJ-13, AJ-18); until then
+a day stays open until one of these happens. While a day is still open **before** its closing time, a new
 check-in on the same assignment is refused ("check out first"). A manual entry's check-out must be before the
-cut-off too — the same limit a punch has (§4.2, plan §18 AO-15).
+closing time too — the same limit a punch has (§4.2, plan §18 AO-15).
+
+**When an assignment ends** (since the AO follow-up, plan §18 AO-Q3). Every ending — the company removes the
+worker (`COMPANY_REMOVAL`), the auto-exit after unexcused absences (`AUTO_EXIT_ABSENCE`), a day-1 no-show
+(`DAY1_NO_SHOW`) or an extension clash (`EXTENSION_CONFLICT`: a vacancy's end date was extended into days the
+worker has booked on another vacancy, so their assignment on the extended vacancy ended) — flags the
+assignment's open day (checked in, never checked out) as a forgotten check-out. This runs in the background
+shortly after the ending is saved and is safe to repeat. The
+`FORGOTTEN_CHECKOUT` decision has no `requestedBy` (the system flagged it). The pre-filled check-out is the day's
+limit:
+
+| Ending | Pre-filled check-out |
+|---|---|
+| a removal, an auto-exit or a day-1 no-show | the shift end, or the moment the assignment ended when that came earlier; never before the check-in |
+| an extension clash | always the shift end: the worker keeps the shift they were on (the company's extension caused the clash) |
+
+An extension clash in the middle of a shift is therefore pre-filled at a shift end still to come; approving it
+before then pays the same. After the ending:
+
+- a **check-out** is refused with `422 CHECK_OUT_CLOSED` at any time: every open day of the assignment is flagged
+  at its limit (this is saved) and the message names the latest one (§4.1);
+- a **check-in** is refused ("This assignment is not currently active ..."), also when the assignment ended while
+  the face was being checked; nothing is saved;
+- a **manual entry** can still record a day up to the ending, but its check-out can't be after the ending (after
+  an extension clash: after that day's shift end) and the day can't be left open (§4.2).
+
+An entry or a check-in saved just after the ending flagged the open days can still leave a day open. Step 1h-4's
+hourly job will catch it; until then use the flag action. The pre-fill is never before the check-in, so such a
+day is never paid extra.
+
+**Day 1 and the working days** (since the AO follow-up, plan §18 AO-Q4). An assignment's working days run from
+its **day 1** to the vacancy's end date (and stop at the ending, if it ended). Day 1 is the shift of the date the
+worker was accepted (IST; the application's `respondedAt`), or of the vacancy's start date when that is later —
+unless that shift had already **ended** when the worker was accepted; then the next date. Day 1 never goes back
+to a date before the acceptance date. Before the AO follow-up day 1 was simply the later of the acceptance date
+and the vacancy's start date, so a worker accepted after that day's shift was counted absent for it (or ended as a
+day-1 no-show).
+
+| Shift | Accepted at | Day 1 |
+|---|---|---|
+| 09:00–18:00 | 17:30 on 1 Dec | 1 Dec (the shift is still running) |
+| 09:00–18:00 | 20:00 on 1 Dec | 2 Dec: no absence and no day-1 no-show for 1 Dec |
+| 09:00–18:00 | any time before the vacancy's start date | the start date |
+| 22:00–06:00 (night) | 01:00 on 2 Dec | 2 Dec, the shift starting at 22:00 — not the shift of 1 Dec still running at 01:00 |
+
+What follows from it:
+
+- a check-in or manual entry for a shift before day 1 is refused; when the worker was accepted after that shift,
+  the message says so (§4.1);
+- a worker accepted after the vacancy's last shift ended has **no working days**: every date is refused, and the
+  payroll sweep credits nothing and settles the assignment (§4.6);
+- a manual entry's check-in can't be before the acceptance (§4.2);
+- the **day-1 no-show** is judged on the first working day (not a week-off) from day 1; when every day of the week
+  is a week-off there is no working day and never a day-1 no-show (§4.6);
+- the vacancy module counts from the same day 1 for the extension-clash check, the trial fit at publish and the
+  direct-assign refusal when no working day is left (`docs/vacancy-api.md`).
 
 ### 2.2 Attendance decisions — the approvals model (since step 1h-2)
 
@@ -174,7 +280,7 @@ needs nothing has `approvals: []`.
 | Subject | Opened when | `requestedBy` (the maker) | Holds the day? | Approve can change | Reject does (always with a reason) |
 |---|---|---|---|---|---|
 | `MANUAL_ENTRY` | every manual entry, single or bulk (§4.2) | the recording admin | yes | nothing — to correct an entry, enter the day again (AO-6) | the day becomes an **absence**: `ABSENT_EXCUSED` when a leave application that isn't rejected (pending, approved or silently approved — the close-out's rule) covers it, else `ABSENT_UNEXCUSED` (counts toward the auto-exit). Its check-in/out, overtime and units are cleared and its other current decisions are retired; the entered times stay on the decision (`enteredCheckInAt` / `enteredCheckOutAt`); an admin may enter a corrected entry (AN-2, AO-7). **Refused** while the day has a face-verified check-out (the worker checked out by face after the entry): correct the check-in with a new entry without a check-out instead (AO-17, §4.7) |
-| `FORGOTTEN_CHECKOUT` | a day is flagged as a forgotten check-out (§2.1) | the admin who used the flag action; left out when the system flagged it | yes | `checkOutAt`: earlier, between the check-in and the shift end (logged as an adjustment) | **can't be rejected** (422): approve it, moving the time earlier (AJ-13, AJ-14) |
+| `FORGOTTEN_CHECKOUT` | a day is flagged as a forgotten check-out (§2.1) | the admin who used the flag action; left out when the system flagged it | yes | `checkOutAt`: earlier, between the check-in and the day's limit — the shift end, or the moment the assignment ended when that came earlier (§2.1; logged as an adjustment) | **can't be rejected** (422): approve it, moving the time earlier (AJ-13, AJ-14) |
 | `LATE_ARRIVAL` | a check-in after the shift start + the company's grace, when its late-arrival mode is `MANUAL` | left out (the worker's punch) | yes | nothing | still paid for the time worked; the rejection stays as a flag (AJ-14) |
 | `NORMAL_DAY` | a check-in that didn't open `LATE_ARRIVAL`, when the company's normal-day mode is `MANUAL` (AJ-12; a late check-in opens only `LATE_ARRIVAL`, AO-4) | left out | yes | nothing | like a rejected late arrival: paid for the time worked, flagged (AN-3) |
 | `OVERTIME` | overtime recorded at check-out or by a manual entry, when the overtime mode is `MANUAL` (the default, AJ-11) | left out for a check-out; the recording admin for a manual entry | no — only the overtime pay | `approvedMinutes`: 1 up to the minutes recorded | no overtime paid; the day stays paid (AJ-14) |
@@ -237,7 +343,7 @@ day against edits comes with step 1h-3 (AJ-16).
 - A decision that the worker's own punch or the system opened has no maker (`requestedBy` left out): any
   `attendance.approve` holder decides it.
 - **Forgotten check-out:** the admin who used the flag action is kept as `requestedBy`, but flagging isn't
-  entering attendance (the time comes from the shift), so **the flagger may approve it**.
+  entering attendance (the time comes from the shift, or from the ending), so **the flagger may approve it**.
 - **Self-approval shortcut.** Right after a manual entry or a units figure is recorded, inside the same request,
   the service asks whether any **other, active** admin could approve: another `ACTIVE` super-admin, or another
   `ACTIVE` admin holding `attendance.approve` (since step 1h-2 a disabled admin no longer counts). If none can,
@@ -275,7 +381,7 @@ ambiguity."
   "checkInMockLocation": false, "checkInDeviceId": "device-123",
   "checkInFaceVerified": true, "checkInFaceScore": 0.92,
   "checkOutMockLocation": false,  // the other checkOut* fields and overtimeMinutes are left out until check-out
-  "checkOutPrefilled": false,     // since 1h-2: true = checkOutAt is the shift end stamped for a forgotten check-out
+  "checkOutPrefilled": false,     // since 1h-2: true = checkOutAt was pre-filled for a forgotten check-out (its limit, §2.1)
   "approvals": [                  // since 1h-2: the day's current decisions (§3.8), oldest request first; [] when none
     { "id": "uuid", "attendanceId": "uuid", "subject": "LATE_ARRIVAL", "status": "PENDING",
       "requestedAt": "2026-12-05T03:56:00Z", "overdue": false }
@@ -463,7 +569,7 @@ the answer of approve and reject, showing the day after the change):
   "entryMethod": "ONLINE_PUNCH",
   "checkInAt": "2026-12-05T03:28:00Z",
   "checkOutAt": "2026-12-05T14:30:00Z",
-  "checkOutPrefilled": false,         // true = checkOutAt is the shift end stamped for a forgotten check-out
+  "checkOutPrefilled": false,         // true = checkOutAt was pre-filled for a forgotten check-out (its limit, §2.1)
   "overtimeMinutes": 120              // the overtime recorded for the day; unitsCompleted (PIECE_RATE) likewise; left out when empty
 }
 ```
@@ -492,7 +598,7 @@ listed, always in this order, with zeros when nothing waits:
 // ApproveAttendanceRequest — OPTIONAL body of POST /approvals/{approvalId}/approve; each field fits one subject only
 { "approvedMinutes": 90 }                         // OVERTIME: 1 up to requestedMinutes (left out: all of them)
 { "approvedUnits": 38.5 }                         // UNITS: 0 up to requestedUnits, at most 2 decimals, a trailing zero counting as one (left out: all of them)
-{ "checkOutAt": "2026-12-05T11:45:00Z" }          // FORGOTTEN_CHECKOUT: between the check-in and the shift end (left out: the pre-filled shift end)
+{ "checkOutAt": "2026-12-05T11:45:00Z" }          // FORGOTTEN_CHECKOUT: between the check-in and the day's limit (left out: the pre-filled time)
 
 // RejectAttendanceRequest — body of POST /approvals/{approvalId}/reject
 { "reason": "The worker was on leave that day." } // required, 1 to 500 characters after trimming
@@ -529,20 +635,27 @@ here, just plain `@RequestParam` bindings:
 **Response:** `ApiResponse<AttendanceResponse>` (§3.1), `entryMethod: "ONLINE_PUNCH"`, `status: "PRESENT"`,
 `approvals` = the decisions this check-in opened. **Status: 200 OK.**
 
-Business rules (checked in this exact order, step 1h-2):
+Business rules (checked in this exact order, step 1h-2; rule 7 is new in the AO follow-up):
 1. `vacancyApplicationId` must resolve to a currently **ACTIVE** assignment (accepted, not yet ended).
-2. The assignment's open days (checked in, never checked out) are locked. One still **before** its cut-off
-   refuses the check-in: "Still checked in for the shift of 5 Dec 2026: check out first (check-out is taken
+2. The assignment's open days (checked in, never checked out) are locked. One still **before** its closing time
+   (§2.1) refuses the check-in: "Still checked in for the shift of 5 Dec 2026: check out first (check-out is taken
    until 22:00 on 5 Dec 2026)." One **past** it is flagged as a forgotten check-out (§2.1) and the check-in
    goes on.
 3. The shift the check-in belongs to: the one whose check-in window holds it (§2.1). Outside every window →
    `422 CHECK_IN_CLOSED`, nothing saved.
-4. That date must be one of the assignment's employed days — from its first employed day (the later of the day
-   the worker was assigned and the vacancy's start date) to the vacancy's end date: "The shift of 5 Dec 2026 is
-   outside this assignment's working days (1 Dec 2026 to 31 Dec 2026)." (such a day would never be paid).
+4. That date must be one of the assignment's working days — from its day 1 (§2.1) to the vacancy's end date:
+   "The shift of 5 Dec 2026 is outside this assignment's working days (1 Dec 2026 to 31 Dec 2026)." (such a day
+   would never be paid). When the date is before day 1 only because the worker was accepted after that shift,
+   the message says so: "The shift of 1 Dec 2026 is outside this assignment's working days (2 Dec 2026 to 31 Dec
+   2027): the worker was accepted at 20:00 on 1 Dec 2026, too late for that shift." A worker accepted after the
+   vacancy's last shift has no working days at all: "This assignment has no working days: the worker was
+   accepted at 19:00 on 4 Dec 2026, too late for the vacancy's last shift (4 Dec 2026)."
 5. No attendance row may already exist for that date.
-6. The photo must 1:1-match the assigned worker — checked **last**, so a request refused above never costs a
-   face-auth call.
+6. The photo must 1:1-match the assigned worker — checked after every rule above, so a request refused above
+   never costs a face-auth call.
+7. The assignment is read once more after the face check (plan §18 AO-Q3). If it ended during the face call,
+   the check-in is refused with rule 1's message and nothing is saved: the ending has already flagged the open
+   days it saw, so a day opened now would never be flagged.
 
 **Decisions opened** (§2.2, all without a `requestedBy`; the company modes in force on the attendance date):
 `LATE_ARRIVAL` when the check-in is after the shift start plus the grace and the late-arrival mode is `MANUAL`;
@@ -554,10 +667,10 @@ week-off days when the week-off mode is `MANUAL` — next to the other one (befo
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
 | `CHECK_IN_CLOSED` | 422 | Outside every shift's check-in window (§2.1), e.g. "Check-in is closed now: a shift's check-in opens 2 hours before it starts and closes when it ends. The next check-in opens at 07:00 on 6 Dec 2026." Nothing is saved. |
-| `BUSINESS_RULE_VIOLATION` | 422 | Assignment not currently active; still checked in for a shift whose check-out is still taken; the shift's date is outside the assignment's working days; an attendance row for that date already exists; face verification did not match ("Face verification failed - the photo does not match the assigned worker."; the face-auth service may itself reject the photo for quality/liveness — surfaced identically). |
+| `BUSINESS_RULE_VIOLATION` | 422 | Assignment not currently active ("This assignment is not currently active (already ended, or never accepted)." — also when it ended during the face check, rule 7); still checked in for a shift whose check-out is still taken; the shift's date is outside the assignment's working days, or the assignment has none (rule 4); an attendance row for that date already exists; face verification did not match ("Face verification failed - the photo does not match the assigned worker."; the face-auth service may itself reject the photo for quality/liveness — surfaced identically). |
 | `VALIDATION_ERROR` | 400 | Uploaded file unreadable (an `IOException` while reading its bytes); `latitude`/`longitude` sent as a non-number. |
 | `CONFLICT` | 409 | Rare race: two concurrent check-ins for the same assignment/date both pass every check above before either commits — the database's `UNIQUE(vacancy_application_id, attendance_date)` constraint rejects the loser. |
-| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | No `EARLIEST_CHECK_IN_HOURS` / `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` value in force on the date. Both are seeded from 01-Jan-2026 (`V78`), so this only happens if the Payroll Settings data is broken. |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | No `EARLIEST_CHECK_IN_HOURS` / `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` value in force on a date the rules read (the shift's date, and the next date for the closing time, §2.1). Both are seeded from 01-Jan-2026 (`V78`), so this only happens if the Payroll Settings data is broken. |
 | `INTERNAL_ERROR` | 500 | **Gap, not by design:** omitting the required `file` part entirely has no dedicated handler anywhere in this codebase — see §7. |
 
 #### POST `/{vacancyApplicationId}/check-out`
@@ -572,16 +685,27 @@ was fixed at check-in time).
 `overtimeMinutes` possibly set and `approvals` holding a new `OVERTIME` decision when one was opened.
 **Status: 200 OK.**
 
-Business rules (in this order, step 1h-2):
-1. `vacancyApplicationId` must exist (404). There is no "still active" check: a worker whose assignment has
-   just ended can still check out.
-2. An open check-in must exist on the assignment.
-3. **The cut-off** (§2.1): every open day at or past its cut-off is flagged as a forgotten check-out. When no
-   open day still takes its check-out → **`422 CHECK_OUT_CLOSED` — and the flag is saved anyway**: refresh the
-   day, its `FORGOTTEN_CHECKOUT` decision is in the queue (§4.7). The cut-off is checked before the face (it
-   needs no outside call).
-4. The photo must 1:1-match the assigned worker (a refused check-out saves nothing).
-5. **Overtime** — the four exact outcomes:
+Business rules (in this order, step 1h-2; rule 3 is new in the AO follow-up):
+1. `vacancyApplicationId` must exist (404). The assignment's open days (checked in, never checked out) are
+   locked first, and the assignment is read after the lock, so an ending saved before the check-out is always
+   seen.
+2. An open check-in must exist on the assignment: "No open check-in to check out of on this assignment." On an
+   ended assignment the message adds when it ended: "No open check-in to check out of on this assignment (it
+   ended at 14:00 on 1 Dec 2026)."
+3. **An ended assignment takes no check-out** (plan §18 AO-Q3; before, a worker whose assignment had just ended
+   could still check out). Every open day is flagged as a forgotten check-out at its limit (§2.1) →
+   **`422 CHECK_OUT_CLOSED` — and the flags are saved anyway**. The message names the ending and the latest open
+   day: "This assignment ended at 14:00 on 1 Dec 2026, so it takes no more check-outs. The shift of 1 Dec 2026
+   is flagged as a forgotten check-out with the check-out at 14:00 on 1 Dec 2026; an approver may move it
+   earlier." After an extension clash the check-out is the shift end ("This assignment ended at 11:00 on 1 Dec
+   2026, ... with the check-out at 18:00 on 1 Dec 2026; ..."). No face check is made. If the ending is saved
+   while the face is being checked, the check-out is recorded, and the ending then finds the day closed.
+4. **The closing time** (§2.1): every open day at or past its closing time is flagged as a forgotten check-out.
+   When no open day still takes its check-out → **`422 CHECK_OUT_CLOSED` — and the flag is saved anyway**:
+   refresh the day, its `FORGOTTEN_CHECKOUT` decision is in the queue (§4.7). The closing time is checked before
+   the face (it needs no outside call).
+5. The photo must 1:1-match the assigned worker (a refused check-out saves nothing).
+6. **Overtime** — the four exact outcomes:
    1. Checked out before/at the scheduled shift end, or within the grace window after it → no overtime.
    2. Beyond grace, but overtime isn't allowed for this vacancy, or the vacancy has no locked pay terms on
       the attendance date, or Overtime Pay's "starts after" hours aren't reached → still no overtime.
@@ -600,11 +724,11 @@ in this module.
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
-| `CHECK_OUT_CLOSED` | 422 | The open day's cut-off has passed, e.g. "Check-out for the shift of 5 Dec 2026 closed at 22:00 on 5 Dec 2026. The day is flagged as a forgotten check-out with the check-out at the shift end (18:00 on 5 Dec 2026); an approver may move it earlier." **The flag is saved** even though the request failed. |
-| `BUSINESS_RULE_VIOLATION` | 422 | No open check-in to complete on this assignment ("No open check-in to check out of on this assignment."); face verification did not match. |
+| `CHECK_OUT_CLOSED` | 422 | The open day's closing time has passed (rule 4), e.g. "Check-out for the shift of 5 Dec 2026 closed at 22:00 on 5 Dec 2026. The day is flagged as a forgotten check-out with the check-out at the shift end (18:00 on 5 Dec 2026); an approver may move it earlier." Or the assignment has ended (rule 3): "This assignment ended at 14:00 on 1 Dec 2026, so it takes no more check-outs. The shift of 1 Dec 2026 is flagged as a forgotten check-out with the check-out at 14:00 on 1 Dec 2026; an approver may move it earlier." **The flag is saved** even though the request failed. |
+| `BUSINESS_RULE_VIOLATION` | 422 | No open check-in to complete on this assignment ("No open check-in to check out of on this assignment.", or on an ended assignment "No open check-in to check out of on this assignment (it ended at 14:00 on 1 Dec 2026)."); face verification did not match. |
 | `VALIDATION_ERROR` | 400 | Unreadable file; non-numeric latitude/longitude. |
 | `CONFLICT` | 409 | Theoretically possible `@Version` optimistic-lock conflict, though the row lock used to find the open day is the primary concurrency guard here. |
-| `INTERNAL_ERROR` | 500 | Same missing-`file`-part gap as check-in — see §7. (A missing cut-off Payroll Setting gives `500 PAYROLL_RATE_NOT_CONFIGURED`, as check-in.) |
+| `INTERNAL_ERROR` | 500 | Same missing-`file`-part gap as check-in — see §7. (A missing `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` or `EARLIEST_CHECK_IN_HOURS` value gives `500 PAYROLL_RATE_NOT_CONFIGURED`, as check-in.) |
 
 #### GET `/{id}`
 
@@ -691,19 +815,25 @@ required, `checkOutAt` optional (the shift may still be going on).
 
 **Response:** `ApiResponse<ManualAttendanceResponse>` (§3.3). **Status: 200 OK.**
 
-Business rules, in this order (since step 1h-2 a manual entry follows the punch rules, plan §18 AO-5):
+Business rules, in this order (since step 1h-2 a manual entry follows the punch rules, plan §18 AO-5; the AO
+follow-up added the acceptance check in rule 4, rule 8 and the first refusal of rule 10):
 1. `checkOutAt`, when given, can't be before `checkInAt` — 400 "checkOutAt cannot be before checkInAt."
 2. No time in the future — 400 "Attendance can't be recorded for a time still to come."
 3. `vacancyApplicationId` must exist (404). The assignment need not still be active.
-4. The date must be a day payroll walks, and the check-in must come before the assignment ended (plan §18
-   AO-18 — such days used to be accepted and approved, then never paid), checked in this order (all 422):
+4. The date must be a day payroll walks, and the check-in must come before the assignment ended and not before
+   the worker was accepted (plan §18 AO-18 — such days used to be accepted and approved, then never paid),
+   checked in this order (all 422):
    - the application was accepted — "This application was never accepted, so it has no working days to
      record.";
    - the assignment didn't end as a day-1 no-show, which is paid nothing at all — "This assignment ended as a
-     day-1 no-show on 1 Dec 2026, so payroll pays none of its days; no day can be recorded for it." (whether
-     entering day 1 should instead undo the no-show is still open, plan §18 AO-Q5);
-   - the date is one of the employed days — the same rule and message as check-in ("The shift of 4 Dec 2026 is
-     outside this assignment's working days (1 Dec 2026 to 31 Dec 2026).");
+     day-1 no-show on 1 Dec 2026, so payroll pays none of its days; no day can be recorded for it." (decided
+     22 Dec, plan §18 AO-Q5: this stays refused; undoing a no-show would be an admin action of its own);
+   - the assignment has working days at all — "This assignment has no working days: the worker was accepted at
+     19:00 on 4 Dec 2026, too late for the vacancy's last shift (4 Dec 2026)." (§2.1, AO-Q4);
+   - the date is one of the working days, from day 1 (§2.1) — the same rule and messages as check-in ("The shift
+     of 4 Dec 2026 is outside this assignment's working days (1 Dec 2026 to 31 Dec 2026).", or, for a date
+     before day 1 because the worker was accepted after that shift, "... (2 Dec 2026 to 31 Dec 2027): the worker
+     was accepted at 20:00 on 1 Dec 2026, too late for that shift.");
    - the date isn't after the day the assignment ended — "The assignment ended on 3 Dec 2026, so the shift of
      4 Dec 2026 can't be recorded: payroll pays no day after the ending." The ending day itself is accepted,
      but see the next check;
@@ -712,14 +842,26 @@ Business rules, in this order (since step 1h-2 a manual entry follows the punch 
      at 00:15 on 5 Dec ends the assignment before that date's 09:00 shift, so that shift can't be entered —
      "The assignment ended at 00:15 on 5 Dec 2026, so a check-in at 09:00 on 5 Dec 2026 can't be recorded:
      attendance must start before the ending." A worker removed at 17:00 after working from 09:00 can still
-     have that day entered.
+     have that day entered;
+   - `checkInAt` is **not before the acceptance** (the vacancy application's `respondedAt`, compared to the
+     minute as the app shows both times; plan §18 AO-Q4). Day 1 can be the acceptance date itself, so the date
+     check alone would let in a check-in from earlier that day — "The worker was accepted at 17:30 on 30 Nov
+     2026, so a check-in at 09:00 on 30 Nov 2026 can't be recorded: attendance must start after the
+     acceptance." A check-in typed as 17:30 for an acceptance at 17:30:40 is accepted.
 5. `checkInAt` must lie inside the check-in window of that date's shift (§2.1, AN-1) — 422 "The check-in must
    be inside the check-in window of the shift of 4 Dec 2026 (07:00 on 4 Dec 2026 to 18:00 on 4 Dec 2026)."
-6. `checkOutAt`, when given, must be **before** that shift's check-out cut-off (§2.1: the shift end plus
-   `FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, 4 hours by default) — the same limit a punch has, so no more overtime can
-   be recorded by hand than by face, and a mistyped next-morning check-out isn't saved as a night of overtime
-   (plan §18 AO-15; longer overtime needs a higher cut-off setting, at most 12 hours) — 422 "The check-out must
-   be before the shift of 4 Dec 2026 stops taking check-outs (22:00 on 4 Dec 2026), the same limit a punch has."
+6. `checkOutAt`, when given, must be **before** that shift's check-out closing time (§2.1: the shift end plus
+   `FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, 4 hours by default, or sooner when the next date's check-in opens first)
+   — the same limit a punch has, so no more overtime can be recorded by hand than by face, and a mistyped
+   next-morning check-out isn't saved as a night of overtime (plan §18 AO-15, AO-Q1; longer overtime needs a
+   higher cut-off setting, at most 12 hours) — 422 "The check-out must be before the shift of 4 Dec 2026 stops
+   taking check-outs (22:00 on 4 Dec 2026), the same limit a punch has." The shift end itself is always
+   allowed: a day that closes at its shift end (§2.1: a 24-hour shift, or a long one whose next check-in opens by
+   then) takes a check-out at the shift end — the full shift, as a forgotten check-out pre-filled there would
+   pay — but none after it: 422 "The check-out can be at most the shift end (08:00 on 2 Dec 2026): the shift of
+   1 Dec 2026 stops taking check-outs at its end, the same limit a punch has." When an ended assignment's own
+   cap (rule 8) comes before the closing time, a check-out past both gets rule 8's message, which names the
+   limit that binds.
 7. When the day already has a row, in this order:
    - a face-verified check-in (`ONLINE_PUNCH`) is never replaced — 422 "This day has a face-verified check-in,
      which a manual entry can't replace. If the worker forgot to check out, flag a forgotten check-out instead.";
@@ -737,19 +879,30 @@ Business rules, in this order (since step 1h-2 a manual entry follows the punch 
      on file — only a rejected entry leaves one like that — can't be left open again: the entry must give a
      check-out — 422 "This day was a forgotten check-out, so it can't be left open again; enter its check-out
      time too (no later than the shift end, 18:00 on 4 Dec 2026)." (AO-17);
-   - on a day that was a forgotten check-out the check-out can't be later than the shift end — 422 "This day was
-     a forgotten check-out, so its check-out can't be later than the shift end (18:00 on 4 Dec 2026).";
+   - on a day that was a forgotten check-out the check-out can't be later than the day's limit (§2.1) — 422
+     "This day was a forgotten check-out, so its check-out can't be later than the shift end (18:00 on 4 Dec
+     2026)." When the assignment ended before that shift end, both messages name the ending instead: "... (no
+     later than the moment the assignment ended, 14:00 on 30 Nov 2026)." (AO-Q3);
    - the rows it may replace: a close-out absence the worker did come for after all, an earlier manual entry,
      and a rejected manual entry (entered again, AN-2).
-8. The resulting check-out (the new one, or the one on file when `checkOutAt` is left out or is the same minute
+8. On an **ended** assignment, an entered `checkOutAt` can't be after the ending (plan §18 AO-Q3; a punch takes
+   no check-out at all then) — 422 "The assignment ended at 14:00 on 30 Nov 2026, so a check-out at 15:00 on 30
+   Nov 2026 can't be recorded: attendance must end by the ending." After an **extension clash** the worker keeps
+   the shift they were on, so the limit is that day's shift end when it is later than the ending — 422 "The
+   assignment ended at 11:00 on 30 Nov 2026 (an extension clash), so this day's check-out can be at most its
+   shift end (18:00 on 30 Nov 2026); a check-out at 18:30 on 30 Nov 2026 can't be recorded."
+9. The resulting check-out (the new one, or the one on file when `checkOutAt` is left out or is the same minute
    as a face-verified check-out) can't be before the check-in — 400. When it is a face-verified check-out, which
    an entry can't change, the message asks for an earlier check-in: "This day's face-verified check-out (12:00
    on 4 Dec 2026) is before this check-in; enter a check-in before it." Otherwise: "The check-out on file (12:00
    on 4 Dec 2026) is before this check-in; enter the check-out time too."
-9. Without any check-out the worker stays checked in, so it is refused while the worker is checked in on
-   another day (422 "The worker is still checked in on another day; record that day's check-out first, or enter
-   this day's check-out time.") and once the day's cut-off has passed (422 "The shift of 4 Dec 2026 no longer
-   takes a check-out (it closed at 22:00 on 4 Dec 2026); enter the check-out time too.").
+10. Without any check-out the worker stays checked in, so it is refused, in this order: once the assignment
+    has ended (422 "The assignment ended at 10:00 on 1 Dec 2026, so this day can't be left open; enter its
+    check-out time too." — an ended assignment takes no check-out, so the day would never close, AO-Q3); while
+    the worker is checked in on another day (422 "The worker is still checked in on another day; record that
+    day's check-out first, or enter this day's check-out time."); and once the day's closing time has passed
+    (422 "The shift of 4 Dec 2026 no longer takes a check-out (it closed at 22:00 on 4 Dec 2026); enter the
+    check-out time too.").
 
 What it saves:
 - A new `MANUAL` / `PRESENT` row, or a correction of the existing row: `entryMethod` is re-stamped `MANUAL`,
@@ -769,7 +922,7 @@ What it saves:
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Missing required field (`fieldErrors`); `checkOutAt` before `checkInAt`; a time in the future; the check-out on file before the new check-in ("The check-out on file (12:00 on 4 Dec 2026) is before this check-in; enter the check-out time too.", or, when it is a face-verified check-out, "This day's face-verified check-out (12:00 on 4 Dec 2026) is before this check-in; enter a check-in before it."). |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | An application never accepted, an assignment that ended as a day-1 no-show, a date outside the assignment's working days or after the day it ended, a check-in at or after the moment the assignment ended (AO-18); check-in outside the window; a check-out at or after the shift's check-out cut-off; a face-verified check-in; a check-out in a different minute from the day's face-verified check-out (AO-17); a forgotten check-out still waiting for its decision; on a forgotten-check-out day, no check-out when none is on file (AO-17) or one past the shift end; no check-out while checked in on another day, or after the cut-off. |
+| `BUSINESS_RULE_VIOLATION` | 422 | An application never accepted, an assignment that ended as a day-1 no-show, an assignment with no working days (accepted after the vacancy's last shift), a date outside the assignment's working days (before day 1, or after the vacancy's end) or after the day it ended, a check-in at or after the moment the assignment ended (AO-18) or before the worker was accepted (AO-Q4); check-in outside the window; a check-out at or after the shift's check-out closing time; a face-verified check-in; a check-out in a different minute from the day's face-verified check-out (AO-17); a forgotten check-out still waiting for its decision; on a forgotten-check-out day, no check-out when none is on file (AO-17) or one past its limit (the shift end, or the moment the assignment ended); on an ended assignment, a check-out after the ending (after an extension clash: after the day's shift end) or no check-out at all (AO-Q3); no check-out while checked in on another day, or after the closing time. |
 | `CONFLICT` | 409 | First-ever-insert race for a brand-new `(vacancyApplicationId, attendanceDate)` pair — nothing exists yet to lock, so the database's unique constraint is the only backstop (documented in the repository's own code as a known, accepted gap, not an oversight). |
 
 #### POST `/manual-entry/bulk`
@@ -787,8 +940,9 @@ is required." / "At most 200 assignments can be entered at once." (400 `VALIDATI
 
 Business rules:
 - The bulk sibling of `/manual-entry` — identical per-item validation/correction/decision/self-approval rules,
-  applied once per id, each against its own assignment's shift and ending (so the check-out cut-off, rule 6
-  above, or a check-in at or after the moment an assignment ended, rule 4, can fail some items and not others).
+  applied once per id, each against its own assignment's shift, acceptance and ending (so the check-out closing
+  time, rule 6 above, a check-in at or after the moment an assignment ended or before its worker was accepted,
+  rule 4, or a check-out after an ending, rule 8, can fail some items and not others).
   The face-verified check-out rule (rule 7) is per item too: a shared `checkOutAt` in the same minute as an
   item's face-verified check-out keeps that punch; a different minute fails that item only.
 - A repeated id is entered **once** (in the order first listed), so `successCount` counts each assignment once
@@ -811,21 +965,26 @@ Business rules:
 No request body — `attendanceId` path variable only. **Response:** `ApiResponse<ManualAttendanceResponse>`.
 **Status: 200 OK.**
 
-Business rules (step 1h-2, plan §18 AO-8):
+Business rules (step 1h-2, plan §18 AO-8; relaxed in the AO follow-up, AO-Q3):
 - The admin's "flag as forgotten check-out" action, for a day checked in but never checked out, **once its
-  shift has ended** (before step 1h-2: at any time). The system flags days the same way (§2.1).
+  shift has ended** (before step 1h-2: at any time) — or at any time once the assignment has ended (since the
+  AO follow-up: the worker can't check out any more, so there is nothing to wait for). The system flags days the
+  same way (§2.1), also when an assignment ends.
 - Refused (422), in this order: no check-in recorded ("Cannot mark a forgotten check-out for a day with no
   check-in recorded."); a check-out already on file — "This day is already flagged as a forgotten check-out."
   when the day was flagged (a day is flagged once — re-flagging used to reset an already-approved day),
-  otherwise "This day already has a check-out recorded."; the shift hasn't ended yet ("The shift of 5 Dec 2026
-  hasn't ended yet (it ends at 18:00 on 5 Dec 2026); the worker can still check out.").
-- Pre-fills `checkOutAt` with the vacancy's own **scheduled** shift-end instant (never an observed time — by
-  definition there is none), sets `checkOutPrefilled: true` for good, records no overtime, and opens a
-  `FORGOTTEN_CHECKOUT` decision with you as `requestedBy`.
+  otherwise "This day already has a check-out recorded."; the shift hasn't ended yet while the assignment still
+  runs ("The shift of 5 Dec 2026 hasn't ended yet (it ends at 18:00 on 5 Dec 2026); the worker can still check
+  out.").
+- Pre-fills `checkOutAt` with the day's **limit** (§2.1): the vacancy's own **scheduled** shift-end instant, or
+  the moment the assignment ended when that came earlier (after an extension clash always the shift end) —
+  never an observed time (by definition there is none), and never before the check-in. Sets
+  `checkOutPrefilled: true` for good, records no overtime, and opens a `FORGOTTEN_CHECKOUT` decision with you
+  as `requestedBy`.
 - `entryMethod` is deliberately left **unchanged** (stays `ONLINE_PUNCH` if the check-in was a real punch) —
   only the check-out side becomes a system stand-in.
 - The decision is never self-approved, but **you may approve it yourself** in the queue (§2.3). The approver
-  may move the time earlier, never later (§4.7); the logged change shows in the day history (below).
+  may move the time earlier, never past the limit (§4.7); the logged change shows in the day history (below).
 - **Known, code-documented limitation:** the governing spec wants the company *owner* specifically to
   approve a forgotten checkout. No company-portal auth/owner concept exists yet, so any `attendance.approve`
   holder approves it for now (AO-14).
@@ -833,7 +992,7 @@ Business rules (step 1h-2, plan §18 AO-8):
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `attendanceId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | No check-in recorded on this row; a check-out already on file (the day is already flagged, or has a real check-out); the shift hasn't ended yet. |
+| `BUSINESS_RULE_VIOLATION` | 422 | No check-in recorded on this row; a check-out already on file (the day is already flagged, or has a real check-out); the shift hasn't ended yet (only while the assignment still runs). |
 
 #### GET `/{attendanceId}/history`
 
@@ -1163,7 +1322,7 @@ No request body, no path or query parameters at all. **Response:** `ApiResponse<
 | `APPROVAL_PENDING` | has a decision still pending: a manual entry, forgotten check-out, late arrival, normal day, overtime or week-off work. In step 1h-2 a pending overtime or week-off decision holds the day too, so each day is credited once, complete (plan §18 AO-1) | decide it in the approvals queue (§4.7) |
 | `CHECKOUT_MISSING` | is `PRESENT` but has no check-out yet | the worker checks out, or the forgotten check-out flow (§2.1, §4.2) |
 | `UNITS_PENDING` | is a `PRESENT` Piece Rate day whose units are not recorded yet, or whose `UNITS` decision is still pending | record the units (§4.3) / decide them in the queue (§4.7) |
-| `FIRST_DAY_PENDING` | is a Salary week-off before the worker's first attendance (e.g. the vacancy starts on a Sunday). It is paid once the worker has attended; a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
+| `FIRST_DAY_PENDING` | is a Salary week-off before the worker's first attendance (e.g. the vacancy starts on a Sunday), on an assignment that has a working day (§2.1). It is paid once the worker has attended; a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
 
 Example (fictional ids):
 
@@ -1203,11 +1362,13 @@ shift is still going on (a night shift ending this morning still takes its check
 marked absent before then; step 1h-2, plan §18 AO-9). The row is `ABSENT_EXCUSED` when a leave application
 that isn't rejected (pending, approved or silently approved) covers the day, otherwise `ABSENT_UNEXCUSED`. It
 starts the day after the assignment's **latest payroll credit** — not after its newest attendance row, so a
-working day missed before a later check-in still gets its absence — and never before the **first employed
-day**: the later of the day the worker was assigned and the vacancy's start date (since step 1f — a worker
-assigned before the vacancy starts is not absent before it starts). It can also **end** an assignment: a
-**day-1 no-show** (only while the worker has no attendance row at all — with a later row a missed first day is
-an ordinary absence), or the auto-exit after `AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row (seeded 3,
+working day missed before a later check-in still gets its absence — and never before the assignment's **day 1**
+(§2.1): a worker assigned before the vacancy starts is not absent before it starts (step 1f), and one accepted
+at 20:00, after that day's 09:00–18:00 shift, is not absent that day (AO follow-up, plan §18 AO-Q4). An
+assignment whose day 1 is after the vacancy's end has no day to close. It can also **end** an assignment: a
+**day-1 no-show** (judged on the first working day from day 1, and only while the worker has no attendance row
+at all — with a later row a missed first day is an ordinary absence; never when every day of the week is a
+week-off), or the auto-exit after `AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row (seeded 3,
 counted on the newest rows; a rejected manual entry that becomes an unexcused absence is checked the same way,
 §4.7). One assignment's close-out failing is logged and skipped; the rest go on. `absencesRecorded` counts these
 rows.
@@ -1215,12 +1376,13 @@ rows.
 **Step 2 — credits, assignment by assignment.** For every accepted assignment whose payroll isn't settled
 (all dates in IST):
 
-1. **Employed window.** From the first employed day to the vacancy's end date, or earlier to the **leaving day**
+1. **Employed window.** From day 1 (§2.1) to the vacancy's end date, or earlier to the **leaving day**
    of an ended assignment: a day-1 no-show has no employed day at all (no credits); an auto-exit ends on the
    absence that triggered it; any other ending (e.g. removed by the company) ends on the day it happened when
    the worker has an attendance row that day, else on the day before. The leaving day never depends on when
-   the sweep happened to run.
-2. **Days walked.** From the day after the latest credit (or the first employed day) up to the **last day whose
+   the sweep happened to run. A worker accepted after the vacancy's last shift has an empty window: nothing is
+   credited and the assignment settles (AO-Q4).
+2. **Days walked.** From the day after the latest credit (or day 1) up to the **last day whose
    shift has ended** or the end of the window, whichever comes first — the close-out's boundary (Step 1), one
    shared rule since plan §18 AO-19: yesterday, or the day before while yesterday's shift is still going on.
    Today may still be going on, so it is never credited. On a night shift (22:00–06:00) a sweep at 00:15
@@ -1247,6 +1409,8 @@ rows.
    - No row on a **week-off** → a paid day off (`SALARY_DAY`) on a **Salary** vacancy, so a full month pays the
      whole salary; nothing on other vacancy types. Exception: while the worker has **no attendance row at all**, a
      Salary week-off waits for day 1 (`FIRST_DAY_PENDING`) — day 1 may still be a no-show, which gets nothing.
+     When the assignment has no working day (every day a week-off, or none before the vacancy's end) there is no
+     no-show to wait for, so the week-off is paid (AO-Q4).
    - `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `ON_LEAVE_PAID` → no credit (an EL leave day is paid later from the
      EL fund, Phase 2). A rejected manual entry is such an absence.
    - No row on a working day → on an **active** assignment the walk stops (`ATTENDANCE_MISSING`); on an
@@ -1390,7 +1554,7 @@ it stands. Each field applies to one subject only (plan §18 AO-6):
 |---|---|---|---|
 | `OVERTIME` | `approvedMinutes` | 1 up to `requestedMinutes` (to pay none, reject it) | all the minutes recorded |
 | `UNITS` | `approvedUnits` | 0 up to `requestedUnits`, at most 2 decimals, a trailing zero counting as one (`38.500` is refused: send `38.5`); the service checks this too | all the units recorded |
-| `FORGOTTEN_CHECKOUT` | `checkOutAt` | from the day's `checkInAt` to the shift end, both included | the pre-filled shift end |
+| `FORGOTTEN_CHECKOUT` | `checkOutAt` | from the day's `checkInAt` to the day's limit, both included: the shift end, or the moment the assignment ended when that came earlier (§2.1) | the pre-filled time (the limit) |
 | `MANUAL_ENTRY`, `LATE_ARRIVAL`, `NORMAL_DAY`, `WEEK_OFF_WORK` | none | approved as they are | — |
 
 **Response:** `ApiResponse<AttendanceApprovalQueueItemResponse>` (§3.8) — the decision and the day after the
@@ -1419,7 +1583,8 @@ Refused, in this order:
 5. Out of range → 400 "approvedMinutes must be between 1 and the 120 minutes recorded; reject the overtime to
    pay none." / "approvedUnits must be between 0 and the 40 units recorded."; for a forgotten check-out 422 "A
    forgotten check-out must be between the check-in (09:05 on 5 Dec 2026) and the shift end (18:00 on 5 Dec
-   2026)."
+   2026)." — or, when the assignment ended before the shift end, "A forgotten check-out must be between the
+   check-in (09:00 on 1 Dec 2026) and the moment the assignment ended (14:00 on 1 Dec 2026)."
 
 Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-.../approve` with
 `{ "approvedMinutes": 90 }` →
@@ -1446,7 +1611,7 @@ Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-...
 | `VALIDATION_ERROR` | 400 | Bean Validation: `approvedMinutes` 0 or negative, `approvedUnits` negative or with more than 2 decimals, a trailing zero counting as one (`fieldErrors`; a caller that doesn't come through HTTP gets the service's own "approvedUnits can have at most 8 digits before the decimal point and 2 after it."); a field that doesn't apply to the subject; minutes or units out of range; a malformed `approvalId`. |
 | `MALFORMED_REQUEST` | 400 | A body that isn't valid JSON (no body at all is fine). |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the check-in to shift end range. |
+| `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the range from the check-in to the day's limit. |
 | `CONFLICT` | 409 | Rare: a concurrent write hit the optimistic lock. Approve and reject lock the day, then the decision, so two admins deciding the same day normally just wait for each other; the second one then gets the 422 "no longer waiting" above. |
 
 #### POST `/api/v1/admin/attendance/approvals/{approvalId}/reject`
@@ -1505,7 +1670,7 @@ Example — reject a manual entry: `POST .../approvals/b2222222-.../reject` with
 
 **Request:** `BulkApproveAttendanceRequest` (§3.8) — `approvalIds`, **1 to 200** (an id listed twice is
 approved once). Each is approved **as it stands** — overtime and units in full, a forgotten check-out at the
-pre-filled shift end — in its own transaction (plan §18 AO-6, AO-12). To allow fewer minutes or units, or an
+pre-filled time (its limit, §2.1) — in its own transaction (plan §18 AO-6, AO-12). To allow fewer minutes or units, or an
 earlier check-out, use the single approve.
 
 **Response:** `ApiResponse<BulkActionResult>` (§3.7). **Status: 200 OK, always** — partial success is the normal
@@ -1634,10 +1799,24 @@ different places — reported exactly as found, not assumed either way:
     §4.2, plan §18 AO-16) returns the day with every decision ever made about it and every edit — including the
     adjustment written when an approver moves a forgotten check-out's time, which the approve answer (a queue
     item) doesn't carry.
-13. **A day-1 no-show who did come (plan §18 AO-Q5).** A manual entry for an assignment that ended as a day-1
-    no-show is refused (§4.2, AO-18). Whether entering day 1 should instead undo the no-show and reopen the
-    assignment waits for a decision.
+13. **Resolved (decided 22 Dec, plan §18 AO-Q5): a day-1 no-show who did come.** A manual entry for an
+    assignment that ended as a day-1 no-show stays refused (§4.2, AO-18). Undoing a no-show, if it is ever
+    needed, would be an admin action of its own (for example, one that first checks whether the place was
+    filled again).
 14. **The queue item doesn't show a face-verified check-out (step 1h-2 review).** A manual entry whose day has
     one can't be rejected (§4.7, AO-17), but neither the queue item nor the report row carries
     `checkOutFaceVerified` — only `GET /{id}` (§4.1) does — so a Reject button can't be hidden up front; the
     frontend shows the 422 message instead. Confirm whether the queue item should carry the flag.
+15. **An ending at the same moment as a punch or an entry (AO follow-up, plan §18 AO-Q3).** The ending flags
+    the open days it can see once it is saved. A manual entry or a check-in saved just after that can leave a
+    day open on an ended assignment (the check-in's second "still active" check after the face call makes this
+    rare). Step 1h-4's hourly job is the backstop; until then use the flag action (§4.2). The pre-fill is never
+    before the check-in, so such a day is never paid extra. Two smaller points: an extension clash in the middle
+    of a shift is pre-filled at a shift end still to come (approving it before then pays the same), and a
+    check-out refused on an ended assignment with several open days names only the latest one.
+16. **Assignments with no working day keep their slot (AO follow-up, plan §18 AO-Q4).** An assignment accepted
+    after its vacancy's last shift (possible before direct assign started refusing it) has no working day: the
+    close-out finds nothing to close on it (it still visits it on every run), it can never be a day-1 no-show, and
+    nothing ends it, so it keeps counting in the vacancy's filled headcount — no code ends assignments at a
+    vacancy's end yet (`VACANCY_ENDED` has no writer). Payroll credits nothing for it and settles it. Old
+    development data can simply be wiped; decide whether such assignments should be ended automatically.

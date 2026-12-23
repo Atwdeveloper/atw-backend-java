@@ -19,15 +19,18 @@ import in.anytimework.atwbackend.masterdata.application.IndustryService;
 import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
 import in.anytimework.atwbackend.payroll.paystructure.api.admin.AdminVacancyPayTermsController;
+import in.anytimework.atwbackend.payroll.paystructure.api.admin.dto.VacancyCostPreviewRequest;
 import in.anytimework.atwbackend.payroll.paystructure.application.VacancyPayOptionsView;
 import in.anytimework.atwbackend.payroll.paystructure.application.VacancyPayTermsView;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.paystructure.domain.VacancyPayChangeKind;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.payroll.statutory.domain.DesignationStatutorySetting;
 import in.anytimework.atwbackend.payroll.statutory.domain.DesignationStatutorySettingRepository;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryRepository;
@@ -116,6 +119,8 @@ class AdminVacancyControllerIntegrationTest {
     private AdminVacancyPayTermsController payTermsController;
     @Autowired
     private VacancyPayTermsService vacancyPayTerms;
+    @Autowired
+    private PayrollSettingLookup payrollSettings;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -266,13 +271,39 @@ class AdminVacancyControllerIntegrationTest {
 
     /** A DAILY draft whose designation has a skill category and a 650.00/day minimum wage in the address's state. */
     private DraftFixture publishableDraft(BigDecimal payRate, List<VacancyPayValueRequest> payValues) {
+        return publishableDraft(payRate, payValues, false);
+    }
+
+    /** {@link #publishableDraft(BigDecimal, List)}, allowing overtime when {@code overtimeAllowed}. */
+    private DraftFixture publishableDraft(BigDecimal payRate, List<VacancyPayValueRequest> payValues,
+                                          boolean overtimeAllowed) {
         CompanyFixture company = createActiveCompanyWithAddress();
         UUID skillCategoryId = createSkillCategory();
         UUID designationId = createDesignation(skillCategoryId);
         createMinimumWageRate(company.stateId(), skillCategoryId, new BigDecimal("650.00"));
         CreateVacancyRequest createRequest = draftRequest(company.companyId(), company.addressId(), designationId,
                 VacancyType.DAILY, payRate, payValues);
-        return new DraftFixture(controller.create(createRequest).data(), designationId);
+        return new DraftFixture(controller.create(overtimeAllowed ? allowingOvertime(createRequest) : createRequest)
+                .data(), designationId);
+    }
+
+    /** The same request with overtime allowed. */
+    private static CreateVacancyRequest allowingOvertime(CreateVacancyRequest b) {
+        return new CreateVacancyRequest(b.companyId(), b.companyAddressId(), b.designationId(), b.vacancyType(),
+                b.headcountRequired(), b.payRate(), b.startDate(), b.endDate(), b.shiftStartTime(), b.shiftEndTime(),
+                b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(), true, b.payValues(),
+                b.transportSafetyConfirmed(), b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(),
+                b.autoRefillEnabled(), b.minimumRating());
+    }
+
+    /** The vacancy form as payroll's live cost box receives it while the admin types (nothing is saved). */
+    private static VacancyCostPreviewRequest costPreviewRequest(VacancyResponse v) {
+        return new VacancyCostPreviewRequest(PayStructureType.valueOf(v.vacancyType().name()), v.company().id(),
+                v.companyAddressId(), v.designation().id(), v.payRate(), v.shiftStartTime(), v.shiftEndTime(),
+                v.lunchDurationMinutes(), v.lunchPaid(), v.weekOffDays(), v.overtimeAllowed(),
+                v.payValues().stream().map(p -> new in.anytimework.atwbackend.payroll.paystructure.api.admin.dto
+                        .VacancyPayValueRequest(p.componentId(), p.value(), p.startsAfterHours())).toList(),
+                null, null);
     }
 
     // ---- create / get ---------------------------------------------------------------------------
@@ -406,13 +437,8 @@ class AdminVacancyControllerIntegrationTest {
     void create_pieceRateAllowingOvertime_isRejectedWithAFieldError() {
         CompanyFixture company = createActiveCompanyWithAddress();
         UUID designationId = createDesignation(null);
-        CreateVacancyRequest b = draftRequest(company.companyId(), company.addressId(), designationId,
-                VacancyType.PIECE_RATE, new BigDecimal("25.00"), List.of());
-        CreateVacancyRequest withOvertime = new CreateVacancyRequest(b.companyId(), b.companyAddressId(),
-                b.designationId(), b.vacancyType(), b.headcountRequired(), b.payRate(), b.startDate(), b.endDate(),
-                b.shiftStartTime(), b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(),
-                b.weekOffDays(), true, b.payValues(), b.transportSafetyConfirmed(), b.trialPeriodDays(),
-                b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(), b.minimumRating());
+        CreateVacancyRequest withOvertime = allowingOvertime(draftRequest(company.companyId(), company.addressId(),
+                designationId, VacancyType.PIECE_RATE, new BigDecimal("25.00"), List.of()));
 
         assertThatThrownBy(() -> controller.create(withOvertime))
                 .isInstanceOf(BusinessRuleException.class)
@@ -521,6 +547,50 @@ class AdminVacancyControllerIntegrationTest {
         assertThat(controller.get(fixture.draft().id()).data().status()).isEqualTo(VacancyStatus.DRAFT);
         assertThatThrownBy(() -> payTermsController.payTerms(fixture.draft().id()))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void publish_overtimeThatCouldNeverBeRecorded_isRefused_locksNothing_andALowerChoicePublishes() {
+        // Plan §18 AO-Q2 on the V78 seeds in force today: a check-out is taken until 4 h after the shift end (this
+        // 09:00-18:00 shift's next check-in opens 13 h after it ends), so overtime starting after the seed's highest
+        // choice, 4 h, could never be recorded. Saving the draft doesn't check it; the cost box shows it and publish
+        // refuses it.
+        LocalDate today = LocalDate.now(clock);
+        assertThat(payrollSettings.getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, today))
+                .as("the seeded cut-off").isEqualByComparingTo("4");
+        assertThat(payrollSettings.getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, today))
+                .as("the seeded earliest check-in").isEqualByComparingTo("2");
+        VacancyPayOptionsView.Option overtime = payTermsController.payOptions(PayStructureType.DAILY).data().options()
+                .stream().filter(o -> o.kind() == ComponentKind.OVERTIME_PAY).findFirst().orElseThrow();
+        assertThat(overtime.startsAfter().upperLimit()).as("the seed's highest choice").isEqualTo(4);
+        DraftFixture fixture = publishableDraft(new BigDecimal("1200.00"), List.of(
+                new VacancyPayValueRequest(overtime.componentId(), overtime.defaultValue(), 4)), true);
+        VacancyResponse draft = fixture.draft();
+        String refusal = "No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out is taken "
+                + "only until 4 h after the shift end (the “Forgotten check-out cut-off” in Payroll Settings). Lower "
+                + "“starts after” to 3 h or ask a Super Admin to raise the cut-off.";
+
+        assertThat(draft.overtimeAllowed()).isTrue();
+        assertThat(controller.costPreview(draft.id()).data().quote().blocks()).containsExactly(refusal);
+        assertThat(payTermsController.costPreview(costPreviewRequest(draft)).data().blocks())
+                .as("the live cost box, before saving").containsExactly(refusal);
+        assertThatThrownBy(() -> controller.publish(draft.id()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage(refusal)
+                .satisfies(e -> assertThat(((BusinessRuleException) e).getFieldErrors())
+                        .extracting(f -> f.field(), f -> f.message()).containsExactly(tuple(null, refusal)));
+        assertThat(controller.get(draft.id()).data().status()).isEqualTo(VacancyStatus.DRAFT);
+        assertThatThrownBy(() -> payTermsController.payTerms(draft.id())).as("nothing is locked")
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        // The fix the message names: 3 h fits inside the 4-hour window, so the vacancy publishes and locks 3 h.
+        UpdateVacancyRequest base = updateRequest(draft, fixture.designationId(), draft.companyAddressId(),
+                draft.vacancyType(), draft.payRate(), draft.headcountRequired(), draft.endDate());
+        controller.update(draft.id(), withPayValues(base, List.of(
+                new VacancyPayValueRequest(overtime.componentId(), overtime.defaultValue(), 3))));
+
+        assertThat(controller.publish(draft.id()).data().status()).isEqualTo(VacancyStatus.PUBLISHED);
+        assertThat(vacancyPayTerms.overtimeStartsAfterHours(draft.id(), today)).hasValue(3);
     }
 
     @Test

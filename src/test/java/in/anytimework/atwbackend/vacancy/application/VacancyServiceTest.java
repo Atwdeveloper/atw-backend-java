@@ -102,9 +102,14 @@ class VacancyServiceTest {
     private final UUID skillCategoryId = UUID.randomUUID();
 
     private VacancyService service() {
+        return service(clock);
+    }
+
+    /** The service with its clock at {@code at}: for the tests that depend on the time of day. */
+    private VacancyService service(Clock at) {
         return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
                 payrollSettingLookup, payTerms, typeRules, adminActorLookup, assignmentLookup, assignmentEndingService,
-                currentAdmin, clock);
+                currentAdmin, at);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -1248,10 +1253,20 @@ class VacancyServiceTest {
     }
 
     private VacancyAssignmentSummary otherActiveAssignment(UUID otherVacancyId, UUID workerId, LocalDate otherStart, LocalDate otherEnd) {
+        return otherActiveAssignmentAcceptedAt(otherVacancyId, workerId, otherStart.atStartOfDay(clock.getZone()).toInstant(),
+                otherStart, otherEnd);
+    }
+
+    /**
+     * Another active 09:00-17:00 booking of the worker, on a vacancy running {@code otherVacancyStart} to
+     * {@code otherEnd}, accepted at {@code acceptedAt}: its days start on its day 1 (plan §18 AO-Q4).
+     */
+    private VacancyAssignmentSummary otherActiveAssignmentAcceptedAt(UUID otherVacancyId, UUID workerId, Instant acceptedAt,
+                                                                    LocalDate otherVacancyStart, LocalDate otherEnd) {
         return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
-                otherStart.atStartOfDay(clock.getZone()).toInstant(), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                acceptedAt, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
                 Set.of(), new BigDecimal("600.00"), false, PayoutFrequency.DAILY, null, null,
-                false, true, otherEnd, null, null, otherStart, null, null, 30, true);
+                false, true, otherEnd, null, null, otherVacancyStart, null, null, 30, true);
     }
 
     @Test
@@ -1417,6 +1432,57 @@ class VacancyServiceTest {
         verify(assignmentEndingService, times(1)).endAssignment(any(), any(), any());
         verify(assignmentEndingService).endAssignment(vacancyId, conflictingWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
         verify(assignmentEndingService, never()).endAssignment(vacancyId, cleanWorkerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+    }
+
+    @Test
+    void update_endDateExtension_otherAssignmentAcceptedBeforeItsVacancyStarts_countsFromThatStart_noFalseConflict() {
+        // Plan §18 AO-Q4: the other booking's days start on its day 1 - its vacancy's start date, 15 Jan 2027, after the
+        // extended window (1 to 10 Jan 2027) - not on the day the worker was accepted for it (26 Nov 2026).
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate extended = vacancy.getEndDate().plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignmentAcceptedAt(UUID.randomUUID(), workerId, Instant.parse("2026-11-26T10:00:00Z"),
+                        LocalDate.of(2027, 1, 15), LocalDate.of(2027, 2, 28))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_otherAssignmentWithNoWorkingDay_isNoConflict() {
+        // Plan §18 AO-Q4: accepted at 18:00 on 25 Nov, after the last 09:00-17:00 shift of a vacancy ending that day,
+        // the other booking's day 1 (26 Nov) is after its end date. It books no day, so it can't overlap the extended
+        // window (21 Nov to 10 Dec) although its dates touch it.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), null,
+                null);
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignmentAcceptedAt(UUID.randomUUID(), workerId, Instant.parse("2026-11-25T18:00:00Z"),
+                        LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 25))));
+
+        service().update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 12, 10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
     }
 
     @Test
@@ -1770,8 +1836,8 @@ class VacancyServiceTest {
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
-                .hasMessage("The trial (1 day) doesn't fit this vacancy: its end date (2026-11-26) has already passed, "
-                        + "so no worker can work it. Extend the vacancy.");
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: a worker joining now would start on 2026-11-27, "
+                        + "after its end date (2026-11-26), so no worker can work it. Extend the vacancy.");
     }
 
     @Test
@@ -1786,8 +1852,65 @@ class VacancyServiceTest {
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
-                .hasMessage("The trial (4 hours) doesn't fit this vacancy: its end date (2026-11-26) has already "
-                        + "passed, so no worker can work it. Extend the vacancy.");
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: a worker joining now would start on "
+                        + "2026-11-27, after its end date (2026-11-26), so no worker can work it. Extend the vacancy.");
+    }
+
+    @Test
+    void publish_afterTodaysShiftHasEnded_countsTheDaysAWorkerCanStillJoinFromTomorrow() {
+        // 18:00 on Fri 27 Nov 2026, after the day's 09:00-17:00 shift ended: a worker accepted now starts on Sat 28 Nov
+        // (plan §18 AO-Q4), so Mon 23 to Sat 28 Nov leaves them one working day - exactly a 1-day trial.
+        Clock evening = Clock.fixed(Instant.parse("2026-11-27T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 23),
+                LocalDate.of(2026, 11, 28), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service(evening).publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: on 2026-11-28 it has 1 working day (week-off "
+                        + "days not counted), and a worker passes a trial only by working longer than it. Shorten the "
+                        + "trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_whileTodaysShiftStillRuns_countsToday() {
+        // 16:59 on Fri 27 Nov: the shift still takes a check-in, so a worker accepted now starts today - Fri 27 and
+        // Sat 28 Nov are 2 working days, more than the 1-day trial.
+        Clock beforeTheShiftEnds = Clock.fixed(Instant.parse("2026-11-27T16:59:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 23),
+                LocalDate.of(2026, 11, 28), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        service(beforeTheShiftEnds).publish(UUID.randomUUID());
+
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_onItsEndDateAfterTheLastShiftEnded_isRefused_aWorkerJoiningNowWouldStartTheNextDay() {
+        Clock evening = Clock.fixed(Instant.parse("2026-11-27T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 20),
+                LocalDate.of(2026, 11, 27), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service(evening).publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: a worker joining now would start on 2026-11-28, "
+                        + "after its end date (2026-11-27), so no worker can work it. Extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
     }
 
     @Test

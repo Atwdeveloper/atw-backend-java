@@ -70,6 +70,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
@@ -122,6 +123,10 @@ import static org.awaitility.Awaitility.await;
  * <p>Since step 1h-2 every check-in, punched or entered by hand, must lie inside its shift's check-in window, and these
  * tests run on the REAL clock, so the fixture's shift is worked out from the current IST time (see
  * {@link #anAssignmentFixture}): the tests pass at any time of day, midnight included.</p>
+ *
+ * <p>Since the AO follow-up to step 1h-2 a manual check-in may not be earlier than the worker's acceptance (plan §18
+ * AO-Q4), and the real {@code directAssign} stamps the acceptance "now", so the fixture moves it an hour back: its
+ * manual entries check in half an hour ago. Day 1 stays the fixture's shift date.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -176,6 +181,8 @@ class AdminAttendanceAuthorizationIntegrationTest {
     private JwtAuthenticationConverter jwtAuthenticationConverter;
     @Autowired
     private Clock clock;
+    @Autowired
+    private JdbcTemplate jdbc;
 
     private static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -299,6 +306,9 @@ class AdminAttendanceAuthorizationIntegrationTest {
 
             VacancyApplicationResponse application = vacancyApplicationController
                     .directAssign(published.id(), new DirectAssignWorkerRequest(worker.id())).data();
+            // Accepted an hour ago (see the class Javadoc): still before this shift ends, so day 1 is unchanged.
+            jdbc.update("UPDATE vacancy_application SET responded_at = responded_at - interval '1 hour' WHERE id = ?",
+                    application.id());
             return new AssignmentFixture(application.id(), worker.id(), company.id(), shiftStartsAt.toLocalDate(), shiftStart);
         });
     }

@@ -19,7 +19,8 @@ import java.util.Optional;
 
 /**
  * The ONE place the Pay Structure code reads settings (design D3): the legal limits the rule checker compares with,
- * and the engine settings the Activate sample and Try it run with, each as of a date.
+ * the engine settings the Activate sample and Try it run with, and the check-out limits vacancy publish compares
+ * overtime's "starts after" hours with (plan §18 AO-Q2), each as of a date.
  *
  * <p><b>Why it uses {@link PayrollSettingReader} and never {@code PayrollSettingLookup}:</b> the lookup throws when a
  * value is missing, and an exception that crosses a {@code @Transactional} proxy marks the caller's whole transaction
@@ -64,6 +65,19 @@ public class PayStructureSettingsReader {
                 value(PayrollSettingKey.BONUS_BASE_CEILING, date).orElse(null),
                 value(PayrollSettingKey.STATUTORY_MIN_OVERTIME_MULTIPLIER, date).orElse(null),
                 value(PayrollSettingKey.STATUTORY_MIN_EL_DAYS_SALARY, date).orElse(null));
+    }
+
+    /**
+     * The forgotten check-out cut-off and the earliest check-in as of {@code date}, for the vacancy quote's check that
+     * overtime can be recorded before a check-out closes (plan §18 AO-Q2). A setting with no value on that date is
+     * {@code null}, which the quote shows as a {@code No value for …} block. Both are whole hours, read as attendance
+     * reads them.
+     */
+    public CheckOutLimits checkOutLimits(LocalDate date) {
+        Objects.requireNonNull(date, "date");
+        return new CheckOutLimits(
+                value(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, date).map(BigDecimal::intValue).orElse(null),
+                value(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, date).map(BigDecimal::intValue).orElse(null));
     }
 
     /**

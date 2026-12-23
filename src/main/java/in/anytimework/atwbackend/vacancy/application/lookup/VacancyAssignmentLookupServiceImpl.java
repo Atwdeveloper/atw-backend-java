@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,13 +43,16 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
     private final VacancyApplicationRepository applications;
     private final VacancyRepository vacancies;
     private final VacancyRefillSignalService refillSignalService;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     VacancyAssignmentLookupServiceImpl(VacancyApplicationRepository applications, VacancyRepository vacancies,
-                                       VacancyRefillSignalService refillSignalService, Clock clock) {
+                                       VacancyRefillSignalService refillSignalService, ApplicationEventPublisher events,
+                                       Clock clock) {
         this.applications = applications;
         this.vacancies = vacancies;
         this.refillSignalService = refillSignalService;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -63,6 +67,11 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
     @Override
     public boolean exists(UUID vacancyApplicationId) {
         return applications.existsById(vacancyApplicationId);
+    }
+
+    @Override
+    public boolean isActive(UUID vacancyApplicationId) {
+        return applications.existsByIdAndStatusAndAssignmentEndedAtIsNull(vacancyApplicationId, VacancyApplicationStatus.ACCEPTED);
     }
 
     @Override
@@ -174,6 +183,10 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
      * attendance module's system-driven endings (AUTO_EXIT_ABSENCE/DAY1_NO_SHOW) AND
      * {@code VacancyService.update}'s end-date-extension overlap check (EXTENSION_CONFLICT) call through,
      * so wiring the trigger here covers every caller at once.
+     *
+     * <p>Its last step publishes {@link VacancyAssignmentEndedEvent} (plan §18 AO-Q3) with the same instant it records as
+     * {@code assignment_ended_at}; the attendance module flags the assignment's open day as a forgotten check-out once
+     * the caller's transaction commits. A refused ending (no active assignment) publishes nothing.</p>
      */
     @Override
     @Transactional
@@ -184,12 +197,14 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
                 .findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)
                 .orElseThrow(() -> new BusinessRuleException("This worker has no currently-active assignment on this vacancy."));
 
-        application.recordAttendanceDrivenEnd(clock.instant(), reason);
+        Instant endedAt = clock.instant();
+        application.recordAttendanceDrivenEnd(endedAt, reason);
         applications.save(application);
 
         vacancy.decrementHeadcountFilled();
         vacancies.save(vacancy);
         refillSignalService.triggerIfEligible(vacancy, reason);
+        events.publishEvent(new VacancyAssignmentEndedEvent(application.getId(), reason, endedAt));
     }
 
     private Vacancy findOwningVacancyOrThrow(VacancyApplication application) {

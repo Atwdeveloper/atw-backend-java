@@ -20,7 +20,9 @@ public record ApproveAttendanceRequest(
                 + "of them); at most 2 decimals, a trailing zero counting as one (send 38.5, not 38.500).")
         @PositiveOrZero @Digits(integer = 8, fraction = 2) BigDecimal approvedUnits,
         @Schema(nullable = true, description = "FORGOTTEN_CHECKOUT only: the real check-out time when known - between the "
-                + "check-in and the shift end (default: the shift end already filled in). The change is logged.")
+                + "check-in and the time filled in when the day was flagged (default: that time). That time is the "
+                + "shift end, or the moment the assignment ended when that came earlier (an extension clash keeps the "
+                + "shift end). The change is logged.")
         Instant checkOutAt
 ) {
 }

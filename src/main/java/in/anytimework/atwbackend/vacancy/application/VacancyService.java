@@ -21,6 +21,7 @@ import in.anytimework.atwbackend.shared.kernel.ActorRefs;
 import in.anytimework.atwbackend.shared.persistence.SortValidation;
 import in.anytimework.atwbackend.shared.persistence.Specifications;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
+import in.anytimework.atwbackend.vacancy.application.lookup.ShiftCalendar;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
@@ -386,8 +387,8 @@ public class VacancyService {
      *
      * <p>Only ACCEPTED assignments that have NOT ended are reopened: an ended assignment's last day does not move
      * with the vacancy. That includes a worker this same update has just ended for
-     * {@link AssignmentEndedReason#EXTENSION_CONFLICT} (he keeps his old end date), which is why this runs after
-     * {@link #resolveExtensionConflicts}: the repository flushes those endings first, so the UPDATE skips him.
+     * {@link AssignmentEndedReason#EXTENSION_CONFLICT} (the worker keeps the old end date), which is why this runs after
+     * {@link #resolveExtensionConflicts}: the repository flushes those endings first, so the UPDATE skips them.
      * Credits already made are untouched - a forfeited unpaid-trial credit stays forfeited; the sweep only adds the
      * days that are still missing. One UPDATE for the whole vacancy
      * ({@link VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}); it runs under the vacancy row
@@ -414,10 +415,12 @@ public class VacancyService {
      * and checks whether any of them overlaps the newly-ADDED period only (from the day after the OLD end
      * date through the NEW end date - the days already covered before this extension were never in
      * question). "Overlaps" is judged against that other assignment's own effective working window -
-     * {@link VacancyAssignmentSummary#assignmentStartedAt()} through {@link VacancyAssignmentSummary#vacancyEndDate()} -
-     * since {@code VacancyAssignmentSummary} deliberately carries no separate "worker-specific end date"
-     * concept (a worker's own participation is governed by the vacancy's shared {@code endDate}, exactly
-     * like this very rule).
+     * its day 1 ({@link VacancyAssignmentSummary#firstEmployedDay}, plan §18 AO-Q4: a worker accepted before that
+     * vacancy starts is not booked before it starts, and one accepted after that day's shift ended starts the next day)
+     * through {@link VacancyAssignmentSummary#vacancyEndDate()}; an assignment whose day 1 falls after its vacancy's end
+     * date books no day at all, so it never conflicts - since {@code VacancyAssignmentSummary} deliberately carries no
+     * separate "worker-specific end date" concept (a worker's own participation is governed by the vacancy's shared
+     * {@code endDate}, exactly like this very rule).
      *
      * <p>On a genuine overlap: ends that worker's assignment HERE AND NOW via
      * {@link VacancyAssignmentEndingService#endAssignment} (reason {@link AssignmentEndedReason#EXTENSION_CONFLICT} -
@@ -426,9 +429,9 @@ public class VacancyService {
      * attendance module's own system-driven endings use - see {@code VacancyAssignmentLookupServiceImpl}).
      * This codebase has no mechanism for a FUTURE-dated/deferred assignment ending (every ending here is
      * recorded at the instant it is decided - see {@link AssignmentEndedReason#EXTENSION_CONFLICT}'s own
-     * Javadoc), so "keeps his old end date" is realized as "his assignment ends now, with the vacancy's own
+     * Javadoc), so "keeps his old end date" is realized as "the worker's assignment ends now, with the vacancy's own
      * (already-extended) {@code endDate} giving the auto-refill signal a full runway to work with" rather
-     * than literally continuing him on paper until the old date then stopping - a deliberate, documented
+     * than literally continuing the worker on paper until the old date then stopping - a deliberate, documented
      * interpretation given what this codebase can actually express, not an oversight.</p>
      */
     private void resolveExtensionConflicts(Vacancy vacancy, LocalDate previousEndDate, LocalDate newEndDate) {
@@ -452,8 +455,11 @@ public class VacancyService {
             if (!summary.active() || summary.vacancyId().equals(thisVacancyId)) {
                 continue;
             }
-            LocalDate otherAssignmentStart = summary.assignmentStartedAt().atZone(clock.getZone()).toLocalDate();
+            LocalDate otherAssignmentStart = summary.firstEmployedDay(clock.getZone());
             LocalDate otherAssignmentEnd = summary.vacancyEndDate();
+            if (otherAssignmentStart.isAfter(otherAssignmentEnd)) {
+                continue; // accepted after that vacancy's last shift ended: it books no day
+            }
             if (!windowStart.isAfter(otherAssignmentEnd) && !otherAssignmentStart.isAfter(windowEnd)) {
                 return true;
             }
@@ -478,8 +484,9 @@ public class VacancyService {
      *       Overtime Pay is one of the blocks (plan §18 AJ-5).</li>
      *   <li>The trial (plan §18 AJ-6), and a refusal also rolls payroll's lock back: within the cap in force today
      *       ({@link #validateTrial}; the draft may have been saved under a higher one, and the trial can't change
-     *       after publish), and it must fit inside the working days a worker can still join for (from the later of
-     *       {@code startDate} and today), with time to spare: a trial is passed only by working longer than it
+     *       after publish), and it must fit inside the working days a worker can still join for (from day 1 of a
+     *       worker joining now, plan §18 AO-Q4: the later of {@code startDate} and today, or the next day once that
+     *       day's shift has ended), with time to spare: a trial is passed only by working longer than it
      *       ({@link #checkTrialFits}).</li>
      *   <li>ONLY for a {@code SALARY} or {@code DAILY} vacancy: the quote's gross pay per day (the pay rate plus the
      *       Benefits paid on top; Salary divided by the "salary minimum-wage check: days" setting) is compared
@@ -509,8 +516,11 @@ public class VacancyService {
 
         VacancyPayQuote quote = payTerms.lockAtPublish(vacancy.getId(), toPayFacts(vacancy), currentAdmin.id().orElse(null));
         validateTrial(vacancy.getVacancyType(), vacancy.getTrialPeriodDays(), vacancy.getTrialPeriodHours(), today);
-        checkTrialFits(vacancy, latest(vacancy.getStartDate(), today), vacancy.getEndDate(),
-                toMinutes(quote.payableHours()), "Shorten the trial or extend the vacancy.");
+        // The days a worker can still join for start on the day 1 of one accepted now (plan §18 AO-Q4).
+        LocalDate firstJoinableDay = ShiftCalendar.firstEmployedDay(clock.instant(), vacancy.getStartDate(),
+                vacancy.getShiftStartTime(), vacancy.getShiftEndTime(), clock.getZone());
+        checkTrialFits(vacancy, firstJoinableDay, vacancy.getEndDate(), toMinutes(quote.payableHours()),
+                "Shorten the trial or extend the vacancy.");
         List<String> warnings = new ArrayList<>(quote.warnings());
 
         // Gross-pay cap: SALARY/DAILY only - payroll gives no gross pay per day for HOURLY/PIECE_RATE, so the
@@ -713,7 +723,8 @@ public class VacancyService {
                 vacancy.getCreatedAt());
     }
 
-    private static Set<DayOfWeek> toWeekOffDaySet(String[] weekOffDays) {
+    /** The vacancy's stored week-off day names as days. Package-private: direct assign reads them too. */
+    static Set<DayOfWeek> toWeekOffDaySet(String[] weekOffDays) {
         Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
         for (String day : weekOffDays) {
             days.add(DayOfWeek.valueOf(day));
@@ -778,9 +789,10 @@ public class VacancyService {
 
     /**
      * Refuses a trial no worker could ever pass (plan §18 AJ-6). The window is the days a worker can still join and
-     * work, {@code from} to {@code to} (both included): at {@link #publish} from the later of {@code startDate} and
-     * today (nobody can join before publish, so a day already gone never counts), and on {@link #update} from a start
-     * date moved later. Its working days are those dates minus the week-off days (an overnight shift counts on the day
+     * work, {@code from} to {@code to} (both included): at {@link #publish} from day 1 of a worker accepted now
+     * ({@link ShiftCalendar#firstEmployedDay}, plan §18 AO-Q4: the later of {@code startDate} and today, or the next day
+     * once that day's shift has ended - nobody can join before publish, so a shift already over never counts), and on
+     * {@link #update} from a start date moved later. Its working days are those dates minus the week-off days (an overnight shift counts on the day
      * it starts). A trial is passed only by working LONGER than it (attendance's {@code isTrialPassed}: for a 4-hour
      * trial 4h00m is not yet passed, 4h01m is), so the window must offer more than the trial: a Salary trial needs more
      * working days than its days; any other type's trial needs more paid time than its hours, counting working days x
@@ -833,11 +845,15 @@ public class VacancyService {
         }
     }
 
-    /** At publish, a vacancy whose end date has already passed leaves no day to work a trial in. */
+    /**
+     * At publish, a worker joining now would start after the vacancy's end date (it has passed, or its last shift has
+     * ended), which leaves no day to work a trial in. {@link #update} never gets here: its dates are validated (the end
+     * date never before the start date).
+     */
     private static void rejectIfEnded(String trial, LocalDate from, LocalDate to) {
         if (from.isAfter(to)) {
-            throw new BusinessRuleException("The trial (" + trial + ") doesn't fit this vacancy: its end date (" + to
-                    + ") has already passed, so no worker can work it. Extend the vacancy.");
+            throw new BusinessRuleException("The trial (" + trial + ") doesn't fit this vacancy: a worker joining now would "
+                    + "start on " + from + ", after its end date (" + to + "), so no worker can work it. Extend the vacancy.");
         }
     }
 

@@ -9,9 +9,11 @@ import org.springframework.http.HttpStatus;
  * <ul>
  *   <li>{@code CHECK_IN_CLOSED}: a check-in outside every shift's check-in window (plan §18 AM-12, AN-1). Nothing was
  *       saved.</li>
- *   <li>{@code CHECK_OUT_CLOSED}: a check-out at or after the forgotten check-out cut-off (AL-10). The day WAS flagged
- *       as a forgotten check-out (pre-filled at the shift end) and that flag is saved: it waits for an approver, who may
- *       move the time earlier.</li>
+ *   <li>{@code CHECK_OUT_CLOSED}: a check-out at or after the day's check-out closing time: the forgotten check-out
+ *       cut-off, or the next date's check-in opening when that is sooner, never before the shift end (AL-10, AO-Q1);
+ *       or, once the assignment has ended, any check-out of a day still open (AO-Q3). The day WAS flagged as a
+ *       forgotten check-out (pre-filled at the shift end, or at the ending when that came earlier) and that flag is
+ *       saved: it waits for an approver, who may move the time earlier.</li>
  * </ul>
  */
 public class AttendanceTimeLimitException extends ApplicationException {

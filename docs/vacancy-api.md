@@ -39,12 +39,27 @@ endings feed.
 >   `V77__vacancy_trial_unit.sql` cleared old values in the unused unit (no code ever read them) and added a
 >   database CHECK that keeps it that way.
 > - **The trial is Tier 1 now** (locked the moment the vacancy is published, §3.2), and Publish refuses a trial no
->   worker could pass (§5.1 `POST /{id}/publish`, step 4): it counts from the later of `startDate` and today, and
->   re-checks the trial cap in force that day. Until the first worker joins, a published vacancy's `startDate` can
->   still move, but a start moved later must still leave the trial room (§5.1 `PUT /{id}`, item 3).
+>   worker could pass (§5.1 `POST /{id}/publish`, step 4): it counts from the later of `startDate` and today (since
+>   the 23 Dec follow-up below: from day 1 of a worker joining now, §3.7), and re-checks the trial cap in force that
+>   day. Until the first worker joins, a published vacancy's `startDate` can still move, but a start moved later
+>   must still leave the trial room (§5.1 `PUT /{id}`, item 3).
 > - **`overtimeAllowed: true` needs an active Overtime Pay with a value** in the type's Pay Structure in force
 >   (never Piece Rate): a `422` with a `fieldErrors` entry on `overtimeAllowed` on Create/Update, and a block at
 >   Publish. Pay options have a new `overtimeOffered` flag: show the "Overtime allowed" switch only when it is `true`.
+
+> **Follow-up to payroll redesign step 1h-2 (23 Dec 2026): new refusals, and what an ending does.** The answers to
+> the step 1h-2 review's questions AO-Q1 to AO-Q4 (plan `docs/payroll-redesign-plan.md` §18 AO). No request or
+> response field changed.
+> - **Day 1 of an assignment** is the first shift whose check-in window was still open when the worker was
+>   accepted, never dated before the acceptance date (§3.7).
+> - **Publish** has a new block: overtime that can never be recorded, because Overtime Pay's "starts after" hours
+>   don't fit before the day's check-out closes. The cost preview shows it too. The trial must now fit from day 1
+>   of a worker joining now, and the refusal when that day is after `endDate` is reworded (§5.1
+>   `POST /{id}/publish`, steps 3 and 4; `GET /{id}/cost-preview`).
+> - **Direct assign** refuses a vacancy on which a worker assigned now would have no working day left (§5.2).
+> - **Every ending** (a removal, an extension clash, the attendance auto-exit or day-1 no-show) flags the worker's
+>   open day as a forgotten check-out (§3.3).
+> - **Extension clash:** the worker's other assignment is counted from its day 1 (§5.1 `PUT /{id}`, item 4).
 
 > ## Admin-console-only — there is no worker or company portal yet
 >
@@ -200,6 +215,17 @@ A worker whose assignment ended can later be **directly re-assigned to the same 
 brand-new row with the same (vacancy, worker) pair, which is why the database only enforces "at most one
 *currently active* row per (vacancy, worker)", not "at most one ever".
 
+**What an ending does to the worker's open day** (since the 23 Dec follow-up, plan §18 AO-Q3). An ended assignment
+takes no more check-outs. So every ending — a removal (§5.2), an extension clash (§5.1 `PUT /{id}`, item 4), and
+the attendance module's auto-exit and day-1 no-show — is passed on to the attendance module. A moment after the
+ending is saved, it flags the worker's **open day** on that assignment (checked in, never checked out) as a
+**forgotten check-out**: the check-out is pre-filled at the shift end, or at the moment the assignment ended when
+that came earlier (never before the check-in), no overtime is recorded, and a `FORGOTTEN_CHECKOUT` decision waits
+for an approver (`docs/attendance-api.md`). After an **extension clash** the pre-fill is always the shift end: the
+worker keeps the shift they were on, because the company's extension caused the clash. So a clash in the middle of
+a shift is pre-filled at a shift end still to come, and approving it before that time pays the same. The ending
+itself never waits for this and never fails because of it.
+
 ### 3.4 `headcountFilled` and `firstApplicantAt` — system-maintained, set only by §5.2
 
 Both fields are read-only on every vacancy endpoint in §5.1 — there is no request field for either on
@@ -233,6 +259,28 @@ accepts/rejects it. **No endpoint anywhere in this codebase reads, lists, or dec
 application, and nothing ever constructs one** — `POST .../applications/assign` (§5.2) always creates an
 already-`ACCEPTED` row directly; it never touches a pre-existing `PENDING` one, because none can exist.
 Treat this as scaffolding for later, not a hidden endpoint to go looking for (see §8, Open Question 6).
+
+### 3.7 Day 1 of an assignment — the first shift the worker can work
+
+*(Since the 23 Dec follow-up, plan §18 AO-Q4.)* An assignment's **day 1** is the first shift whose check-in window
+was still open when the worker was accepted (`respondedAt`, in IST): the acceptance date, or `startDate` when that
+is later — unless that shift had already ended at the acceptance; then the next date. A shift is named by the date
+it starts on: the 22:00–06:00 shift of 1 Dec runs until 06:00 on 2 Dec. The worker's **first working day** is
+day 1, or the first date after it that is not one of the `weekOffDays`.
+
+- Accepted at 17:30 onto a 09:00–18:00 vacancy that has started: day 1 is that day, because its check-in window is
+  open until 18:00. A worker with no attendance at all who doesn't check in by then is a day-1 no-show.
+- Accepted at 20:00, after that day's 09:00–18:00 shift ended: day 1 is the next day. The day of the acceptance is
+  neither an absence nor a day-1 no-show.
+- **Never goes back:** day 1 is never dated before the acceptance date. Accepted at 01:00 on 2 Dec onto a
+  22:00–06:00 vacancy: day 1 is the shift of 2 Dec, from 22:00 that evening, not the shift of 1 Dec still running at
+  01:00.
+- When every day of the week is a week-off, the assignment has no working day.
+
+The same rule is used everywhere: direct assign (§5.2), Publish's trial fit (§5.1 `POST /{id}/publish`, step 4),
+the extension-clash check (§5.1 `PUT /{id}`, item 4), and the attendance module's check-in, close-out, day-1 no-show
+check and manual entries (`docs/attendance-api.md`). `VacancyApplicationResponse` doesn't show day 1 yet: a
+`firstWorkingDay` field is deferred.
 
 ---
 
@@ -569,9 +617,12 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
    each one, if they hold another currently-active assignment elsewhere whose own window overlaps the
    newly-added date range (the day after the *old* `endDate` through the *new* one), **that worker's
    assignment on *this* vacancy is ended immediately**, reason `EXTENSION_CONFLICT` (cross-reference §5.3
-   — this may also raise a refill signal). This models "a worker whose extended days overlap another
-   booking keeps his old end date" as an immediate ending, since this codebase has no concept of a
-   future-dated/scheduled assignment ending.
+   — this may also raise a refill signal). The other assignment's window runs from **its day 1** (§3.7) to its
+   vacancy's `endDate`; one whose day 1 falls after that `endDate` books no day, so it never clashes (since the
+   23 Dec follow-up; before, the window started on the raw acceptance date). This models "a worker whose extended
+   days overlap another booking keeps their old end date" as an immediate ending, since this codebase has no
+   concept of a future-dated/scheduled assignment ending. A worker checked in on this vacancy at that moment has
+   the open day flagged as a forgotten check-out, pre-filled at the shift end (§3.3).
 5. **Does not** re-validate that a changed `designationId`/`companyAddressId` pair (only possible while
    `DRAFT`) still belong together — relies on a composite database foreign key to make a mismatched pair
    structurally impossible. A violation here is not a clean `400` (see errors below).
@@ -609,19 +660,25 @@ populates `warnings`. **Status: 200 OK.**
      missing, or the shift has no paid hours;
    - the quote has a **block**: below the minimum wage (`SALARY`/`DAILY`/`HOURLY`; checked as the engine pays,
      with the Benefits inside the rate removed — the message names the lowest passing rate), Bonus % below the
-     legal minimum, Salary EL days below the floor, a missing legal-limit setting, or (step 1g)
+     legal minimum, Salary EL days below the floor, a missing legal-limit setting, (step 1g)
      `overtimeAllowed: true` while today's version has no active Overtime Pay (e.g. the Pay Structure changed
      after the draft was saved; the same text as on Create, but here — like every block — its `fieldErrors`
-     entry has no `field`, i.e. `null`).
+     entry has no `field`, i.e. `null`), or (since the 23 Dec follow-up) overtime that can never be recorded. A
+     day takes its check-out only until its closing time (with the seeded settings, 4 h after the end of any
+     shift of up to 18 hours), so Overtime Pay's "starts after" hours must be less than that, e.g. *"No overtime
+     can be recorded on this vacancy: it starts after 4 h, but a check-out is taken only until 4 h after the shift
+     end (the “Forgotten check-out cut-off” in Payroll Settings). Lower “starts after” to 3 h or ask a Super Admin
+     to raise the cut-off."* The rule and the other texts: `docs/payroll-api.md` §6.12, "The overtime block".
    Otherwise it saves the lock: the version, **every** value in force (defaults too) and the quote, effective
    today (IST). A vacancy is locked once; its quote's `warnings` (e.g. Overtime below the legal multiplier)
    become the response's `warnings`.
 4. **The trial** (step 1g). First, it must be within the cap **in force today** (Create, item 4: e.g. *"'trialPeriodHours'
    (5) exceeds the maximum allowed for a non-SALARY vacancy (4 hours)."*): the draft may have been saved under a
    higher cap, and after publish the trial can't change. Then it **must fit** inside the working days a worker
-   can still join for: from the **later of `startDate` and today** (nobody can join before publish, so days
-   already gone don't count) to `endDate`, both included, without the `weekOffDays` (an overnight shift counts on
-   the day it starts). A worker passes a trial only by working **longer** than it (4h00m of a 4-hour trial is not
+   can still join for: from **day 1 of a worker joining now** (§3.7: the later of `startDate` and today, or the
+   next day when that day's shift has already ended — nobody can join before publish, so a shift already over
+   doesn't count) to `endDate`, both included, without the `weekOffDays` (an overnight shift counts on the day it
+   starts). A worker passes a trial only by working **longer** than it (4h00m of a 4-hour trial is not
    yet passed, 4h01m is), so the vacancy must offer more than the trial: a `SALARY` vacancy needs more working
    days than `trialPeriodDays` (a 2-day trial needs 3); any other type needs more paid time than
    `trialPeriodHours`, counting working days × the shift's paid time per day (the quote's `payableHours`: the
@@ -630,9 +687,10 @@ populates `warnings`. **Status: 200 OK.**
    2026-12-07 it has 2 working days (week-off days not counted), and a worker passes a trial only by working
    longer than it. Shorten the trial or extend the vacancy."* or *"The trial (4 hours) doesn't fit this vacancy:
    on 2026-12-01 it has 3 h of paid work (1 working day x 3 h), and a worker passes a trial only by working longer
-   than it. Shorten the trial or extend the vacancy."* (paid time reads like `7 h 40 min`). A vacancy whose
-   `endDate` has already passed has no day left: *"The trial (1 day) doesn't fit this vacancy: its end date
-   (2026-11-26) has already passed, so no worker can work it. Extend the vacancy."* A vacancy without a trial
+   than it. Shorten the trial or extend the vacancy."* (paid time reads like `7 h 40 min`). When a worker joining
+   now would start after `endDate` (it has passed, or its last shift has ended), no day is left: *"The trial (1
+   day) doesn't fit this vacancy: a worker joining now would start on 2026-11-27, after its end date (2026-11-26),
+   so no worker can work it. Extend the vacancy."* A vacancy without a trial
    (`null` or `0`) skips this step. A shift with no paid hours never gets here — step 3 already refuses it (*"The
    shift has no paid hours: check the shift times and the unpaid lunch."*); this step's own message for that case
    (*"The trial (4 hours) can't be passed: this vacancy's shift has no paid hours."*) is only a backstop. The fit
@@ -650,7 +708,7 @@ populates `warnings`. **Status: 200 OK.**
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
-| `BUSINESS_RULE_VIOLATION` | 422 | Not currently `DRAFT`; a night shift without `transportSafetyConfirmed`; anything payroll refuses in step 3, `overtimeAllowed` without an active Overtime Pay included (each message names the figure and the threshold, e.g. *"The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3). Raise the pay rate to at least ₹634.65 a day."*); a trial over today's cap or one no worker could pass (step 4); gross-pay cap exceeded under `BLOCK` enforcement. |
+| `BUSINESS_RULE_VIOLATION` | 422 | Not currently `DRAFT`; a night shift without `transportSafetyConfirmed`; anything payroll refuses in step 3, `overtimeAllowed` without an active Overtime Pay and overtime that can never be recorded included (each message names the figure and the threshold, e.g. *"The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3). Raise the pay rate to at least ₹634.65 a day."*); a trial over today's cap or one no worker could pass (step 4); gross-pay cap exceeded under `BLOCK` enforcement. |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | The night shift window, the trial cap setting of a vacancy with a trial, or, when the cap is set and exceeded, the gross-pay-cap enforcement setting has no value for today — a configuration gap on ATW's own side; an admin must configure the missing value first. |
 
 #### GET `/{id}/cost-preview`
@@ -665,11 +723,14 @@ there is no "list of cost previews" to compare it against (§7). **Status: 200 O
    publish is always reflected.
 2. **`DRAFT` vacancy** (`locked: false`): today's Pay Structure version with the company's picks — exactly
    what Publish would quote right now, `blocks` included (since step 1g also `overtimeAllowed` without an active
-   Overtime Pay), so the form can show them before publishing. Publish's trial check (step 4) is not part of
+   Overtime Pay, and since the 23 Dec follow-up overtime that can never be recorded), so the form can show them
+   before publishing. Publish's trial check (step 4) is not part of
    the quote.
 3. **Published vacancy** (`locked: true`): the **locked** version and values (never re-picked), with today's
    law, Payroll Settings and minimum wage, and the vacancy's **current** `payRate` (it can only have gone up
-   since publish).
+   since publish). Because the settings are today's, the overtime block can appear here after publish (a Super
+   Admin lowered the cut-off or raised the earliest check-in); the vacancy stays published and its locked
+   "starts after" doesn't change.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -772,7 +833,13 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
 
 1. Validated, in order: the vacancy must exist and currently be `PUBLISHED`; it must have an open slot
    (`headcountFilled < headcountRequired`); the worker must exist and currently be `ACTIVE`; the worker
-   must not already be actively assigned to this same vacancy (§3.3).
+   must not already be actively assigned to this same vacancy (§3.3); and (since the 23 Dec follow-up) a
+   worker assigned now must have a working day left. Their day 1 would be the first shift still open now (§3.7),
+   and the first working day from it (week-off days skipped) must not be after `endDate`. Otherwise `422` and
+   nothing changes: *"This vacancy has no working day left: a worker assigned now could first work on
+   2026-11-28, after its end date (2026-11-27). Extend the vacancy's end date first."* (assigned at 18:00 on
+   27 Nov, the last day of a 09:00–17:00 vacancy), or, when every day of the week is a week-off, *"This vacancy
+   has no working day: every day of the week is a week-off."*
 2. On success: increments `headcountFilled`, and — **only the first time** this vacancy ever gets an
    accepted application — stamps `firstApplicantAt` (unlocks Tier 2 field locks, §3.2/§3.4).
 3. Also **unconditionally closes** any currently-`OPEN` auto-refill signal for this vacancy (§5.3) — a
@@ -785,7 +852,7 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | Vacancy isn't currently `PUBLISHED`; no open slot (`headcountFilled` already equals `headcountRequired`); the worker is already actively assigned to this same vacancy. |
+| `BUSINESS_RULE_VIOLATION` | 422 | Vacancy isn't currently `PUBLISHED`; no open slot (`headcountFilled` already equals `headcountRequired`); the worker is already actively assigned to this same vacancy; no working day left before `endDate`, or every day of the week is a week-off (item 1). |
 | `VALIDATION_ERROR` | 400 | `workerId` doesn't exist, is soft-deleted, or isn't currently `ACTIVE` ("Unknown or inactive worker."), or is missing/null from the body (Bean Validation). |
 | `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON. |
 
@@ -819,6 +886,9 @@ reachable through this endpoint).
 6. Immediately afterward, in the same transaction, checks whether this vacancy is now eligible for an
    auto-refill signal (§5.3) — **this endpoint itself never searches for, queues, or notifies a
    replacement worker.**
+7. Once the removal is saved, the worker's open day on this assignment (checked in, never checked out), if any,
+   is flagged as a forgotten check-out, pre-filled at the earlier of the shift end and the removal moment (§3.3;
+   since the 23 Dec follow-up). It happens a moment later, in the background: the response doesn't wait for it.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -980,6 +1050,10 @@ this module, endpoint by endpoint:
 11. **`GET /{vacancyId}/applications` has no explicit default sort** — no `@PageableDefault` on the
     endpoint, and the repository query behind it has no baked-in `ORDER BY` either. Row order is
     unspecified unless the caller passes an explicit `sort` query param.
+12. **Known gap: assignments with no working day, made before the 23 Dec follow-up** (a worker accepted after
+    the vacancy's last shift had ended, §3.7). They are never closed out and keep their headcount slot, because
+    the `VACANCY_ENDED` ending isn't wired yet; attendance refuses every check-in and entry for them. Direct
+    assign now refuses to make new ones (§5.2). Only dev data is known to have them (plan §18 AO-Q4).
 
 ---
 

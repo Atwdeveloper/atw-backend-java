@@ -344,7 +344,12 @@ public class DevSeedVacancies {
         return application.getId();
     }
 
+    /**
+     * A backdated acceptance: 07:00 IST on {@code date}, before the first check-in of every seeded shift (the earliest
+     * starts at 08:00), because a manual check-in may not be earlier than the acceptance (plan §18 AO-Q4). Day 1 is
+     * then {@code date} itself for every seeded vacancy, the 22:00-06:00 one included.
+     */
     private static Instant atIst(LocalDate date) {
-        return date.atTime(9, 0).atZone(IST).toInstant();
+        return date.atTime(7, 0).atZone(IST).toInstant();
     }
 }

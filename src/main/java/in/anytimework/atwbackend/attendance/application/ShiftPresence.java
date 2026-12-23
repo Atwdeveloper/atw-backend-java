@@ -37,8 +37,7 @@ final class ShiftPresence {
     static long minutesInShift(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate, LocalTime shiftStart,
                                LocalTime shiftEnd, int graceMinutes, ZoneId zone) {
         Instant shiftStartAt = attendanceDate.atTime(shiftStart).atZone(zone).toInstant();
-        Instant shiftEndAt = AttendanceService.scheduledEndDateTime(attendanceDate, shiftStart, shiftEnd)
-                .atZone(zone).toInstant();
+        Instant shiftEndAt = ShiftWindow.endAt(attendanceDate, shiftStart, shiftEnd, zone);
         boolean lateArrival = checkInAt.isAfter(shiftStartAt.plus(graceMinutes, ChronoUnit.MINUTES));
         Instant from = lateArrival ? checkInAt.truncatedTo(ChronoUnit.MINUTES) : shiftStartAt;
         Instant checkOut = checkOutAt.truncatedTo(ChronoUnit.MINUTES);

@@ -73,9 +73,11 @@ import static org.mockito.Mockito.when;
  * {@link AttendanceApprovalRepository} ({@link #savedApprovals}), so the tests check what is actually saved: which
  * decisions, their status and figures, and what was superseded. Like the database's
  * {@code uq_attendance_approval_current}, the stand-in refuses a second current decision of one subject on a day.
- * {@link AttendanceService} is a mock: its time rules (the employed days, the check-in window, the shift end, the
- * cut-off, the overtime arithmetic) are tested in its own test, and here they are stubbed for a 09:00-18:00 shift with
- * a 4-hour forgotten check-out cut-off.</p>
+ * {@link AttendanceService} is a mock: its time rules (the employed days, the check-in window, the shift end, when the
+ * check-out closes, the forgotten check-out limit and the ending cap, the overtime arithmetic) are tested in its own
+ * test, and here they are stubbed for a 09:00-18:00 shift whose check-out closes 4 hours after its end (the forgotten
+ * check-out cut-off), on a running assignment (the limit is the shift end, no ending cap). The tests of an ended
+ * assignment (plan §18 AO-Q3) stub the limit and the cap that assignment has.</p>
  *
  * <p>The clock is fixed at 12:00 IST on Tuesday 1 December 2026, so Monday 30 November is yesterday: its shift ended at
  * 18:00 and stopped taking a check-out at 22:00. The default assignment is a Daily vacancy with Sunday off (29 November
@@ -153,7 +155,11 @@ class ManualAttendanceServiceTest {
         // Mockito calls a stubbed method with nulls when a test stubs it again.
         when(attendanceService.inCheckInWindow(any(), any(), any())).thenReturn(true);
         when(attendanceService.shiftEndAt(any(), any())).thenAnswer(inv -> hourOf(inv.getArgument(0), 18));
-        when(attendanceService.cutOffAt(any(), any())).thenAnswer(inv -> hourOf(inv.getArgument(0), 22));
+        when(attendanceService.checkOutClosesAt(any(), any())).thenAnswer(inv -> hourOf(inv.getArgument(0), 22));
+        // A running assignment (plan §18 AO-Q3): a forgotten check-out's limit is the shift end, and no ending caps it.
+        when(attendanceService.forgottenCheckoutLimit(any(), any()))
+                .thenAnswer(inv -> new ForgottenCheckoutLimit(hourOf(inv.getArgument(0), 18), false));
+        when(attendanceService.endingCap(any(), any())).thenReturn(null);
         when(attendanceService.timeText(any())).thenAnswer(inv -> {
             Instant instant = inv.getArgument(0);
             return instant == null ? null : TIME_TEXT.format(instant.atZone(IST));
@@ -207,6 +213,14 @@ class ManualAttendanceServiceTest {
                 at(LocalDate.of(2026, 11, 1), 10, 0), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0),
                 Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, null, null, null, false, false, null, null,
                 null, LocalDate.of(2026, 11, 1), endedAt, reason, 60, false);
+    }
+
+    /** {@link #dayShift()}'s assignment, but with the worker accepted at {@code acceptedAt}. */
+    private VacancyAssignmentSummary acceptedAt(Instant acceptedAt) {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, acceptedAt,
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(DayOfWeek.SUNDAY),
+                new BigDecimal("800.00"), true, null, null, null, false, false, null, null, null,
+                LocalDate.of(2026, 11, 1), null, null, 60, false);
     }
 
     /** The company's attendance setting in force: 15 minutes' grace, late arrivals and normal days Auto. */
@@ -694,6 +708,144 @@ class ManualAttendanceServiceTest {
         assertThat(current(ApprovalSubject.MANUAL_ENTRY).getStatus()).isEqualTo(ApprovalStatus.PENDING);
     }
 
+    // ---- plan §18 AO-Q3: an ended assignment takes no check-out after its ending, and no day is left open ----
+
+    /** The ending cap AttendanceService works out for the day (tested there): stubbed for one ended assignment. */
+    private void stubEndingCap(LocalDate date, Instant cap) {
+        when(attendanceService.endingCap(eq(date), any())).thenReturn(cap);
+    }
+
+    @Test
+    void recordManualAttendance_checkOutAfterTheAssignmentEnded_isRefused() {
+        // Removed at 14:00 after working since 09:00: the day's check-out can't be after the removal.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 14, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+        stubEndingCap(DAY, at(DAY, 14, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 15, 0), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended at 14:00 on 30 Nov 2026, so a check-out at 15:00 on 30 Nov 2026 "
+                        + "can't be recorded: attendance must end by the ending.");
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+    }
+
+    @Test
+    void recordManualAttendance_checkOutAtTheMomentTheAssignmentEnded_isAccepted() {
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 14, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+        stubEndingCap(DAY, at(DAY, 14, 0));
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 14, 0), recordedByAdminId);
+
+        assertThat(result.row().checkOutAt()).isEqualTo(at(DAY, 14, 0));
+        assertThat(current(ApprovalSubject.MANUAL_ENTRY).getStatus()).isEqualTo(ApprovalStatus.PENDING);
+    }
+
+    @Test
+    void recordManualAttendance_afterAnExtensionClash_theCheckOutMayRunToTheShiftEnd_butNoLater() {
+        // An extension clash ended the assignment at 11:00, but the worker keeps the old end date and finishes the
+        // shift: the day's check-out may be as late as its 18:00 shift end, the cap AttendanceService.endingCap gives.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 11, 0), AssignmentEndedReason.EXTENSION_CONFLICT));
+        stubEndingCap(DAY, at(DAY, 18, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 30), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended at 11:00 on 30 Nov 2026 (an extension clash), so this day's check-out "
+                        + "can be at most its shift end (18:00 on 30 Nov 2026); a check-out at 18:30 on 30 Nov 2026 "
+                        + "can't be recorded.");
+        verify(attendances, never()).save(any());
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId);
+
+        assertThat(result.row().checkOutAt()).isEqualTo(at(DAY, 18, 0));
+    }
+
+    @Test
+    void recordManualAttendance_withoutCheckOut_onAnEndedAssignment_isRefused_theDayCantBeLeftOpen() {
+        // Removed at 10:00 today: today's shift would still take a check-out until 22:00, but an ended assignment takes
+        // no more check-outs, so a day left open would never close.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(TODAY, 10, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, TODAY, at(TODAY, 9, 0), null,
+                recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended at 10:00 on 1 Dec 2026, so this day can't be left open; enter its "
+                        + "check-out time too.");
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+    }
+
+    @Test
+    void recordManualAttendance_flaggedDayOfAnEndedAssignment_isCappedAtTheEnding_namingIt() {
+        // 30 Nov flagged as a forgotten check-out, its entry then rejected (flaggedAndRejected), on an assignment removed
+        // at 14:00: the day's forgotten check-out limit is the removal (AttendanceService.forgottenCheckoutLimit).
+        Attendance rejected = flaggedAndRejected();
+        stubExistingRow(rejected);
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 14, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+        when(attendanceService.forgottenCheckoutLimit(eq(DAY), any()))
+                .thenReturn(new ForgottenCheckoutLimit(at(DAY, 14, 0), true));
+        stubEndingCap(DAY, at(DAY, 14, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0), null,
+                recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This day was a forgotten check-out, so it can't be left open again; enter its check-out "
+                        + "time too (no later than the moment the assignment ended, 14:00 on 30 Nov 2026).");
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 15, 0), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This day was a forgotten check-out, so its check-out can't be later than the moment the "
+                        + "assignment ended (14:00 on 30 Nov 2026).");
+        verify(attendances, never()).save(any());
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 14, 0), recordedByAdminId);
+
+        assertThat(result.row().checkOutAt()).isEqualTo(at(DAY, 14, 0));
+        assertThat(result.row().checkOutPrefilled()).isTrue();
+    }
+
+    @Test
+    void recordManualAttendance_checkInBeforeTheWorkerWasAccepted_isRefused() {
+        // Accepted at 17:30 on 30 Nov, before that day's 18:00 shift end: 30 Nov is their day 1, but nobody works before
+        // they were accepted (plan §18 AO-Q4).
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(acceptedAt(at(DAY, 17, 30)));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The worker was accepted at 17:30 on 30 Nov 2026, so a check-in at 09:00 on 30 Nov 2026 "
+                        + "can't be recorded: attendance must start after the acceptance.");
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+    }
+
+    @Test
+    void recordManualAttendance_checkInInTheMinuteOfTheAcceptance_isAccepted_aMinuteEarlierIsNot() {
+        // Read to the minute, as the app shows both: accepted at 17:30:40, a check-in typed as 17:30 is not before it.
+        Instant acceptedAt = at(DAY, 17, 30).plusSeconds(40);
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(acceptedAt(acceptedAt));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 17, 29),
+                at(DAY, 17, 59), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The worker was accepted at 17:30 on 30 Nov 2026, so a check-in at 17:29 on 30 Nov 2026 "
+                        + "can't be recorded: attendance must start after the acceptance.");
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 17, 30),
+                at(DAY, 17, 59), recordedByAdminId);
+
+        assertThat(result.row().checkInAt()).isEqualTo(at(DAY, 17, 30));
+    }
+
     @Test
     void recordManualAttendance_noCheckOut_whileAnotherDayIsOpen_isRefused() {
         when(attendances.existsOpenCheckInOnOtherDate(vacancyApplicationId, TODAY)).thenReturn(true);
@@ -734,6 +886,96 @@ class ManualAttendanceServiceTest {
         assertThat(current(ApprovalSubject.MANUAL_ENTRY).getEnteredCheckOutAt()).isEqualTo(at(DAY, 21, 59));
     }
 
+    /**
+     * Plan §18 AO-Q1: an entry's check-out limit is the day's check-out closing time as {@link AttendanceService} works
+     * it out for the entry's date and assignment - here 21:00, as when a 12-hour earliest check-in opens the next
+     * date's window before the cut-off (22:00).
+     */
+    @Test
+    void recordManualAttendance_checkOutLimit_isTheDaysCheckOutClosingTime_forThatDateAndAssignment() {
+        when(attendanceService.checkOutClosesAt(eq(DAY), any())).thenReturn(at(DAY, 21, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 21, 0), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The check-out must be before the shift of 30 Nov 2026 stops taking check-outs "
+                        + "(21:00 on 30 Nov 2026), the same limit a punch has.");
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 20, 59), recordedByAdminId);
+
+        assertThat(result.row().checkOutAt()).isEqualTo(at(DAY, 20, 59));
+        verify(attendanceService, times(2)).checkOutClosesAt(DAY, dayShift());
+    }
+
+    /**
+     * Plan §18 AO-Q1 (review fix): a day can close AT its shift end - a 24-hour shift, or a long one whose next
+     * check-in opens by then. An entry still takes that shift end, the full shift, as a forgotten check-out pre-filled
+     * there would; a minute later is refused, naming the shift end.
+     */
+    @Test
+    void recordManualAttendance_onADayThatClosesAtItsShiftEnd_theShiftEndIsAccepted_aMinuteLaterIsRefused() {
+        // A 24-hour shift from 08:00: 30 Nov's shift ends, and stops taking check-outs, at 08:00 on 1 Dec.
+        when(attendanceService.shiftEndAt(eq(DAY), any())).thenReturn(at(TODAY, 8, 0));
+        when(attendanceService.checkOutClosesAt(eq(DAY), any())).thenReturn(at(TODAY, 8, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 8, 0),
+                at(TODAY, 8, 1), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The check-out can be at most the shift end (08:00 on 1 Dec 2026): the shift of 30 Nov 2026 "
+                        + "stops taking check-outs at its end, the same limit a punch has.");
+        verify(attendances, never()).save(any());
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 8, 0),
+                at(TODAY, 8, 0), recordedByAdminId);
+
+        assertThat(result.row().checkOutAt()).isEqualTo(at(TODAY, 8, 0));
+        assertThat(current(ApprovalSubject.MANUAL_ENTRY).getEnteredCheckOutAt()).isEqualTo(at(TODAY, 8, 0));
+    }
+
+    /**
+     * Plan §18 AO-Q3 (review fix): on an ended assignment, a check-out past both the ending's cap and the day's
+     * closing time is refused naming the cap - the limit that binds - not the later closing time. An ending after
+     * the closing time leaves the closing time binding.
+     */
+    @Test
+    void recordManualAttendance_checkOutPastTheClosingTime_onAnEndedAssignment_namesTheLimitThatBinds() {
+        // Removed at 14:00: 30 Nov's check-out closes at 22:00, but the removal comes first.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 14, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+        stubEndingCap(DAY, at(DAY, 14, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 22, 30), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended at 14:00 on 30 Nov 2026, so a check-out at 22:30 on 30 Nov 2026 "
+                        + "can't be recorded: attendance must end by the ending.");
+
+        // An extension clash at 11:00 caps the day at its 18:00 shift end.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(DAY, 11, 0), AssignmentEndedReason.EXTENSION_CONFLICT));
+        stubEndingCap(DAY, at(DAY, 18, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 22, 30), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The assignment ended at 11:00 on 30 Nov 2026 (an extension clash), so this day's check-out "
+                        + "can be at most its shift end (18:00 on 30 Nov 2026); a check-out at 22:30 on 30 Nov 2026 "
+                        + "can't be recorded.");
+
+        // Removed at 10:00 the next morning: for 30 Nov the closing time binds.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(endedAt(at(TODAY, 10, 0), AssignmentEndedReason.COMPANY_REMOVAL));
+        stubEndingCap(DAY, at(TODAY, 10, 0));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 22, 30), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The check-out must be before the shift of 30 Nov 2026 stops taking check-outs "
+                        + "(22:00 on 30 Nov 2026), the same limit a punch has.");
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+    }
+
     @Test
     void recordManualAttendance_noCheckOut_afterTheDaysCutOff_isRefused() {
         // 30 Nov's shift ended at 18:00 and stopped taking a check-out at 22:00; it is now 12:00 on 1 Dec.
@@ -747,7 +989,7 @@ class ManualAttendanceServiceTest {
 
     @Test
     void recordManualAttendance_noCheckOut_exactlyAtTheCutOff_isRefused() {
-        when(attendanceService.cutOffAt(eq(TODAY), any())).thenReturn(NOW);
+        when(attendanceService.checkOutClosesAt(eq(TODAY), any())).thenReturn(NOW);
 
         assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, TODAY, at(TODAY, 9, 0), null,
                 recordedByAdminId))
@@ -1266,6 +1508,20 @@ class ManualAttendanceServiceTest {
             assertThat(view.status()).isEqualTo(ApprovalStatus.PENDING);
             assertThat(view.requestedBy().id()).isEqualTo(flaggingAdminId);
         });
+    }
+
+    @Test
+    void markForgottenCheckout_beforeTheShiftEnds_isAllowed_onceTheAssignmentHasEnded() {
+        // Removed at 10:00 while checked in since 09:00: the worker can't check out any more (plan §18 AO-Q3), so the
+        // day may be flagged at once, though today's shift runs until 18:00.
+        Attendance open = punchedIn(TODAY);
+        when(attendances.findByIdForUpdate(open.getId())).thenReturn(Optional.of(open));
+        VacancyAssignmentSummary removed = endedAt(at(TODAY, 10, 0), AssignmentEndedReason.COMPANY_REMOVAL);
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(removed);
+
+        service().markForgottenCheckout(open.getId(), flaggingAdminId);
+
+        verify(attendanceService).flagForgottenCheckout(open, removed, flaggingAdminId, NOW);
     }
 
     @Test

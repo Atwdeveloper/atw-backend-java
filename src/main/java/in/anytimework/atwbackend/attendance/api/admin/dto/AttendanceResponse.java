@@ -30,8 +30,8 @@ public record AttendanceResponse(
         String checkOutDeviceId,
         Boolean checkOutFaceVerified,
         Double checkOutFaceScore,
-        @Schema(description = "True if checkOutAt is the shift end stamped for a forgotten check-out (the worker never "
-                + "checked out).")
+        @Schema(description = "True if checkOutAt was stamped for a forgotten check-out (the worker never checked "
+                + "out): the shift end, or the moment the assignment ended when that came earlier.")
         boolean checkOutPrefilled,
         @Schema(description = "Minutes worked past scheduled shift-end, once the vacancy's overtime threshold is actually met - null otherwise.")
         Integer overtimeMinutes,

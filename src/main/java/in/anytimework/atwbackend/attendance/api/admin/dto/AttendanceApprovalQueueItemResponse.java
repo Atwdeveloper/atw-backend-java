@@ -25,7 +25,8 @@ public record AttendanceApprovalQueueItemResponse(
         EntryMethod entryMethod,
         @Schema(nullable = true) Instant checkInAt,
         @Schema(nullable = true) Instant checkOutAt,
-        @Schema(description = "True if checkOutAt is the shift end stamped for a forgotten check-out.")
+        @Schema(description = "True if checkOutAt was stamped for a forgotten check-out: the shift end, or the moment "
+                + "the assignment ended when that came earlier.")
         boolean checkOutPrefilled,
         @Schema(nullable = true, description = "The overtime minutes recorded for the day.") Integer overtimeMinutes,
         @Schema(nullable = true, description = "PIECE_RATE only: the units recorded for the day.") BigDecimal unitsCompleted

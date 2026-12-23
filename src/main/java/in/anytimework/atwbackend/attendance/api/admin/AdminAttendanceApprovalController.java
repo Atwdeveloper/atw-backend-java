@@ -65,23 +65,31 @@ public class AdminAttendanceApprovalController {
             **Permission:** `attendance.manual_entry`.
 
             For a day that could not be punched online. `checkInAt` is required; `checkOutAt` may be \
-            omitted while the shift's check-out is still taken. Creates a new row, or corrects the day's \
-            existing row (an absence, an earlier manual entry, or a rejected one entered again).
+            omitted while the shift's check-out is still taken (never on an ended assignment). Creates a new \
+            row, or corrects the day's existing row (an absence, an earlier manual entry, or a rejected one \
+            entered again).
 
             **Refused, in this order:** `checkOutAt` before `checkInAt`, or a time in the future (400); an \
             unknown `vacancyApplicationId` (404); an application never accepted, or an assignment ended as a \
-            day-1 no-show (422); a date outside the assignment's working days or after it ended, or a \
-            check-in not before the moment it ended - payroll pays no such day (422); a check-in outside \
-            that shift's check-in window - from `EARLIEST_CHECK_IN_HOURS` before the start to the end (422); \
-            a `checkOutAt` at or after the shift's check-out cut-off - `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` after \
-            its end, the limit a punch has (422); a day with a face-verified check-in (flag a forgotten \
-            check-out instead) or a forgotten check-out still waiting for its decision (422); a `checkOutAt` \
-            that changes a face-verified check-out (422; leave it out to keep it - the same minute counts as \
-            unchanged); a check-out later than the shift end on a day flagged as a forgotten check-out, or no \
-            check-out at all when such a day has none on file (422); a check-out on file that is before the \
-            new check-in (400: enter the check-out too, or for a face-verified one an earlier check-in); no \
-            `checkOutAt` while the worker is checked in on another day, or after the shift's check-out \
-            closed (422).
+            day-1 no-show (422); a date outside the assignment's working days (from day 1 - see Check in - to \
+            the vacancy's end date; none at all for a worker accepted after the vacancy's last shift ended) \
+            or after it ended, or a check-in not before the moment it ended - payroll pays no such day (422); \
+            a check-in before the worker was accepted, compared to the minute (422); a check-in outside that \
+            shift's check-in window - from `EARLIEST_CHECK_IN_HOURS` before the start to the end (422); a \
+            `checkOutAt` after the shift end and at or after the day's check-out closing time - \
+            `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` after the shift end, or earlier when the next date's check-in \
+            opens first (see Check out), the limit a punch has; the shift end itself is always allowed, also \
+            on a day that closes at it, such as a 24-hour shift (422); a day with a face-verified check-in (flag a forgotten check-out instead) \
+            or a forgotten check-out still waiting for its decision (422); a `checkOutAt` that changes a \
+            face-verified check-out (422; leave it out to keep it - the same minute counts as unchanged); on \
+            a day flagged as a forgotten check-out, a check-out later than its limit - the shift end, or the \
+            moment the assignment ended when that came earlier (an extension clash keeps the shift end) - or \
+            no check-out at all when the day has none on file (422); on an ended assignment, a `checkOutAt` \
+            after the moment it ended - after an extension clash, after the later of the ending and that \
+            day's shift end (422); a check-out on file that is before the new check-in (400: enter the \
+            check-out too, or for a face-verified one an earlier check-in); no `checkOutAt` on an ended \
+            assignment (it takes no more check-outs), while the worker is checked in on another day, or after \
+            the day's check-out closed (422).
 
             **Decisions opened:** `MANUAL_ENTRY` (with the times); `OVERTIME` when the times record overtime \
             and the company's overtime mode is MANUAL; `WEEK_OFF_WORK` on a week-off day when that mode is \
@@ -114,12 +122,15 @@ public class AdminAttendanceApprovalController {
     @Operation(summary = "Flag an attendance row as a forgotten check-out", description = """
             **Permission:** `attendance.mark_forgotten_checkout`.
 
-            For a day checked in but never checked out, once its shift has ended. Pre-fills the check-out \
-            with the vacancy's SCHEDULED shift end (never an observed time - there is none), records no \
+            For a day checked in but never checked out, once its shift has ended - or at any time once the \
+            assignment has ended (the worker can't check out any more). Pre-fills the check-out with the \
+            vacancy's SCHEDULED shift end, or with the moment the assignment ended when that came earlier \
+            (an extension clash keeps the shift end) - never an observed time, there is none. Records no \
             overtime, and opens a `FORGOTTEN_CHECKOUT` decision for an approver, who may move the time \
             earlier. Refused (422) for a day with no check-in, a day already checked out, a day already \
-            flagged, or a shift that hasn't ended yet. (The system flags a day the same way when the worker \
-            checks out after the cut-off or checks in for a later shift.)
+            flagged, or a shift that hasn't ended yet on an assignment still running. (The system flags a \
+            day the same way when the worker tries to check out after the day's check-out closed or after \
+            the assignment ended, or checks in for a later shift, and when the assignment ends.)
 
             **Known limitation:** the governing spec requires the company OWNER specifically to approve a \
             forgotten check-out; this codebase has no company-portal auth/owner concept yet, so any \

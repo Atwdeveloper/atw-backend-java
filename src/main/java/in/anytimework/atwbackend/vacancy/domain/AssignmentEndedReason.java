@@ -15,13 +15,14 @@ import org.springframework.modulith.NamedInterface;
  * {@code vacancy.domain.VacancyType}'s identical annotation - see those enums' own Javadoc for the full
  * reasoning. Without this, {@code ApplicationModules.verify()} fails.
  *
- * <p><strong>{@link #COMPANY_REMOVAL}, and - from this phase - {@link #EXTENSION_CONFLICT}, now have real
- * callers</strong> ({@code VacancyApplicationService#removeWorker} and {@code VacancyService#update}'s
- * end-date-extension overlap check, respectively; {@code VacancyAssignmentLookupServiceImpl#endAssignment}
- * is the single entry point both the attendance module AND {@code VacancyService} itself call through).
- * The remaining three are defined now, as the governing spec's own terminology for endings a LATER phase
- * will implement, so that later work needs no further schema change to adopt them - same "define the name
- * now, wire the caller later" precedent as {@link ApplicationSource}:
+ * <p><strong>Four reasons have real callers</strong>: {@link #COMPANY_REMOVAL} ({@code VacancyApplicationService#removeWorker}),
+ * {@link #EXTENSION_CONFLICT} ({@code VacancyService#update}'s end-date-extension overlap check), and
+ * {@link #AUTO_EXIT_ABSENCE} and {@link #DAY1_NO_SHOW} (the attendance module's close-out, and a rejected manual
+ * entry for the auto-exit); every one but {@code removeWorker} goes through
+ * {@code VacancyAssignmentLookupServiceImpl#endAssignment}. {@link #VACANCY_ENDED} and {@link #VACANCY_CANCELLED}
+ * are defined now, as the governing spec's own terminology for endings later work will wire, so that it needs no
+ * further schema change to adopt them - same "define the name now, wire the caller later" precedent as
+ * {@link ApplicationSource}:
  * <ul>
  *   <li>{@link #AUTO_EXIT_ABSENCE} - the attendance module's 3-consecutive-unannounced-absence rule
  *       ({@code PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS}).</li>
@@ -42,6 +43,13 @@ import org.springframework.modulith.NamedInterface;
  *       replacement with a full runway ahead of it. Deliberately NOT {@link #VACANCY_ENDED} - the vacancy
  *       itself was just extended, not ended; only this one worker's participation stops early.</li>
  * </ul>
+ *
+ * <p><strong>Every ending publishes {@code VacancyAssignmentEndedEvent}</strong> (plan §18 AO-Q3), which the
+ * attendance module uses to flag the worker's open day as a forgotten check-out:
+ * {@code VacancyApplicationService#removeWorker} publishes it for {@link #COMPANY_REMOVAL}, and
+ * {@code VacancyAssignmentLookupServiceImpl#endAssignment} for every other reason. So the future
+ * {@link #VACANCY_ENDED}/{@link #VACANCY_CANCELLED} endings must go through {@code endAssignment}, never set
+ * {@code assignment_ended_at} on their own: an ending that skips the event leaves the worker's open day open.</p>
  */
 @NamedInterface("api")
 public enum AssignmentEndedReason {

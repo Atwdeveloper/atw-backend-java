@@ -13,6 +13,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
@@ -34,6 +35,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -47,12 +49,16 @@ import static org.mockito.Mockito.when;
  * or the vacancy's end date has passed; refuses an unfinished assignment; a repeat call is a no-op; the vacancy row is
  * locked before the application is read), the sweep's work list ({@code findAssignmentIdsToSweep}) and the summary
  * fields the sweep reads (vacancy start date, how and when the assignment ended, the lunch break).</p>
+ *
+ * <p>Plan §18 AO-Q3: {@code endAssignment} publishes {@link VacancyAssignmentEndedEvent} as its last step, with the
+ * instant it recorded, and nothing when it is refused; {@code isActive} asks the database every time.</p>
  */
 class VacancyAssignmentLookupServiceImplTest {
 
     private final VacancyApplicationRepository applications = mock(VacancyApplicationRepository.class);
     private final VacancyRepository vacancies = mock(VacancyRepository.class);
     private final VacancyRefillSignalService refillSignalService = mock(VacancyRefillSignalService.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyId = UUID.randomUUID();
@@ -60,7 +66,7 @@ class VacancyAssignmentLookupServiceImplTest {
     private final UUID applicationId = UUID.randomUUID();
 
     private VacancyAssignmentLookupServiceImpl service() {
-        return new VacancyAssignmentLookupServiceImpl(applications, vacancies, refillSignalService, clock);
+        return new VacancyAssignmentLookupServiceImpl(applications, vacancies, refillSignalService, events, clock);
     }
 
     private Vacancy aPublishedVacancy() {
@@ -116,6 +122,58 @@ class VacancyAssignmentLookupServiceImplTest {
                 .hasMessageContaining("no currently-active assignment");
         verify(applications, never()).save(any());
         verifyNoInteractions(refillSignalService);
+    }
+
+    // ---- plan §18 AO-Q3: the ending event, and the fresh "still active?" read ----
+
+    @Test
+    void endAssignment_publishesTheEndedEvent_asItsLastStep_withTheInstantItRecorded() {
+        Vacancy vacancy = aPublishedVacancy();
+        when(vacancies.findByIdForUpdate(vacancyId)).thenReturn(Optional.of(vacancy));
+        when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        VacancyApplication application = acceptedAssignment();
+        when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
+                vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
+        when(applications.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service().endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+
+        assertThat(application.getAssignmentEndedAt()).isEqualTo(clock.instant());
+        VacancyAssignmentEndedEvent expected = new VacancyAssignmentEndedEvent(applicationId,
+                AssignmentEndedReason.EXTENSION_CONFLICT, clock.instant());
+        InOrder order = inOrder(applications, vacancies, refillSignalService, events);
+        order.verify(applications).save(application);
+        order.verify(vacancies).save(vacancy);
+        order.verify(refillSignalService).triggerIfEligible(vacancy, AssignmentEndedReason.EXTENSION_CONFLICT);
+        order.verify(events).publishEvent(expected);
+        verifyNoMoreInteractions(events);
+    }
+
+    @Test
+    void endAssignment_refused_publishesNoEvent() {
+        // No active assignment on the vacancy: refused before anything is recorded.
+        when(vacancies.findByIdForUpdate(vacancyId)).thenReturn(Optional.of(aPublishedVacancy()));
+        assertThatThrownBy(() -> service().endAssignment(vacancyId, workerId, AssignmentEndedReason.AUTO_EXIT_ABSENCE))
+                .isInstanceOf(BusinessRuleException.class);
+        // An unknown vacancy: refused at the lock.
+        UUID unknownVacancyId = UUID.randomUUID();
+        assertThatThrownBy(() -> service().endAssignment(unknownVacancyId, workerId, AssignmentEndedReason.AUTO_EXIT_ABSENCE))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void isActive_asksTheDatabaseForAnAcceptedAssignmentThatHasNotEnded_neverAnEntityAlreadyLoaded() {
+        when(applications.existsByIdAndStatusAndAssignmentEndedAtIsNull(applicationId, VacancyApplicationStatus.ACCEPTED))
+                .thenReturn(true);
+        UUID endedOrUnknownId = UUID.randomUUID(); // the query finds no such active row
+
+        assertThat(service().isActive(applicationId)).isTrue();
+        assertThat(service().isActive(endedOrUnknownId)).isFalse();
+        verify(applications).existsByIdAndStatusAndAssignmentEndedAtIsNull(endedOrUnknownId,
+                VacancyApplicationStatus.ACCEPTED);
+        verify(applications, never()).findById(any());
     }
 
     // ---- payroll redesign step 1f: the payroll sweep's work list, its "settled" marker, and the summary fields ----

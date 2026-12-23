@@ -21,6 +21,7 @@ import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorType;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
@@ -144,7 +145,8 @@ class AttendanceApprovalServiceTest {
                 new WorkerSummary(workerId, "WRK0000042", "Asha Worker", WorkerStatus.ACTIVE)));
         when(adminActorLookup.findNames(any())).thenReturn(Map.of(makerAdminId, "Maker Admin",
                 approverAdminId, "Approver Admin", otherApproverId, "Other Approver"));
-        when(attendanceService.shiftEndAt(any(), any())).thenReturn(SHIFT_END);
+        // A forgotten check-out may move no later than its limit: the shift end on this running assignment (AO-Q3).
+        when(attendanceService.forgottenCheckoutLimit(any(), any())).thenReturn(new ForgottenCheckoutLimit(SHIFT_END, false));
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------------------
@@ -571,7 +573,7 @@ class AttendanceApprovalServiceTest {
 
         assertThat(day.getCheckOutAt()).isEqualTo(leftAt);
         assertThat(day.isCheckOutPrefilled()).isTrue();
-        verify(attendanceService).shiftEndAt(DAY, assignment);
+        verify(attendanceService).forgottenCheckoutLimit(DAY, assignment);
         ArgumentCaptor<AttendanceAdjustment> logged = ArgumentCaptor.forClass(AttendanceAdjustment.class);
         verify(adjustments).save(logged.capture());
         assertThat(logged.getValue().getAttendanceId()).isEqualTo(day.getId());
@@ -644,6 +646,43 @@ class AttendanceApprovalServiceTest {
         assertThat(flag.isPending()).isTrue();
         assertThat(day.getCheckOutAt()).isEqualTo(SHIFT_END);
         verify(adjustments, never()).save(any());
+    }
+
+    /**
+     * Plan §18 AO-Q3: removed at 14:00 while checked in since 09:00, the day was pre-filled at the removal - its limit
+     * ({@link AttendanceService#forgottenCheckoutLimit}). The approver may move it earlier, never past the ending.
+     */
+    @Test
+    void approve_aForgottenCheckoutOfAnEndedAssignment_mayMoveEarlier_butNotPastTheEnding() {
+        Instant removedAt = ist(DAY, 14, 0);
+        VacancyAssignmentSummary removed = new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId,
+                companyId, false, ist(LocalDate.of(2026, 11, 2), 10, 0), VacancyType.DAILY, LocalTime.of(9, 0),
+                LocalTime.of(18, 0), Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, PayoutFrequency.DAILY,
+                null, null, false, false, LocalDate.of(2026, 12, 31), null, null, LocalDate.of(2026, 11, 2), removedAt,
+                AssignmentEndedReason.COMPANY_REMOVAL, 60, false);
+        when(assignmentLookup.get(vacancyApplicationId)).thenReturn(removed);
+        when(attendanceService.forgottenCheckoutLimit(DAY, removed)).thenReturn(new ForgottenCheckoutLimit(removedAt, true));
+        when(attendanceService.timeText(ist(DAY, 9, 0))).thenReturn("09:00 on 1 Dec 2026");
+        when(attendanceService.timeText(removedAt)).thenReturn("14:00 on 1 Dec 2026");
+        Attendance day = withId(new Attendance(vacancyApplicationId, DAY, ist(DAY, 9, 0), null, null, false, null, true,
+                0.97));
+        day.markForgottenCheckout(removedAt);
+        AttendanceApproval flag = AttendanceApproval.request(day.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, null,
+                removedAt);
+        UUID id = stored(flag, day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, ist(DAY, 15, 0)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("A forgotten check-out must be between the check-in (09:00 on 1 Dec 2026) and the moment the "
+                        + "assignment ended (14:00 on 1 Dec 2026).");
+        assertThat(flag.isPending()).isTrue();
+        assertThat(day.getCheckOutAt()).isEqualTo(removedAt);
+        verify(adjustments, never()).save(any());
+
+        service().approve(id, approverAdminId, null, null, ist(DAY, 13, 0));
+
+        assertThat(day.getCheckOutAt()).isEqualTo(ist(DAY, 13, 0));
+        assertThat(flag.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
     }
 
     @Test

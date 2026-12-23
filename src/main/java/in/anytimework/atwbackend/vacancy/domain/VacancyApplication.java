@@ -140,6 +140,8 @@ public class VacancyApplication extends BaseEntity {
      * "dumb setter, service owns the EXTERNAL rule" convention {@link Vacancy}'s own class Javadoc
      * documents for that entity. Never clears or changes {@code status} - see this class's own Javadoc
      * for why {@code status} and "is the assignment still active" are deliberately independent facts.
+     * Publishes nothing itself: the caller ({@code VacancyApplicationService.removeWorker}) publishes
+     * {@code VacancyAssignmentEndedEvent} with the same {@code endedAt} (plan §18 AO-Q3).
      */
     public void recordCompanyRemoval(Instant endedAt, WorkerRemovalReason removalReason, Integer exitRating,
                                      boolean companyCaused, UUID endedByAdminId) {
@@ -163,7 +165,9 @@ public class VacancyApplication extends BaseEntity {
      * chk_vacancy_application_removal_fields_require_company_removal}/{@code
      * chk_vacancy_application_removal_requires_reason_and_rating} both only constrain rows where {@code
      * assignmentEndedReason = COMPANY_REMOVAL}, which this method never writes. Never clears or changes
-     * {@code status} - same reasoning as {@link #recordCompanyRemoval}.
+     * {@code status} - same reasoning as {@link #recordCompanyRemoval}. Publishes nothing itself: the caller
+     * ({@code VacancyAssignmentLookupServiceImpl.endAssignment}, the only one) publishes
+     * {@code VacancyAssignmentEndedEvent} with the same {@code endedAt} (plan §18 AO-Q3).
      */
     public void recordAttendanceDrivenEnd(Instant endedAt, AssignmentEndedReason reason) {
         this.assignmentEndedAt = endedAt;

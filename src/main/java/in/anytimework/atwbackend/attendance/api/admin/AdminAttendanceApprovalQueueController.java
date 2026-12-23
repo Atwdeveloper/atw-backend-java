@@ -105,8 +105,10 @@ public class AdminAttendanceApprovalQueueController {
 
             The body is optional - leave it out to approve the request as it stands. `approvedMinutes` \
             (OVERTIME: 1 to the minutes recorded), `approvedUnits` (UNITS: 0 to the units recorded) and \
-            `checkOutAt` (FORGOTTEN_CHECKOUT: between the check-in and the shift end; the change is logged) \
-            each apply to their subject only (400 otherwise).
+            `checkOutAt` (FORGOTTEN_CHECKOUT: between the check-in and the time the flag filled in, else 422; \
+            the change is logged) each apply to their subject only (400 otherwise). The time the flag filled \
+            in is the shift end, or the moment the assignment ended when that came earlier (an extension \
+            clash keeps the shift end).
 
             **Refused (422):** a request no longer pending (already decided, self-approved or replaced); \
             your own request - a manual entry, units, or the overtime/week-off decision your manual entry \
@@ -146,8 +148,9 @@ public class AdminAttendanceApprovalQueueController {
             **Permission:** `attendance.approve`.
 
             Up to 200 requests, each approved as it stands (overtime and units in full, a forgotten \
-            check-out at the shift end) in its own transaction: partial success is expected - see the \
-            response's `failures` list (for example your own requests, or ones already decided).""")
+            check-out at the time the flag filled in - see Approve) in its own transaction: partial success \
+            is expected - see the response's `failures` list (for example your own requests, or ones already \
+            decided).""")
     @PostMapping("/bulk-approve")
     @PreAuthorize("@authz.has('attendance.approve')")
     public ApiResponse<BulkActionResult> bulkApprove(@Valid @RequestBody BulkApproveAttendanceRequest request) {

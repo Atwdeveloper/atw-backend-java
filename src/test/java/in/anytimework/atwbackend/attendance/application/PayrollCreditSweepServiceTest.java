@@ -462,6 +462,68 @@ class PayrollCreditSweepServiceTest {
         assertThat(outcome.waiting()).isEqualTo(new Waiting(id, oct(7), WaitingReason.APPROVAL_PENDING));
     }
 
+    /**
+     * Plan §18 AO-Q4: accepted at 20:00 on Mon 5 Oct, after that day's 09:00-18:00 shift ended, the worker's day 1 is
+     * Tue 6 Oct, so the walk starts there (the 5th is no missing day of theirs).
+     */
+    @Test
+    void workerAcceptedAfterThatDaysShiftEnded_theWalkBeginsTheNextDay() {
+        Fixture fixture = new Fixture();
+        fixture.assignedAt = ist(oct(5), LocalTime.of(20, 0));
+        fixture.stub();
+        stubRows(oct(6), YESTERDAY, awaitingApproval(oct(6)));
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        assertThat(outcome.waiting()).isEqualTo(new Waiting(id, oct(6), WaitingReason.APPROVAL_PENDING));
+    }
+
+    /**
+     * ... so on a Salary vacancy, a worker accepted at 19:00 on Sat 10 Oct has day 1 on Sun 11 Oct, a week-off: a paid
+     * day off once they have come, while Saturday is no day of theirs at all.
+     */
+    @Test
+    void salaryWorkerAcceptedOnASaturdayEvening_dayOneIsTheSundayOff_andTheSaturdayIsNotHis() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.assignedAt = ist(oct(10), LocalTime.of(19, 0));
+        fixture.stub();
+        when(attendances.findLatestAttendanceDate(id)).thenReturn(Optional.of(oct(12)));
+        stubRows(oct(11), oct(12), worked(oct(12)));
+
+        SweepOutcome outcome = service(oct(13)).sweepOne(id);
+
+        List<PayrollIngestionRequest> requests = ingested(2);
+        assertThat(requests.get(0).day()).isEqualTo(Day.paidDayOff(oct(11)));
+        assertThat(requests.get(1).day().date()).isEqualTo(oct(12));
+        assertThat(requests.get(1).day().kind()).isEqualTo(DayKind.WORKED);
+        assertThat(outcome.waiting()).isNull();
+    }
+
+    /**
+     * Accepted at 19:00 on Mon 5 Oct, the vacancy's last day, after its last shift ended (plan §18 AO-Q4): day 1 is after
+     * the end date, so the employed window is empty - nothing is credited, nothing waits, and the assignment settles.
+     */
+    @Test
+    void workerAcceptedAfterTheVacancysLastShift_hasNoEmployedDay_andSettlesWithoutACredit() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.vacancyEnd = oct(5);
+        fixture.assignedAt = ist(oct(5), LocalTime.of(19, 0));
+        fixture.stub();
+        when(attendances.findLatestAttendanceDate(id)).thenReturn(Optional.empty());
+
+        SweepOutcome outcome = service(oct(7)).sweepOne(id);
+
+        assertThat(outcome.daysProcessed()).isZero();
+        assertThat(outcome.waiting()).isNull();
+        assertThat(outcome.settled()).isTrue();
+        verify(payroll, never()).ingestDay(any());
+        verify(attendances, never()).findByVacancyApplicationIdInAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                any(), any(), any());
+        verify(assignmentEnding).markPayrollSettled(id, oct(5));
+    }
+
     @Test
     void neverAcceptedApplication_isRefused() {
         Fixture fixture = new Fixture();
@@ -1266,6 +1328,25 @@ class PayrollCreditSweepServiceTest {
         List<Boolean> inWindow = ingested(5).stream().map(r -> r.trial().inTrialWindow()).toList();
         assertThat(inWindow).containsExactly(true, true, true, false, false);
         assertThat(ingested(5).get(0).trial().holdCredits()).isFalse(); // a paid trial is never held
+    }
+
+    /** The Salary trial counts from day 1: accepted at 20:00 on Mon 5 Oct, a 2-day trial covers the 6th and 7th. */
+    @Test
+    void salaryTrialWindow_countsFromDayOne_theDayAfterAnEveningAcceptance() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.trialDays = 2;
+        fixture.trialPaid = true;
+        fixture.assignedAt = ist(oct(5), LocalTime.of(20, 0));
+        fixture.stub();
+        when(attendanceService.isTrialPassed(id)).thenReturn(false);
+        stubRows(oct(6), oct(9), worked(oct(6)), worked(oct(7)), worked(oct(8)), worked(oct(9)));
+
+        service(oct(10)).sweepOne(id);
+
+        List<PayrollIngestionRequest> requests = ingested(4);
+        assertThat(requests.stream().map(r -> r.day().date()).toList()).containsExactly(oct(6), oct(7), oct(8), oct(9));
+        assertThat(requests.stream().map(r -> r.trial().inTrialWindow()).toList()).containsExactly(true, true, false, false);
     }
 
     @Test

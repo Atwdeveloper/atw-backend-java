@@ -90,11 +90,14 @@ public enum PayrollSettingKey {
             "minutes", NumberRule.wholeBetween("0", "240"), List.of(), false, "The highest grace a company may set"),
     EARLIEST_CHECK_IN_HOURS(SettingGroup.ATTENDANCE_AND_VACANCY, "Earliest check-in", SettingType.NUMBER, "hours",
             NumberRule.wholeBetween("0", "12"), List.of(), false,
-            "How long before a shift starts its check-in opens; a check-in outside every shift's window is refused"),
+            "How long before a shift starts its check-in opens. A check-in outside every shift's window is refused, "
+                    + "and the day before stops taking its check-out then (never before its own shift ends); vacancy "
+                    + "publish refuses overtime that could never be recorded before that"),
     FORGOTTEN_CHECKOUT_CUTOFF_HOURS(SettingGroup.ATTENDANCE_AND_VACANCY, "Forgotten check-out cut-off",
             SettingType.NUMBER, "hours", NumberRule.wholeBetween("1", "12"), List.of(), false,
-            "How long after a shift ends a check-out is still taken; after that the day is flagged as a forgotten "
-                    + "check-out"),
+            "How long after a shift ends a check-out is still taken (less when the next day's check-in opens "
+                    + "sooner); after that the day is flagged as a forgotten check-out, and vacancy publish refuses "
+                    + "overtime that could never be recorded before it"),
     AUTO_EXIT_ABSENCE_DAYS(SettingGroup.ATTENDANCE_AND_VACANCY, "Auto-exit absence days", SettingType.NUMBER, "days",
             NumberRule.wholeBetween("1", "31"), List.of(), false,
             "Attendance auto-exit after this many absences in a row"),

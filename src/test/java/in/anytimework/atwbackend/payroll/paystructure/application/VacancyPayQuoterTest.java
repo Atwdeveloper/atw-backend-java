@@ -6,8 +6,10 @@ import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.payroll.engine.EngineFixtures;
 import in.anytimework.atwbackend.payroll.paystructure.PayStructureSeedSpecs;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
+import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+import in.anytimework.atwbackend.payroll.paystructure.domain.StartsAfter;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,8 @@ class VacancyPayQuoterTest {
     private static final BigDecimal MIN_DAY_283_04 = new BigDecimal("283.04");
     private static final LegalLimits LIMITS = new LegalLimits(new BigDecimal("8.33"), new BigDecimal("7000"),
             new BigDecimal("2"), new BigDecimal("1.25"));
+    /** The V78 seeds: a check-out is taken until 4 h after the shift end; a shift's check-in opens 2 h before it. */
+    private static final CheckOutLimits SEEDED_CHECK_OUT = new CheckOutLimits(4, 2);
 
     // ---- fixtures -----------------------------------------------------------------------------------------------
 
@@ -71,6 +75,11 @@ class VacancyPayQuoterTest {
     /** Like {@link #quote(VacancyPayFacts, BigDecimal, LegalLimits, boolean)} on a changed copy of the seed. */
     private static VacancyPayQuote quoteOn(PayStructureSpec seeded, VacancyPayFacts facts, BigDecimal minimumDailyWage,
                                            LegalLimits limits, boolean nightShift) {
+        return quoteOn(seeded, facts, minimumDailyWage, limits, nightShift, SEEDED_CHECK_OUT);
+    }
+
+    private static VacancyPayQuote quoteOn(PayStructureSpec seeded, VacancyPayFacts facts, BigDecimal minimumDailyWage,
+                                           LegalLimits limits, boolean nightShift, CheckOutLimits checkOutLimits) {
         EnginePreparation prepared = PayStructureRules.prepareForEngine(seeded);
         PayStructureSpec spec = prepared.sanitizedSpec();
         BigDecimal hours = VacancyPayQuoter.payableHours(facts.shiftStartTime(), facts.shiftEndTime(),
@@ -78,7 +87,8 @@ class VacancyPayQuoterTest {
         BigDecimal checkDays = facts.vacancyType() == PayStructureType.SALARY ? new BigDecimal("26") : null;
         return VacancyPayQuoter.quote(new VacancyPayQuoter.Context(UUID.randomUUID(), 1, AS_OF, spec,
                 prepared.structureNotes(), EngineFixtures.law(spec), EngineFixtures.settings(), facts, minimumDailyWage,
-                nightShift, hours, checkDays, limits, VacancyPayQuoter.valuesInForce(spec, facts.payValues()), List.of()));
+                nightShift, hours, checkDays, limits, checkOutLimits,
+                VacancyPayQuoter.valuesInForce(spec, facts.payValues()), List.of()));
     }
 
     private static VacancyPayQuote quote(VacancyPayFacts facts, BigDecimal minimumDailyWage) {
@@ -301,6 +311,226 @@ class VacancyPayQuoterTest {
                 true, Set.of(DayOfWeek.SUNDAY), true, List.of()), MIN_DAY_283_04, LegalLimits.none(), false);
 
         assertThat(q.blocks()).hasSize(3).allSatisfy(b -> assertThat(b).startsWith("No value for “"));
+    }
+
+    // ---- overtime out of reach (plan §18 AO-Q2) -----------------------------------------------------------------
+
+    /**
+     * A vacancy allowing overtime on {@code start}-{@code end} (lunch paid, Sunday off), at a pay rate well above
+     * minimum wage for any shift length, with Overtime Pay's "starts after" picked; {@code null} keeps the seed's
+     * default, 1 h.
+     */
+    private static VacancyPayFacts overtimeFacts(PayStructureType type, LocalTime start, LocalTime end,
+                                                 Integer startsAfterHours) {
+        String payRate = switch (type) {
+            case SALARY -> "40000";
+            case HOURLY -> "300";
+            default -> "3000";
+        };
+        List<VacancyPayValue> picks = startsAfterHours == null ? List.of()
+                : List.of(new VacancyPayValue(id(type, OVERTIME_PAY), new BigDecimal("2"), startsAfterHours));
+        return facts(type, payRate, start, end, 0, true, Set.of(DayOfWeek.SUNDAY), true, picks);
+    }
+
+    /** The blocks of a quote on the type's seed, with these check-out settings. */
+    private static List<String> blocks(VacancyPayFacts facts, CheckOutLimits checkOutLimits) {
+        return quoteOn(PayStructureSeedSpecs.of(facts.vacancyType()), facts, MIN_DAY_283_04, LIMITS, false,
+                checkOutLimits).blocks();
+    }
+
+    /** The blocks of a quote on the type's seed, with the seeded check-out settings. */
+    private static List<String> blocks(VacancyPayFacts facts) {
+        return blocks(facts, SEEDED_CHECK_OUT);
+    }
+
+    /** The blocks of a quote on the type's seed whose Overtime Pay has other "starts after" hours. */
+    private static List<String> blocksOn(StartsAfter startsAfter, VacancyPayFacts facts,
+                                         CheckOutLimits checkOutLimits) {
+        PayStructureSpec seeded = PayStructureSeedSpecs.of(facts.vacancyType());
+        ComponentSpec o = seeded.byId(id(facts.vacancyType(), OVERTIME_PAY)).orElseThrow();
+        PayStructureSpec changed = seeded.withComponent(new ComponentSpec(o.componentId(), o.kind(), o.name(),
+                o.payslipName(), o.active(), o.displayOrder(), o.method(), o.value(), o.insidePayRate(), o.companyMin(),
+                o.companyMax(), o.countsAsWages(), o.statutoryCategoryIds(), o.baseComponentIds(),
+                o.applyBonusCeiling(), o.paidWhen(), startsAfter));
+        return quoteOn(changed, facts, MIN_DAY_283_04, LIMITS, false, checkOutLimits).blocks();
+    }
+
+    @Test
+    @DisplayName("§18 AO-Q2: under the seeded 4-hour cut-off, the seed's highest choice (4 h) is a block")
+    void overtimeOutOfReach_theSeededCutOff_blocksTheFourHourChoice() {
+        VacancyPayQuote q = quote(overtimeFacts(PayStructureType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), 4),
+                MIN_DAY_283_04);
+
+        assertThat(q.blocks())
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out "
+                        + "is taken only until 4 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Lower “starts after” to 3 h or ask a Super Admin to raise the cut-off.");
+        assertThat(q.overtime().startsAfterHours()).as("the rest of the quote is as before").isEqualTo(4);
+    }
+
+    @Test
+    void overtimeOutOfReach_choicesInsideTheWindow_areNoBlock() {
+        for (Integer startsAfter : java.util.Arrays.asList(3, 0, null)) { // null: the seed's default, 1 h
+            assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0),
+                    startsAfter))).as("starts after %s", startsAfter).isEmpty();
+        }
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(22, 0), LocalTime.of(6, 0), 3)))
+                .as("a night shift has the whole cut-off too").isEmpty();
+    }
+
+    @Test
+    void overtimeOutOfReach_aLowerCutOff_blocksTheDefaultHour() {
+        // A Super Admin lowered the cut-off to 1 h. A published vacancy's preview shows the same for its locked hours.
+        VacancyPayFacts dayShift = overtimeFacts(PayStructureType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), null);
+
+        assertThat(blocks(dayShift, new CheckOutLimits(1, 2)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 1 h, but a check-out "
+                        + "is taken only until 1 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Lower “starts after” to 0 h or ask a Super Admin to raise the cut-off.");
+    }
+
+    @Test
+    void overtimeOutOfReach_aChoiceTheCompanyCantLowerEnough_saysTurnOvertimeOff() {
+        VacancyPayFacts dayShift = overtimeFacts(PayStructureType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), null);
+
+        assertThat(blocksOn(new StartsAfter(4, 4, 4), dayShift, SEEDED_CHECK_OUT))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out "
+                        + "is taken only until 4 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Turn overtime off or ask a Super Admin to raise the cut-off.");
+        // 1 h would fit inside a 2-hour cut-off, but the company may go no lower than 2 h.
+        assertThat(blocksOn(new StartsAfter(2, 2, 4), dayShift, new CheckOutLimits(2, 2)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 2 h, but a check-out "
+                        + "is taken only until 2 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Turn overtime off or ask a Super Admin to raise the cut-off.");
+        // The cut-off is at its 12-hour maximum already, so no settings change can help either.
+        assertThat(blocksOn(new StartsAfter(12, 12, 12), dayShift, new CheckOutLimits(12, 2)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 12 h, but a check-out "
+                        + "is taken only until 12 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Turn overtime off.");
+    }
+
+    @Test
+    void overtimeOutOfReach_aVeryLongShift_isLimitedByTheNextShiftsCheckIn() {
+        // 06:00-02:30 is 20 h 30 min: the next shift's check-in opens at 04:00, 1 h 30 min after this one ends.
+        LocalTime start = LocalTime.of(6, 0);
+        LocalTime end = LocalTime.of(2, 30);
+
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, start, end, 2)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 2 h, but a check-out "
+                        + "is taken only until 1 h 30 min after the shift end, when the next shift’s check-in opens "
+                        + "2 hours before it starts (the “Earliest check-in” in Payroll Settings). Lower “starts "
+                        + "after” to 1 h, shorten the shift or ask a Super Admin to lower the earliest check-in.");
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, start, end, 1))).isEmpty();
+        // An earliest check-in of 1 hour leaves 2 h 30 min.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, start, end, 3), new CheckOutLimits(4, 1)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 3 h, but a check-out "
+                        + "is taken only until 2 h 30 min after the shift end, when the next shift’s check-in opens "
+                        + "1 hour before it starts (the “Earliest check-in” in Payroll Settings). Lower “starts after” "
+                        + "to 2 h, shorten the shift or ask a Super Admin to lower the earliest check-in.");
+        // Check-in opening at the start leaves 3 h 30 min. Only the company's choice fits 4 h on its own: under a
+        // 4-hour cut-off no shorter shift can, and the earliest check-in can't go lower.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, start, end, 4), new CheckOutLimits(4, 0)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out "
+                        + "is taken only until 3 h 30 min after the shift end, when the next shift’s check-in opens "
+                        + "at its start (the “Earliest check-in” in Payroll Settings). Lower “starts after” to 3 h.");
+    }
+
+    @Test
+    void overtimeOutOfReach_noCheckOutAfterTheShiftEnd_blocksEvenZeroHours() {
+        // 06:00-05:00 is 23 h: the next shift's check-in opens at 04:00, before this one ends.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(6, 0), LocalTime.of(5, 0), 0)))
+                .containsExactly("No overtime can be recorded on this vacancy: this 06:00-05:00 shift takes no "
+                        + "check-out after its end, because the next shift’s check-in opens 2 hours before it starts "
+                        + "(the “Earliest check-in” in Payroll Settings). Turn overtime off, shorten the shift or ask "
+                        + "a Super Admin to lower the earliest check-in.");
+        // A 24-hour shift: the next one starts as it ends, so no earliest check-in makes room.
+        VacancyPayFacts roundTheClock = overtimeFacts(PayStructureType.DAILY, LocalTime.of(8, 0), LocalTime.of(8, 0),
+                0);
+        assertThat(blocks(roundTheClock))
+                .containsExactly("No overtime can be recorded on this vacancy: this 08:00-08:00 shift takes no "
+                        + "check-out after its end, because the next shift’s check-in opens 2 hours before it starts "
+                        + "(the “Earliest check-in” in Payroll Settings). Turn overtime off or shorten the shift.");
+        assertThat(blocks(roundTheClock, new CheckOutLimits(4, 0)))
+                .containsExactly("No overtime can be recorded on this vacancy: this 08:00-08:00 shift takes no "
+                        + "check-out after its end, because the next shift’s check-in opens at its start (the "
+                        + "“Earliest check-in” in Payroll Settings). Turn overtime off or shorten the shift.");
+    }
+
+    @Test
+    void overtimeOutOfReach_isExact_equalIsTooLate_aSecondMoreFits() {
+        // 06:00-01:00 is 19 h: the window is exactly 3 h, and a check-out must come before it closes.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(6, 0), LocalTime.of(1, 0), 3)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 3 h, but a check-out "
+                        + "is taken only until 3 h after the shift end, when the next shift’s check-in opens 2 hours "
+                        + "before it starts (the “Earliest check-in” in Payroll Settings). Lower “starts after” "
+                        + "to 2 h, shorten the shift or ask a Super Admin to lower the earliest check-in.");
+        // Ending a second earlier leaves 3 h 1 s: a check-out 3 h after the end records 180 minutes.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(6, 0), LocalTime.of(0, 59, 59), 3)))
+                .isEmpty();
+    }
+
+    @Test
+    void overtimeOutOfReach_aTieOfTheTwoLimits_namesTheCutOff_andNoSettingsChange() {
+        // 06:00-00:00 is 18 h: the cut-off and the next shift's check-in both come 4 h after the end, so raising the
+        // cut-off alone makes no room.
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(6, 0), LocalTime.of(0, 0), 4)))
+                .containsExactly("No overtime can be recorded on this vacancy: it starts after 4 h, but a check-out "
+                        + "is taken only until 4 h after the shift end (the “Forgotten check-out cut-off” in Payroll "
+                        + "Settings). Lower “starts after” to 3 h.");
+        assertThat(blocks(overtimeFacts(PayStructureType.DAILY, LocalTime.of(6, 0), LocalTime.of(0, 0), 3))).isEmpty();
+    }
+
+    @Test
+    void overtimeOutOfReach_isCheckedOnlyWhenOvertimeIsAllowedAndOffered() {
+        VacancyPayFacts overtimeOff = facts(PayStructureType.DAILY, "3000", LocalTime.of(9, 0), LocalTime.of(18, 0), 0,
+                true, Set.of(DayOfWeek.SUNDAY), false, List.of(new VacancyPayValue(
+                        id(PayStructureType.DAILY, OVERTIME_PAY), new BigDecimal("2"), 4)));
+        assertThat(blocks(overtimeOff)).isEmpty();
+        assertThat(blocks(overtimeOff, CheckOutLimits.none())).as("and it needs no setting").isEmpty();
+
+        VacancyPayFacts pieceRate = facts(PayStructureType.PIECE_RATE, "25", LocalTime.of(6, 0), LocalTime.of(5, 0), 0,
+                true, Set.of(DayOfWeek.SUNDAY), true, List.of());
+        assertThat(blocks(pieceRate, CheckOutLimits.none())).as("AJ-5's block only").containsExactly("Overtime can’t "
+                + "be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.");
+    }
+
+    @Test
+    void overtimeOutOfReach_aSettingWithNoValue_isABlockNamingIt() {
+        VacancyPayFacts dayShift = overtimeFacts(PayStructureType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), null);
+        String noCutOff = "No value for “Forgotten check-out cut-off” on 21-Dec-2026.";
+        String noEarliestCheckIn = "No value for “Earliest check-in” on 21-Dec-2026.";
+
+        assertThat(blocks(dayShift, new CheckOutLimits(null, 2))).containsExactly(noCutOff);
+        assertThat(blocks(dayShift, new CheckOutLimits(4, null))).containsExactly(noEarliestCheckIn);
+        assertThat(blocks(dayShift, CheckOutLimits.none())).containsExactly(noCutOff, noEarliestCheckIn);
+        assertThat(blocks(dayShift, null)).as("no limits at all read as none")
+                .containsExactly(noCutOff, noEarliestCheckIn);
+    }
+
+    @Test
+    void overtimeOutOfReach_salaryAndHourly_areCheckedTheSameWay() {
+        for (PayStructureType type : List.of(PayStructureType.SALARY, PayStructureType.HOURLY)) {
+            assertThat(blocks(overtimeFacts(type, LocalTime.of(9, 0), LocalTime.of(18, 0), 4))).as("%s", type)
+                    .containsExactly("No overtime can be recorded on this vacancy: it starts after 4 h, but a "
+                            + "check-out is taken only until 4 h after the shift end (the “Forgotten check-out "
+                            + "cut-off” in Payroll Settings). Lower “starts after” to 3 h or ask a Super Admin to "
+                            + "raise the cut-off.");
+        }
+    }
+
+    @Test
+    void overtimeOutOfReach_comesAfterTheLegalLimits_andBeforeMinimumWage() {
+        LegalLimits higherBonus = new LegalLimits(new BigDecimal("10"), null, new BigDecimal("2"),
+                new BigDecimal("1.25"));
+        VacancyPayFacts everythingWrong = facts(PayStructureType.DAILY, "150", LocalTime.of(9, 0), LocalTime.of(13, 0),
+                0, true, Set.of(DayOfWeek.SUNDAY), true, List.of(new VacancyPayValue(
+                        id(PayStructureType.DAILY, OVERTIME_PAY), new BigDecimal("2"), 4)));
+
+        assertThat(quote(everythingWrong, MIN_DAY_283_04, higherBonus, false).blocks()).satisfiesExactly(
+                bonus -> assertThat(bonus).isEqualTo("Bonus 8.33% is below the legal minimum 10% (§2.3)."),
+                overtime -> assertThat(overtime).startsWith("No overtime can be recorded on this vacancy: it starts "
+                        + "after 4 h,"),
+                minimumWage -> assertThat(minimumWage).contains("below minimum wage"));
     }
 
     // ---- the quote's numbers ------------------------------------------------------------------------------------
