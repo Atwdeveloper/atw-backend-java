@@ -1,0 +1,36 @@
+package in.anytimework.atwbackend.payroll.settings.domain;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+public interface PayrollSettingRepository extends JpaRepository<PayrollSetting, UUID> {
+
+    /** The live row in force on {@code date}: the latest one whose date is on or before it. */
+    Optional<PayrollSetting> findFirstBySettingKeyAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
+            PayrollSettingKey key, PayrollSettingStatus status, LocalDate date);
+
+    /** The live rows scheduled after {@code date}, nearest first. */
+    List<PayrollSetting> findBySettingKeyAndStatusAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(
+            PayrollSettingKey key, PayrollSettingStatus status, LocalDate date);
+
+    /** Every live row of every key (a few dozen rows), for the settings list and the cross-key checks. */
+    List<PayrollSetting> findByStatusOrderByEffectiveFromAsc(PayrollSettingStatus status);
+
+    /** One key's whole history, newest date first, cancelled rows included. */
+    List<PayrollSetting> findBySettingKeyOrderByEffectiveFromDescCreatedAtDesc(PayrollSettingKey key);
+
+    /**
+     * Takes a Postgres transaction-scoped advisory lock ({@code pg_advisory_xact_lock}). Every settings write takes
+     * the same key, so two Super Admins scheduling changes at once run one after the other and the checks that read
+     * other rows (one live row per date, the grace period's minimum ≤ default ≤ maximum) stay correct. Released at
+     * COMMIT or ROLLBACK.
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(:key)", nativeQuery = true)
+    void acquireWriteLock(@Param("key") long key);
+}

@@ -25,7 +25,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -92,7 +92,7 @@ public class AdminUniformOrderController {
     public ApiResponse<PageResponse<UniformOrderSummaryResponse>> list(
             @RequestParam(required = false) UUID workerId,
             @RequestParam(required = false) Set<UniformOrderStatus> statuses,
-            @PageableDefault(sort = "orderedAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "orderedAt", direction = Sort.Direction.DESC) Pageable pageable) {
         PageResponse<UniformOrderSummaryView> page = uniformOrderService.list(new UniformOrderSearchCriteria(workerId, statuses), pageable);
         return ApiResponse.ok(mapSummaryPage(page));
     }

@@ -10,6 +10,8 @@ import jakarta.validation.constraints.NotNull;
  * {@code AttendanceSettingService.update}'s own Javadoc), never a field here. {@code graceMinutes} must
  * additionally fall within the platform-configured allowed range - checked by the service (that range is
  * itself effective-dated admin data, not a fixed constant Bean Validation could express here).
+ * {@code normalDayApprovalMode} is the one optional field (added in payroll redesign step 1h-2, so a caller that
+ * doesn't send it yet keeps working).
  */
 public record UpdateAttendanceSettingRequest(
         @Schema(description = "Minutes of grace after scheduled shift start/end. Must fall within the "
@@ -20,6 +22,10 @@ public record UpdateAttendanceSettingRequest(
         @Schema(description = "Whether overtime auto-resolves or requires admin approval.")
         @NotNull ApprovalMode overtimeApprovalMode,
         @Schema(description = "Whether working on a configured week-off day auto-resolves or requires admin approval.")
-        @NotNull ApprovalMode weekOffWorkApprovalMode
+        @NotNull ApprovalMode weekOffWorkApprovalMode,
+        @Schema(description = "Whether every punched day waits for approval (MANUAL) or is final at check-out (AUTO). "
+                + "Optional: when left out, the mode in force is kept (AUTO for a company that never chose one).",
+                nullable = true)
+        ApprovalMode normalDayApprovalMode
 ) {
 }

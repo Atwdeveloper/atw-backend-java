@@ -22,12 +22,10 @@ import in.anytimework.atwbackend.masterdata.application.IndustryService;
 import in.anytimework.atwbackend.vacancy.api.admin.AdminVacancyController;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyRequest;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.UpdateVacancyTypeFieldConfigRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
-import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeFieldConfigResponse;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeRuleResponse;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.VacancyTypeFieldKey;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -170,7 +168,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         LocalDate start = LocalDate.now().plusDays(7);
         return new CreateVacancyRequest(companyId, addressId, designationId, VacancyType.DAILY, 5, new BigDecimal("650.00"),
                 start, start.plusMonths(6), LocalTime.of(9, 0), LocalTime.of(18, 0), 30, true, true,
-                Set.of(DayOfWeek.SUNDAY), false, null, null, null, null, null, null, false, null, null, false, true, null, null);
+                Set.of(DayOfWeek.SUNDAY), false, List.of(), false, null, null, false, true, null);
     }
 
     /** Placeholder shape only - every denial test below never reaches a real lookup, so these ids/values are never validated. */
@@ -181,8 +179,8 @@ class AdminVacancyAuthorizationIntegrationTest {
     private UpdateVacancyRequest aPlaceholderUpdateRequest() {
         LocalDate start = LocalDate.now().plusDays(7);
         return new UpdateVacancyRequest(UUID.randomUUID(), UUID.randomUUID(), VacancyType.DAILY, LocalTime.of(9, 0),
-                LocalTime.of(18, 0), 30, true, true, Set.of(), false, null, null, null, null, null, null, false, start,
-                null, null, false, true, null, null, new BigDecimal("650.00"), 5, start.plusMonths(6));
+                LocalTime.of(18, 0), 30, true, true, Set.of(), false, List.of(), false, start,
+                null, null, false, true, null, new BigDecimal("650.00"), 5, start.plusMonths(6));
     }
 
     // ---- every endpoint: a caller with NO vacancy.* permission is rejected ----------------------
@@ -256,20 +254,10 @@ class AdminVacancyAuthorizationIntegrationTest {
     }
 
     @Test
-    void listFieldConfig_withoutVacancyManageFieldConfigPermission_isRejected() {
+    void typeRules_withoutVacancyViewPermission_isRejected() {
         UUID noPerms = createStaffWithPermissions();
 
-        actingAs(noPerms, () -> assertThatThrownBy(controller::listFieldConfig)
-                .isInstanceOf(AccessDeniedException.class));
-    }
-
-    @Test
-    void updateFieldConfig_withoutVacancyManageFieldConfigPermission_isRejected() {
-        UUID noPerms = createStaffWithPermissions();
-        UpdateVacancyTypeFieldConfigRequest request = new UpdateVacancyTypeFieldConfigRequest(true, null);
-
-        actingAs(noPerms, () -> assertThatThrownBy(
-                () -> controller.updateFieldConfig(VacancyType.DAILY, VacancyTypeFieldKey.BONUS_PERCENT, request))
+        actingAs(noPerms, () -> assertThatThrownBy(controller::typeRules)
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -296,12 +284,12 @@ class AdminVacancyAuthorizationIntegrationTest {
     }
 
     @Test
-    void listFieldConfig_withVacancyManageFieldConfigPermission_isAllowed() {
-        UUID withPerm = createStaffWithPermissions("vacancy.manage_field_config");
+    void typeRules_withVacancyViewPermission_isAllowed() {
+        UUID withPerm = createStaffWithPermissions("vacancy.view");
 
-        List<VacancyTypeFieldConfigResponse> rows = actingAs(withPerm, () -> controller.listFieldConfig().data());
+        List<VacancyTypeRuleResponse> rows = actingAs(withPerm, () -> controller.typeRules().data());
 
-        assertThat(rows).hasSize(32); // 4 vacancy types x 8 configurable field keys
+        assertThat(rows).hasSize(4); // one per vacancy type
     }
 
     @Test

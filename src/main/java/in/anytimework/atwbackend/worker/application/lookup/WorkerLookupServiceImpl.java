@@ -16,6 +16,7 @@ import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +72,31 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
     public Optional<WorkerStatutorySummary> statutoryDetail(UUID workerId) {
         return statutoryDetails.findByWorkerId(workerId)
                 .map(d -> new WorkerStatutorySummary(d.getUanNumber(), d.getEsicNumber()));
+    }
+
+    @Override
+    public WorkerPayrollProfile payrollProfile(UUID workerId) {
+        // A soft-deleted worker is still found: payroll owes them for the days worked before the deletion.
+        List<String> dateOfBirth = workers.findDateOfBirthTextIncludingDeleted(workerId);
+        if (dateOfBirth.isEmpty()) {
+            throw new ResourceNotFoundException("Worker not found");
+        }
+        List<Object[]> numbers = statutoryDetails.findNumbersOnFile(workerId);
+        boolean hasUan = !numbers.isEmpty() && Boolean.TRUE.equals(numbers.get(0)[0]);
+        boolean hasEsic = !numbers.isEmpty() && Boolean.TRUE.equals(numbers.get(0)[1]);
+        String dob = dateOfBirth.get(0);
+        return new WorkerPayrollProfile(workerId, dob == null || dob.isEmpty() ? null : LocalDate.parse(dob),
+                hasUan, hasEsic);
+    }
+
+    @Override
+    public Map<UUID, WorkerStatutorySummary> statutoryDetails(Collection<UUID> workerIds) {
+        if (workerIds.isEmpty()) {
+            return Map.of();
+        }
+        return statutoryDetails.findByWorkerIdIn(workerIds).stream()
+                .collect(Collectors.toMap(WorkerStatutoryDetail::getWorkerId,
+                        d -> new WorkerStatutorySummary(d.getUanNumber(), d.getEsicNumber())));
     }
 
     /**

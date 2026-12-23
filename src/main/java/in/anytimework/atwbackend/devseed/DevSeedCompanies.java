@@ -91,8 +91,8 @@ public class DevSeedCompanies {
     }
 
     /**
-     * BlueOak gets an explicit MANUAL-mode override so some of its attendance rows realistically land in
-     * PENDING_APPROVAL in the UI. {@code AttendanceSettingService.update} always schedules changes for
+     * BlueOak gets an explicit MANUAL-mode override (late arrival and overtime; normal days and week-off work stay
+     * AUTO) so its late punches and overtime realistically wait in the approvals queue. {@code AttendanceSettingService.update} always schedules changes for
      * "tomorrow" (by design - see its own Javadoc), which cannot reach back to cover attendance dated
      * months ago; constructing+saving the entity directly (same constructor the service itself calls) with
      * an effectiveFrom before every seeded attendance date is the only way to make an override apply
@@ -102,7 +102,7 @@ public class DevSeedCompanies {
      */
     private void seedAttendanceSettingOverride(SeedContext ctx) {
         AttendanceSetting setting = new AttendanceSetting(ctx.companies.get("blueoak"), 15,
-                ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.AUTO, LocalDate.of(2026, 1, 1));
+                ApprovalMode.MANUAL, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, LocalDate.of(2026, 1, 1));
         attendanceSettings.save(setting);
         log.info("[dev-seed] BlueOak attendance setting: 15 min grace, MANUAL late-arrival + overtime approval");
     }

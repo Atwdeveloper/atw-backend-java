@@ -3,7 +3,12 @@
 Reference for the admin frontend. Covers admin login (password + email OTP), JWT access/refresh,
 self-service, and the permission catalog.
 
+- **Start here:** [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md) is the frontend entry point (environments,
+  conventions, every error code). This page is the reference for auth, account, the permission catalogue, staff
+  and roles.
 - **Base URL (local):** `http://localhost:8080`
+- **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
+  (the login code is always e-mailed there; FRONTEND_HANDOVER.md §2)
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/auth/login`) — see §7.
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
 - **Content type:** `application/json` for all requests/responses
@@ -28,8 +33,10 @@ Every response uses the same wrapper. On success, `error` is omitted; on failure
 } }
 ```
 
-**Error codes** → HTTP status: `VALIDATION_ERROR` 400 · `UNAUTHORIZED` 401 · `ACCESS_DENIED` 403 ·
-`RESOURCE_NOT_FOUND` 404 · `CONFLICT` 409 · `BUSINESS_RULE_VIOLATION` 422 · `INTERNAL_ERROR` 500.
+**Error codes** (the ones these endpoints use) → HTTP status: `VALIDATION_ERROR` 400 · `UNAUTHENTICATED` 401 ·
+`UNAUTHORIZED` 401 · `SESSION_REVOKED` 401 · `ACCESS_DENIED` 403 · `MUST_CHANGE_PASSWORD` 403 ·
+`RESOURCE_NOT_FOUND` 404 · `CONFLICT` 409 · `BUSINESS_RULE_VIOLATION` 422 · `RATE_LIMITED` 429 ·
+`INTERNAL_ERROR` 500. Every code the API uses, with what the screen should do: FRONTEND_HANDOVER.md §4.2.
 Always show `error.message`; use `error.code` for logic and include `traceId` in bug reports.
 Every response also carries an `X-Correlation-Id` header.
 
@@ -44,10 +51,10 @@ Every response also carries an `X-Correlation-Id` header.
 - When the access token expires (401), call **`/refresh`** with the refresh token to get a new pair.
   Each refresh **rotates** the refresh token — store the new one and discard the old (the old one
   stops working immediately). Replaying an already-rotated token is treated as a theft signal and
-  revokes the whole session, not just that one token — see FRONTEND_HANDOVER.md §3.2.
+  revokes the whole session, not just that one token — see FRONTEND_HANDOVER.md §9.2.
 - **`/api/v1/admin/auth/**` is public**; everything else requires a valid access token.
-- `login`, `forgot-password`, `reset-password`, and `accept-invite` are rate-limited per IP
-  (10 req/min by default) — `429 RATE_LIMITED` over the cap.
+- `login`, `verify-otp`, `resend-otp`, `forgot-password`, `reset-password`, and `accept-invite` are each
+  rate-limited per IP (10 req/min by default) — `429 RATE_LIMITED` over the cap.
 
 ### Login sequence
 
@@ -72,7 +79,7 @@ Every response also carries an `X-Correlation-Id` header.
 #### POST `/login`
 Request:
 ```json
-{ "usernameOrEmail": "superadmin", "password": "ChangeMe@12345" }
+{ "usernameOrEmail": "ops.sample@example.com", "password": "<password>" }
 ```
 Response (OTP required):
 ```json
@@ -170,20 +177,22 @@ Errors: `401 UNAUTHORIZED` (no token), `403 ACCESS_DENIED` (lacks `admin_roles.v
 
 | Method & path | Permission | Body | Notes |
 |---|---|---|---|
-| `GET /` | `admin_staff.view` | — (query: `page`, `size`, `sort`) | `PageResponse<AdminStaffResponse>` |
+| `GET /` | `admin_staff.view` | — (query: `page`, `size`, `sort`, plus the filters `status`, `roleId`, `stateId`, `cityId` (each repeatable), `superAdmin` (true/false), `search` (name, email, username, phone)) | `PageResponse<AdminStaffResponse>` |
+| `GET /filter-options` | `admin_staff.view` | — | `{states, cities, roles}` actually referenced by staff today — build the list's filter dropdowns from it |
 | `GET /{id}` | `admin_staff.view` | — | `AdminStaffResponse` |
 | `POST /` | `admin_staff.create` | `{username?, email, fullName, phone?, roleIds[]}` | Creates the account (random, never-disclosed password) and emails an invite link — see 3.1 `/accept-invite`. No `superAdmin` field; that stays bootstrap-only. |
 | `PUT /{id}` | `admin_staff.edit` | `{username?, fullName, phone?, roleIds[]}` | Full replace of roles. Email is not editable here. |
 | `POST /{id}/status` | `admin_staff.toggle_status` | `{status: "ACTIVE"\|"DISABLED"}` | Explicit target status (not a blind toggle). Disabling revokes all of that admin's sessions immediately. Blocked against your own account and against super-admin accounts. |
 | `DELETE /{id}` | `admin_staff.delete` | — | Blocked against your own account and against super-admin accounts. |
 
-`AdminStaffResponse`: `{id, username, email, fullName, phone, superAdmin, status, roles:[{id,name}], lastLoginAt, createdAt}`.
+`AdminStaffResponse`: `{id, username, email, fullName, phone, superAdmin, status, roles:[{id,name}], lastLoginAt, createdAt, city, state}`
+(`city`/`state` are display names from the saved address, `null` until one is saved).
 
 ### 3.5 Roles — `/api/v1/admin/roles` (requires `admin_roles.*` permission)
 
 | Method & path | Permission | Body | Notes |
 |---|---|---|---|
-| `GET /` | `admin_roles.view` | — | `AdminRoleResponse[]` |
+| `GET /` | `admin_roles.view` | — (query: `page`, `size`, `sort`, `search`, `systemRole` (true/false)) | `PageResponse<AdminRoleResponse>` — read `data.content`, not `data` |
 | `GET /{id}` | `admin_roles.view` | — | `AdminRoleResponse` |
 | `POST /` | `admin_roles.create` | `{name, description?, permissionCodes[]}` | `409 CONFLICT` on a duplicate name |
 | `PUT /{id}` | `admin_roles.edit` | `{name, description?, permissionCodes[]}` | Full replace of permissions. `422 BUSINESS_RULE_VIOLATION` on a system role. |
@@ -192,14 +201,15 @@ Errors: `401 UNAUTHORIZED` (no token), `403 ACCESS_DENIED` (lacks `admin_roles.v
 `AdminRoleResponse`: `{id, name, description, systemRole, permissionCodes[]}`. Unknown permission codes in a
 create/update request return `400 VALIDATION_ERROR`.
 
-### 3.6 Staff profile / KYC / bank detail — `/api/v1/admin/staff/{id}/{profile|kyc|bank-detail}`
+### 3.6 Staff profile / address / KYC / bank detail — `/api/v1/admin/staff/{id}/{profile|address|kyc|bank-detail}`
 
 Optional sub-resources, filled in progressively, each a plain get/replace pair gated by
-`admin_staff.view`/`admin_staff.edit`. KYC numbers and the bank account number are encrypted at rest and
+`admin_staff.view`/`admin_staff.edit`. The address (`{line1, line2, stateId, cityId, pincode, ...}`) answers an
+all-null object, not a 404, until it is saved. KYC numbers and the bank account number are encrypted at rest and
 **masked in the response** (e.g. `"********9012"`) unless the caller also holds the narrower
 `admin_staff.view_kyc` / `admin_staff.view_bank_details` permission (currently Senior/Junior Developer only,
-same scoping as `workers.view_wallet`). Full request/response shapes: FRONTEND_HANDOVER.md §4
-("Staff sub-resources").
+same scoping as `workers.view_wallet`). Summary: FRONTEND_HANDOVER.md §10.1 ("Staff"); exact request/response
+shapes: Swagger and `postman/ATW-RBAC-Staff.postman_collection.json`.
 
 ---
 
@@ -241,7 +251,7 @@ The permission catalog (modules → actions) is the authority list — fetch it 
 | JWT signing secret | `JWT_SECRET` | dev placeholder (set in Key Vault for real envs) |
 | PII encryption key (KYC/bank, AES-256) | `PII_ENCRYPTION_KEY` | dev placeholder (set in Key Vault for real envs) |
 | Rate limit on/off, cap, window | `ADMIN_RATE_LIMIT_ENABLED` / `_MAX_ATTEMPTS` / `_WINDOW` | `true` / `10` / `PT1M` |
-| OTP-in-response test shortcut | `ADMIN_OTP_IN_RESPONSE` | `false` (local dev default: `true`; refused outside local/test) |
+| OTP-in-response test shortcut | `ADMIN_OTP_IN_RESPONSE` | `true` in `application.properties` (for local runs); the app refuses to start with it on outside the local/test profiles, so every deployment sets `false` |
 
 > Staff & role management CRUD, invite onboarding, and the profile/KYC/bank-detail sub-resources
 > have all landed (§3.4, §3.5, §3.6, §3.1 `/accept-invite`). Still not yet built: admin documents,

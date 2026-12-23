@@ -5,12 +5,14 @@ import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
-import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -19,6 +21,7 @@ import in.anytimework.atwbackend.shared.kernel.ActorRefs;
 import in.anytimework.atwbackend.shared.persistence.SortValidation;
 import in.anytimework.atwbackend.shared.persistence.Specifications;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
+import in.anytimework.atwbackend.vacancy.application.lookup.ShiftCalendar;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
@@ -27,6 +30,7 @@ import in.anytimework.atwbackend.vacancy.domain.Vacancy;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
+import in.anytimework.atwbackend.vacancy.domain.VacancyPayChoice;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistory;
@@ -45,15 +49,14 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -78,32 +81,30 @@ import java.util.stream.Collectors;
  * {@code PUBLISHED} in the instant between this class checking "is it DRAFT?" and issuing the DELETE,
  * which would hard-delete a vacancy that must never be deleted once published.</p>
  *
- * <p><strong>{@link #publish} is a fail-closed gate, by design.</strong> Every one of its checks throws
- * {@link BusinessRuleException} (or lets {@link in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException}
- * propagate - a configuration gap on ATW's own side, deliberately a different HTTP status, see that
- * exception's own Javadoc) the instant a required rate or piece of config is missing or violated -
- * nothing is ever silently skipped or defaulted. The minimum-wage check now runs for all four
- * {@link VacancyType} values (closing the Phase 1 gap {@code VacancyType}'s own Javadoc used to flag),
- * hard-blocking SALARY/DAILY/HOURLY and only ever informational for PIECE_RATE. Employer PF/ESIC/
- * gratuity are each individually gated by this vacancy's designation ({@code pfEnabled}/{@code esicEnabled}/
- * {@code gratuityEnabled}) - zero, and never even resolved, when a designation has that contribution
- * switched off; the platform fee and GST are deliberately NOT part of this flow at all any more (see
- * {@link Vacancy}'s class Javadoc on {@code costBeforeFeePerWorkerSnapshot}) - both are a whole-month
- * wage-bill concept resolved only at monthly billing time.</p>
+ * <p><strong>{@link #publish} is a fail-closed gate, by design.</strong> Every check throws
+ * {@link BusinessRuleException} the instant something is missing or violated - nothing is ever silently skipped or
+ * defaulted. Since payroll redesign step 1e the pay checks are payroll's: {@link VacancyPayTermsService#lockAtPublish}
+ * quotes the vacancy with the same engine Try it and payroll use (minimum wage after the Benefits inside the pay rate,
+ * the Bonus and Salary EL legal minimums, the designation's statutory switches) and, when nothing blocks, locks the Pay
+ * Structure version, the complete values and the quote in payroll's own tables, inside this transaction. This class
+ * keeps only the vacancy's own checks: DRAFT, night-shift transport safety, the trial (the cap in force that day, then
+ * fitting inside the working days a worker can still join for) and the designation's gross-pay cap.</p>
+ *
+ * <p><strong>Per-type rules (payroll redesign step 1g, plan §18 AJ-2, AJ-5, AJ-6).</strong> The payout frequency is
+ * never chosen: it is copied from the type's rule ({@link VacancyTypeRuleService}) on every save while DRAFT. A Salary
+ * trial is in days and every other type's in hours; the other unit is refused, and the trial locks at publish. A
+ * vacancy may allow overtime only when its type's Pay Structure offers an active Overtime Pay (checked by payroll on
+ * save and at publish).</p>
  *
  * <p><strong>Cross-module reads only, never a direct repository/entity reference</strong> - this class
- * depends on {@link CompanyLookupService}/{@link DesignationLookupService}/
- * {@link MinimumWageRateLookupService}/{@link PayrollRateLookupService}/{@link PayComponentLookupService},
- * the sanctioned {@code @NamedInterface} boundary of each owning module, exactly as {@code CompanyService}
- * itself depends on {@code IndustryLookupService}/{@code GeographyLookupService}.</p>
+ * depends on {@link CompanyLookupService}/{@link DesignationLookupService}/{@link PayrollSettingLookup}/
+ * {@link VacancyPayTermsService}, the sanctioned {@code @NamedInterface} boundary of each owning module, exactly as
+ * {@code CompanyService} itself depends on {@code IndustryLookupService}/{@code GeographyLookupService}.</p>
  */
 @Service
 public class VacancyService {
 
-    /** Hardcoded night-shift window - belongs in a real {@code vacancy_setting} table once one exists (see {@link Vacancy}'s class Javadoc); there is no such table this phase. */
-    private static final LocalTime NIGHT_WINDOW_START = LocalTime.of(22, 0);
-    private static final LocalTime NIGHT_WINDOW_END = LocalTime.of(6, 0);
-
+    private static final BigDecimal SIXTY = BigDecimal.valueOf(60);
     private static final String TIER1_REASON = "cannot be changed once a vacancy is published";
     private static final String TIER2_REASON = "cannot be changed once a vacancy is published and a worker has already joined (firstApplicantAt is set)";
 
@@ -116,9 +117,9 @@ public class VacancyService {
     private final VacancyApplicationRepository applications;
     private final CompanyLookupService companyLookup;
     private final DesignationLookupService designationLookup;
-    private final MinimumWageRateLookupService minimumWageRateLookup;
-    private final PayrollRateLookupService payrollRateLookup;
-    private final PayComponentLookupService payComponentLookup;
+    private final PayrollSettingLookup payrollSettingLookup;
+    private final VacancyPayTermsService payTerms;
+    private final VacancyTypeRuleService typeRules;
     private final AdminActorLookupService adminActorLookup;
     private final VacancyAssignmentLookupService assignmentLookup;
     private final VacancyAssignmentEndingService assignmentEndingService;
@@ -127,8 +128,8 @@ public class VacancyService {
 
     public VacancyService(VacancyRepository vacancies, VacancyStatusHistoryRepository statusHistory,
                           VacancyApplicationRepository applications, CompanyLookupService companyLookup,
-                          DesignationLookupService designationLookup, MinimumWageRateLookupService minimumWageRateLookup,
-                          PayrollRateLookupService payrollRateLookup, PayComponentLookupService payComponentLookup,
+                          DesignationLookupService designationLookup, PayrollSettingLookup payrollSettingLookup,
+                          VacancyPayTermsService payTerms, VacancyTypeRuleService typeRules,
                           AdminActorLookupService adminActorLookup, VacancyAssignmentLookupService assignmentLookup,
                           VacancyAssignmentEndingService assignmentEndingService, CurrentAdmin currentAdmin, Clock clock) {
         this.vacancies = vacancies;
@@ -136,9 +137,9 @@ public class VacancyService {
         this.applications = applications;
         this.companyLookup = companyLookup;
         this.designationLookup = designationLookup;
-        this.minimumWageRateLookup = minimumWageRateLookup;
-        this.payrollRateLookup = payrollRateLookup;
-        this.payComponentLookup = payComponentLookup;
+        this.payrollSettingLookup = payrollSettingLookup;
+        this.payTerms = payTerms;
+        this.typeRules = typeRules;
         this.adminActorLookup = adminActorLookup;
         this.assignmentLookup = assignmentLookup;
         this.assignmentEndingService = assignmentEndingService;
@@ -194,12 +195,17 @@ public class VacancyService {
      *       {@link ValidationException}.</li>
      *   <li>{@code weekOffDays} format is validated (every entry must be a real {@link DayOfWeek} constant
      *       name) - see {@link Vacancy}'s class Javadoc: "validated as such at the service layer".</li>
+     *   <li>{@code payValues} must be company choices of the type's Pay Structure version in force today, inside
+     *       their limits, and {@code overtimeAllowed} needs an active Overtime Pay there
+     *       ({@link VacancyPayTermsService#checkDraftPayTerms}, a 422 per problem).</li>
+     *   <li>The trial ({@link #validateTrial}): a Salary trial in days, any other type's in hours, the other unit
+     *       refused (400), each within its Payroll Settings cap (422).</li>
      * </ul>
+     * The payout frequency comes from the type's rule ({@link VacancyTypeRuleService#payoutFrequency}).
      * Deliberately does NOT re-check {@code headcountRequired > 0}/{@code payRate > 0}/
-     * {@code endDate >= startDate} (Bean Validation on the eventual request DTO, not this service - see
-     * {@link CreateVacancyCommand}) and does NOT check the minimum-wage floor, bonus floor, or payroll
-     * rate configuration - those are {@link #publish}-only, by design, so an admin can start drafting a
-     * vacancy before every rate is configured.
+     * {@code endDate >= startDate} (Bean Validation on the request DTO, not this service - see
+     * {@link CreateVacancyCommand}) and does NOT check the minimum wage or the legal minimums - those are
+     * {@link #publish}-only, by design, so an admin can start drafting a vacancy before every rate is configured.
      *
      * <p>{@code vacancyCode} is server-generated via a dedicated Postgres sequence
      * ({@link VacancyRepository#nextVacancyCodeSequenceValue()}), mirroring
@@ -220,17 +226,17 @@ public class VacancyService {
         }
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
-        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
+        validateTrial(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
+        payTerms.checkDraftPayTerms(payType(command.vacancyType()), command.payValues(), command.overtimeAllowed());
 
         Vacancy vacancy = new Vacancy(generateVacancyCode(), command.companyId(), command.companyAddressId(),
                 command.designationId(), command.vacancyType(), command.headcountRequired(), command.payRate(),
                 command.startDate(), command.endDate(), command.shiftStartTime(), command.shiftEndTime(),
                 command.lunchDurationMinutes(), command.lunchPaid(), command.foodProvided(),
-                weekOffDays.toArray(new String[0]), command.overtimeAllowed(), command.overtimeRateMultiplier(),
-                command.overtimeMinimumHours(), command.overtimeBase(), command.payoutFrequency(), command.bonusPercent(),
-                command.elAmount(), command.transportSafetyConfirmed(), command.trialPeriodDays(),
+                weekOffDays.toArray(new String[0]), command.overtimeAllowed(), typeRules.payoutFrequency(command.vacancyType()),
+                toChoices(command.payValues()), command.transportSafetyConfirmed(), command.trialPeriodDays(),
                 command.trialPeriodHours(), command.trialPeriodPaid(), command.autoRefillEnabled(),
-                command.minimumRating(), command.nightAllowanceAmount());
+                command.minimumRating());
         vacancy = vacancies.save(vacancy);
         statusHistory.save(new VacancyStatusHistory(vacancy.getId(), null, VacancyStatus.DRAFT, null,
                 currentAdmin.id().orElse(null), currentAdmin.email().orElse(null)));
@@ -262,16 +268,27 @@ public class VacancyService {
      * <p><strong>From this phase: a genuine {@code endDate} EXTENSION also runs
      * {@link #resolveExtensionConflicts}</strong> - see that private method's own Javadoc for the full
      * "a worker whose extended days overlap another booking keeps his old end date" rule.</p>
+     *
+     * <p><strong>Payroll redesign step 1f: an {@code endDate} moved later also reopens payroll</strong> on the
+     * vacancy's running assignments ({@link #reopenPayrollOfRunningAssignments}), so the added days get credited.</p>
+     *
+     * <p><strong>Step 1g:</strong> while DRAFT the trial, the pay values and "overtime allowed" are checked exactly as
+     * on {@link #create}, and the payout frequency follows the (possibly changed) type's rule. Once published the trial
+     * is Tier 1 like the other pay terms, so it is no longer re-checked against its cap (a cap lowered later must not
+     * block editing the vacancy's other fields), and the payout frequency stays as it was at publish. But the start
+     * date stays open until the first worker joins (Tier 2), and a later start leaves fewer days for the trial, which
+     * can no longer shrink: a start moved past both the old start and today must still leave the trial room to be
+     * passed ({@link #checkTrialFits}, plan §18 AJ-6), or the update is refused before anything changes.</p>
      */
     @Transactional
     public VacancyView update(UUID id, UpdateVacancyCommand command) {
         Vacancy vacancy = findForUpdateOrThrow(id);
+        LocalDate today = LocalDate.now(clock);
         boolean tier1Locked = vacancy.getStatus() != VacancyStatus.DRAFT;
         boolean tier2Locked = tier1Locked && vacancy.getFirstApplicantAt() != null;
 
         List<String> weekOffDays = command.weekOffDays() == null ? List.of() : command.weekOffDays();
         validateWeekOffDays(weekOffDays);
-        validateTrialPeriodCaps(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), LocalDate.now(clock));
 
         if (tier1Locked) {
             rejectIfChanged("vacancyType", vacancy.getVacancyType(), command.vacancyType(), TIER1_REASON);
@@ -284,23 +301,20 @@ public class VacancyService {
             rejectIfChanged("foodProvided", vacancy.isFoodProvided(), command.foodProvided(), TIER1_REASON);
             rejectIfWeekOffDaysChanged(vacancy.getWeekOffDays(), weekOffDays);
             rejectIfChanged("overtimeAllowed", vacancy.isOvertimeAllowed(), command.overtimeAllowed(), TIER1_REASON);
-            rejectIfBigDecimalChanged("overtimeRateMultiplier", vacancy.getOvertimeRateMultiplier(), command.overtimeRateMultiplier(), TIER1_REASON);
-            rejectIfChanged("overtimeMinimumHours", vacancy.getOvertimeMinimumHours(), command.overtimeMinimumHours(), TIER1_REASON);
-            rejectIfChanged("overtimeBase", vacancy.getOvertimeBase(), command.overtimeBase(), TIER1_REASON);
-            rejectIfChanged("payoutFrequency", vacancy.getPayoutFrequency(), command.payoutFrequency(), TIER1_REASON);
-            rejectIfBigDecimalChanged("bonusPercent", vacancy.getBonusPercent(), command.bonusPercent(), TIER1_REASON);
-            rejectIfBigDecimalChanged("elAmount", vacancy.getElAmount(), command.elAmount(), TIER1_REASON);
+            rejectIfChanged("payValues", vacancy.getPayValues(), Set.copyOf(toChoices(command.payValues())), TIER1_REASON);
             rejectIfChanged("transportSafetyConfirmed", vacancy.isTransportSafetyConfirmed(), command.transportSafetyConfirmed(), TIER1_REASON);
+            rejectIfChanged("trialPeriodDays", vacancy.getTrialPeriodDays(), command.trialPeriodDays(), TIER1_REASON);
+            rejectIfChanged("trialPeriodHours", vacancy.getTrialPeriodHours(), command.trialPeriodHours(), TIER1_REASON);
+            rejectIfChanged("trialPeriodPaid", vacancy.isTrialPeriodPaid(), command.trialPeriodPaid(), TIER1_REASON);
+        } else {
+            validateTrial(command.vacancyType(), command.trialPeriodDays(), command.trialPeriodHours(), today);
+            payTerms.checkDraftPayTerms(payType(command.vacancyType()), command.payValues(), command.overtimeAllowed());
         }
 
         if (tier2Locked) {
             rejectIfChanged("startDate", vacancy.getStartDate(), command.startDate(), TIER2_REASON);
-            rejectIfChanged("trialPeriodDays", vacancy.getTrialPeriodDays(), command.trialPeriodDays(), TIER2_REASON);
-            rejectIfChanged("trialPeriodHours", vacancy.getTrialPeriodHours(), command.trialPeriodHours(), TIER2_REASON);
-            rejectIfChanged("trialPeriodPaid", vacancy.isTrialPeriodPaid(), command.trialPeriodPaid(), TIER2_REASON);
             rejectIfChanged("autoRefillEnabled", vacancy.isAutoRefillEnabled(), command.autoRefillEnabled(), TIER2_REASON);
             rejectIfBigDecimalChanged("minimumRating", vacancy.getMinimumRating(), command.minimumRating(), TIER2_REASON);
-            rejectIfBigDecimalChanged("nightAllowanceAmount", vacancy.getNightAllowanceAmount(), command.nightAllowanceAmount(), TIER2_REASON);
         }
 
         if (tier1Locked) {
@@ -326,17 +340,25 @@ public class VacancyService {
             throw new BusinessRuleException("'headcountRequired' cannot be set below the number of workers already "
                     + "filled (" + vacancy.getHeadcountFilled() + ").");
         }
+        // AJ-6 once published (see this method's Javadoc): only a later start removes days a worker could still
+        // work - days before today never counted. The trial and shift are Tier 1, so the vacancy's own are the
+        // command's; the dates are the command's (the end date may be extended in the same request).
+        if (tier1Locked && command.startDate().isAfter(latest(vacancy.getStartDate(), today))) {
+            checkTrialFits(vacancy, command.startDate(), command.endDate(), paidMinutesPerShift(vacancy),
+                    "Choose an earlier start date or extend the end date (the trial can't change once published).");
+        }
 
         LocalDate previousEndDate = vacancy.getEndDate();
 
         vacancy.updateRoleAndLocation(command.designationId(), command.companyAddressId(), command.vacancyType());
         vacancy.updateShiftAndAmenities(command.shiftStartTime(), command.shiftEndTime(), command.lunchDurationMinutes(),
                 command.lunchPaid(), command.foodProvided(), weekOffDays.toArray(new String[0]));
-        vacancy.updatePayStructure(command.overtimeAllowed(), command.overtimeRateMultiplier(), command.overtimeMinimumHours(),
-                command.overtimeBase(), command.payoutFrequency(), command.bonusPercent(), command.elAmount());
+        // Tier 1 once published: the payout frequency stays as it was at publish, even if the rule changed since.
+        vacancy.updatePayTerms(command.overtimeAllowed(), tier1Locked ? vacancy.getPayoutFrequency()
+                : typeRules.payoutFrequency(command.vacancyType()), toChoices(command.payValues()));
         vacancy.confirmTransportSafety(command.transportSafetyConfirmed());
-        vacancy.updateEngagementTerms(command.startDate(), command.trialPeriodDays(), command.trialPeriodHours(),
-                command.trialPeriodPaid(), command.autoRefillEnabled(), command.minimumRating(), command.nightAllowanceAmount());
+        vacancy.updateTrial(command.trialPeriodDays(), command.trialPeriodHours(), command.trialPeriodPaid());
+        vacancy.updateEngagementTerms(command.startDate(), command.autoRefillEnabled(), command.minimumRating());
         vacancy.updatePayRate(command.payRate());
         vacancy.updateHeadcountRequired(command.headcountRequired());
         vacancy.updateEndDate(command.endDate());
@@ -347,9 +369,35 @@ public class VacancyService {
         if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
             resolveExtensionConflicts(vacancy, previousEndDate, command.endDate());
         }
+        // Deliberately AFTER the conflict endings above - see reopenPayrollOfRunningAssignments.
+        if (command.endDate().isAfter(previousEndDate)) {
+            reopenPayrollOfRunningAssignments(vacancy);
+        }
 
         vacancies.save(vacancy);
         return toView(vacancy);
+    }
+
+    /**
+     * Payroll redesign step 1f: an end date moved LATER gives the vacancy's running assignments new days to be paid
+     * for, so this clears their "payroll settled" marker ({@code vacancy_application.payroll_settled_at}) and the
+     * payroll credit sweep visits them again and credits the added days. The sweep sets that marker once a FINISHED
+     * assignment (for a running one: its vacancy's end date had passed) has every day credited, and never comes back
+     * to a settled assignment - without this clear the added days would never be paid.
+     *
+     * <p>Only ACCEPTED assignments that have NOT ended are reopened: an ended assignment's last day does not move
+     * with the vacancy. That includes a worker this same update has just ended for
+     * {@link AssignmentEndedReason#EXTENSION_CONFLICT} (the worker keeps the old end date), which is why this runs after
+     * {@link #resolveExtensionConflicts}: the repository flushes those endings first, so the UPDATE skips them.
+     * Credits already made are untouched - a forfeited unpaid-trial credit stays forfeited; the sweep only adds the
+     * days that are still missing. One UPDATE for the whole vacancy
+     * ({@link VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}); it runs under the vacancy row
+     * lock this method already holds, which the sweep's {@code markPayrollSettled} also takes, so a settle can never
+     * slip in between this clear and its commit.</p>
+     */
+    private void reopenPayrollOfRunningAssignments(Vacancy vacancy) {
+        applications.clearPayrollSettledOfRunningAssignments(vacancy.getId(), VacancyApplicationStatus.ACCEPTED,
+                clock.instant());
     }
 
     /**
@@ -367,10 +415,12 @@ public class VacancyService {
      * and checks whether any of them overlaps the newly-ADDED period only (from the day after the OLD end
      * date through the NEW end date - the days already covered before this extension were never in
      * question). "Overlaps" is judged against that other assignment's own effective working window -
-     * {@link VacancyAssignmentSummary#assignmentStartedAt()} through {@link VacancyAssignmentSummary#vacancyEndDate()} -
-     * since {@code VacancyAssignmentSummary} deliberately carries no separate "worker-specific end date"
-     * concept (a worker's own participation is governed by the vacancy's shared {@code endDate}, exactly
-     * like this very rule).
+     * its day 1 ({@link VacancyAssignmentSummary#firstEmployedDay}, plan §18 AO-Q4: a worker accepted before that
+     * vacancy starts is not booked before it starts, and one accepted after that day's shift ended starts the next day)
+     * through {@link VacancyAssignmentSummary#vacancyEndDate()}; an assignment whose day 1 falls after its vacancy's end
+     * date books no day at all, so it never conflicts - since {@code VacancyAssignmentSummary} deliberately carries no
+     * separate "worker-specific end date" concept (a worker's own participation is governed by the vacancy's shared
+     * {@code endDate}, exactly like this very rule).
      *
      * <p>On a genuine overlap: ends that worker's assignment HERE AND NOW via
      * {@link VacancyAssignmentEndingService#endAssignment} (reason {@link AssignmentEndedReason#EXTENSION_CONFLICT} -
@@ -379,9 +429,9 @@ public class VacancyService {
      * attendance module's own system-driven endings use - see {@code VacancyAssignmentLookupServiceImpl}).
      * This codebase has no mechanism for a FUTURE-dated/deferred assignment ending (every ending here is
      * recorded at the instant it is decided - see {@link AssignmentEndedReason#EXTENSION_CONFLICT}'s own
-     * Javadoc), so "keeps his old end date" is realized as "his assignment ends now, with the vacancy's own
+     * Javadoc), so "keeps his old end date" is realized as "the worker's assignment ends now, with the vacancy's own
      * (already-extended) {@code endDate} giving the auto-refill signal a full runway to work with" rather
-     * than literally continuing him on paper until the old date then stopping - a deliberate, documented
+     * than literally continuing the worker on paper until the old date then stopping - a deliberate, documented
      * interpretation given what this codebase can actually express, not an oversight.</p>
      */
     private void resolveExtensionConflicts(Vacancy vacancy, LocalDate previousEndDate, LocalDate newEndDate) {
@@ -405,8 +455,11 @@ public class VacancyService {
             if (!summary.active() || summary.vacancyId().equals(thisVacancyId)) {
                 continue;
             }
-            LocalDate otherAssignmentStart = summary.assignmentStartedAt().atZone(clock.getZone()).toLocalDate();
+            LocalDate otherAssignmentStart = summary.firstEmployedDay(clock.getZone());
             LocalDate otherAssignmentEnd = summary.vacancyEndDate();
+            if (otherAssignmentStart.isAfter(otherAssignmentEnd)) {
+                continue; // accepted after that vacancy's last shift ended: it books no day
+            }
             if (!windowStart.isAfter(otherAssignmentEnd) && !otherAssignmentStart.isAfter(windowEnd)) {
                 return true;
             }
@@ -420,42 +473,29 @@ public class VacancyService {
      * rate happens to be missing.
      * <ol>
      *   <li>Must currently be {@code DRAFT}.</li>
-     *   <li>Resolves the designation's {@code skillCategoryId} and the company address's {@code stateId},
-     *       then the applicable {@link MinimumWageRateLookupService}. Missing entirely (including a
-     *       designation with no skill category assigned - nothing to resolve a rate against) -> rejected.</li>
-     *   <li>Minimum-wage check, for ALL FOUR {@link VacancyType} values: converts {@code payRate} to its
-     *       hourly equivalent ({@link VacancyCostCalculator#toHourlyEquivalent}), subtracts the
-     *       hourly-equivalent contribution of whichever pay components
-     *       {@link PayComponentLookupService#wageBaseExcludedComponentCodes} currently flags
-     *       ({@link VacancyCostCalculator#hourlyEquivalentWageBase}), and compares the result against the
-     *       minimum wage rate's own hourly equivalent. Hard-blocks SALARY/DAILY/HOURLY; for PIECE_RATE
-     *       this is never a hard block (no principled time basis exists for a per-piece rate) - the same
-     *       figure is still computed and returned as an informational value only
-     *       ({@code hourlyEquivalentWageBase} on the response).</li>
-     *   <li>If {@code bonusPercent} is set (non-null; zero counts as "set"), it must be at least the
-     *       current {@code STATUTORY_MIN_BONUS_PERCENT} payroll rate - missing entirely, or below it,
-     *       both reject.</li>
-     *   <li>If the shift is a night shift (overlaps the hardcoded 22:00-06:00 window - see
-     *       {@link #isNightShift}) and {@code transportSafetyConfirmed} is false, rejects.</li>
-     *   <li>Resolves employer PF/ESIC/gratuity percentages - each individually ZERO (never even resolved)
-     *       when this vacancy's designation has the matching statutory switch disabled
-     *       ({@code pfEnabled}/{@code esicEnabled}/{@code gratuityEnabled}), otherwise resolved from
-     *       {@link PayrollRateLookupService} (employer PF is the sum of four sub-rates - EPF+EPS+EDLI+
-     *       Admin). Computes the per-worker cost breakdown ({@link VacancyCostCalculator#calculate}),
-     *       applying the {@code PF_WAGE_CEILING} to the PF base only.</li>
-     *   <li>ONLY for a {@code SALARY} or {@code DAILY} vacancy (never {@code HOURLY}/{@code PIECE_RATE} -
-     *       this whole check, including resolving the designation's cap and the enforcement setting, is
-     *       skipped entirely for those two types, regardless of pay rate): {@code payRate + bonus + EL}
-     *       (the fixed/known charges, NOT the statutory additions), converted to its DAILY equivalent
-     *       ({@link VacancyCostCalculator#toDailyEquivalent} - a {@code SALARY} figure is divided by
-     *       {@code standardMonthDays}, a {@code DAILY} figure is already daily), is compared against the
-     *       designation's {@code maxDailyGrossPayCap}. When it is set and exceeded, resolves
-     *       {@code GROSS_PAY_CAP_ENFORCEMENT}: {@code WARN} allows publishing with a warning surfaced on
-     *       the response; {@code BLOCK} rejects with a {@link BusinessRuleException}.</li>
-     *   <li>Stamps {@code status = PUBLISHED}, {@code publishedAt}, and every {@code cost*}/
-     *       {@code minimumWageRateSnapshot} column from what was just resolved/computed - these never
-     *       change again afterward even if the underlying rates change later (see {@link Vacancy#publish}).
-     *       Writes a {@link VacancyStatusHistory} row ({@code DRAFT -> PUBLISHED}).</li>
+     *   <li>If the shift is a night shift (touches the Payroll Settings night shift window in force today,
+     *       starting value 22:00-06:00 - see {@link NightShiftWindow#overlaps}) and
+     *       {@code transportSafetyConfirmed} is false, rejects.</li>
+     *   <li>Payroll's pay checks and lock ({@link VacancyPayTermsService#lockAtPublish}): the Pay Structure
+     *       version in force today, the minimum wage for the address's state and the designation's skill
+     *       category, the minimum-wage check (not for Piece Rate), the Bonus and Salary EL legal minimums and every
+     *       setting the engine needs. Any block is a 422 listing every problem; otherwise payroll saves the version,
+     *       the complete values and the quote, in this transaction. {@code overtimeAllowed} without an active
+     *       Overtime Pay is one of the blocks (plan §18 AJ-5).</li>
+     *   <li>The trial (plan §18 AJ-6), and a refusal also rolls payroll's lock back: within the cap in force today
+     *       ({@link #validateTrial}; the draft may have been saved under a higher one, and the trial can't change
+     *       after publish), and it must fit inside the working days a worker can still join for (from day 1 of a
+     *       worker joining now, plan §18 AO-Q4: the later of {@code startDate} and today, or the next day once that
+     *       day's shift has ended), with time to spare: a trial is passed only by working longer than it
+     *       ({@link #checkTrialFits}).</li>
+     *   <li>ONLY for a {@code SALARY} or {@code DAILY} vacancy: the quote's gross pay per day (the pay rate plus the
+     *       Benefits paid on top; Salary divided by the "salary minimum-wage check: days" setting) is compared
+     *       against the designation's {@code maxDailyGrossPayCap}. When set and exceeded, resolves
+     *       {@code GROSS_PAY_CAP_ENFORCEMENT}: {@code WARN} allows publishing with a warning on the response;
+     *       {@code BLOCK} rejects, which also rolls payroll's lock back.</li>
+     *   <li>Stamps {@code status = PUBLISHED} and {@code publishedAt}, writes a {@link VacancyStatusHistory} row
+     *       ({@code DRAFT -> PUBLISHED}). Payroll's warnings (e.g. Overtime below the legal multiplier) come back
+     *       on the response.</li>
      * </ol>
      */
     @Transactional
@@ -468,155 +508,92 @@ public class VacancyService {
                     "Only a DRAFT vacancy can be published (current status: " + vacancy.getStatus() + ").");
         }
 
-        DesignationSummary designation = designationLookup.get(vacancy.getDesignationId());
-        UUID stateId = companyLookup.addressStateIdIfBelongsToCompany(vacancy.getCompanyId(), vacancy.getCompanyAddressId())
-                .orElseThrow(() -> new BusinessRuleException(
-                        "Cannot resolve the state for this vacancy's company address. Configure a valid address before publishing."));
-        Optional<MinimumWageRateSummary> minimumWageOpt = designation.skillCategoryId() == null
-                ? Optional.empty()
-                : minimumWageRateLookup.resolve(stateId, designation.skillCategoryId(), today);
-        MinimumWageRateSummary minimumWage = minimumWageOpt.orElseThrow(() -> new BusinessRuleException(
-                "No minimum wage rate configured for this state and skill category. Configure one before publishing."));
-
-        BigDecimal standardMonthDays = payrollRateLookup.getRateValue(PayrollRateType.STANDARD_MONTH_DAYS, today);
-        BigDecimal normalWorkingDayHours = payrollRateLookup.getRateValue(PayrollRateType.NORMAL_WORKING_DAY_HOURS, today);
-        Set<String> excludedComponentCodes = payComponentLookup.wageBaseExcludedComponentCodes(today);
-
-        BigDecimal hourlyEquivalentWageBase = VacancyCostCalculator.hourlyEquivalentWageBase(vacancy.getVacancyType(),
-                vacancy.getPayRate(), vacancy.getBonusPercent(), vacancy.getElAmount(), excludedComponentCodes,
-                standardMonthDays, normalWorkingDayHours);
-        BigDecimal hourlyMinimumWage = VacancyCostCalculator.toHourlyEquivalent(minimumWage.minDailyRate(), VacancyType.DAILY,
-                standardMonthDays, normalWorkingDayHours).setScale(2, RoundingMode.HALF_UP);
-        // PIECE_RATE: deliberately never hard-blocked (no principled time basis for a per-piece rate - see
-        // VacancyType's own class Javadoc) - hourlyEquivalentWageBase is still computed above and surfaced
-        // on the response as an informational value only. Every other type is a hard block.
-        if (vacancy.getVacancyType() != VacancyType.PIECE_RATE && hourlyEquivalentWageBase.compareTo(hourlyMinimumWage) < 0) {
-            throw new BusinessRuleException("Hourly-equivalent pay rate (" + hourlyEquivalentWageBase
-                    + "/hour, after excluding " + excludedComponentCodes + ") is below the minimum wage rate ("
-                    + hourlyMinimumWage + "/hour) for this state and skill category.");
+        NightShiftWindow nightWindow = payrollSettingLookup.getNightShiftWindow(today);
+        if (nightWindow.overlaps(vacancy.getShiftStartTime(), vacancy.getShiftEndTime()) && !vacancy.isTransportSafetyConfirmed()) {
+            throw new BusinessRuleException("This is a night-shift vacancy (shift overlaps " + nightWindow.text()
+                    + ") - transport safety must be confirmed before publishing.");
         }
 
-        if (vacancy.getBonusPercent() != null) {
-            BigDecimal minBonusPercent = payrollRateLookup.getRateValue(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, today);
-            if (vacancy.getBonusPercent().compareTo(minBonusPercent) < 0) {
-                throw new BusinessRuleException("Bonus percent (" + vacancy.getBonusPercent()
-                        + "%) is below the statutory minimum bonus of " + minBonusPercent + "%.");
-            }
-        }
+        VacancyPayQuote quote = payTerms.lockAtPublish(vacancy.getId(), toPayFacts(vacancy), currentAdmin.id().orElse(null));
+        validateTrial(vacancy.getVacancyType(), vacancy.getTrialPeriodDays(), vacancy.getTrialPeriodHours(), today);
+        // The days a worker can still join for start on the day 1 of one accepted now (plan §18 AO-Q4).
+        LocalDate firstJoinableDay = ShiftCalendar.firstEmployedDay(clock.instant(), vacancy.getStartDate(),
+                vacancy.getShiftStartTime(), vacancy.getShiftEndTime(), clock.getZone());
+        checkTrialFits(vacancy, firstJoinableDay, vacancy.getEndDate(), toMinutes(quote.payableHours()),
+                "Shorten the trial or extend the vacancy.");
+        List<String> warnings = new ArrayList<>(quote.warnings());
 
-        if (isNightShift(vacancy.getShiftStartTime(), vacancy.getShiftEndTime()) && !vacancy.isTransportSafetyConfirmed()) {
-            throw new BusinessRuleException("This is a night-shift vacancy (shift overlaps " + NIGHT_WINDOW_START + "-"
-                    + NIGHT_WINDOW_END + ") - transport safety must be confirmed before publishing.");
-        }
-
-        CostPercentages percentages = resolveCostPercentages(designation, today);
-        BigDecimal pfWageCeiling = payrollRateLookup.getRateValue(PayrollRateType.PF_WAGE_CEILING, today);
-        VacancyCostBreakdown breakdown = VacancyCostCalculator.calculate(vacancy.getVacancyType(), vacancy.getPayRate(),
-                vacancy.getBonusPercent(), vacancy.getElAmount(), percentages.pf(), percentages.esi(), percentages.gratuity(),
-                pfWageCeiling, standardMonthDays, normalWorkingDayHours);
-
-        List<String> warnings = new ArrayList<>();
-        // Gross-pay cap: SALARY/DAILY only - never even resolves the designation's cap or the
-        // enforcement setting for HOURLY/PIECE_RATE, regardless of pay rate (see this method's own
-        // Javadoc). Always compared on a DAILY basis: a SALARY vacancy's monthly rate+bonus+EL is
-        // converted down via VacancyCostCalculator.toDailyEquivalent before the comparison; DAILY is
-        // already daily and passes through unchanged.
-        if (vacancy.getVacancyType() == VacancyType.SALARY || vacancy.getVacancyType() == VacancyType.DAILY) {
-            if (designation.maxDailyGrossPayCap() != null) {
-                BigDecimal grossPayForCap = breakdown.rate().add(breakdown.bonus()).add(breakdown.el());
-                BigDecimal dailyGrossPayForCap = VacancyCostCalculator.toDailyEquivalent(grossPayForCap,
-                        vacancy.getVacancyType(), standardMonthDays);
-                if (dailyGrossPayForCap.compareTo(designation.maxDailyGrossPayCap()) > 0) {
-                    String enforcement = payrollRateLookup.getSettingValue(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT, today);
-                    String message = "Gross pay per day (" + dailyGrossPayForCap
-                            + ") exceeds this designation's maximum daily gross pay cap (" + designation.maxDailyGrossPayCap() + ").";
-                    if ("BLOCK".equals(enforcement)) {
-                        throw new BusinessRuleException(message);
-                    }
-                    warnings.add(message + " Allowed to publish because GROSS_PAY_CAP_ENFORCEMENT is WARN.");
+        // Gross-pay cap: SALARY/DAILY only - payroll gives no gross pay per day for HOURLY/PIECE_RATE, so the
+        // designation's cap and the enforcement setting are never even read for those two types.
+        if (quote.grossPayPerDay() != null) {
+            DesignationSummary designation = designationLookup.get(vacancy.getDesignationId());
+            BigDecimal cap = designation.maxDailyGrossPayCap();
+            BigDecimal grossPerDay = quote.grossPayPerDay().setScale(2, RoundingMode.HALF_UP);
+            if (cap != null && grossPerDay.compareTo(cap) > 0) {
+                String enforcement = payrollSettingLookup.getChoice(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT, today);
+                String message = "Gross pay per day (" + grossPerDay
+                        + ") exceeds this designation's maximum daily gross pay cap (" + cap + ").";
+                if ("BLOCK".equals(enforcement)) {
+                    throw new BusinessRuleException(message);
                 }
+                warnings.add(message + " Allowed to publish because GROSS_PAY_CAP_ENFORCEMENT is WARN.");
             }
         }
 
-        vacancy.publish(clock.instant(), minimumWage.minDailyRate(), percentages.pf(), percentages.esi(),
-                percentages.gratuity(), breakdown.subtotal());
+        vacancy.publish(clock.instant());
         vacancies.save(vacancy);
         statusHistory.save(new VacancyStatusHistory(vacancy.getId(), VacancyStatus.DRAFT, VacancyStatus.PUBLISHED, null,
                 currentAdmin.id().orElse(null), currentAdmin.email().orElse(null)));
         return toView(vacancy, resolveCompanyNames(List.of(vacancy.getCompanyId())),
-                resolveDesignationNames(List.of(vacancy.getDesignationId())), hourlyEquivalentWageBase, warnings);
+                resolveDesignationNames(List.of(vacancy.getDesignationId())), warnings);
     }
 
     /**
-     * The per-worker cost breakdown and a grand total for this vacancy's CURRENT {@code headcountRequired}
-     * (always read live - see {@link VacancyCostPreviewView}'s own Javadoc for why this is never a stored,
-     * pre-multiplied figure). Works identically for a {@code DRAFT} vacancy and a {@code PUBLISHED} one,
-     * without duplicating the per-component formula - both paths call the exact same
-     * {@link VacancyCostCalculator#calculate}; only the SOURCE of the pf/esi/gratuity percentages differs:
+     * The vacancy's cost, from payroll's quote (the same engine as publish and payroll), and a total for its CURRENT
+     * {@code headcountRequired} (always read live - headcount can increase after publish):
      * <ul>
-     *   <li><strong>DRAFT</strong>: resolved fresh, exactly like {@link #publish} would right now -
-     *       today's payroll rates, gated by the designation's CURRENT statutory switches.</li>
-     *   <li><strong>Not DRAFT</strong> (published, or - once Phase 2 implements those transitions -
-     *       cancelled/completed): the percentages {@link Vacancy#publish} already stamped and froze are
-     *       reused verbatim, never re-resolved - re-resolving today's rates for an already-published
-     *       vacancy would silently drift its compliance snapshot, exactly what {@link Vacancy#publish}'s
-     *       own Javadoc says never happens. This vacancy's CURRENT {@code payRate}/{@code bonusPercent}/
-     *       {@code elAmount} are still used, though (not whatever they were at publish time) - {@code
-     *       payRate} may have increased since (Tier 1 fields cannot change after publish at all), so this
-     *       preview naturally reflects a since-increased rate while still honoring the locked percentages.</li>
+     *   <li><strong>DRAFT</strong>: quoted on today's Pay Structure version with the vacancy's picks, exactly as
+     *       {@link #publish} would quote it now ({@link VacancyPayTermsService#preview}).</li>
+     *   <li><strong>Not DRAFT</strong>: quoted on the version and values payroll locked at publish
+     *       ({@link VacancyPayTermsService#previewLocked}), with today's law and settings and the vacancy's CURRENT
+     *       {@code payRate} (it may only have increased since).</li>
      * </ul>
      */
     @Transactional(readOnly = true)
     public VacancyCostPreviewView costPreview(UUID id) {
         Vacancy vacancy = findOrThrow(id);
-        LocalDate today = LocalDate.now(clock);
-        BigDecimal standardMonthDays = payrollRateLookup.getRateValue(PayrollRateType.STANDARD_MONTH_DAYS, today);
-        BigDecimal normalWorkingDayHours = payrollRateLookup.getRateValue(PayrollRateType.NORMAL_WORKING_DAY_HOURS, today);
-        BigDecimal pfWageCeiling = payrollRateLookup.getRateValue(PayrollRateType.PF_WAGE_CEILING, today);
-
-        CostPercentages percentages;
-        if (vacancy.getStatus() == VacancyStatus.DRAFT) {
-            percentages = resolveCostPercentages(designationLookup.get(vacancy.getDesignationId()), today);
-        } else {
-            // Locked at publish time - see this method's own Javadoc for why these are reused verbatim.
-            percentages = new CostPercentages(zeroIfNull(vacancy.getCostPfPercentUsed()),
-                    zeroIfNull(vacancy.getCostEsiPercentUsed()), zeroIfNull(vacancy.getCostGratuityPercentUsed()));
-        }
-
-        VacancyCostBreakdown breakdown = VacancyCostCalculator.calculate(vacancy.getVacancyType(), vacancy.getPayRate(),
-                vacancy.getBonusPercent(), vacancy.getElAmount(), percentages.pf(), percentages.esi(), percentages.gratuity(),
-                pfWageCeiling, standardMonthDays, normalWorkingDayHours);
-        BigDecimal grandTotal = breakdown.subtotal().multiply(BigDecimal.valueOf(vacancy.getHeadcountRequired()))
+        boolean locked = vacancy.getStatus() != VacancyStatus.DRAFT;
+        VacancyPayFacts facts = toPayFacts(vacancy);
+        VacancyPayQuote quote = locked ? payTerms.previewLocked(vacancy.getId(), facts) : payTerms.preview(facts);
+        BigDecimal total = quote.totals().grandTotal().multiply(BigDecimal.valueOf(vacancy.getHeadcountRequired()))
                 .setScale(2, RoundingMode.HALF_UP);
-        return new VacancyCostPreviewView(vacancy.getId(), vacancy.getHeadcountRequired(), breakdown.rate(), breakdown.bonus(),
-                breakdown.el(), breakdown.employerPf(), breakdown.employerEsi(), breakdown.gratuity(), breakdown.subtotal(),
-                grandTotal);
+        return new VacancyCostPreviewView(vacancy.getId(), vacancy.getHeadcountRequired(), locked, quote, total);
     }
 
-    /** Employer PF/ESIC/gratuity percentages, each zero (and never resolved at all) when this designation has that statutory switch disabled - see {@link #publish}'s own Javadoc. */
-    private CostPercentages resolveCostPercentages(DesignationSummary designation, LocalDate asOf) {
-        BigDecimal pf = designation.pfEnabled() ? resolveEmployerPfPercent(asOf) : BigDecimal.ZERO;
-        BigDecimal esi = designation.esicEnabled()
-                ? payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_ESIC_PERCENT, asOf) : BigDecimal.ZERO;
-        BigDecimal gratuity = designation.gratuityEnabled()
-                ? payrollRateLookup.getRateValue(PayrollRateType.GRATUITY_PERCENT, asOf) : BigDecimal.ZERO;
-        return new CostPercentages(pf, esi, gratuity);
+    /** The vacancy as payroll's quote needs it; {@code VacancyType} and {@code PayStructureType} share constant names. */
+    private static VacancyPayFacts toPayFacts(Vacancy vacancy) {
+        return new VacancyPayFacts(payType(vacancy.getVacancyType()), vacancy.getCompanyId(),
+                vacancy.getCompanyAddressId(), vacancy.getDesignationId(), vacancy.getPayRate(),
+                vacancy.getShiftStartTime(), vacancy.getShiftEndTime(), vacancy.getLunchDurationMinutes(),
+                vacancy.isLunchPaid(), toWeekOffDaySet(vacancy.getWeekOffDays()), vacancy.isOvertimeAllowed(),
+                toPayValues(vacancy), null, null);
     }
 
-    /** "Employer PF" is 4 separate statutory sub-rates (EPF+EPS+EDLI+PF admin charges) that together make up the one percentage this module calculates employer PF cost from. */
-    private BigDecimal resolveEmployerPfPercent(LocalDate asOf) {
-        return payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EPF_PERCENT, asOf)
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EPS_PERCENT, asOf))
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_EDLI_PERCENT, asOf))
-                .add(payrollRateLookup.getRateValue(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, asOf));
+    private static PayStructureType payType(VacancyType type) {
+        return PayStructureType.valueOf(type.name());
     }
 
-    private static BigDecimal zeroIfNull(BigDecimal value) {
-        return value != null ? value : BigDecimal.ZERO;
+    private static List<VacancyPayChoice> toChoices(List<VacancyPayValue> values) {
+        return values == null ? List.of() : values.stream()
+                .map(v -> new VacancyPayChoice(v.componentId(), v.value(), v.startsAfterHours())).toList();
     }
 
-    /** The three percentages {@link #publish}/{@link #costPreview} resolve/reuse - never exposed outside this class. */
-    private record CostPercentages(BigDecimal pf, BigDecimal esi, BigDecimal gratuity) {
+    /** The vacancy's picks, ordered by component id so responses are stable. */
+    private static List<VacancyPayValue> toPayValues(Vacancy vacancy) {
+        return vacancy.getPayValues().stream()
+                .sorted(Comparator.comparing(VacancyPayChoice::getPayComponentId))
+                .map(c -> new VacancyPayValue(c.getPayComponentId(), c.getValue(), c.getStartsAfterHours()))
+                .toList();
     }
 
     /**
@@ -697,19 +674,19 @@ public class VacancyService {
         return names;
     }
 
-    /** Single-record path (get/create/update) - resolves its own two names; at most 2 extra queries, the same accepted cost tier as {@code CompanyService.toView}'s own per-GET lookups. Never populates the publish-only informational fields - see {@link VacancyView}'s own Javadoc. */
+    /** Single-record path (get/create/update) - resolves its own two names; at most 2 extra queries, the same accepted cost tier as {@code CompanyService.toView}'s own per-GET lookups. Never populates the publish-only {@code warnings} - see {@link VacancyView}'s own Javadoc. */
     private VacancyView toView(Vacancy vacancy) {
         return toView(vacancy, resolveCompanyNames(List.of(vacancy.getCompanyId())),
                 resolveDesignationNames(List.of(vacancy.getDesignationId())));
     }
 
-    /** Convenience overload used by every read path except {@link #publish} - always empty/null for the two publish-only informational fields (see {@link VacancyView}'s own Javadoc). */
+    /** Convenience overload used by every read path except {@link #publish} - {@code warnings} is publish-only (see {@link VacancyView}'s own Javadoc). */
     private static VacancyView toView(Vacancy vacancy, Map<UUID, String> companyNames, Map<UUID, String> designationNames) {
-        return toView(vacancy, companyNames, designationNames, null, List.of());
+        return toView(vacancy, companyNames, designationNames, List.of());
     }
 
     private static VacancyView toView(Vacancy vacancy, Map<UUID, String> companyNames, Map<UUID, String> designationNames,
-                                      BigDecimal hourlyEquivalentWageBase, List<String> warnings) {
+                                      List<String> warnings) {
         return new VacancyView(
                 vacancy.getId(),
                 vacancy.getVacancyCode(),
@@ -732,32 +709,22 @@ public class VacancyService {
                 vacancy.isFoodProvided(),
                 toWeekOffDaySet(vacancy.getWeekOffDays()),
                 vacancy.isOvertimeAllowed(),
-                vacancy.getOvertimeRateMultiplier(),
-                vacancy.getOvertimeMinimumHours(),
-                vacancy.getOvertimeBase(),
                 vacancy.getPayoutFrequency(),
-                vacancy.getBonusPercent(),
-                vacancy.getElAmount(),
+                toPayValues(vacancy),
                 vacancy.isTransportSafetyConfirmed(),
                 vacancy.getTrialPeriodDays(),
                 vacancy.getTrialPeriodHours(),
                 vacancy.isTrialPeriodPaid(),
                 vacancy.isAutoRefillEnabled(),
                 vacancy.getMinimumRating(),
-                vacancy.getNightAllowanceAmount(),
                 vacancy.getFirstApplicantAt(),
                 vacancy.getPublishedAt(),
-                vacancy.getMinimumWageRateSnapshot(),
-                vacancy.getCostPfPercentUsed(),
-                vacancy.getCostEsiPercentUsed(),
-                vacancy.getCostGratuityPercentUsed(),
-                vacancy.getCostBeforeFeePerWorkerSnapshot(),
-                hourlyEquivalentWageBase,
                 warnings,
                 vacancy.getCreatedAt());
     }
 
-    private static Set<DayOfWeek> toWeekOffDaySet(String[] weekOffDays) {
+    /** The vacancy's stored week-off day names as days. Package-private: direct assign reads them too. */
+    static Set<DayOfWeek> toWeekOffDaySet(String[] weekOffDays) {
         Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
         for (String day : weekOffDays) {
             days.add(DayOfWeek.valueOf(day));
@@ -778,30 +745,175 @@ public class VacancyService {
     }
 
     /**
-     * Enforces {@link PayrollRateType#TRIAL_MAX_DAYS_SALARY}/{@link PayrollRateType#TRIAL_MAX_HOURS_OTHER} -
-     * simple, global, always-seeded constants (unlike minimum-wage/gross-pay-cap, which need THIS vacancy's
-     * own company-address-state/designation-skill-category to resolve and are therefore deferred to {@link
-     * #publish}) - so, unlike those two, this runs at {@link #create}/{@link #update} time too. Running it
-     * at update time as well (not only create) closes a gap a TIER2 field change would otherwise leave open:
-     * {@code trialPeriodDays}/{@code trialPeriodHours} stay freely editable once published but before the
-     * first applicant, so a value that was valid at create time could otherwise be changed past the cap
-     * without ever being re-validated.
+     * The trial's unit and cap (plan §18 AJ-6), run on {@link #create}, on {@link #update} while DRAFT and once more at
+     * {@link #publish} against the cap in force that day (from publish on the trial is Tier 1, so it can't change any
+     * more):
+     * <ul>
+     *   <li>A Salary trial is in days ({@code trialPeriodDays}), every other type's in paid hours
+     *       ({@code trialPeriodHours}). A value in the other unit is refused (400) instead of being silently
+     *       ignored as before.</li>
+     *   <li>{@link PayrollSettingKey#TRIAL_MAX_DAYS_SALARY} / {@link PayrollSettingKey#TRIAL_MAX_HOURS_OTHER}: simple,
+     *       global, always-seeded settings (unlike the minimum wage and the gross-pay cap, which need this vacancy's
+     *       address state and designation and so wait for {@link #publish}), so they run on save too (422).</li>
+     * </ul>
+     * Whether the trial fits inside the vacancy's working days needs the shift's paid hours from payroll, so it is
+     * checked at publish, and again when a published vacancy's start date moves later ({@link #checkTrialFits}).
      */
-    private void validateTrialPeriodCaps(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours, LocalDate asOf) {
-        if (vacancyType == VacancyType.SALARY && trialPeriodDays != null) {
-            BigDecimal maxDays = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_DAYS_SALARY, asOf);
-            if (BigDecimal.valueOf(trialPeriodDays).compareTo(maxDays) > 0) {
-                throw new BusinessRuleException("'trialPeriodDays' (" + trialPeriodDays
-                        + ") exceeds the maximum allowed for a SALARY vacancy (" + maxDays + " days).");
+    private void validateTrial(VacancyType vacancyType, Integer trialPeriodDays, Integer trialPeriodHours, LocalDate asOf) {
+        if (vacancyType == VacancyType.SALARY) {
+            if (trialPeriodHours != null) {
+                throw new ValidationException("'trialPeriodHours' is not used by a SALARY vacancy: its trial is set in "
+                        + "days (trialPeriodDays). Leave trialPeriodHours empty.");
             }
+            if (trialPeriodDays != null) {
+                BigDecimal maxDays = payrollSettingLookup.getNumber(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, asOf);
+                if (BigDecimal.valueOf(trialPeriodDays).compareTo(maxDays) > 0) {
+                    throw new BusinessRuleException("'trialPeriodDays' (" + trialPeriodDays
+                            + ") exceeds the maximum allowed for a SALARY vacancy (" + plainNumber(maxDays) + " days).");
+                }
+            }
+            return;
         }
-        if (vacancyType != VacancyType.SALARY && trialPeriodHours != null) {
-            BigDecimal maxHours = payrollRateLookup.getRateValue(PayrollRateType.TRIAL_MAX_HOURS_OTHER, asOf);
+        if (trialPeriodDays != null) {
+            throw new ValidationException("'trialPeriodDays' is only for a SALARY vacancy: a " + vacancyType
+                    + " vacancy's trial is set in hours (trialPeriodHours). Leave trialPeriodDays empty.");
+        }
+        if (trialPeriodHours != null) {
+            BigDecimal maxHours = payrollSettingLookup.getNumber(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, asOf);
             if (BigDecimal.valueOf(trialPeriodHours).compareTo(maxHours) > 0) {
                 throw new BusinessRuleException("'trialPeriodHours' (" + trialPeriodHours
-                        + ") exceeds the maximum allowed for a non-SALARY vacancy (" + maxHours + " hours).");
+                        + ") exceeds the maximum allowed for a non-SALARY vacancy (" + plainNumber(maxHours) + " hours).");
             }
         }
+    }
+
+    /**
+     * Refuses a trial no worker could ever pass (plan §18 AJ-6). The window is the days a worker can still join and
+     * work, {@code from} to {@code to} (both included): at {@link #publish} from day 1 of a worker accepted now
+     * ({@link ShiftCalendar#firstEmployedDay}, plan §18 AO-Q4: the later of {@code startDate} and today, or the next day
+     * once that day's shift has ended - nobody can join before publish, so a shift already over never counts), and on
+     * {@link #update} from a start date moved later. Its working days are those dates minus the week-off days (an overnight shift counts on the day
+     * it starts). A trial is passed only by working LONGER than it (attendance's {@code isTrialPassed}: for a 4-hour
+     * trial 4h00m is not yet passed, 4h01m is), so the window must offer more than the trial: a Salary trial needs more
+     * working days than its days; any other type's trial needs more paid time than its hours, counting working days x
+     * one shift's paid time (the shift minus an unpaid lunch, payroll's figure, plan §18 AJ-7). Paid time is compared
+     * in whole minutes, so a shift like 7 h 40 min is exact. Counting stops as soon as the trial fits, so a long
+     * vacancy costs no more than the trial's own length.
+     *
+     * <p>Examples: a 1-day vacancy with a 3-hour paid shift and a 4-hour trial is refused, and so is one with a 4-hour
+     * paid shift (exactly the trial); a 2-day Salary trial is refused with 2 working days and accepted with 3.</p>
+     *
+     * @param paidMinutesPerShift one shift's paid minutes; {@code null} skips an hours trial (a Salary trial counts days)
+     * @param fix                 the refusal's last sentence: what the admin can still change at this point
+     */
+    private static void checkTrialFits(Vacancy vacancy, LocalDate from, LocalDate to, Long paidMinutesPerShift,
+                                       String fix) {
+        Set<DayOfWeek> weekOffs = toWeekOffDaySet(vacancy.getWeekOffDays());
+        if (vacancy.getVacancyType() == VacancyType.SALARY) {
+            Integer trialDays = vacancy.getTrialPeriodDays();
+            if (trialDays == null || trialDays == 0) {
+                return;
+            }
+            rejectIfEnded(plural(trialDays, "day"), from, to);
+            long workingDays = workingDays(from, to, weekOffs, trialDays + 1L);
+            if (workingDays <= trialDays) {
+                throw new BusinessRuleException("The trial (" + plural(trialDays, "day") + ") doesn't fit this vacancy: "
+                        + window(from, to) + " it has " + plural(workingDays, "working day")
+                        + " (week-off days not counted), and a worker passes a trial only by working longer than it. "
+                        + fix);
+            }
+            return;
+        }
+        Integer trialHours = vacancy.getTrialPeriodHours();
+        if (trialHours == null || trialHours == 0 || paidMinutesPerShift == null) {
+            return;
+        }
+        if (paidMinutesPerShift <= 0) {
+            throw new BusinessRuleException("The trial (" + plural(trialHours, "hour")
+                    + ") can't be passed: this vacancy's shift has no paid hours.");
+        }
+        rejectIfEnded(plural(trialHours, "hour"), from, to);
+        long trialMinutes = trialHours * 60L;
+        // The fewest working days with MORE paid time than the trial.
+        long daysNeeded = trialMinutes / paidMinutesPerShift + 1;
+        long workingDays = workingDays(from, to, weekOffs, daysNeeded);
+        if (workingDays * paidMinutesPerShift <= trialMinutes) {
+            throw new BusinessRuleException("The trial (" + plural(trialHours, "hour") + ") doesn't fit this vacancy: "
+                    + window(from, to) + " it has " + duration(workingDays * paidMinutesPerShift) + " of paid work ("
+                    + plural(workingDays, "working day") + " x " + duration(paidMinutesPerShift)
+                    + "), and a worker passes a trial only by working longer than it. " + fix);
+        }
+    }
+
+    /**
+     * At publish, a worker joining now would start after the vacancy's end date (it has passed, or its last shift has
+     * ended), which leaves no day to work a trial in. {@link #update} never gets here: its dates are validated (the end
+     * date never before the start date).
+     */
+    private static void rejectIfEnded(String trial, LocalDate from, LocalDate to) {
+        if (from.isAfter(to)) {
+            throw new BusinessRuleException("The trial (" + trial + ") doesn't fit this vacancy: a worker joining now would "
+                    + "start on " + from + ", after its end date (" + to + "), so no worker can work it. Extend the vacancy.");
+        }
+    }
+
+    /** "1 day", "2 days", "1 working day", ... */
+    private static String plural(long count, String unit) {
+        return count + " " + unit + (count == 1 ? "" : "s");
+    }
+
+    /** "on 2026-12-01" or "from 2026-12-01 to 2026-12-03". */
+    private static String window(LocalDate from, LocalDate to) {
+        return from.equals(to) ? "on " + from : "from " + from + " to " + to;
+    }
+
+    /** Whole minutes as "3 h", "7 h 40 min" or "40 min". */
+    private static String duration(long minutes) {
+        long hours = minutes / 60;
+        long rest = minutes % 60;
+        if (rest == 0) {
+            return hours + " h";
+        }
+        return hours == 0 ? rest + " min" : hours + " h " + rest + " min";
+    }
+
+    private static LocalDate latest(LocalDate a, LocalDate b) {
+        return a.isAfter(b) ? a : b;
+    }
+
+    /** A setting's number as people write it: the NUMERIC(14,4) column gives 4.0000, printed 4 (and 10.0000 as 10, not 1E+1). */
+    private static String plainNumber(BigDecimal number) {
+        return number.stripTrailingZeros().toPlainString();
+    }
+
+    /** Payroll's paid hours back in whole minutes: exact, since payroll works them out from whole minutes (AJ-7). */
+    private static Long toMinutes(BigDecimal payableHours) {
+        return payableHours == null ? null
+                : payableHours.multiply(SIXTY).setScale(0, RoundingMode.HALF_UP).longValueExact();
+    }
+
+    /**
+     * One shift's paid minutes from payroll (AJ-7), for an hours trial; {@code null} for Salary, which counts days. The
+     * shift and lunch are Tier 1, so this is the figure publish's quote was built from.
+     */
+    private Long paidMinutesPerShift(Vacancy vacancy) {
+        return vacancy.getVacancyType() == VacancyType.SALARY ? null
+                : payTerms.paidMinutesPerShift(vacancy.getShiftStartTime(), vacancy.getShiftEndTime(),
+                        vacancy.getLunchDurationMinutes(), vacancy.isLunchPaid());
+    }
+
+    /** The days from {@code from} to {@code to} (both included) that are not week-off days, counting no further than {@code enough}. */
+    private static long workingDays(LocalDate from, LocalDate to, Set<DayOfWeek> weekOffs, long enough) {
+        if (weekOffs.size() == DayOfWeek.values().length) {
+            return 0;
+        }
+        long count = 0;
+        for (LocalDate day = from; !day.isAfter(to) && count < enough; day = day.plusDays(1)) {
+            if (!weekOffs.contains(day.getDayOfWeek())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void rejectIfChanged(String fieldName, Object currentValue, Object newValue, String reason) {
@@ -831,37 +943,6 @@ public class VacancyService {
         if (!currentSet.equals(newSet)) {
             throw new BusinessRuleException("'weekOffDays' " + TIER1_REASON + ".");
         }
-    }
-
-    /**
-     * True if the shift {@code [shiftStart, shiftEnd)} overlaps the hardcoded night window
-     * {@code [22:00, 06:00)} AT ALL (i.e. any part of the shift happens at night) - not "is the entire
-     * shift at night". Both the shift and the night window may themselves cross midnight (e.g. a
-     * 22:00-06:00 shift, or the night window itself), so both are expanded into one or two non-wrapping
-     * minute-of-day ranges before a standard linear overlap test. A degenerate zero-length shift
-     * ({@code shiftStart == shiftEnd}) is conservatively treated as spanning the full 24 hours - failing
-     * toward "this needs a transport-safety check" rather than silently assuming no overlap, the safer
-     * failure mode for a safety rule.
-     */
-    private static boolean isNightShift(LocalTime shiftStart, LocalTime shiftEnd) {
-        for (int[] shiftRange : toMinuteRanges(shiftStart, shiftEnd)) {
-            for (int[] nightRange : toMinuteRanges(NIGHT_WINDOW_START, NIGHT_WINDOW_END)) {
-                if (shiftRange[0] < nightRange[1] && nightRange[0] < shiftRange[1]) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Expands a possibly-midnight-crossing {@code [start, end)} interval into 1-2 non-wrapping minute-of-day ranges on a [0, 1440] line. */
-    private static List<int[]> toMinuteRanges(LocalTime start, LocalTime end) {
-        int startMinute = start.toSecondOfDay() / 60;
-        int endMinute = end.toSecondOfDay() / 60;
-        if (startMinute < endMinute) {
-            return List.of(new int[]{startMinute, endMinute});
-        }
-        return List.of(new int[]{startMinute, 1440}, new int[]{0, endMinute});
     }
 
     /** Server-generated, never user-supplied - same mechanism as {@code Company.companyCode}/{@code Worker.workerCode}: a dedicated Postgres sequence, never reused, never a join key. */

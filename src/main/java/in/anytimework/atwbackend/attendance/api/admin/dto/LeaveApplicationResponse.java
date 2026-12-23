@@ -19,7 +19,8 @@ public record LeaveApplicationResponse(
         LocalDate leaveDate,
         Instant appliedAt,
         LeaveApplicationStatus status,
-        @Schema(nullable = true, description = "Null for PENDING or SILENTLY_APPROVED - nobody ever explicitly decided it.") ActorRef decidedBy,
+        @Schema(description = "Null for PENDING or SILENTLY_APPROVED - nobody ever explicitly decided it.")
+        ActorRef decidedBy,
         @Schema(nullable = true) Instant decidedAt,
         @Schema(description = "True if this leave day drew down the worker's EL balance at this company (SALARY vacancy only) and is therefore paid.")
         boolean elApplied

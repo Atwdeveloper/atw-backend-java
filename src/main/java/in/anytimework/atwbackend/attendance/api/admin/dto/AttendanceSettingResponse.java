@@ -14,6 +14,8 @@ public record AttendanceSettingResponse(
         ApprovalMode lateArrivalApprovalMode,
         ApprovalMode overtimeApprovalMode,
         ApprovalMode weekOffWorkApprovalMode,
+        @Schema(description = "Normal days: AUTO credits a punched day at check-out, MANUAL makes each day wait for approval.")
+        ApprovalMode normalDayApprovalMode,
         @Schema(description = "Null when companyOverride is false (no company-specific row exists).", nullable = true)
         LocalDate effectiveFrom,
         @Schema(description = "False when every field above is the platform-wide default, not a company customization.")

@@ -1,21 +1,22 @@
 package in.anytimework.atwbackend.vacancy.api.admin.dto;
 
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -48,31 +49,26 @@ public record UpdateVacancyRequest(
         @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean foodProvided,
         @Schema(description = "Tier 1 - locked once PUBLISHED (compared as an order-independent set). Omit "
                 + "or send empty for none.", nullable = true) Set<DayOfWeek> weekOffDays,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean overtimeAllowed,
-        @Schema(description = "Tier 1 - locked once PUBLISHED. Up to 3 integer and 2 fraction digits.",
-                example = "1.50", nullable = true) @DecimalMin(value = "0.0") @Digits(integer = 3, fraction = 2) BigDecimal overtimeRateMultiplier,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.", example = "8", nullable = true) @PositiveOrZero Integer overtimeMinimumHours,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.", nullable = true) WageBase overtimeBase,
-        @Schema(description = "Tier 1 - locked once PUBLISHED.", nullable = true) PayoutFrequency payoutFrequency,
-        @Schema(description = "Tier 1 - locked once PUBLISHED. Percent; up to 3 integer and 2 fraction digits.",
-                example = "8.33", nullable = true) @DecimalMin(value = "0.0") @Digits(integer = 3, fraction = 2) BigDecimal bonusPercent,
-        @Schema(description = "Tier 1 - locked once PUBLISHED. Up to 8 integer and 2 fraction digits.",
-                example = "2500.00", nullable = true) @DecimalMin(value = "0.0") @Digits(integer = 8, fraction = 2) BigDecimal elAmount,
+        @Schema(description = "Tier 1 - locked once PUBLISHED. Allowed only when the type's Pay Structure in force "
+                + "has an active Overtime Pay (never Piece Rate).") boolean overtimeAllowed,
+        @Schema(description = "Tier 1 - locked once PUBLISHED (payroll then locks the complete values). The "
+                + "company's picks for the Pay Structure's Benefits and Extra Pay; send the full set every time "
+                + "(order doesn't matter).", nullable = true)
+        @Size(max = 50) List<@Valid @NotNull VacancyPayValueRequest> payValues,
         @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean transportSafetyConfirmed,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "2026-12-01")
         @NotNull LocalDate startDate,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "30", nullable = true)
+        @Schema(description = "Tier 1 - locked once PUBLISHED. SALARY only: the trial in days; omit for the other "
+                + "types.", example = "2", nullable = true)
         @PositiveOrZero Integer trialPeriodDays,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.", example = "40", nullable = true)
+        @Schema(description = "Tier 1 - locked once PUBLISHED. DAILY, HOURLY and PIECE_RATE only: the trial in paid "
+                + "hours; omit for SALARY.", example = "4", nullable = true)
         @PositiveOrZero Integer trialPeriodHours,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.") boolean trialPeriodPaid,
+        @Schema(description = "Tier 1 - locked once PUBLISHED.") boolean trialPeriodPaid,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined.") boolean autoRefillEnabled,
         @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined. 0.0-9.9 "
                 + "(1 integer and 1 fraction digit).", example = "3.5", nullable = true)
         @DecimalMin(value = "0.0") @Digits(integer = 1, fraction = 1) BigDecimal minimumRating,
-        @Schema(description = "Tier 2 - locked once PUBLISHED and a first applicant has joined. Up to 8 "
-                + "integer and 2 fraction digits.", example = "100.00", nullable = true)
-        @DecimalMin(value = "0.0") @Digits(integer = 8, fraction = 2) BigDecimal nightAllowanceAmount,
         @Schema(description = "Increase-only once PUBLISHED (freely bidirectional while DRAFT). Up to 8 "
                 + "integer and 2 fraction digits.", example = "650.00")
         @NotNull @DecimalMin(value = "0.01") @Digits(integer = 8, fraction = 2) BigDecimal payRate,
@@ -84,6 +80,9 @@ public record UpdateVacancyRequest(
     public UpdateVacancyRequest {
         if (weekOffDays == null) {
             weekOffDays = Set.of();
+        }
+        if (payValues == null) {
+            payValues = List.of();
         }
     }
 

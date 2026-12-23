@@ -197,7 +197,10 @@ public class LeaveApplicationService implements LeaveLookup {
                 .orElse(false);
     }
 
-    /** Every leave application ever recorded against one assignment, newest first by default (sort/paging from the caller's {@link Pageable}). */
+    /**
+     * Every leave application ever recorded against one assignment, in no set order unless the caller's
+     * {@link Pageable} sorts it (sort and paging come from the caller; no sort list is checked here).
+     */
     @Transactional(readOnly = true)
     public PageResponse<LeaveApplicationView> list(UUID vacancyApplicationId, Pageable pageable) {
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);

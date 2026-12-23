@@ -12,18 +12,18 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * One Sec 9.5 anomaly-worklist entry: "payroll never stops" - a condition {@code PayrollCreditService}
- * noticed while computing a credit, surfaced here for an admin to review/fix on their own time, never a
- * reason to reject or delay the credit itself (the credit is always created in full regardless of what
- * gets flagged here).
+ * One Sec 9.5 anomaly-worklist entry: "payroll never stops" - a condition the credit writer
+ * ({@code payroll.credit.application.PayrollCreditService}) noticed while computing a credit, surfaced here
+ * for an admin to review/fix on their own time, never a reason to reject or delay the credit itself (the
+ * credit is always created in full regardless of what gets flagged here).
  *
- * <p>{@link #payrollCreditId} is NULLABLE: {@link PayrollAnomalyType#MISSING_UAN}/{@code MISSING_ESIC} are
- * WORKER-level facts (true or false regardless of which credit happened to notice them first), so
- * {@code PayrollCreditService} leaves it null for those two and instead de-duplicates by checking for an
- * already-open anomaly of the same type for the same worker before creating another (see that class's own
- * Javadoc) - re-flagging the same missing number every single day would make the worklist noise, not
- * signal. {@link PayrollAnomalyType#NEGATIVE_NET}/{@code DEDUCTION_CAPPED} are genuinely per-credit events
- * and always carry it.</p>
+ * <p>{@link #payrollCreditId} is NULLABLE: {@link PayrollAnomalyType#MISSING_UAN}, {@code MISSING_ESIC} and
+ * {@code MISSING_DOB} are WORKER-level facts (true or false regardless of which credit happened to notice
+ * them first), so they carry no credit and are raised with
+ * {@link PayrollAnomalyRepository#raiseWorkerLevelOnce}: at most one open entry per worker and type, kept so
+ * by a partial unique index even when two credits raise it at the same moment - re-flagging the same missing
+ * number every single day would make the worklist noise, not signal. {@link PayrollAnomalyType#NEGATIVE_NET}/
+ * {@code DEDUCTION_CAPPED} are genuinely per-credit events and always carry it.</p>
  */
 @Getter
 @Entity

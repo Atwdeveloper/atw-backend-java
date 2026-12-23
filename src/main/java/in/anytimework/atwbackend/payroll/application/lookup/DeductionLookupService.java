@@ -25,7 +25,7 @@ public interface DeductionLookupService {
      * workerId} at {@code companyId}:
      * <ul>
      *   <li>every ONE_TIME ({@code recurring = false}) deduction not yet consumed by an earlier credit
-     *       (see {@link #markApplied}) - at most ONCE, ever, across this worker's whole history at this
+     *       (see {@link #claimOneTime}) - at most ONCE, ever, across this worker's whole history at this
      *       company;</li>
      *   <li>every RECURRING deduction - applied again on EVERY eligible credit, for as long as the worker
      *       keeps generating attendance-driven credits at this company (see {@code WorkerDeduction}'s own
@@ -33,7 +33,7 @@ public interface DeductionLookupService {
      *       what stops this).</li>
      * </ul>
      * Both groups are additionally restricted to {@code NOT_REQUIRED}/{@code APPROVED} {@code
-     * approvalStatus} - never {@code PENDING_APPROVAL}/{@code REJECTED} (an unapproved CUSTOM deduction
+     * approvalStatus} - never {@code PENDING_APPROVAL}/{@code REJECTED} (an unapproved deduction
      * must never silently reduce anyone's pay), and to a deduction created on or before {@code
      * creditDate} (a deduction must never apply retroactively to a credit that happened before it even
      * existed, if the caller ever reprocesses a past date).
@@ -46,16 +46,11 @@ public interface DeductionLookupService {
     List<DeductionAmount> activeDeductionsFor(UUID workerId, UUID companyId, LocalDate creditDate);
 
     /**
-     * Marks a ONE_TIME deduction as consumed by the credit that just applied it - the caller (the payroll
-     * engine's own sweep) calls this exactly once, immediately after it actually uses a {@link
-     * DeductionAmount} {@link #activeDeductionsFor} returned for a {@code recurring = false} row, so the
-     * SAME one-time deduction is never returned by {@link #activeDeductionsFor} again for a later credit.
-     *
-     * <p>Never call this for a RECURRING deduction - it has no "already used" concept (see {@code
-     * WorkerDeduction#appliedAt}'s own Javadoc); doing so throws {@link IllegalStateException}, a
-     * programming-error assertion, not a caller-facing business rejection.</p>
-     *
-     * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException if {@code deductionId} doesn't exist
+     * Uses up a ONE_TIME deduction for the credit being made, atomically: one conditional update
+     * ({@code applied_at IS NULL}), so two credits made at the same moment can never both take it. The caller
+     * applies the deduction only when this returns {@code true}; {@code false} means another credit took it
+     * first (or it is recurring, which has no "used up" state). Runs in the caller's transaction: if the
+     * credit fails, the deduction is unused again.
      */
-    void markApplied(UUID deductionId);
+    boolean claimOneTime(UUID deductionId);
 }

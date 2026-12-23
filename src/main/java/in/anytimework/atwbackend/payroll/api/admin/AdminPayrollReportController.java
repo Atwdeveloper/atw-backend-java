@@ -22,13 +22,17 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * The four Sec 9.4 outputs, read-only, one calendar month at a time - thin unwrapping of
- * {@link PayrollReportService}'s own View records into API DTOs, same convention as every other admin
+ * The four Sec 9.4 outputs, read-only, one calendar month at a time, built from the credit lines (design §20.4) - thin
+ * unwrapping of {@link PayrollReportService}'s own View records into API DTOs, same convention as every other admin
  * controller in this module. All four share one permission, `payroll.view_reports`, per its own V58
- * migration label.
+ * migration label. The pay slip, salary sheet and ECR / ESIC file read the month's credits by payroll month (the month
+ * each credit is paid in); the earning calendar by work date (plan §18 AJ-17, AL-9).
  */
 @Tag(name = "Payroll - Reports", description = "Pay slip, earning calendar, salary sheet/register, and the "
-        + "ECR/ESIC file's structured data (governing spec Sec 9.4) - one calendar month at a time.")
+        + "ECR/ESIC file's structured data (governing spec Sec 9.4) - one calendar month at a time, built from each "
+        + "credit's earning, statutory and deduction lines. The pay slip, salary sheet and ECR/ESIC file show the "
+        + "credits paid in the month (their payrollMonth); the earning calendar shows the days worked in it. Month "
+        + "figures are rounded up to the paisa; day figures keep 6 decimals.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/reports")
 public class AdminPayrollReportController {
@@ -43,10 +47,30 @@ public class AdminPayrollReportController {
             **Permission:** `payroll.view_reports`.
 
             One ATW slip per worker per month, aggregated across EVERY company/assignment this worker had a \
-            credit under this month - not per company. Bonus and EL appear as their own total lines, plus the \
-            full list of underlying credit rows (`lineItems`).""")
+            credit under this month - not per company. Only payable credits count (OPEN, EARNINGS_CLOSED, \
+            PENDING_WALLET_CREDIT): an unpaid trial's HELD credits and FORFEITED ones are left out.
+
+            `month` is the payroll month: the slip holds the credits paid in that month. Normally those are the \
+            days worked in it; a day of an earlier month credited (approved late, or an unpaid trial released) \
+            after that month was fully closed is paid in the next month that isn't fully closed, so it is on that \
+            month's slip. Once a company fully closes a month, its credits in it never change; the slip spans \
+            every company the worker had credits under, so it can still change while another of them hasn't \
+            fully closed the month. Each line item keeps its work date (`creditDate`) and shows its \
+            `payrollMonth`.
+
+            - `earnings`: one entry per (component, `goesTo`), labelled with the payslip name of the newest Pay \
+            Structure version used this month; a Benefit paid into its fund (e.g. Salary Bonus, EL) is its own \
+            entry with `goesTo = FUND`.
+            - `workerStatutory` / `companyStatutory`: one entry per statutory row (e.g. Employee PF; Employer \
+            EPF, EPS, Employer ESIC, Gratuity).
+            - `deductions`: one entry per worker deduction applied this month, with its payslip name and reason.
+            - Totals (`totalGross`, `totalWorkerStatutory`, `totalCompanyStatutory`, `totalDeductions`, \
+            `totalToFunds`, `totalNet`) and every list amount are month totals rounded up to the paisa, each on \
+            its own; `lineItems` are the payable credit rows themselves (6 decimals), oldest work date first.
+
+            **404** when the worker doesn't exist.""")
     @Parameter(name = "workerId", description = "Worker id.")
-    @Parameter(name = "month", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "month", description = "Payroll month (the month the credits are paid in), `yyyy-MM`.")
     @GetMapping("/payslip")
     @PreAuthorize("@authz.has('payroll.view_reports')")
     public ApiResponse<PayslipResponse> payslip(@RequestParam UUID workerId,
@@ -57,12 +81,21 @@ public class AdminPayrollReportController {
     @Operation(summary = "Earning calendar", description = """
             **Permission:** `payroll.view_reports`.
 
-            Day-wise rows for one worker's one month: company, job type, gross, PF, ESIC, each deduction with \
-            its own reason, net. Check-in/check-out are deliberately NOT here - combine with the attendance \
-            module's own `GET /admin/attendance/reports/monthly` by date for the full picture (see \
-            `EarningCalendarRowView`'s own Javadoc for why this module cannot include them directly).""")
+            One row per credit of one worker's month, whatever its status (HELD and FORFEITED included, with \
+            `status` and the `trial` flag): company, job type (the credit type), gross, the worker's own \
+            statutory lines (`workerStatutory`, e.g. Employee PF and Employee ESIC) with their total, the part \
+            paid into the funds (`fundTotal`), each deduction with its own reason, net. Amounts keep 6 decimals. \
+            A worked week-off has two rows on the same date. Check-in/check-out are deliberately NOT here - \
+            combine with the attendance module's own `GET /admin/attendance/reports/monthly` by date for the \
+            full picture (see `EarningCalendarRowView`'s own Javadoc for why this module cannot include them \
+            directly).
+
+            `month` is the work month: the calendar lists the credits for the days worked in it, whatever month \
+            they are paid in. Each row shows its `payrollMonth`: normally the same month, but a day credited \
+            (approved late, or an unpaid trial released) after its month was fully closed is paid in the next \
+            month that isn't fully closed, and is on that month's pay slip, salary sheet and ECR/ESIC file.""")
     @Parameter(name = "workerId", description = "Worker id.")
-    @Parameter(name = "month", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "month", description = "Work month (the days worked), `yyyy-MM`.")
     @GetMapping("/earning-calendar")
     @PreAuthorize("@authz.has('payroll.view_reports')")
     public ApiResponse<List<EarningCalendarRowResponse>> earningCalendar(@RequestParam UUID workerId,
@@ -73,10 +106,18 @@ public class AdminPayrollReportController {
     @Operation(summary = "Salary sheet / register", description = """
             **Permission:** `payroll.view_reports`.
 
-            Per company, that company's days only - one row per worker, totaled across that worker's credits \
-            for this company+month.""")
+            Per company, that company's days only - one row per worker (ordered by worker code), totaled across \
+            that worker's payable credits for this company+month (HELD and FORFEITED left out). Each row has \
+            the earnings per (component, `goesTo`), the statutory amounts per (statutory row, `paidBy`), and the \
+            totals; every amount is rounded up to the paisa.
+
+            `month` is the payroll month: the credits paid in that month, including any day of an earlier month \
+            credited after that month was fully closed (see the pay slip). So `creditDaysCount` (distinct work \
+            dates) can exceed the days in the month; the pay slip's line items show each credit's work date.
+
+            **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")
-    @Parameter(name = "month", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "month", description = "Payroll month (the month the credits are paid in), `yyyy-MM`.")
     @GetMapping("/salary-sheet")
     @PreAuthorize("@authz.has('payroll.view_reports')")
     public ApiResponse<List<SalarySheetRowResponse>> salarySheet(@RequestParam UUID companyId,
@@ -87,13 +128,22 @@ public class AdminPayrollReportController {
     @Operation(summary = "ECR/ESIC file data", description = """
             **Permission:** `payroll.view_reports`.
 
-            The correct DATA every field names (UAN/ESIC number, employee/employer PF and ESIC totals), one \
-            row per worker for this company+month - not a literal upload-ready file in the real EPFO/ESIC \
-            portal's exact format (that format is not in the governing spec and is not guessed here). A null \
+            The correct DATA every field names, one row per worker with EPF or ESIC lines on this \
+            company+month's payable credits (ordered by worker code) - not a literal upload-ready file in the \
+            real EPFO/ESIC portal's exact format (that format is not in the governing spec and is not guessed \
+            here). `fields` has one entry per (category, report field, `paidBy`), where the report field is the \
+            statutory rate row's own (e.g. `ECR: employee share`, `ESIC file: IP share`): `wages` = the bases \
+            the rates were applied to, `amount` = the contributions, both rounded up to the paisa. A null \
             `uanNumber`/`esicNumber` means that number is missing on file - already surfaced as a \
-            `payroll.manage_anomalies` worklist entry by the credit engine itself.""")
+            `payroll.manage_anomalies` worklist entry by the credit engine itself.
+
+            `month` is the payroll month: the EPF/ESIC lines of the credits paid in that month, including any day \
+            of an earlier month credited after that month was fully closed (see the pay slip); a fully closed \
+            month's file never changes.
+
+            **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")
-    @Parameter(name = "month", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "month", description = "Payroll month (the month the credits are paid in), `yyyy-MM`.")
     @GetMapping("/ecr-esic-file")
     @PreAuthorize("@authz.has('payroll.view_reports')")
     public ApiResponse<List<EcrEsicRowResponse>> ecrEsicFile(@RequestParam UUID companyId,

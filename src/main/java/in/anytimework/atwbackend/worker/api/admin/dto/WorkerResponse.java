@@ -51,14 +51,14 @@ public record WorkerResponse(
                 + "through this controller.") KycStatus kycStatus,
         @Schema(description = "Read-only summary resolved from the separate faceauth module, including "
                 + "a short-lived signed photo URL when enrolled; not editable through this controller. "
-                + "FaceEnrollmentDto = {workerId, enrolled, enrolledAt, livenessConfidence, photoUrl}.",
-                nullable = true) FaceEnrollmentDto faceEnrollment,
+                + "FaceEnrollmentDto = {workerId, enrolled, enrolledAt, livenessConfidence, photoUrl}.")
+        FaceEnrollmentDto faceEnrollment,
         @Schema(description = "The worker's CURRENT (working) address, resolved for display - null if "
-                + "none has been saved yet. Read-only here; edit via PUT /{id}/address/CURRENT.",
-                nullable = true) WorkerAddressView currentAddress,
+                + "none has been saved yet. Read-only here; edit via PUT /{id}/address/CURRENT.")
+        WorkerAddressView currentAddress,
         @Schema(description = "The worker's PERMANENT (home) address, resolved for display - null if "
-                + "none has been saved yet. Read-only here; edit via PUT /{id}/address/PERMANENT.",
-                nullable = true) WorkerAddressView permanentAddress,
+                + "none has been saved yet. Read-only here; edit via PUT /{id}/address/PERMANENT.")
+        WorkerAddressView permanentAddress,
         Instant createdAt
 ) {
 }

@@ -18,6 +18,7 @@ import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -42,10 +43,10 @@ public class GlobalExceptionHandler {
         this.clock = clock;
     }
 
-    /** Any of our own business exceptions -> their declared status + code. */
+    /** Any of our own business exceptions -> their declared status + code (+ field problems, when it carries any). */
     @ExceptionHandler(ApplicationException.class)
     public ResponseEntity<ApiResponse<Void>> handleApplication(ApplicationException ex) {
-        return build(ex.getStatus(), ex.getCode(), ex.getMessage(), null);
+        return build(ex.getStatus(), ex.getCode(), ex.getMessage(), ex.getFieldErrors());
     }
 
     /** Bean Validation failures on {@code @Valid @RequestBody} arguments -> 400 with field detail. */
@@ -90,6 +91,16 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
         return build(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
                 "Invalid value for parameter '" + ex.getName() + "'", null);
+    }
+
+    /**
+     * A required query parameter left out (e.g. {@code DELETE .../draft} without {@code ?expectedRevision=}) -> 400,
+     * not the catch-all 500 with a logged stack trace: it is the client's mistake.
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingParameter(MissingServletRequestParameterException ex) {
+        return build(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                "Missing parameter '" + ex.getParameterName() + "'", null);
     }
 
     /** A multipart upload past the servlet container's own size ceiling -> 400, not 500. */

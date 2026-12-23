@@ -1,27 +1,25 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.domain.ApprovalReason;
-import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 /**
- * RESTORED 2026-12-01: this file was briefly, accidentally overwritten by a concurrently-running agent's
- * own, differently-shaped record of the same name (working in the same module at the same time, with no
- * way to coordinate) - the original content below has been reconstructed from its two actual call sites
- * ({@code AttendanceReportService#toView}, {@code ManualAttendanceService#toDetailView}), which between
- * them pin down every field's name, type, and order unambiguously. Flagging this explicitly per CLAUDE.md
- * section 9's "do not hide problems" directive - please verify this reconstruction against your own intent
- * for this type.
+ * One row of a daily/monthly attendance report or an admin manual-entry detail view - worker and entry context
+ * flattened onto the raw {@code attendance} row for display, batch-resolved per page/range (never once per row) by
+ * its callers ({@code AttendanceReportService#toView}, {@code ManualAttendanceService#toDetailView}).
  *
- * <p>One row of a daily/monthly attendance report or an admin manual-entry/approval detail view -
- * worker/entry-method/approval context flattened onto the raw {@code attendance} row for display, batch-
- * resolved per page/range (never once per row) by each of this record's two callers.</p>
+ * @param checkOutPrefilled the check-out was pre-filled at the shift end for a forgotten check-out (a permanent fact)
+ * @param unitsCompleted    PIECE_RATE only: null until recorded - see {@code Attendance#recordUnitsCompleted}
+ * @param credited          the day is already credited to payroll, so its attendance is locked: no new entry, no new
+ *                          units, and only its overtime or week-off work can still be decided (plan §18 AP-6)
+ * @param approvals         the day's current decisions (payroll redesign step 1h-2), oldest request first; empty when
+ *                          the day needs none
  */
 public record AttendanceView(
         UUID id,
@@ -36,12 +34,9 @@ public record AttendanceView(
         Instant checkOutAt,
         boolean checkOutPrefilled,
         Integer overtimeMinutes,
-        ApprovalStatus approvalStatus,
-        ApprovalReason approvalReason,
         boolean bulkEntry,
-        /** PIECE_RATE-only: null until recorded - see {@code Attendance#recordUnitsCompleted}'s own Javadoc. */
         BigDecimal unitsCompleted,
-        /** {@link #unitsCompleted}'s own SEPARATE approval track - null until a units figure is first recorded. */
-        ApprovalStatus unitsApprovalStatus
+        boolean credited,
+        List<AttendanceApprovalView> approvals
 ) {
 }

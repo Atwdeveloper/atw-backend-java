@@ -4,17 +4,14 @@ import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import org.springframework.http.HttpStatus;
 
 /**
- * Thrown by {@link PayrollRateLookupService} when no {@code ACTIVE} row's {@code effectiveFrom} is on or
- * before the requested date - i.e. nobody has ever configured this statutory rate/setting.
+ * Thrown by {@link PayrollSettingLookup} when a Payroll Setting has no value on the asked date - a configuration gap
+ * on ATW's side. (Until step 1f the old engine's statutory-rate lookup threw it too; that lookup is deleted.)
  *
- * <p>Deliberately NOT a {@code BusinessRuleException}/{@code ResourceNotFoundException}: those model an
- * END USER doing something the system correctly rejects (a bad request, an unknown id). A missing payroll
- * rate is the opposite - a configuration gap on ATW's own side, never a valid zero and never something the
- * caller's input could have avoided - so {@link PayrollRateLookupService}/{@link PayComponentLookupService}
- * fail loudly here rather than silently returning {@code null}/zero (which a payroll calculation could
- * then silently treat as "no deduction"/"no cap", a financial-correctness bug far worse than a thrown
- * exception). Maps to HTTP 500 - this is an operational/configuration problem to fix in the admin screens,
- * not a client mistake.</p>
+ * <p>Deliberately NOT a {@code BusinessRuleException}/{@code ResourceNotFoundException}: those model an END USER
+ * doing something the system correctly rejects. A missing payroll value is never a valid zero and never something
+ * the caller's input could have avoided, so the lookups fail loudly rather than return {@code null}/zero (which a
+ * calculation could silently treat as "no deduction"/"no cap"). HTTP 500, code {@code PAYROLL_RATE_NOT_CONFIGURED}
+ * (the code predates step 1c and is kept for the frontend): fix it in the admin screens.</p>
  */
 public class PayrollRateNotConfiguredException extends ApplicationException {
 

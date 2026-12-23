@@ -1,0 +1,475 @@
+package in.anytimework.atwbackend.attendance.application;
+
+import in.anytimework.atwbackend.attendance.application.CreditedDayLock.LockedEdit;
+import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
+import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
+import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustment;
+import in.anytimework.atwbackend.attendance.domain.AttendanceAdjustmentRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
+import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.shared.api.BulkActionFailure;
+import in.anytimework.atwbackend.shared.api.BulkActionResult;
+import in.anytimework.atwbackend.shared.api.PageResponse;
+import in.anytimework.atwbackend.shared.exception.ApplicationException;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
+import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.shared.exception.ValidationException;
+import in.anytimework.atwbackend.shared.persistence.SortValidation;
+import in.anytimework.atwbackend.shared.persistence.Specifications;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * The attendance approvals queue (payroll redesign step 1h-2, plan §18 AL-2, AJ-14, AN-1..AN-4): lists the decisions
+ * waiting for a person, counts them, and approves or rejects them one at a time or approves several at once. The
+ * requests themselves are opened by {@link AttendanceService} (punches, forgotten check-outs) and
+ * {@link ManualAttendanceService} (manual entries, units). Zero permission checks (the controller's job).
+ *
+ * <p><b>Who may decide.</b> Any admin holding {@code attendance.approve} (the controller checks it), except the maker
+ * of the request: a manual entry, recorded units, and the overtime or week-off decisions a manual entry opened are
+ * decided by a DIFFERENT admin (MS §7.4). A worker's punch and a forgotten check-out flag have no maker in that sense
+ * (flagging is not entering attendance), so whoever flagged one may approve it.</p>
+ *
+ * <p><b>What a decision does.</b> Approving a day-level request lets the day be paid; overtime may be approved for fewer
+ * minutes, units for fewer units; a forgotten check-out may be moved earlier (never later than the pre-filled check-out:
+ * the shift end, or the moment the assignment ended when that came earlier, plan §18 AO-Q3), the edit logged.
+ * Rejecting (always with a reason) depends on the subject: a manual entry makes the day an absence (AN-2), a late
+ * arrival or normal day stays paid but flagged (AN-3), overtime pays nothing, week-off work pays its hours without the
+ * week-off extra, units pay 0 (AN-4). A rejected manual entry on a week-off date makes it an unworked week-off: no
+ * absence, a Salary paid day off (plan §18 AP-3). A forgotten check-out can't be rejected (MS §0.4).</p>
+ *
+ * <p><b>Credited days (step 1h-3, plan §18 AP-6).</b> On a day payroll has already credited, only overtime and week-off
+ * work ({@link ApprovalSubject#extraPayOnly()}) can still be decided: each pays only its own extra credit, or none, and
+ * changes no attendance fact. Any other request is refused with 422 {@value DayCreditedException#DAY_CREDITED},
+ * checked after locking the day and then the request (approve, reject and each bulk item alike). A decision that leaves
+ * the day final has payroll credit it right after the commit (AP-4).</p>
+ *
+ * <p><b>Locking.</b> Approve and reject lock the day's {@code attendance} row first, then the decision - the order every
+ * writer uses, so two admins deciding the same day queue up instead of racing.</p>
+ */
+@Service
+public class AttendanceApprovalService {
+
+    private static final Logger log = LoggerFactory.getLogger(AttendanceApprovalService.class);
+
+    /** Real, directly sortable columns of {@code attendance_approval}. */
+    static final Set<String> ALLOWED_SORT = Set.of("requestedAt", "decidedAt", "subject", "status");
+
+    /** The most requests one bulk approval takes. */
+    public static final int MAX_BULK = 200;
+
+    /** The longest rejection reason (the column's size). */
+    public static final int MAX_REASON_LENGTH = 500;
+
+    static final String UNEXPECTED_ERROR = "Unexpected error; see the server logs.";
+
+    private static final Sort OLDEST_FIRST = Sort.by(Sort.Order.asc("requestedAt"), Sort.Order.asc("id"));
+
+    private final AttendanceApprovalRepository approvalRepository;
+    private final AttendanceApprovals approvals;
+    private final AttendanceRepository attendances;
+    private final AttendanceAdjustmentRepository adjustments;
+    private final AttendanceService attendanceService;
+    private final CreditedDayLock creditedDayLock;
+    private final VacancyAssignmentLookupService assignmentLookup;
+    private final WorkerLookupService workerLookup;
+    private final AdminActorLookupService adminActorLookup;
+    private final Clock clock;
+    private final TransactionTemplate requiresNewTransaction;
+
+    public AttendanceApprovalService(AttendanceApprovalRepository approvalRepository, AttendanceApprovals approvals,
+                                     AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
+                                     AttendanceService attendanceService, CreditedDayLock creditedDayLock,
+                                     VacancyAssignmentLookupService assignmentLookup,
+                                     WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
+                                     Clock clock, PlatformTransactionManager transactionManager) {
+        this.approvalRepository = approvalRepository;
+        this.approvals = approvals;
+        this.attendances = attendances;
+        this.adjustments = adjustments;
+        this.attendanceService = attendanceService;
+        this.creditedDayLock = creditedDayLock;
+        this.assignmentLookup = assignmentLookup;
+        this.workerLookup = workerLookup;
+        this.adminActorLookup = adminActorLookup;
+        this.clock = clock;
+        this.requiresNewTransaction = new TransactionTemplate(transactionManager);
+        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    /**
+     * The queue: decisions matching the filters, oldest request first unless another sort is asked for. Pending ones by
+     * default; {@code overdue} keeps only pending requests waiting 24 hours or more. The most specific of
+     * vacancyApplicationId &gt; vacancyId &gt; companyId narrows it ({@link AssignmentIdFilter}).
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<AttendanceApprovalQueueItem> list(AttendanceApprovalSearchCriteria criteria, Pageable pageable) {
+        SortValidation.assertSortable(pageable, ALLOWED_SORT);
+        if (criteria.from() != null && criteria.to() != null && criteria.from().isAfter(criteria.to())) {
+            throw new ValidationException("from must be on or before to.");
+        }
+        ApprovalStatus status = criteria.status() != null ? criteria.status() : ApprovalStatus.PENDING;
+        boolean overdue = Boolean.TRUE.equals(criteria.overdue());
+        if (overdue && status != ApprovalStatus.PENDING) {
+            throw new ValidationException("overdue applies to pending requests only.");
+        }
+        List<Specification<AttendanceApproval>> predicates = new ArrayList<>();
+        predicates.add(AttendanceApprovalSpecifications.hasStatus(status));
+        if (criteria.subject() != null) {
+            predicates.add(AttendanceApprovalSpecifications.hasSubject(criteria.subject()));
+        }
+        if (overdue) {
+            predicates.add(AttendanceApprovalSpecifications.requestedAtOrBefore(
+                    clock.instant().minus(AttendanceApprovals.OVERDUE_AFTER)));
+        }
+        Set<UUID> assignmentIds = AssignmentIdFilter.resolve(assignmentLookup, criteria.vacancyApplicationId(),
+                criteria.vacancyId(), criteria.companyId());
+        if (assignmentIds != null && assignmentIds.isEmpty()) {
+            return PageResponse.from(Page.empty(pageable));
+        }
+        if (assignmentIds != null || criteria.from() != null || criteria.to() != null) {
+            predicates.add(AttendanceApprovalSpecifications.onDays(assignmentIds, criteria.from(), criteria.to()));
+        }
+        // A requested sort gets the id as a last tie-breaker: requests opened together share one requestedAt, and paging
+        // over a non-unique order could show one request on two pages and skip another.
+        Sort sort = pageable.getSort().isSorted() ? pageable.getSort().and(Sort.by(Sort.Order.asc("id"))) : OLDEST_FIRST;
+        Pageable sorted = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort);
+        Page<AttendanceApproval> page = approvalRepository.findAll(Specifications.allOf(predicates), sorted);
+        Map<UUID, AttendanceApprovalQueueItem> items = queueItems(page.getContent()).stream()
+                .collect(Collectors.toMap(i -> i.approval().id(), Function.identity()));
+        return PageResponse.from(page.map(d -> items.get(d.getId())));
+    }
+
+    /** How many requests wait, and how many are overdue, in total and per subject, narrowed like {@link #list}. */
+    @Transactional(readOnly = true)
+    public AttendanceApprovalSummaryView summary(UUID companyId, UUID vacancyId, UUID vacancyApplicationId) {
+        Instant overdueBefore = clock.instant().minus(AttendanceApprovals.OVERDUE_AFTER);
+        Set<UUID> assignmentIds = AssignmentIdFilter.resolve(assignmentLookup, vacancyApplicationId, vacancyId, companyId);
+        List<AttendanceApprovalRepository.SubjectCount> counts;
+        if (assignmentIds == null) {
+            counts = approvalRepository.countPendingBySubject(overdueBefore);
+        } else if (assignmentIds.isEmpty()) {
+            counts = List.of();
+        } else {
+            counts = approvalRepository.countPendingBySubjectForAssignments(overdueBefore, assignmentIds);
+        }
+        Map<ApprovalSubject, AttendanceApprovalRepository.SubjectCount> bySubject = counts.stream()
+                .collect(Collectors.toMap(AttendanceApprovalRepository.SubjectCount::getSubject, Function.identity()));
+        List<AttendanceApprovalSummaryView.SubjectCount> rows = Arrays.stream(ApprovalSubject.values())
+                .map(s -> {
+                    AttendanceApprovalRepository.SubjectCount c = bySubject.get(s);
+                    return new AttendanceApprovalSummaryView.SubjectCount(s, c != null ? c.getPending() : 0,
+                            c != null ? c.getOverdue() : 0);
+                })
+                .toList();
+        long pending = rows.stream().mapToLong(AttendanceApprovalSummaryView.SubjectCount::pending).sum();
+        long overdue = rows.stream().mapToLong(AttendanceApprovalSummaryView.SubjectCount::overdue).sum();
+        return new AttendanceApprovalSummaryView(pending, overdue, rows);
+    }
+
+    /**
+     * Approves a pending request. The optional figures must match its subject (anything else is refused with 400):
+     * {@code approvedMinutes} for overtime (1 to the minutes recorded; default all of them - reject it to pay none),
+     * {@code approvedUnits} for units (0 to the units recorded; default all of them), and {@code checkOutAt} for a
+     * forgotten check-out (between the check-in and its limit - the shift end, or the moment the assignment ended when
+     * that came earlier, plan §18 AO-Q3; default the check-out as pre-filled; a change is logged). On a day payroll has
+     * already credited only overtime (for fewer minutes too) and week-off work can be approved; any other request is
+     * refused with 422 {@value DayCreditedException#DAY_CREDITED} (plan §18 AP-6).
+     */
+    @Transactional
+    public AttendanceApprovalQueueItem approve(UUID approvalId, UUID adminId, Integer approvedMinutes,
+                                               BigDecimal approvedUnits, Instant checkOutAt) {
+        Decided decided = approveLocked(approvalId, adminId, approvedMinutes, approvedUnits, checkOutAt);
+        return queueItem(decided);
+    }
+
+    /**
+     * Rejects a pending request with its reason (required, at most {@value #MAX_REASON_LENGTH} characters) - see the
+     * class Javadoc for what a rejection does per subject. A rejected manual entry makes the day an absence (excused
+     * when leave covers it), clears its times, overtime and units, retires the day's other open requests, and counts
+     * toward the auto-exit run of unexcused absences; on one of the assignment's week-off dates it makes the day an
+     * unworked week-off instead ({@code WEEK_OFF}: no absence, nothing toward the auto-exit run, a Salary paid day off,
+     * plan §18 AP-3). A manual entry whose day has a face-verified check-out can't be rejected: the worker was there
+     * (correct it with a new entry instead, plan §18 AO-17). On a day payroll has already credited only overtime and
+     * week-off work can be rejected; any other request is refused with 422
+     * {@value DayCreditedException#DAY_CREDITED} (AP-6).
+     */
+    @Transactional
+    public AttendanceApprovalQueueItem reject(UUID approvalId, UUID adminId, String reason) {
+        String stripped = reason == null ? "" : reason.strip();
+        if (stripped.isEmpty()) {
+            throw new ValidationException("A reason is required to reject a request.");
+        }
+        if (stripped.length() > MAX_REASON_LENGTH) {
+            throw new ValidationException("The reason can be at most " + MAX_REASON_LENGTH + " characters.");
+        }
+        Decided locked = lockForDecision(approvalId, adminId);
+        AttendanceApproval decision = locked.decision();
+        if (!decision.getSubject().rejectable()) {
+            throw new BusinessRuleException("A forgotten check-out can't be rejected: approve it, moving the check-out "
+                    + "earlier if the worker left before the shift end.");
+        }
+        Attendance day = locked.day();
+        if (decision.getSubject() == ApprovalSubject.MANUAL_ENTRY && Boolean.TRUE.equals(day.getCheckOutFaceVerified())
+                && day.getCheckOutAt() != null) {
+            // Rejecting would make the day an absence and drop the punch: the worker was there (plan §18 AO-17).
+            throw new BusinessRuleException("This day has a face-verified check-out ("
+                    + attendanceService.timeText(day.getCheckOutAt()) + "), so the worker was there and the manual entry "
+                    + "can't be rejected. To correct its check-in, enter the day again without a check-out (the face "
+                    + "check-out stays), then decide that entry.");
+        }
+        Instant now = clock.instant();
+        decision.reject(adminId, now, stripped);
+        approvalRepository.save(decision);
+        if (decision.getSubject() == ApprovalSubject.MANUAL_ENTRY) {
+            rejectManualEntry(day, locked.assignment(), now);
+        }
+        attendanceService.publishIfFinal(day, locked.assignment()); // plan §18 AP-4
+        return queueItem(locked);
+    }
+
+    /**
+     * Approves several requests as they stand (overtime and units in full, a forgotten check-out as pre-filled), each
+     * in its own transaction: one that fails (already decided, the admin's own request, a day already credited to
+     * payroll, ...) is reported with its message and the others still go through.
+     */
+    public BulkActionResult bulkApprove(List<UUID> approvalIds, UUID adminId) {
+        if (approvalIds == null || approvalIds.isEmpty()) {
+            throw new ValidationException("approvalIds is required.");
+        }
+        if (approvalIds.size() > MAX_BULK) {
+            throw new ValidationException("At most " + MAX_BULK + " requests can be approved at once.");
+        }
+        int successCount = 0;
+        List<BulkActionFailure> failures = new ArrayList<>();
+        for (UUID approvalId : new LinkedHashSet<>(approvalIds)) {
+            try {
+                requiresNewTransaction.executeWithoutResult(status ->
+                        approveLocked(approvalId, adminId, null, null, null));
+                successCount++;
+            } catch (ApplicationException e) {
+                failures.add(new BulkActionFailure(approvalId, e.getMessage()));
+            } catch (RuntimeException e) {
+                log.error("Bulk attendance approval failed for request {}", approvalId, e);
+                failures.add(new BulkActionFailure(approvalId, UNEXPECTED_ERROR));
+            }
+        }
+        return new BulkActionResult(successCount, failures);
+    }
+
+    private Decided approveLocked(UUID approvalId, UUID adminId, Integer approvedMinutes, BigDecimal approvedUnits,
+                                  Instant checkOutAt) {
+        Decided locked = lockForDecision(approvalId, adminId);
+        AttendanceApproval decision = locked.decision();
+        Instant now = clock.instant();
+        switch (decision.getSubject()) {
+            case OVERTIME -> {
+                requireNone(decision, approvedUnits, "approvedUnits", checkOutAt, "checkOutAt");
+                int requested = decision.getRequestedMinutes();
+                int minutes = approvedMinutes != null ? approvedMinutes : requested;
+                if (minutes < 1 || minutes > requested) {
+                    throw new ValidationException("approvedMinutes must be between 1 and the " + requested
+                            + " minutes recorded; reject the overtime to pay none.");
+                }
+                decision.approve(adminId, now, minutes, null);
+            }
+            case UNITS -> {
+                requireNone(decision, approvedMinutes, "approvedMinutes", checkOutAt, "checkOutAt");
+                BigDecimal requested = decision.getRequestedUnits();
+                BigDecimal units = approvedUnits != null ? approvedUnits : requested;
+                UnitsLimits.require(units, "approvedUnits"); // the request's own @Digits limits, checked here too
+                if (units.signum() < 0 || units.compareTo(requested) > 0) {
+                    throw new ValidationException("approvedUnits must be between 0 and the "
+                            + requested.stripTrailingZeros().toPlainString() + " units recorded.");
+                }
+                decision.approve(adminId, now, null, units);
+            }
+            case FORGOTTEN_CHECKOUT -> {
+                requireNone(decision, approvedMinutes, "approvedMinutes", approvedUnits, "approvedUnits");
+                if (checkOutAt != null && !checkOutAt.equals(locked.day().getCheckOutAt())) {
+                    moveForgottenCheckOut(locked.day(), locked.assignment(), checkOutAt, adminId);
+                }
+                decision.approve(adminId, now, null, null);
+            }
+            default -> {
+                if (approvedMinutes != null || approvedUnits != null || checkOutAt != null) {
+                    throw new ValidationException("A " + decision.getSubject() + " request is approved as it is: "
+                            + "approvedMinutes, approvedUnits and checkOutAt don't apply.");
+                }
+                decision.approve(adminId, now, null, null);
+            }
+        }
+        approvalRepository.save(decision);
+        attendanceService.publishIfFinal(locked.day(), locked.assignment()); // plan §18 AP-4
+        return locked;
+    }
+
+    /**
+     * Locks the request's day, then the request (the order every writer uses), and checks this admin may decide it now:
+     * it must still be pending, the day must not be credited to payroll yet unless the request is overtime or week-off
+     * work (plan §18 AP-6, read under both locks), and a maker never decides their own request (except a forgotten
+     * check-out flag).
+     */
+    private Decided lockForDecision(UUID approvalId, UUID adminId) {
+        if (adminId == null) {
+            throw new BusinessRuleException("Only a signed-in admin can decide attendance requests.");
+        }
+        UUID attendanceId = approvalRepository.findAttendanceIdById(approvalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance request not found"));
+        Attendance day = attendances.findByIdForUpdate(attendanceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
+        AttendanceApproval decision = approvalRepository.findByIdForUpdate(approvalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attendance request not found"));
+        if (!decision.isPending()) {
+            throw new BusinessRuleException("This request is no longer waiting for a decision (it is "
+                    + decision.getStatus() + ").");
+        }
+        if (!decision.getSubject().extraPayOnly()) {
+            // Overtime and week-off work pay only their own extra credit: they can still be decided on a credited day.
+            creditedDayLock.requireNotCredited(day.getVacancyApplicationId(), day.getAttendanceDate(),
+                    LockedEdit.DECISION);
+        }
+        if (decision.getSubject() != ApprovalSubject.FORGOTTEN_CHECKOUT
+                && Objects.equals(decision.getRequestedByAdminId(), adminId)) {
+            throw new BusinessRuleException("You made this request, so a different admin must decide it.");
+        }
+        VacancyAssignmentSummary assignment = assignmentLookup.get(day.getVacancyApplicationId());
+        return new Decided(decision, day, assignment);
+    }
+
+    /**
+     * A forgotten check-out moved earlier on approval (TR-ATT-31, AJ-13), logged: between the check-in and the day's limit
+     * ({@link AttendanceService#forgottenCheckoutLimit}: the shift end, or the moment the assignment ended when that came
+     * earlier, plan §18 AO-Q3 - where the flag pre-filled it), so never later than the pre-fill.
+     */
+    private void moveForgottenCheckOut(Attendance day, VacancyAssignmentSummary assignment, Instant checkOutAt,
+                                       UUID adminId) {
+        ForgottenCheckoutLimit limit = attendanceService.forgottenCheckoutLimit(day.getAttendanceDate(), assignment);
+        if (checkOutAt.isBefore(day.getCheckInAt()) || checkOutAt.isAfter(limit.at())) {
+            throw new BusinessRuleException("A forgotten check-out must be between the check-in ("
+                    + attendanceService.timeText(day.getCheckInAt()) + ") and " + limit.label() + " ("
+                    + attendanceService.timeText(limit.at()) + ").");
+        }
+        String oldValue = day.getCheckOutAt() == null ? null : day.getCheckOutAt().toString();
+        adjustments.save(new AttendanceAdjustment(day.getId(), "check_out_at", oldValue, checkOutAt.toString(), adminId,
+                null));
+        day.editCheckOutAt(checkOutAt);
+        attendances.save(day);
+    }
+
+    /**
+     * A rejected manual entry (plan §18 AN-2): the day becomes an absence, its other open requests are retired (nothing
+     * is left to decide), and an unexcused absence is checked against the auto-exit run, like the close-out does. Never
+     * a day-1 no-show: the worker is known to the company. On one of the assignment's week-off dates the day becomes
+     * an unworked week-off instead ({@code WEEK_OFF}, plan §18 AP-3): the worker owed no work that day, so it is no
+     * absence (leave isn't asked, nothing counts toward the auto-exit run) and a Salary assignment is paid the day off.
+     */
+    private void rejectManualEntry(Attendance day, VacancyAssignmentSummary assignment, Instant now) {
+        LocalDate date = day.getAttendanceDate();
+        AttendanceStatus outcome = assignment.weekOffDays().contains(date.getDayOfWeek())
+                ? AttendanceStatus.WEEK_OFF
+                : attendanceService.absenceStatus(day.getVacancyApplicationId(), date);
+        day.rejectManualEntry(outcome);
+        attendances.save(day);
+        approvals.supersede(day.getId(), EnumSet.complementOf(EnumSet.of(ApprovalSubject.MANUAL_ENTRY)), now);
+        if (outcome == AttendanceStatus.ABSENT_UNEXCUSED) {
+            attendanceService.endIfAbsenceStreak(assignment, date);
+        }
+    }
+
+    private static void requireNone(AttendanceApproval decision, Object first, String firstName, Object second,
+                                    String secondName) {
+        if (first != null || second != null) {
+            throw new ValidationException((first != null ? firstName : secondName) + " doesn't apply to "
+                    + (decision.getSubject() == ApprovalSubject.OVERTIME ? "an " : "a ") + decision.getSubject()
+                    + " request.");
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------- queue items
+
+    private AttendanceApprovalQueueItem queueItem(Decided decided) {
+        return queueItems(List.of(decided.decision()), Map.of(decided.day().getId(), decided.day()),
+                Map.of(decided.assignment().vacancyApplicationId(), decided.assignment())).getFirst();
+    }
+
+    /** Queue items for a page of decisions: the days, assignments, workers and admin names read once per page. */
+    private List<AttendanceApprovalQueueItem> queueItems(List<AttendanceApproval> decisions) {
+        if (decisions.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, Attendance> days = attendances.findAllById(
+                        decisions.stream().map(AttendanceApproval::getAttendanceId).distinct().toList()).stream()
+                .collect(Collectors.toMap(Attendance::getId, Function.identity()));
+        Map<UUID, VacancyAssignmentSummary> assignments = assignmentLookup.getAll(
+                days.values().stream().map(Attendance::getVacancyApplicationId).distinct().toList());
+        return queueItems(decisions, days, assignments);
+    }
+
+    private List<AttendanceApprovalQueueItem> queueItems(List<AttendanceApproval> decisions, Map<UUID, Attendance> days,
+                                                         Map<UUID, VacancyAssignmentSummary> assignments) {
+        Map<UUID, WorkerSummary> workers = workerLookup.getAll(
+                assignments.values().stream().map(VacancyAssignmentSummary::workerId).distinct().toList());
+        Set<UUID> adminIds = AttendanceApprovals.adminIds(decisions);
+        Map<UUID, String> names = adminIds.isEmpty() ? Map.of() : adminActorLookup.findNames(adminIds);
+        Instant now = clock.instant();
+        return decisions.stream().map(d -> {
+            Attendance day = days.get(d.getAttendanceId());
+            VacancyAssignmentSummary assignment = day != null ? assignments.get(day.getVacancyApplicationId()) : null;
+            WorkerSummary worker = assignment != null ? workers.get(assignment.workerId()) : null;
+            return new AttendanceApprovalQueueItem(AttendanceApprovals.view(d, names, now),
+                    day != null ? day.getVacancyApplicationId() : null,
+                    assignment != null ? assignment.vacancyId() : null,
+                    assignment != null ? assignment.companyId() : null,
+                    assignment != null ? assignment.workerId() : null,
+                    worker != null ? worker.workerCode() : "Unknown worker",
+                    worker != null ? worker.fullName() : "Unknown worker",
+                    day != null ? day.getAttendanceDate() : null,
+                    day != null ? day.getStatus() : null,
+                    day != null ? day.getEntryMethod() : null,
+                    day != null ? day.getCheckInAt() : null,
+                    day != null ? day.getCheckOutAt() : null,
+                    day != null && day.isCheckOutPrefilled(),
+                    day != null ? day.getOvertimeMinutes() : null,
+                    day != null ? day.getUnitsCompleted() : null);
+        }).toList();
+    }
+
+    /** A request locked for its decision, with its day and the day's assignment. */
+    private record Decided(AttendanceApproval decision, Attendance day, VacancyAssignmentSummary assignment) {
+    }
+}

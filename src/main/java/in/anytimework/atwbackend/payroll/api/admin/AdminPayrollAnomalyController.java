@@ -16,7 +16,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,8 +34,9 @@ import java.util.UUID;
  * resolves, it never creates or deletes one. A single permission ({@code payroll.manage_anomalies}) gates
  * both actions - its own V58 migration label already reads "View and resolve", not two separate concerns.
  */
-@Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, negative net, "
-        + "deduction-wall capping) - inline fixes and ageing, never a reason payroll itself stops.")
+@Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, missing date of "
+        + "birth, negative net, deduction-wall capping) - inline fixes and ageing, never a reason payroll itself "
+        + "stops.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/anomalies")
 public class AdminPayrollAnomalyController {
@@ -61,7 +62,7 @@ public class AdminPayrollAnomalyController {
             @RequestParam(required = false) UUID workerId,
             @RequestParam(required = false) PayrollAnomalyType anomalyType,
             @RequestParam(required = false) Boolean resolved,
-            @PageableDefault(sort = "detectedAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "detectedAt", direction = Sort.Direction.DESC) Pageable pageable) {
         PayrollAnomalySearchCriteria criteria = new PayrollAnomalySearchCriteria(companyId, workerId, anomalyType, resolved);
         PageResponse<PayrollAnomalyView> page = anomalyService.list(criteria, pageable);
         return ApiResponse.ok(new PageResponse<>(page.content().stream().map(PayrollAnomalyResponse::from).toList(),

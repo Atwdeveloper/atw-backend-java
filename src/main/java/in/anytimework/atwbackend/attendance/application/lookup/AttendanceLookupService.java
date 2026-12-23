@@ -18,8 +18,9 @@ public interface AttendanceLookupService {
      * counts against, lifetime-cumulative across all of a worker's assignments (a worker holding multiple
      * concurrent assignments is not double-counted per assignment - each distinct date counts once
      * overall, since a worker cannot physically work two assignments the same calendar day in a way that
-     * should double their progress toward one personal, ATW-priced benefit). Returns 0 for an empty
-     * collection, never queries.
+     * should double their progress toward one personal, ATW-priced benefit). A manual entry still waiting for its
+     * decision doesn't count yet (payroll redesign step 1h-2: it may be rejected, and a rejected one is an absence).
+     * Returns 0 for an empty collection, never queries.
      */
     long countDistinctWorkedDays(Collection<UUID> vacancyApplicationIds);
 }

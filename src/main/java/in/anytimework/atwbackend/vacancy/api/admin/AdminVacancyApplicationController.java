@@ -34,8 +34,8 @@ import java.util.function.Function;
  * {@link AdminVacancyController} (same package, same {@code /admin/vacancies} base path, distinct
  * {@code .../applications...} sub-paths - no routing conflict between the two), gated by the NEW
  * {@code vacancy_application.*} permission codes introduced by {@code V52__vacancy_application_assignment.sql}
- * (not the older, still-unwired {@code vacancy.assign_worker}/{@code vacancy.view_applicants} - see that
- * migration's own comment on the resulting overlap). This class performs no business logic beyond
+ * (the older, never-wired {@code vacancy.assign_worker}/{@code vacancy.view_applicants} codes they replaced
+ * were removed by {@code V67__cleanup_unused_placeholders.sql}). This class performs no business logic beyond
  * building/unwrapping {@code VacancyApplicationService}'s own Command/View types, same division of
  * responsibility as {@link AdminVacancyController}.
  *
@@ -68,7 +68,14 @@ public class AdminVacancyApplicationController {
             **Validation (422 unless noted):** the vacancy must currently be `PUBLISHED`; it must have an \
             open slot (`headcountFilled < headcountRequired`); the worker must exist and currently be \
             `ACTIVE` (400 otherwise); the worker must not already be actively assigned to this same \
-            vacancy.
+            vacancy; a worker assigned now must have a working day left. Their day 1 is the first shift \
+            whose check-in window is still open now - today's, tomorrow's once today's shift has ended, or \
+            `startDate` when that is later (never an earlier date, even while a night shift is still \
+            running) - and the first day from there that is not in `weekOffDays` must not be after \
+            `endDate`. Otherwise: "This vacancy has no working day left: a worker assigned now could first \
+            work on 2026-12-01, after its end date (2026-11-30). Extend the vacancy's end date first." (or, \
+            when every day is a week-off, "This vacancy has no working day: every day of the week is a \
+            week-off.").
 
             On success: increments `headcountFilled`, and - only the first time this vacancy ever gets an \
             accepted application - stamps `firstApplicantAt` (gates this vacancy's Tier 2 field locks, \
@@ -85,9 +92,9 @@ public class AdminVacancyApplicationController {
     @Operation(summary = "Remove a worker from a vacancy", description = """
             **Permission:** `vacancy_application.remove`.
 
-            Ends the worker's CURRENTLY-ACTIVE assignment on this vacancy (company/admin-initiated, \
-            independent of attendance - the attendance-driven endings, auto-exit and day-1 no-show, are a \
-            later phase's job, not this endpoint's). Rejected (422) if the worker has no currently-active \
+            Ends the worker's CURRENTLY-ACTIVE assignment on this vacancy (company/admin-initiated, not \
+            driven by attendance - the attendance-driven endings, auto-exit and day-1 no-show, are the \
+            attendance module's, not this endpoint's). Rejected (422) if the worker has no currently-active \
             assignment on this vacancy.
 
             `removalReason` and `exitRating` (1-5) are REQUIRED unless `companyCaused` is true (rejected \
@@ -95,7 +102,11 @@ public class AdminVacancyApplicationController {
             (e.g. suspended/ended), not the worker's fault - in that case both fields are genuinely \
             optional and carry no rating impact.
 
-            On success: decrements `headcountFilled`. This endpoint does NOT search for, queue, or notify \
+            On success: decrements `headcountFilled`. If the worker is checked in at that moment (a day \
+            checked in, never checked out), they can't check out any more: moments later, in the \
+            background, that day is flagged as a forgotten check-out, its check-out pre-filled at the \
+            removal time (or at the shift end, when that came first), and it waits in the attendance \
+            approvals queue (`FORGOTTEN_CHECKOUT`). This endpoint does NOT search for, queue, or notify \
             a replacement worker - `headcountFilled` dropping back below `headcountRequired` on a \
             `PUBLISHED`, `autoRefillEnabled` vacancy IS itself the "needs a replacement" signal a later \
             phase queries for (see `VacancyApplicationService`'s own Javadoc).""")

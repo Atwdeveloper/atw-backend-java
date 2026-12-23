@@ -1,0 +1,1895 @@
+# Frontend API changes: Azure dev today (V66) to the payroll redesign deploy (V80)
+
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev runs today and the payroll redesign deploy of 23 Dec 2026. For each change it says what the frontend must change, remove or add.
+
+- Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
+- The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
+- JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
+
+Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are:
+
+| Doc | What it gives you |
+|---|---|
+| [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md) | The file-by-file change list for atw-admin (branch dev-test) |
+| [docs/payroll-ui-guide.md](payroll-ui-guide.md) | Screens, routes, API bindings, states, errors, permissions and the design kit |
+| [docs/payroll-redesign-mockup.html](payroll-redesign-mockup.html) | Clickable mockup: Payroll Setup, the vacancy form's pay part, vacancy pay terms and the payslip |
+| [docs/payroll-operations-mockup.html](payroll-operations-mockup.html) | Clickable mockup: approvals queue, attendance day, daily report, monthly register, manual entry, credits, Retry now, month close, reports, designation pay settings |
+| [postman/ATW-Payroll.postman_collection.json](../postman/ATW-Payroll.postman_collection.json) | Payroll requests, with the "Payroll Setup" folder (Pay Structures, Statutory) |
+| [postman/ATW-Masterdata.postman_collection.json](../postman/ATW-Masterdata.postman_collection.json) | Designations and the other masterdata requests |
+| [postman/ATW-Azure-Dev.postman_environment.json](../postman/ATW-Azure-Dev.postman_environment.json) | The Azure dev environment for Postman |
+
+## Contents
+
+1. How to read this
+2. Breaks at the deploy
+3. Attendance and approvals
+4. Vacancy form, type rules, pay options, cost preview and pay terms
+5. Masterdata designations: gross pay cap and statutory switches
+6. Payroll Setup: Statutory, Pay Structures, Deduction Types, Payroll Settings
+7. Payroll credits, Retry now, anomalies, reports and month close
+8. Deductions
+9. Errors
+10. Permissions
+11. Behaviours the UI must reflect
+12. Data after the deploy
+13. Final table: old endpoint to new endpoint
+
+---
+
+## 1. How to read this
+
+### 1.1 From, to and when
+
+| | Backend branch | Database |
+|---|---|---|
+| From: Azure dev today | `develop` | Flyway V66 |
+| To: the payroll redesign deploy of 23 Dec 2026 | `feature-rahul` | Flyway V80 |
+
+- **Until the deploy, Azure dev serves the old API**, and its Swagger shows the old API. None of the new endpoints exist there yet.
+- Build your changes against this doc, the mockups and the Postman collections.
+- Release them right after the deploy. The old and new APIs can't run side by side.
+- Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
+  - Swagger UI: `/swagger-ui/index.html`.
+  - OpenAPI spec: `/v3/api-docs`.
+
+### 1.2 Counts
+
+The admin API grows from 248 to 266 endpoints:
+
+| Removed | Added | Changed | Unchanged |
+|---|---|---|---|
+| 28 | 46 | 46 | 174 |
+
+| Module (section) | Removed | Changed | Added |
+|---|---|---|---|
+| Attendance and approvals (§3) | 2 | 11 | 6 |
+| Vacancy (§4) | 2 | 6 | 4 |
+| Designations, skill categories, worker filters (§5) | 1 | 15 | 4 |
+| Payroll Setup (§6) | 23 | 0 | 32 |
+| Credits, Retry now, anomalies, reports (§7) | 0 | 9 | 0 |
+| Deductions (§8) | 0 | 5 | 0 |
+| **Total** | **28** | **46** | **46** |
+
+- **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
+- Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
+- **Ids:** R-n is a removed endpoint, C-n a changed one and A-n an added one. They match the analysis the other handover docs use. C-47 to C-52 were the uniform endpoints and are retired.
+
+### 1.3 What "breaks at the deploy" means
+
+The deploy switches Azure dev from the old API to the new one in a single step. It also runs migrations V67 to V80 on Azure's data. From that moment, the current atw-admin (dev-test, analysed at commit 8a28662) will:
+- get **404** on every removed endpoint;
+- get **400 or 422** wherever a request still sends a removed enum value or sort key, leaves out a new required field (such as `deductionTypeId`), or breaks a new rule (such as a trial in the wrong unit);
+- show **"N/A" or blanks** wherever it reads a removed response field;
+- **silently lose data** wherever it sends a field the server now ignores.
+
+§2 is the short list. The fixes are in the module sections.
+
+### 1.4 Conventions that matter for the new endpoints
+
+- **The envelope is unchanged.**
+  - Success: `{"success": true, "data": ...}`.
+  - Error: `{"success": false, "error": {"code", "message", "fieldErrors": [{"field", "message"}], "timestamp", "traceId"}}`.
+- **Null fields are left out of every response** (`spring.jackson.default-property-inclusion=non_null`).
+  - Many new fields are optional: `current`, `inForce`, `draft`, `overtime`, `requestedBy`, and others. Treat a missing field as null.
+  - A `fieldErrors` entry that is not tied to one field has no `field` key.
+- **Paths** all start with `/api/v1`. This doc leaves the prefix out.
+- **Pages** come back as `PageResponse`: `{content, page, size, totalElements, totalPages, first, last}`.
+  - Query parameters: `page` (counted from 0), `size` (default 100, at most 500), and `sort=field,asc` or `sort=field,desc`.
+  - An unknown sort key gives 400 "Cannot sort by 'x'. Allowed fields: ...".
+  - Exception: a few lists check no sort keys yet: the daily attendance report (C-10), a vacancy's applications, leave applications, refill signals, the company, vacancy and worker status histories, and worker notes. Sort them only by `createdAt` (the daily report also by `checkInAt`): another key, such as `workerName`, can give 500 INTERNAL_ERROR. The histories and notes always come newest first; the other four have no default order, so send a `sort`.
+- **Dates and times:**
+  - Dates are `yyyy-MM-dd` and months are `yyyy-MM`.
+  - Times are ISO-8601 instants in UTC, for example `2026-12-22T13:05:00Z`.
+  - Show every date and time in IST. The server works out "today" in IST.
+- **Money:**
+  - Amounts are JSON numbers. Payroll credit amounts have 6 decimals.
+  - Show amounts as sent, formatted for display only: 2 decimals, Indian grouping, ₹. Hourly quotes and Try it show 3 decimals ([docs/payroll-ui-guide.md](payroll-ui-guide.md)).
+  - Never add up rows or compute money in the browser. Every total comes from the API.
+- **Unknown request fields are ignored, not refused.** A form that still sends a removed field gets no error, and the value is simply lost. Remove old fields on purpose. (This follows from the app's JSON settings; it was not run against Azure.)
+
+### 1.5 Swagger caveats
+
+After the deploy, Swagger on Azure dev shows the new API. Three long-standing caveats still apply:
+1. Responses are wrapped in the envelope above, even where Swagger shows a bare DTO.
+2. A `pageable` object on a list endpoint really means the `page`, `size` and `sort` query parameters.
+3. Multipart form fields are shown as query parameters. This affects attendance check-in and check-out, and face enrolment. Send them as `multipart/form-data` fields.
+
+### 1.6 Not in this deploy
+
+These don't exist yet. Build none of them: no button, menu item or placeholder (decided 24 Dec). The mockups mark them "Coming later".
+- **Step 1i:** Pending and Released salary money, and "Release last month".
+- **Phase 2:**
+  - moving or breaking a vacancy's pay-terms lock;
+  - statutory impact counts and notices;
+  - arrears and payslip rounding lines;
+  - the festival calendar (`FESTIVAL_WORK` credits);
+  - payroll corrections (`CORRECTION` credits).
+- **The company and worker portals.** Until they exist, admins decide every approval.
+- **Step 1h-4, next:** the background jobs. Until then, an admin presses "Retry now" once a day (§7.1).
+
+Backend follow-ups were proposed but not built. Use these workarounds now:
+
+| Gap | Workaround |
+|---|---|
+| The approvals queue item has no `credited` flag and no "face-verified check-out" flag | Let the server refuse. Show the 422 `DAY_CREDITED` text or the reject refusal text (§3.4). |
+| The credits list has worker and company ids, not names | Resolve the ids once per page in one batch, never per row |
+| The attendance report row has no `vacancyType` | Read it from the assignment or the vacancy |
+| Reading the grace range on the attendance settings screen needs `payroll.setup_view` | Only a Super Admin can save the settings, and a Super Admin passes every check. Show the range to others only when they hold `payroll.setup_view`. |
+| Month close in the wrong state gives 500, not 422 | Enable each close button only in the right state (§7.5) |
+
+---
+
+## 2. Breaks at the deploy
+
+What the current atw-admin (dev-test) hits on deploy day. Exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md).
+
+| # | atw-admin screen | What happens after the deploy | Fix |
+|---|---|---|---|
+| 1 | Daily attendance: "Approve Day" and "Approve Units" | 404: both endpoints are removed | Decide each decision with A-3, A-4 or A-5 (§3.2) |
+| 2 | Attendance approval badges and pending counters (daily, monthly register, modals) | Empty: `approvalStatus`, `approvalReason` and `unitsApprovalStatus` are gone | Read `approvals[]` (§3.3) |
+| 3 | Daily report "approval status" filter | Ignored: the `approvalStatus` parameter is gone, so the list is unfiltered | Use the approvals queue, A-1 |
+| 4 | Attendance settings: grace range | 404: it came from the removed payroll-rates API, behind the deleted `payroll_rate.view` | Read `GRACE_PERIOD_MIN_MINUTES` and `GRACE_PERIOD_MAX_MINUTES` from `GET /admin/payroll/settings` (§6.5) |
+| 5 | Vacancy → Field Config | The GET now hits `GET /admin/vacancies/{id}` and gives 400 "Invalid value for parameter 'id'". The PUT gives 404. | Delete the screen, its route and its menu entry (§4.1) |
+| 6 | Vacancy create and edit | Removed pay fields are dropped without an error. `payValues` is never sent, so every vacancy gets the Pay Structure defaults. `overtimeAllowed: true` on Piece Rate gives 422. A trial in the other type's unit gives 400. | Rebuild the pay section from the pay options (§4) |
+| 7 | Vacancy view: cost preview and publish snapshot | "N/A" everywhere: every field it reads was removed | Show `quote` (C-17) and the locked pay terms (A-10) |
+| 8 | Payroll → Configuration (4 tabs) | 404 on every call; its permission codes are deleted | Delete it and build the four Payroll Setup screens (§6) |
+| 9 | Payroll credits list: Gross column | "N/A": `grossEarning` is now `grossAmount` | C-34 |
+| 10 | Credit detail | Gross and every split show "N/A": `basic`, `hra`, `employeePf` and the rest are gone | `earnings[]`, `statutory[]` and `deductions[]` (C-35) |
+| 11 | Credits type filter | `creditTypes=TRIAL` or `creditTypes=FESTIVAL` gives 400 "Invalid value for parameter 'creditTypes'" | Use the new types, and `trial=true` for trial credits (C-34) |
+| 12 | Sweep result dialog | Prints "[object Object]": the result is now an object | Show the Retry now result (C-33) |
+| 13 | Payslip, salary sheet and ECR/ESIC totals | "N/A": those totals were removed | Use the new totals and lists (§7.4) |
+| 14 | Deductions: create, single and bulk | 400 `VALIDATION_ERROR`: `deductionTypeId` is required | Pick the type from A-15 (§8) |
+| 15 | Deductions list sorted by type | 400 "Cannot sort by 'deductionType'. Allowed fields: amount, approvalStatus, createdAt, recurring" | Drop that sort (§8) |
+| 16 | Deductions type filter | Ignored: `types` is gone, so the list is unfiltered | Use `deductionTypeIds` (§8) |
+| 17 | Menu entries and buttons gated on deleted permission codes | Hidden for staff. The new codes are held by no role yet. | §10 |
+| 18 | Credits, anomalies, reports, month close | Empty right after the deploy: all payroll rows are deleted by design | One admin presses Retry now once (§12) |
+
+---
+
+## 3. Attendance and approvals
+
+Screens:
+- Existing: Daily attendance, Monthly register, Company settings and the attendance modals.
+- New: the Approvals queue and the Attendance day.
+- Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), screens `aq`, `day`, `daily`, `reg` and `entry`.
+
+### 3.1 New values
+
+| Enum | Values | Note |
+|---|---|---|
+| Decision `status` | PENDING, APPROVED, SELF_APPROVED, SYSTEM_APPROVED, REJECTED, CANCELLED | SYSTEM_APPROVED means approved by the system on billing day; it is written only from step 1h-4. CANCELLED means replaced by a newer request before anyone decided it. |
+| Decision `subject` | MANUAL_ENTRY, FORGOTTEN_CHECKOUT, LATE_ARRIVAL, NORMAL_DAY, OVERTIME, WEEK_OFF_WORK, UNITS | NORMAL_DAY and UNITS are new |
+| Day `status` | PRESENT, ON_LEAVE_PAID, ABSENT_EXCUSED, ABSENT_UNEXCUSED, WEEK_OFF | WEEK_OFF (an unworked week-off) is new |
+| `entryMethod` | ONLINE_PUNCH, MANUAL, SYSTEM_DERIVED | unchanged |
+| Company approval modes | AUTO, MANUAL | unchanged values; there is now a 4th mode, `normalDayApprovalMode` |
+
+Old values to new:
+
+| Old `approvalStatus` | New |
+|---|---|
+| NOT_REQUIRED | no decision of that subject in `approvals[]` |
+| PENDING_APPROVAL | PENDING |
+| APPROVED | APPROVED |
+| SELF_APPROVED | SELF_APPROVED |
+
+| Old `approvalReason` | New `subject` |
+|---|---|
+| MANUAL_ENTRY | MANUAL_ENTRY |
+| FORGOTTEN_CHECKOUT | FORGOTTEN_CHECKOUT |
+| LATE_ARRIVAL_MANUAL_MODE | LATE_ARRIVAL |
+| OVERTIME_MANUAL_MODE | OVERTIME |
+| WEEK_OFF_WORK_MANUAL_MODE | WEEK_OFF_WORK |
+
+The old `unitsApprovalStatus` becomes the `approvals[]` entry with subject UNITS.
+
+**The decision object.** `AttendanceApprovalResponse` appears in `approvals[]`, in `approvalHistory[]` and as the queue item's `approval`:
+
+```json
+{
+  "id": "aa000000-0000-0000-0000-000000000001",
+  "attendanceId": "ad000000-0000-0000-0000-000000000001",
+  "subject": "OVERTIME",
+  "status": "APPROVED",
+  "requestedAt": "2026-12-22T13:45:00Z",
+  "requestedMinutes": 75,
+  "approvedMinutes": 60,
+  "decidedBy": {"id": "ab000000-0000-0000-0000-000000000002", "name": "Ops Admin B", "userType": "ADMIN"},
+  "decidedAt": "2026-12-23T05:10:00Z",
+  "overdue": false
+}
+```
+
+- All fields: `id, attendanceId, subject, status, requestedBy, requestedAt, requestedMinutes, approvedMinutes, requestedUnits, approvedUnits, enteredCheckInAt, enteredCheckOutAt, decidedBy, decidedAt, rejectReason, supersededAt, overdue`.
+- `requestedBy` is left out when the worker's own punch or the system opened the decision.
+- Which fields belong to which subject:
+  - `requestedMinutes` and `approvedMinutes`: OVERTIME only.
+  - `requestedUnits` and `approvedUnits`: UNITS only.
+  - `enteredCheckInAt` and `enteredCheckOutAt`: MANUAL_ENTRY only.
+- `overdue` is true when the decision has been pending for 24 hours or more.
+- `supersededAt` is set when a newer request replaced this one.
+- **Actor objects** (`requestedBy`, `decidedBy` here; `changedBy`, `createdBy` and `activatedBy` elsewhere):
+  - Shape: `{id, name, userType}`, where `userType` is ADMIN, SYSTEM or COMPANY.
+  - The system is `{"name": "System", "userType": "SYSTEM"}`, with no `id`.
+
+### 3.2 Removed
+
+**R-1 `POST /admin/attendance/{attendanceId}/approve`** (body `{editedCheckOutAt}`)
+- Replaced by:
+  - A-3 `POST /admin/attendance/approvals/{approvalId}/approve`;
+  - A-4 `.../reject`;
+  - A-5 `POST /admin/attendance/approvals/bulk-approve`.
+- How the flow changes:
+  - Approval is no longer one status on the day. A day has `approvals[]`: one decision per subject, each with its own status.
+  - Take the `id` of a PENDING decision from `approvals[]`, or from the queue (A-1). Then approve or reject that decision.
+  - `editedCheckOutAt` is now `checkOutAt`. It is accepted only on a FORGOTTEN_CHECKOUT decision.
+  - **Maker-checker:** the approver must be a different admin from the one who made the request.
+    - Exception: the admin who flagged a forgotten check-out may approve it.
+  - There is now a Reject, which always needs a reason.
+  - The response is the queue item (the A-1 item shape), not the day. Fetch A-6 again to show the whole day.
+
+**R-2 `POST /admin/attendance/{attendanceId}/units/approve`**
+- Replaced by the same endpoints, used on the decision with subject UNITS.
+- Approve can lower the count with `approvedUnits`. Reject pays 0 units.
+
+### 3.3 Changed
+
+**C-1 `GET /admin/attendance/settings/{companyId}`** (`attendance.view`)
+- The response adds `normalDayApprovalMode` (AUTO or MANUAL).
+- For a company with no settings of its own:
+  - the overtime mode is now **MANUAL** (it was AUTO);
+  - the other three modes are AUTO.
+
+```json
+{"companyId": "c0000000-0000-0000-0000-000000000001", "graceMinutes": 10, "lateArrivalApprovalMode": "AUTO", "overtimeApprovalMode": "MANUAL", "weekOffWorkApprovalMode": "AUTO", "normalDayApprovalMode": "MANUAL", "effectiveFrom": "2026-12-24", "companyOverride": true}
+```
+
+**C-2 `PUT /admin/attendance/settings/{companyId}`** (Super Admin only, unchanged)
+- The body adds an optional `normalDayApprovalMode`. If you leave it out, the mode in force is kept.
+- A change still takes effect from the next day.
+- If `graceMinutes` is outside the platform range: 400 "graceMinutes must be between <min> and <max> minutes (platform-configured range)."
+- Where to read the range:
+  - from `GET /admin/payroll/settings`, keys `GRACE_PERIOD_MIN_MINUTES` and `GRACE_PERIOD_MAX_MINUTES` (permission `payroll.setup_view`);
+  - not from the removed payroll-rates API.
+- What normal-day MANUAL means: every on-time check-in opens a NORMAL_DAY decision, and the day is credited only after it is decided.
+
+**C-3 `GET /admin/attendance/{id}`, C-4 `POST /admin/attendance/{vacancyApplicationId}/check-in`, C-5 `POST /admin/attendance/{vacancyApplicationId}/check-out`**
+- Permissions: C-3 needs `attendance.view`; check-in and check-out need `attendance.record`.
+- **Response `AttendanceResponse`:**
+  - Removed: `approvalStatus`, `approvalReason`, `approvedByAdminId`, `approvedAt`.
+  - Added:
+    - `checkOutPrefilled`: true when `checkOutAt` is a system stand-in (the shift end, or the moment the assignment ended);
+    - `approvals[]`.
+  - `status` can be WEEK_OFF.
+- Check-in and check-out stay multipart, with the fields `file`, `latitude`, `longitude`, `mockLocation` (default false) and `deviceId`.
+- **Decisions opened by punches:**
+  - Check-in, late, with the late-arrival mode MANUAL: LATE_ARRIVAL.
+  - Otherwise, check-in with the normal-day mode MANUAL: NORMAL_DAY.
+  - Check-in on a week-off with the week-off-work mode MANUAL: also WEEK_OFF_WORK.
+  - Check-out that records overtime, with the overtime mode MANUAL: OVERTIME.
+- **New errors:**
+
+| Code | When | Message |
+|---|---|---|
+| 422 `CHECK_IN_CLOSED` | A check-in outside every shift's check-in window. Nothing is saved. | "Check-in is closed now: a shift's check-in opens <N hours before it starts, or: at its start> and closes when it ends. The next check-in opens at <HH:mm on d MMM yyyy>." |
+| 422 `CHECK_OUT_CLOSED` | A check-out at or after the day's closing time. **The day is still flagged as a forgotten check-out**, although the call failed. | "Check-out for the shift of <d MMM yyyy> closed at <time>. The day is flagged as a forgotten check-out with the check-out at the shift end (<time>); an approver may move it earlier." |
+| 422 `CHECK_OUT_CLOSED` | A check-out after the assignment ended | "This assignment ended at <time>, so it takes no more check-outs. The shift of <date> is flagged as a forgotten check-out with the check-out at <time>; an approver may move it earlier." |
+| 422 `BUSINESS_RULE_VIOLATION` | No open check-in to close | "No open check-in to check out of on this assignment." When the assignment ended, " (it ended at <time>)" comes before the full stop. |
+
+- **What to do:**
+  - Replace the status and reason badge with the list of the day's decisions.
+  - Mark a pre-filled check-out.
+  - Treat `CHECK_OUT_CLOSED` as "flagged for approval": reload the day, which now waits in the queue as FORGOTTEN_CHECKOUT.
+
+**C-6 `POST /admin/attendance/manual-entry`, C-7 `POST /admin/attendance/{attendanceId}/forgotten-checkout`, C-8 `POST /admin/attendance/{attendanceId}/units`**
+- Permissions: C-6 and C-8 need `attendance.manual_entry`; C-7 needs `attendance.mark_forgotten_checkout`.
+- All three return `ManualAttendanceResponse`: `{row, recordedBy, approvalHistory[], adjustments[]}`.
+  - `approvedBy` is removed.
+  - `approvalHistory[]` is added: every decision ever opened on the day, replaced ones included, oldest first.
+  - `adjustments[]` is unchanged: `{id, fieldName, oldValue, newValue, changedBy, reason, createdAt}`. When an approver moves a forgotten check-out earlier, it is logged here with `fieldName: "check_out_at"`.
+  - `row` (`AttendanceReportRowResponse`):
+    - Removed: `approvalStatus`, `approvalReason`, `unitsApprovalStatus`.
+    - Added:
+      - `credited`: true means the day is credited to payroll and locked;
+      - `approvals[]`: the day's current decisions.
+    - `status` can be WEEK_OFF.
+    - All row fields now: `id, vacancyApplicationId, workerId, workerCode, workerName, attendanceDate, status, entryMethod, checkInAt, checkOutAt, checkOutPrefilled, overtimeMinutes, bulkEntry, unitsCompleted, credited, approvals`.
+
+*C-6, manual entry.* The request is unchanged: `{vacancyApplicationId, attendanceDate, checkInAt, checkOutAt?}`.
+- **What it opens:**
+  - A MANUAL_ENTRY decision with the entered times.
+  - It replaces the day's FORGOTTEN_CHECKOUT, LATE_ARRIVAL and NORMAL_DAY decisions.
+  - It also opens OVERTIME when the entered times record overtime and the overtime mode is MANUAL.
+  - On a week-off day, it also opens WEEK_OFF_WORK when that mode is MANUAL.
+- The decision is SELF_APPROVED at once when no other active admin holds `attendance.approve`.
+- **What it can correct:** an absence, an unworked week-off that isn't credited yet, an earlier manual entry, or a rejected entry entered again.
+- **Refusals, in the order the server checks them:**
+  1. 400, one of:
+     - "Request validation failed", with a field error on the missing `vacancyApplicationId`, `attendanceDate` or `checkInAt`.
+     - "checkOutAt cannot be before checkInAt."
+     - "Attendance can't be recorded for a time still to come."
+  2. 404: unknown `vacancyApplicationId`.
+  3. 422, the assignment is settled: "This assignment's pay is settled, so its attendance can't be changed; that needs a payroll correction, which isn't available yet."
+  4. 422, not a working day of this assignment. One of:
+     - "This application was never accepted, so it has no working days to record."
+     - "This assignment ended as a day-1 no-show on <date>, so payroll pays none of its days; no day can be recorded for it."
+     - "This assignment has no working days: ..."
+     - "The shift of <date> is outside this assignment's working days (...)"
+     - "The assignment ended on <date>, so the shift of <date> can't be recorded: payroll pays no day after the ending."
+  5. 422 `DAY_CREDITED`: the ENTRY or ENTRY_PAID_DAY_OFF wording (§9.2).
+  6. 422 "The assignment ended at <time>, so a check-in at <time> can't be recorded: attendance must start before the ending."
+  7. 422 "The worker was accepted at <time>, so a check-in at <time> can't be recorded: attendance must start after the acceptance."
+  8. 422 "The check-in must be inside the check-in window of the shift of <date> (<window>)."
+  9. 422, the check-out is too late. One of:
+     - "The check-out can be at most the shift end (<time>): ..."
+     - "The check-out must be before the shift of <date> stops taking check-outs (<time>), the same limit a punch has."
+  10. The face-verification and forgotten check-out rules. Examples:
+      - 422 "This day has a face-verified check-in, which a manual entry can't replace. ..."
+      - 422 "This day's forgotten check-out is waiting for a decision; decide it first."
+      - 422: a face-verified check-out can't be changed.
+      - 422: the limits on a forgotten check-out.
+      - 422: the limit on an ended assignment.
+      - 422 "The worker is still checked in on another day; record that day's check-out ..."
+      - 400: the check-out already on file is before the new check-in.
+
+*C-7, forgotten check-out.*
+- The check-out is pre-filled with the scheduled shift end, or with the moment the assignment ended if that came first.
+- `checkOutPrefilled` is true, and no overtime is recorded. A FORGOTTEN_CHECKOUT decision is opened.
+- Refusals:
+  - 404 "Attendance record not found".
+  - 422, one of:
+    - "Cannot mark a forgotten check-out for a day with no check-in recorded."
+    - "This day is already flagged as a forgotten check-out."
+    - "This day already has a check-out recorded."
+    - "The shift of <date> hasn't ended yet (it ends at <time>); the worker can still check out."
+
+*C-8, units.* The body is `{unitsCompleted}`.
+- `unitsCompleted` takes at most 2 decimals, and a trailing zero counts as one: send `12.34`, not `12.340`. More decimals give 400.
+- Recording units opens a UNITS decision. It is SELF_APPROVED when no other active admin holds `attendance.approve`.
+- Refusals, in order:
+  1. 400 "Request validation failed", with a field error on `unitsCompleted` when it is missing, negative or has more than 2 decimals.
+  2. 404.
+  3. 422 "Units-completed can only be recorded for a PRESENT day (current status: <status>)."
+  4. 422 "Units-completed can only be recorded for a PIECE_RATE assignment."
+  5. 422, the assignment is settled.
+  6. 422 `DAY_CREDITED`, UNITS wording.
+
+What to do for C-6 to C-8:
+- Turn off a row's edit actions when `credited` is true, and show a lock badge.
+- Show `approvalHistory` in the day view.
+- Don't offer a manual entry ("Enter the day again", "Enter manually") on a day whose `entryMethod` is ONLINE_PUNCH: the server refuses to replace a face-verified check-in (decided 24 Dec). If the worker forgot to check out, offer the forgotten check-out flag (C-7) instead.
+
+**C-9 `POST /admin/attendance/manual-entry/bulk`** (`attendance.manual_entry`)
+- The request is unchanged: `{vacancyApplicationIds, attendanceDate, checkInAt, checkOutAt?}`.
+- `vacancyApplicationIds` now takes 1 to 200 ids. Otherwise 400 "Request validation failed", with a field error on `vacancyApplicationIds`.
+- A repeated id is entered once.
+- Each id is entered on its own.
+  - A settled assignment or a credited day fails only its own entry.
+  - Failures are listed in `BulkActionResult`: `{successCount, failures[{id, reason}]}`.
+  - An unexpected failure reads "Unexpected error; see the server logs."
+- Cap the selection at 200.
+
+**C-10 `GET /admin/attendance/reports/daily`** (`attendance.view`)
+- Parameters:
+  - `attendanceDate` (required);
+  - `vacancyApplicationId`, `vacancyId`, `companyId`;
+  - `status`, which now also accepts WEEK_OFF;
+  - `page`, `size`, `sort`.
+- The `approvalStatus` parameter is removed. If you still send it, it is ignored.
+- Rows are the `row` shape above.
+- Leaving out `attendanceDate` now gives 400 "Missing parameter 'attendanceDate'". It used to give 500.
+- What to do: drop the approval-status filter, show the decisions, and show a lock badge when `credited` is true.
+
+**C-11 `GET /admin/attendance/reports/monthly`** (`attendance.view`)
+- The parameters are unchanged: `month` (`yyyy-MM`, required) plus exactly one of `vacancyApplicationId` or `workerId`.
+- It returns a list, not a page, with the same row changes as C-10.
+
+### 3.4 Added
+
+**A-1 `GET /admin/attendance/approvals`**: the approvals queue.
+- Screen: Approvals queue (mockup `aq`). Permission: `attendance.view`.
+- **Query parameters:**
+  - `status`: default PENDING.
+  - `subject`.
+  - `companyId`, `vacancyId`, `vacancyApplicationId`: the most specific one given wins.
+  - `from` and `to`: attendance dates, inclusive.
+  - `overdue`: true lists the decisions pending for 24 hours or more.
+  - `page`, `size`, `sort`.
+- **Order:** oldest request first by default. Sort keys: `requestedAt`, `decidedAt`, `subject`, `status`.
+- **Response:** a page of queue items, each `{approval, vacancyApplicationId, vacancyId, companyId, workerId, workerCode, workerName, attendanceDate, attendanceStatus, entryMethod, checkInAt, checkOutAt, checkOutPrefilled, overtimeMinutes, unitsCompleted}`.
+- **Errors:**
+  - 400 "from must be on or before to."
+  - 400 "overdue applies to pending requests only."
+
+```json
+{
+  "success": true,
+  "data": {
+    "content": [{
+      "approval": {"id": "aa000000-0000-0000-0000-000000000007", "attendanceId": "ad000000-0000-0000-0000-000000000007", "subject": "MANUAL_ENTRY", "status": "PENDING", "requestedBy": {"id": "ab000000-0000-0000-0000-000000000001", "name": "Ops Admin A", "userType": "ADMIN"}, "requestedAt": "2026-12-21T09:00:00Z", "enteredCheckInAt": "2026-12-20T03:30:00Z", "enteredCheckOutAt": "2026-12-20T12:30:00Z", "overdue": true},
+      "vacancyApplicationId": "a0000000-0000-0000-0000-000000000001",
+      "vacancyId": "b0000000-0000-0000-0000-000000000001",
+      "companyId": "c0000000-0000-0000-0000-000000000001",
+      "workerId": "d0000000-0000-0000-0000-000000000001",
+      "workerCode": "WRK-0042",
+      "workerName": "Meena Sample",
+      "attendanceDate": "2026-12-20",
+      "attendanceStatus": "PRESENT",
+      "entryMethod": "MANUAL",
+      "checkInAt": "2026-12-20T03:30:00Z",
+      "checkOutAt": "2026-12-20T12:30:00Z",
+      "checkOutPrefilled": false
+    }],
+    "page": 0, "size": 100, "totalElements": 1, "totalPages": 1, "first": true, "last": true
+  }
+}
+```
+
+**A-2 `GET /admin/attendance/approvals/summary`**: badge counts and the queue's tabs.
+- Permission: `attendance.view`.
+- Query: `companyId`, `vacancyId`, `vacancyApplicationId`.
+- Response: `{pending, overdue, bySubject[{subject, pending, overdue}]}`.
+  - The counts cover PENDING decisions only.
+  - `bySubject` always lists all 7 subjects in the enum order, zeros included.
+
+```json
+{"pending": 7, "overdue": 2, "bySubject": [{"subject": "MANUAL_ENTRY", "pending": 3, "overdue": 1}, {"subject": "FORGOTTEN_CHECKOUT", "pending": 1, "overdue": 1}]}
+```
+
+**A-3 `POST /admin/attendance/approvals/{approvalId}/approve`**: approve one decision.
+- Permission: `attendance.approve`.
+- **The body is optional.** It may hold one of these, each for one subject only:
+
+| Field | Subject | Rule |
+|---|---|---|
+| `approvedMinutes` | OVERTIME | 1 up to the minutes recorded |
+| `approvedUnits` | UNITS | 0 up to the units recorded; at most 2 decimals, a trailing zero counting as one (send 38.5, not 38.500) |
+| `checkOutAt` | FORGOTTEN_CHECKOUT | between the check-in and the pre-filled time: the approver may only move it earlier |
+
+  Every other subject is approved as it stands: send no body, or `{}`.
+- Response: the queue item (the A-1 item shape) after the decision.
+- **Checked first, for approve and reject alike, in this order:**
+  1. 422 "Only a signed-in admin can decide attendance requests." (not expected from the admin app).
+  2. 404 "Attendance request not found", or "Attendance record not found".
+  3. 422 "This request is no longer waiting for a decision (it is <STATUS>)."
+  4. 422 `DAY_CREDITED`, DECISION wording. This check is skipped for OVERTIME and WEEK_OFF_WORK.
+  5. 422 "You made this request, so a different admin must decide it." This check is skipped for FORGOTTEN_CHECKOUT.
+- **Then, approve only:**
+  - 400 "<field> doesn't apply to a/an <SUBJECT> request."
+  - 400 "A <SUBJECT> request is approved as it is: approvedMinutes, approvedUnits and checkOutAt don't apply."
+  - 400 "approvedMinutes must be between 1 and the <n> minutes recorded; reject the overtime to pay none."
+  - 400 "approvedUnits must be between 0 and the <n> units recorded."
+  - 422 "A forgotten check-out must be between the check-in (<time>) and <label> (<time>)."
+
+```json
+{"approvedMinutes": 60}
+```
+
+**A-4 `POST /admin/attendance/approvals/{approvalId}/reject`**: reject one decision.
+- Permission: `attendance.approve`.
+- Body: `{"reason": "Worker left at 16:00"}`. The reason must be 1 to 500 characters after trimming.
+- **Errors, in order:**
+  1. 400 for a blank reason. 400 "The reason can be at most 500 characters."
+  2. The five shared checks of A-3.
+  3. 422 "A forgotten check-out can't be rejected: approve it, moving the check-out earlier if the worker left before the shift end."
+  4. 422 "This day has a face-verified check-out (<time>), so the worker was there and the manual entry can't be rejected. To correct its check-in, enter the day again without a check-out (the face check-out stays), then decide that entry."
+- **What Reject does, by subject:**
+
+| Subject | Effect of Reject |
+|---|---|
+| MANUAL_ENTRY | The day becomes an absence (excused when leave covers it). On one of the assignment's week-off days, it becomes an unworked WEEK_OFF instead, which a Salary worker is still paid as a day off. Its times, overtime and units are cleared. |
+| LATE_ARRIVAL, NORMAL_DAY | The day is still paid for the time worked, and it is flagged |
+| OVERTIME | No overtime is paid |
+| WEEK_OFF_WORK | The hours are paid, without the week-off extra |
+| UNITS | 0 units are paid |
+| FORGOTTEN_CHECKOUT | Can't be rejected; approve it and move the time earlier |
+
+**A-5 `POST /admin/attendance/approvals/bulk-approve`**: approve the selected rows.
+- Permission: `attendance.approve`.
+- Body: `{"approvalIds": ["aa000000-0000-0000-0000-000000000001", "aa000000-0000-0000-0000-000000000002"]}`.
+  - 1 to 200 ids. Otherwise 400 "Request validation failed", with a field error on `approvalIds`.
+- A repeated id is approved once.
+- Each decision is approved as it stands, in its own transaction. You can't lower minutes or units, or move a check-out, in bulk.
+- Returns `BulkActionResult`: `{successCount, failures[{id, reason}]}`.
+  - Partial success is normal.
+  - Each `reason` is the refusal text, for example the own-request rule or `DAY_CREDITED`.
+
+**A-6 `GET /admin/attendance/{attendanceId}/history`**: the Attendance day view.
+- Screen: Attendance day (mockup `day`). Permission: `attendance.view`.
+- Returns `ManualAttendanceResponse`: `{row, recordedBy, approvalHistory[], adjustments[]}`.
+- Unknown id: 404 "Attendance record not found".
+
+---
+
+## 4. Vacancy form, type rules, pay options, cost preview and pay terms
+
+Screens:
+- The vacancy list, the add and edit form, and the view modal.
+- Mockup: [docs/payroll-redesign-mockup.html](payroll-redesign-mockup.html), the vacancy form screen with the type rules.
+
+### 4.1 Removed
+
+**R-3 `GET /admin/vacancies/type-field-config`**
+- Replaced by:
+  - A-7 type rules, for the payout frequency;
+  - A-8 pay options, for the pay fields.
+- Lunch, trial and week-off days are now always on the form, for every type. Nothing is hidden per type.
+
+**R-4 `PUT /admin/vacancies/type-field-config/{vacancyType}/{fieldKey}`**
+- No replacement.
+  - Type rules change only through a database migration.
+  - A Super Admin sets the pay fields in Pay Structures (§6.3).
+- Delete the Field Config screen, its route, its menu entry and the `vacancy.manage_field_config` checks. V76 deletes that code.
+
+### 4.2 Changed
+
+**C-12 `GET /admin/vacancies`, C-13 `GET /admin/vacancies/{id}`, C-14 `POST /admin/vacancies`, C-15 `PUT /admin/vacancies/{id}`, C-16 `POST /admin/vacancies/{id}/publish`**
+- Permissions: `vacancy.view`, `vacancy.create`, `vacancy.edit`, `vacancy.publish`, unchanged.
+- All five return `VacancyResponse`.
+
+**Response changes**
+- Removed: `overtimeRateMultiplier`, `overtimeMinimumHours`, `overtimeBase`, `bonusPercent`, `elAmount`, `nightAllowanceAmount`, `minimumWageRateSnapshot`, `costPfPercentUsed`, `costEsiPercentUsed`, `costGratuityPercentUsed`, `costBeforeFeePerWorkerSnapshot`, `hourlyEquivalentWageBase`.
+- Added: `payValues[]`, each `{componentId, value, startsAfterHours}`, ordered by `componentId`.
+  - A component that isn't listed uses its default.
+  - Vacancies that existed before the deploy have an empty `payValues` (§12).
+- `payoutFrequency` stays in the response.
+  - It is now DAILY or MONTHLY only; WEEKLY is gone.
+  - The server sets it from the type rule.
+- `warnings` is filled only on the publish response.
+
+**Request changes (C-14 POST and C-15 PUT)**
+- Removed: `overtimeRateMultiplier`, `overtimeMinimumHours`, `overtimeBase`, `payoutFrequency`, `bonusPercent`, `elAmount`, `nightAllowanceAmount`. They are ignored if you still send them.
+- Added: `payValues[]`, at most 50 entries. Each entry:
+  - `componentId`: required; it comes from A-8.
+  - `value`: required, at most 4 decimals.
+  - `startsAfterHours`: 0 to 24, Overtime Pay only.
+- How to send `payValues`:
+  - Leave it out, or send `[]`, to use every default.
+  - A PUT sends the full set every time.
+  - The update body still has every create field except `companyId`.
+- `overtimeAllowed: true` is allowed only when A-8 says `overtimeOffered: true`, which is never the case for Piece Rate. Otherwise you get 422 with a field error on `overtimeAllowed`: "Overtime can’t be allowed: the <Label> Pay Structure in force has no active Overtime Pay. Turn overtime off."
+- **The trial depends on the type:**
+
+| Type | Send | Cap (422 above it) | Leave out (400 if sent) |
+|---|---|---|---|
+| SALARY | `trialPeriodDays` | Payroll Setting `TRIAL_MAX_DAYS_SALARY` | `trialPeriodHours` |
+| DAILY, HOURLY, PIECE_RATE | `trialPeriodHours` | Payroll Setting `TRIAL_MAX_HOURS_OTHER` | `trialPeriodDays` |
+
+Trial messages:
+- 400 "'trialPeriodHours' is not used by a SALARY vacancy: its trial is set in days (trialPeriodDays). Leave trialPeriodHours empty."
+- 400 "'trialPeriodDays' is only for a SALARY vacancy: a <TYPE> vacancy's trial is set in hours (trialPeriodHours). Leave trialPeriodDays empty."
+- 422 "'trialPeriodDays' (<n>) exceeds the maximum allowed for a SALARY vacancy (<max> days)."
+- 422 "'trialPeriodHours' (<n>) exceeds the maximum allowed for a non-SALARY vacancy (<max> hours)."
+
+The changed request fields:
+
+```json
+{
+  "vacancyType": "DAILY",
+  "overtimeAllowed": true,
+  "trialPeriodHours": 4,
+  "payValues": [
+    {"componentId": "e0000000-0000-0000-0000-000000000003", "value": 2, "startsAfterHours": 1},
+    {"componentId": "e0000000-0000-0000-0000-000000000005", "value": 50}
+  ]
+}
+```
+
+**`payValues` errors**
+- The shape is checked first. An entry without `componentId` or `value`, a `startsAfterHours` outside 0 to 24, or (on C-14 and C-15) a `value` with more than 4 decimals gives 400 "Request validation failed", with a field error such as `payValues[0].value`.
+- The rules come back as 422 `BUSINESS_RULE_VIOLATION`, with one `fieldErrors` entry per problem.
+- With several problems, the message is "The vacancy's pay has N problems. Fix them and try again."
+- Map `payValues[i]` back to the i-th entry you sent.
+
+| `field` | Messages |
+|---|---|
+| `payValues[i].componentId` | "<id> is not a company choice in the <Label> Pay Structure in force."; "<Name> is sent twice." |
+| `payValues[i].value` | "<Name> must be between <min> and <max>."; "<Name> is fixed at <v>."; "<Name> can have at most 4 decimals." (A-9 only: C-14 and C-15 refuse more decimals with the 400 above) |
+| `payValues[i].startsAfterHours` | "Only Overtime Pay has “starts after” hours."; "Overtime starts after <n> h, fixed by the Pay Structure."; "Overtime must start after <a> to <b> hours." |
+
+**Lock tiers on PUT (C-15)**
+- **Tier 1: locked once PUBLISHED.**
+  - Message: "'<field>' cannot be changed once a vacancy is published."
+  - Covers `designationId`, `companyAddressId`, `vacancyType`, the shift times, the lunch terms, `foodProvided`, `weekOffDays` and `transportSafetyConfirmed`.
+  - Now also covers `overtimeAllowed`, `payValues` (compared as a set) and the whole trial (`trialPeriodDays`, `trialPeriodHours`, `trialPeriodPaid`). The trial used to be Tier 2.
+- **Tier 2: locked once published and a worker has joined** (`firstApplicantAt` is set).
+  - Message: "'<field>' cannot be changed once a vacancy is published and a worker has already joined (firstApplicantAt is set)."
+  - Covers `startDate`, `autoRefillEnabled` and `minimumRating`.
+- **Once published:**
+  - `payRate` and `headcountRequired` can only go up;
+  - `endDate` can only be extended.
+- If a published vacancy's `startDate` moves later, the trial must still fit. Otherwise 422 "The trial (<length>) doesn't fit this vacancy: ... Choose an earlier start date or extend the end date (the trial can't change once published)."
+
+**Publish (C-16): what is checked, in order**
+1. Only a DRAFT can be published (unchanged).
+2. A night-shift vacancy needs `transportSafetyConfirmed` (unchanged).
+3. **Payroll's pay checks.** They cover:
+   - the type's Pay Structure version;
+   - the values;
+   - the minimum wage for the address's state and the designation's skill category;
+   - every setting the engine needs;
+   - the quote's blocks: bonus below its legal minimum, Salary EL below its floor, or overtime that can't be recorded ("No overtime can be recorded on this vacancy: ...").
+
+   Every problem comes back in one 422 with `fieldErrors`. With several problems, the message is "The vacancy can't be published yet: N problems. Fix them and try again."
+4. **The trial.**
+   - It must be within its cap.
+   - It must fit inside the working days a worker can still join for. Otherwise 422 "The trial (<length>) doesn't fit this vacancy: ... Shorten the trial or extend the vacancy." The message varies; another form ends "... so no worker can work it. Extend the vacancy."
+5. **Gross pay cap** (SALARY and DAILY only). If gross pay per day is above the designation's cap: "Gross pay per day (<x>) exceeds this designation's maximum daily gross pay cap (<cap>)."
+   - With `GROSS_PAY_CAP_ENFORCEMENT` = BLOCK, publishing is refused with 422.
+   - With WARN, the text goes into `warnings`, followed by " Allowed to publish because GROSS_PAY_CAP_ENFORCEMENT is WARN."
+6. **On success**, payroll locks the Pay Structure version, the complete values and the quote (see A-10). Payroll's own warnings, such as overtime below the legal multiplier, also come back in `warnings`.
+
+**C-17 `GET /admin/vacancies/{id}/cost-preview`** (`vacancy.view`)
+- The response is now `{vacancyId, headcountRequired, locked, quote, totalForHeadcount}`.
+- Removed: `rate`, `bonus`, `el`, `employerPf`, `employerEsi`, `gratuity`, `perWorkerSubtotal`, `grandTotal`.
+- What is quoted:
+  - **A DRAFT** is quoted on today's Pay Structure version with its `payValues`: what publish would lock now.
+  - **A published vacancy** (`locked: true`) is quoted on the version and values locked at publish, with today's law and settings and the current `payRate`.
+- `quote` is a `VacancyPayQuote` (the shape is below).
+  - `quote.totals.grandTotal` **includes** the service fee and GST. The old `grandTotal` was the cost before the fee, times the headcount.
+- `totalForHeadcount` is the quote's `grandTotal` times the current `headcountRequired`. The server works it out; show it.
+- `quote.blocks[]` lists what would stop a publish. `quote.warnings[]` don't stop it.
+
+```json
+{"vacancyId": "b0000000-0000-0000-0000-000000000001", "headcountRequired": 5, "locked": true, "quote": {"versionNo": 1, "grossPayPerDay": 834.0, "totals": {"grandTotal": 1290.25}, "blocks": [], "warnings": []}, "totalForHeadcount": 6451.25}
+```
+
+**`VacancyPayQuote`, the real shape** (A-9 returns it too):
+- **Top level:** `{payStructureVersionId, versionNo, asOf, quotedFor, payRate, payableHours, nightShift, minimumDailyWage, minimumWage, grossPayPerDay, lines[], statutoryRows[], totals, overtime, paidPerEvent[], valuesUsed[], blocks[], warnings[], notes[], statutoryVersions[], assumptions}`.
+  - `grossPayPerDay` is left out for Hourly and Piece Rate.
+- **Parts:**
+  - `minimumWage`: `{applies, passed, hourlyWageAfterBenefits, minimumHourlyWage, minimumPayRate, message}`.
+  - `lines[]`: `{componentId, name, section, amount, how, extraPayPart}`.
+  - `statutoryRows[]`: `{categoryCode, name, paidBy, base, ratePercent, amount, note}`.
+  - `totals`: `{total, wages, addBack, workerStatutory, companyStatutory, fund, wallet, companyCost, fee, beforeGst, gst, grandTotal}`.
+  - `overtime`: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`, or left out. `startsAfterHours` is a whole number here.
+  - `paidPerEvent[]`: `{componentId, name, event, amount, how, used, note}`.
+  - `valuesUsed[]`: `{componentId, name, value, unitLabel, startsAfterHours, chosen}`.
+  - `statutoryVersions[]`: `{categoryId, code, name, versionId, effectiveFrom}`.
+  - `assumptions`: `{daysInMonth, workedShifts, units, workerAge, esicEligible, employeePfAlreadyThisMonth, normalHours, serviceFeePercent, gstPercent}`.
+
+Where the removed vacancy fields went:
+
+| Old field | Where it is now |
+|---|---|
+| `bonusPercent` | The `payValues` entry of the STATUTORY_BONUS component |
+| `elAmount` | The `payValues` entry of the EARNED_LEAVE component (unit from `unitLabel`) |
+| `nightAllowanceAmount` | The `payValues` entry of the NIGHT_ALLOWANCE component |
+| `overtimeRateMultiplier`, `overtimeMinimumHours`, `overtimeBase` | The OVERTIME_PAY component: `value` is the multiplier and `startsAfterHours` the hours. The base is the read-only `baseText`, set in the Pay Structure. |
+| `payoutFrequency` | Set by the server from the type rule (A-7) |
+| The cost and minimum-wage snapshots | `quoteSnapshot` (A-10) and the live `quote` (C-17) |
+
+### 4.3 Added
+
+**A-7 `GET /admin/vacancies/type-rules`**: the read-only payout frequency on the vacancy form.
+- Permission: `vacancy.view`.
+- Returns the rules in the order SALARY, DAILY, HOURLY, PIECE_RATE:
+
+```json
+[{"vacancyType": "SALARY", "payoutFrequency": "MONTHLY"}, {"vacancyType": "DAILY", "payoutFrequency": "DAILY"}, {"vacancyType": "HOURLY", "payoutFrequency": "DAILY"}, {"vacancyType": "PIECE_RATE", "payoutFrequency": "DAILY"}]
+```
+
+**A-8 `GET /admin/payroll/pay-options?vacancyType=`**: builds the pay section of the vacancy form.
+- Permission: `vacancy.view`.
+- `vacancyType` is required. If it is missing: 400 "Missing parameter 'vacancyType'".
+- Response: `{vacancyType, payStructureVersionId, versionNo, effectiveFrom, overtimeOffered, options[]}`.
+  - The options are the active Benefit and Extra Pay components of the version in force today.
+  - Each option is `{componentId, kind, section, name, method, unitLabel, paidWhen, baseText, defaultValue, lowerLimit, upperLimit, editable, startsAfter, legalMinimum}`.
+  - `paidWhen` is a readable label, given for Extra Pay only.
+  - `startsAfter` is given for Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`.
+- **What to build:**
+  - One input per option where `editable` is true, with its `unitLabel` and limits.
+  - **Except Festival Pay** (`kind` FESTIVAL_PAY). The API lists it as editable, but the festival calendar that sets it is Phase 2. Hide it and leave it out of `payValues`, so the server uses the default (decided 23 Dec).
+  - Show `baseText` read-only, and `legalMinimum` as a hint.
+  - Show the overtime switch only when `overtimeOffered` is true.
+
+```json
+{"vacancyType": "DAILY", "payStructureVersionId": "f0000000-0000-0000-0000-000000000002", "versionNo": 1, "effectiveFrom": "2026-01-01", "overtimeOffered": true, "options": [{"componentId": "e0000000-0000-0000-0000-000000000003", "kind": "OVERTIME_PAY", "section": "EXTRA_PAY", "name": "Overtime Pay", "method": "MULTIPLE_OF_RATE", "paidWhen": "Approved overtime hours", "defaultValue": 2, "lowerLimit": 1, "upperLimit": 3, "editable": true, "startsAfter": {"defaultHours": 1, "lowerLimit": 0, "upperLimit": 4, "editable": true}, "legalMinimum": 2}]}
+```
+
+**A-9 `POST /admin/payroll/cost-preview`**: the live cost box while the admin types. It saves nothing.
+- Permission: `vacancy.view`.
+- **Body:**
+  - Required: `vacancyType`, `companyId`, `companyAddressId` (it must belong to the company), `designationId`, `payRate`, `shiftStartTime`, `shiftEndTime`, `lunchDurationMinutes`, `lunchPaid`, `overtimeAllowed`.
+  - Optional:
+    - `weekOffDays`;
+    - `payValues` (at most 50);
+    - `expectedWorkedShifts`: Salary, 0 to 31, default 26;
+    - `expectedUnits`: Piece Rate, default 1.
+- Returns a `VacancyPayQuote` (see C-17).
+- **Errors:**
+  - 400 "Request validation failed", with `fieldErrors`, when the body breaks a field rule: a required field missing, a `payRate` below 0.01 or with more than 2 decimals, `expectedWorkedShifts` outside 0 to 31, a negative `expectedUnits`, more than 50 `payValues`, or an entry without `componentId` or `value`.
+  - 422 with `fieldErrors` for the pay rules. With several problems, the message is "The vacancy's pay has N problems. Fix them and try again." Examples:
+    - `shiftEndTime`: "The shift has no paid hours: check the shift times and the unpaid lunch."
+    - `companyAddressId`: "Can't find the state of this company address: the address must belong to the company and have a state."
+    - A setting with no value: "No value for “<label>” on <date>."
+    - Every `payValues` rule error of C-14 (the table above).
+
+```json
+{"vacancyType": "DAILY", "companyId": "c0000000-0000-0000-0000-000000000001", "companyAddressId": "c1000000-0000-0000-0000-000000000001", "designationId": "de000000-0000-0000-0000-000000000001", "payRate": 800, "shiftStartTime": "09:00", "shiftEndTime": "18:00", "lunchDurationMinutes": 30, "lunchPaid": false, "weekOffDays": ["SUNDAY"], "overtimeAllowed": true, "payValues": []}
+```
+
+**A-10 `GET /admin/payroll/vacancies/{vacancyId}/pay-terms`**: the locked pay terms of a published vacancy, shown in the view modal.
+- Permission: `vacancy.view`.
+- **Response:** `{vacancyId, periods[]}`, oldest first.
+  - Each period: `{id, effectiveFrom, changeKind, reason, changedBy, createdAt, payStructureVersionId, versionNo, values[], quoteSnapshot}`.
+  - `changeKind` is PUBLISH. MOVE and LOCK_BREAK are Phase 2.
+  - Each value: `{componentId, name, value, unitLabel, startsAfterHours}`.
+  - Periods made for existing vacancies at the deploy have `quoteSnapshot: {"backfilled": true}` (there is no stored quote for them) and `changedBy: {"name": "System", "userType": "SYSTEM"}`, and start on the vacancy's first day (V80).
+- **Error:** 404 "This vacancy has no pay terms: it is not published, or it doesn't exist."
+
+```json
+{"vacancyId": "b0000000-0000-0000-0000-000000000001", "periods": [{"id": "f1000000-0000-0000-0000-000000000001", "effectiveFrom": "2026-12-01", "changeKind": "PUBLISH", "createdAt": "2026-12-01T06:30:00Z", "payStructureVersionId": "f0000000-0000-0000-0000-000000000002", "versionNo": 1, "values": [{"componentId": "e0000000-0000-0000-0000-000000000003", "name": "Overtime Pay", "value": 2, "startsAfterHours": 1}], "quoteSnapshot": {"backfilled": true}}]}
+```
+
+### 4.4 Same path, new behaviour
+
+**`POST /admin/vacancies/{vacancyId}/applications/assign`**
+- A worker assigned now must still have a working day left. Otherwise 422:
+  - "This vacancy has no working day left: a worker assigned now could first work on <yyyy-MM-dd>, after its end date (<yyyy-MM-dd>). Extend the vacancy's end date first."
+  - "This vacancy has no working day: every day of the week is a week-off."
+- Day 1 is the first shift whose check-in window is still open when the worker is accepted (§11.6).
+
+**`POST /admin/vacancies/{vacancyId}/applications/remove`**
+- If the worker is checked in at that moment, the day is flagged moments later, in the background, as a forgotten check-out.
+- Its check-out is pre-filled at the removal time, or at the shift end if that came first.
+- It then waits in the approvals queue.
+
+---
+
+## 5. Masterdata designations: gross pay cap and statutory switches
+
+Screens:
+- Masterdata → Designations: a gross pay cap action and a new statutory switches panel.
+- Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), screen `desig`.
+
+### 5.1 Removed
+
+**R-5 `PUT /admin/masterdata/designations/{id}/statutory-settings`** (body `{pfEnabled, esicEnabled, gratuityEnabled, maxDailyGrossPayCap}`)
+- Replaced by:
+  - A-11 `PUT /admin/masterdata/designations/{id}/gross-pay-cap`, for the cap alone;
+  - A-12 to A-14, `/admin/payroll/designations/{designationId}/statutory`, for the switches.
+- How the flow changes:
+  - The switches are now per statutory category. EPF, ESIC and GRATUITY are seeded, and a Super Admin can add categories.
+  - Each change is dated (a future date), has a reason, and stays in history.
+  - A category with no change at all is On.
+  - A category applies to a credit only when all three are true:
+    - it is active in the law (Statutory, §6.2);
+    - it is switched on in the vacancy's Pay Structure;
+    - it is On for the designation.
+
+### 5.2 Changed
+
+- **C-18 to C-26, designations.** All return `DesignationResponse`:
+  - `GET /admin/masterdata/designations`;
+  - `POST /admin/masterdata/designations`;
+  - `GET .../{id}`;
+  - `PUT .../{id}`;
+  - `DELETE .../{id}/image`;
+  - `PUT .../{id}/image`;
+  - `DELETE .../{id}/skill-category`;
+  - `PUT .../{id}/skill-category`;
+  - `POST .../{id}/status`.
+
+  `pfEnabled`, `esicEnabled` and `gratuityEnabled` are removed. The response is now `{id, name, status, imageUrl, industries, skillCategoryId, skillCategoryName, maxDailyGrossPayCap}`.
+- **C-27 to C-31, skill categories.** These are `GET /admin/masterdata/skill-categories`, `POST`, `GET .../{id}`, `PUT .../{id}` and `POST .../{id}/status`. Their `designations[]` loses the same three fields.
+- **C-32 `GET /admin/workers/filter-options`.** Its `designations[]` loses the same three fields.
+- What to do: remove the three flags wherever they are shown or typed. The permissions are unchanged (`designation.*`, `skill_category.*`, `workers.view`).
+
+### 5.3 Added
+
+**A-11 `PUT /admin/masterdata/designations/{id}/gross-pay-cap`**: set or remove the daily gross pay cap.
+- **Super Admin only.** `designation.edit` is not enough.
+- Body: `{"maxDailyGrossPayCap": 1500.00}`.
+  - Send null, or leave the field out, to remove the cap.
+  - Otherwise the value must be at least 0.01, with up to 8 digits before the point and 2 after.
+- Response: the `DesignationResponse`, wrapped in the envelope like every other endpoint.
+- **Errors:**
+  - 400 for 0 or less.
+  - 403 `ACCESS_DENIED` when the user is not a Super Admin.
+  - 404 "Designation not found".
+- Publish compares a vacancy's gross pay per day with this cap (§4.2, publish step 5).
+
+**A-12 `GET /admin/payroll/designations/{designationId}/statutory?asOf=`**: the statutory switches panel.
+- Permission: `payroll.setup_view`.
+- `asOf` is optional; it defaults to today (IST).
+- **Response:** `{designationId, designationName, asOf, categories[]}`.
+  - Each category: `{statutoryCategoryId, code, name, enabled, current, upcoming[]}`.
+  - `enabled` is the state on `asOf`.
+  - `current` is the change in force (left out when there is none). `upcoming[]` are the scheduled changes.
+  - A change row: `{id, enabled, effectiveFrom, reason, status, createdBy, createdAt}`, where `status` is ACTIVE or CANCELLED.
+
+```json
+{"designationId": "de000000-0000-0000-0000-000000000001", "designationName": "Apprentice", "asOf": "2026-12-23", "categories": [{"statutoryCategoryId": "5c000000-0000-0000-0000-000000000001", "code": "EPF", "name": "EPF", "enabled": true, "upcoming": [{"id": "5d000000-0000-0000-0000-000000000001", "enabled": false, "effectiveFrom": "2027-01-01", "reason": "Apprentices are exempt", "status": "ACTIVE", "createdBy": {"id": "ab000000-0000-0000-0000-000000000009", "name": "Super Admin One", "userType": "ADMIN"}, "createdAt": "2026-12-23T06:00:00Z"}]}]}
+```
+
+**A-13 `PUT /admin/payroll/designations/{designationId}/statutory`**: schedule On or Off changes from a date.
+- **Super Admin only.**
+- Body: `{effectiveFrom, reason (at most 500 characters), switches[{statutoryCategoryId, enabled}]}`. List each category once.
+
+```json
+{"effectiveFrom": "2027-01-01", "reason": "Apprentices are exempt", "switches": [{"statutoryCategoryId": "5c000000-0000-0000-0000-000000000001", "enabled": false}]}
+```
+
+- **Response:** `{designation, message, warnings[]}`.
+  - `designation` is the A-12 shape.
+  - Example `message`: "From 01-Jan-2027, Apprentice: EPF Off. Until then the current switches stay."
+- **Errors:** 422 with `fieldErrors`:
+
+| `field` | Messages |
+|---|---|
+| `reason` | "Reason is required." (a reason over 500 characters gives 400 "Request validation failed" first) |
+| `effectiveFrom` | "Pick a future date." |
+| `switches` | "Pick at least one category to switch." |
+| `switches[i].statutoryCategoryId` | "Unknown statutory category."; "<Name> is listed twice."; "A change for <Name> from <date> is already scheduled. Cancel it first." |
+| `switches[i].enabled` | "Choose On or Off for <Name>."; "<Name> is already On on <date>." (or "Off") |
+
+**A-14 `DELETE /admin/payroll/designations/{designationId}/statutory/{switchId}`**: cancel a scheduled change.
+- **Super Admin only.**
+- The row is kept, as CANCELLED.
+- Response: the same shape as A-13, with the message "Scheduled change cancelled."
+- **Errors:**
+  - 404 "Designation switch change not found".
+  - 422 "This change was already cancelled."
+  - 422 "This switch is in force since <date>. A switch in force can't be cancelled; schedule a new change instead."
+
+---
+
+## 6. Payroll Setup: Statutory, Pay Structures, Deduction Types, Payroll Settings
+
+These four new screens replace Payroll → Configuration.
+- Mockup: [docs/payroll-redesign-mockup.html](payroll-redesign-mockup.html), screens `ps`, `stat`, `ded` and `set`.
+- **Reading** needs `payroll.setup_view`.
+- **Every write is Super Admin only**, except Deduction Types, which use `payroll.deduction_type_manage`.
+
+### 6.1 Removed (23)
+
+**Pay components, R-6 to R-16.** They are replaced by Pay Structures (§6.3).
+- Components now live inside a Pay Structure **version**.
+- Every change is made in a **draft**, and takes effect when the draft is **activated** from a date.
+
+| Id | Old endpoint | New endpoint |
+|---|---|---|
+| R-6 | `GET /admin/pay-components` | A-25 `GET /admin/payroll/pay-structures`, then A-28 `GET .../{id}/versions/{versionId}` (the components are in `sections[]`) |
+| R-7 | `POST /admin/pay-components` | A-29 start a draft, then A-32 `POST .../{id}/draft/components` |
+| R-8 | `POST /admin/pay-components/bulk-status` | A-35, one component at a time, then Activate (A-40) |
+| R-9 | `GET /admin/pay-components/{id}` | A-28 |
+| R-10 | `POST /admin/pay-components/{id}/status` | A-35 `PATCH .../draft/components/{componentId}/status` with `{active, expectedRevision}` |
+| R-11 | `GET /admin/pay-components/statutory-mappings` | The ticks on each component: `statutoryCategoryIds` and `countsAsWages` (A-28) |
+| R-12 | `POST /admin/pay-components/statutory-mappings` | The ticks in the component form (A-32, A-34) |
+| R-13 | `POST /admin/pay-components/statutory-mappings/bulk-status` | None |
+| R-14 | `GET /admin/pay-components/statutory-mappings/current` | The version in force (A-28) |
+| R-15 | `GET /admin/pay-components/statutory-mappings/{id}` | A-28 |
+| R-16 | `POST /admin/pay-components/statutory-mappings/{id}/status` | Untick in a draft (A-34), then Activate |
+
+How the old statutory mapping is replaced:
+- The old mapping meant "this component is excluded from WAGE_BASE_TEST".
+- Now each component has:
+  - the statutory ticks, `statutoryCategoryIds`;
+  - the "Counts as wages" tick, `countsAsWages`, used by the 50% rule.
+- Each structure has a statutory switch row, set with A-38.
+
+**Payroll rates, R-17 to R-22.** These were `GET /admin/payroll-rates`, `POST /admin/payroll-rates`, `POST .../bulk-status`, `GET .../current`, `GET .../{id}` and `POST .../{id}/status`.
+- The statutory percentages are now the **rows of the EPF, ESIC and GRATUITY categories**. Read them with A-19, and change them from a date with A-22 (preview first with A-23).
+- Every other rate is now a **Payroll Setting**. Read them with A-42, and schedule a change with A-44.
+- History: A-20 for statutory, A-43 for settings.
+- There is no status toggle and no bulk action. The only undo is cancelling a **future** change (A-24 or A-46).
+
+**Old payroll settings, R-23 to R-28.**
+
+| Id | Old endpoint | New endpoint |
+|---|---|---|
+| R-23 | `GET /admin/payroll-settings` | A-42 `GET /admin/payroll/settings` |
+| R-24 | `POST /admin/payroll-settings` | A-44 `POST /admin/payroll/settings` (preview first with A-45) |
+| R-25 | `POST /admin/payroll-settings/bulk-status` | None. A-46 cancels a future change. |
+| R-26 | `GET /admin/payroll-settings/current` | The `current` field of each A-42 row |
+| R-27 | `GET /admin/payroll-settings/{id}` | A-43 `GET /admin/payroll/settings/{key}/history` (by key, not id) |
+| R-28 | `POST /admin/payroll-settings/{id}/status` | A-46 `DELETE /admin/payroll/settings/{id}` (future changes only) |
+
+### 6.2 Statutory (A-19 to A-24)
+
+| Id | Endpoint | Permission |
+|---|---|---|
+| A-19 | `GET /admin/payroll/statutory-categories?asOf=` | `payroll.setup_view` |
+| A-20 | `GET /admin/payroll/statutory-categories/{id}/versions` | `payroll.setup_view` |
+| A-21 | `POST /admin/payroll/statutory-categories` | Super Admin |
+| A-22 | `POST /admin/payroll/statutory-categories/{id}/versions` | Super Admin |
+| A-23 | `POST /admin/payroll/statutory-categories/{id}/versions/preview?sampleMonthlyBase=` | Super Admin |
+| A-24 | `DELETE /admin/payroll/statutory-categories/{id}/versions/{versionId}` | Super Admin |
+
+**A-19, the list.**
+- `asOf` is optional; it defaults to today (IST).
+- Returns `[{id, code, name, displayOrder, inForce, upcoming[]}]`. `inForce` is the version in force on `asOf`, left out when there is none.
+- **A version:** `{id, effectiveFrom, status, categoryActive, eligibilityRule, wageLimit, eligibilityPeriod, applyFiftyPercentRule, lateNotice, reason, createdAt, createdBy, rows[]}`.
+  - `status`: ACTIVE or CANCELLED.
+  - `eligibilityRule`: EVERYONE or WAGE_LIMIT.
+  - `eligibilityPeriod`: MONTH or HALF_YEAR.
+- **A row:** `{componentId, rateId, displayOrder, name, paidBy, reportField, active, ratePercent, wageCeiling, stopAtAge, moveToComponentId, moveToName, rounding}`.
+  - `paidBy`: WORKER or COMPANY.
+  - `rounding`: UP, NEAREST or NONE.
+
+```json
+[{"id": "5c000000-0000-0000-0000-000000000002", "code": "ESIC", "name": "ESIC", "displayOrder": 2, "inForce": {"id": "5e000000-0000-0000-0000-000000000002", "effectiveFrom": "2026-01-01", "status": "ACTIVE", "categoryActive": true, "eligibilityRule": "WAGE_LIMIT", "wageLimit": 21000.00, "eligibilityPeriod": "HALF_YEAR", "applyFiftyPercentRule": true, "lateNotice": false, "rows": [{"componentId": "5f000000-0000-0000-0000-000000000006", "name": "Employee ESIC", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "active": true, "ratePercent": 0.7500, "rounding": "UP"}]}, "upcoming": []}]
+```
+
+**A-20, history.**
+- Returns every version, newest first, CANCELLED ones included.
+- Unknown category: 404.
+
+**A-22, "Change from a date"**, which saves a new version.
+- **Category fields:**
+  - `effectiveFrom`: from tomorrow (IST). Today or a past date is allowed only with `lateNotice: true`.
+  - `reason`: required, at most 500 characters.
+  - `categoryActive`, `eligibilityRule`, `eligibilityPeriod`, `applyFiftyPercentRule`.
+  - `wageLimit`: required with WAGE_LIMIT.
+- **`rows[]`**, 1 to 50 rows:
+  - List every existing row once, by `componentId`. A row without a `componentId` is a new row.
+  - `name`: at most 100 characters, unique across all categories.
+  - `paidBy`, `reportField` (at most 100 characters), `active`.
+  - `ratePercent`: 0 to 100, up to 4 decimals. A new row must be above 0.
+  - `wageCeiling`: optional, above 0.
+  - `stopAtAge` and `moveToComponentId`: send both or neither.
+  - `rounding`.
+- Returns `{categoryId, categoryCode, categoryName, version, warnings[]}`.
+- **Errors:** the field shape is checked first. A missing `reason`, `effectiveFrom` or row `name`, a text over its length, more than 50 rows, or a `ratePercent` with more than 4 decimals gives 400 "Request validation failed". The rules give 422 with `fieldErrors` (for example `rows[2].ratePercent`, or `wageLimit` missing with WAGE_LIMIT). Non-blocking warnings come back in `warnings`.
+
+```json
+{"effectiveFrom": "2027-04-01", "reason": "New ESIC rates notified", "categoryActive": true, "eligibilityRule": "WAGE_LIMIT", "wageLimit": 21000, "eligibilityPeriod": "HALF_YEAR", "applyFiftyPercentRule": true, "rows": [{"componentId": "5f000000-0000-0000-0000-000000000006", "name": "Employee ESIC", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "active": true, "ratePercent": 0.75, "rounding": "UP"}, {"componentId": "5f000000-0000-0000-0000-000000000007", "name": "Employer ESIC", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "active": true, "ratePercent": 3.25, "rounding": "UP"}]}
+```
+
+**A-21, create a category.**
+- Body: `{code, name, firstVersion}`.
+  - `code` matches `^[A-Z][A-Z0-9_]*$`, at most 30 characters.
+  - `name` is at most 100 characters.
+  - `firstVersion` has the A-22 body shape. It must be active, with a future date unless `lateNotice` is true.
+- Returns the A-22 shape.
+- The new category starts **OFF** in every Pay Structure.
+
+**A-23, preview.**
+- The body is the same as A-22. `sampleMonthlyBase` defaults to 10000. It saves nothing.
+- Returns `{changes[], warnings[], sample}`.
+  - `changes[]` and `warnings[]` are texts.
+  - `sample` is `{monthlyBase, rows[{componentId, name, paidByBefore, paidByAfter, amountBefore, amountAfter}], workerDeductionBefore, workerDeductionAfter, companyCostBefore, companyCostAfter, notes[]}`.
+- It gives the same 422s as A-22.
+
+**A-24, cancel a future version.**
+- The version is kept, as CANCELLED. Returns the A-22 shape.
+- **Errors:**
+  - 422 when the version is already in force, or is the category's only version.
+  - 404 for an unknown version.
+
+### 6.3 Pay Structures (A-25 to A-41)
+
+There are four structures: Salary, Daily, Hourly and Piece Rate.
+
+**Rules for every Pay Structure endpoint:**
+- **The revision token.**
+  - Every draft write sends `expectedRevision`. Take it from the list row's `revision` (A-25), from form-rules (A-26) or from the last draft response.
+  - A stale revision gives 409 `CONFLICT` "Someone else changed this draft just now. Reload it and try again."
+- **Draft errors:**
+  - Starting a second draft: 409 "This Pay Structure already has a draft. Open it, or discard it first."
+  - Working on a draft that doesn't exist: 404 "This Pay Structure has no draft. Start one first."
+  - Unknown structure: 404 "Pay Structure not found."
+- **The two DELETE endpoints take `expectedRevision` as a query parameter.** Leaving it out gives 400 "Missing parameter 'expectedRevision'".
+- **Rule problems** give 422 `BUSINESS_RULE_VIOLATION`.
+  - There is one `fieldErrors` entry per problem; `field` is the request property, or is left out.
+  - With several problems, the message is "The change has N problems. Fix them and try again."
+- **Draft writes return `{draft, componentId, message, warnings[]}`:**
+  - `draft` is the full version (the A-28 shape) with its new `revision`;
+  - `componentId` is the component the change added;
+  - `message` is the toast text;
+  - `warnings[]` are rule problems: `{code, severity, componentId, field, detailId, message}`, where `severity` is BLOCK or WARN.
+
+| Id | Endpoint | Permission | What it does |
+|---|---|---|---|
+| A-25 | `GET /admin/payroll/pay-structures` | `payroll.setup_view` | The four structures |
+| A-26 | `GET /admin/payroll/pay-structures/form-rules?vacancyType=` | `payroll.setup_view` | Everything the component dialog and Try it need |
+| A-27 | `GET /admin/payroll/pay-structures/{id}/versions` | `payroll.setup_view` | Version history |
+| A-28 | `GET /admin/payroll/pay-structures/{id}/versions/{versionId}` | `payroll.setup_view` | One version in full |
+| A-29 | `POST /admin/payroll/pay-structures/{id}/draft` | Super Admin | Start a draft |
+| A-30 | `DELETE /admin/payroll/pay-structures/{id}/draft?expectedRevision=` | Super Admin | Discard the draft |
+| A-31 | `POST /admin/payroll/pay-structures/{id}/draft/copy-from/{sourceStructureId}` | Super Admin | Copy another type into the draft |
+| A-32 | `POST /admin/payroll/pay-structures/{id}/draft/components` | Super Admin | Add a component |
+| A-33 | `POST /admin/payroll/pay-structures/{id}/draft/components/validate` | Super Admin | Check the component form while typing |
+| A-34 | `PUT /admin/payroll/pay-structures/{id}/draft/components/{componentId}` | Super Admin | Save an edited component |
+| A-35 | `PATCH /admin/payroll/pay-structures/{id}/draft/components/{componentId}/status` | Super Admin | Make a component active or inactive |
+| A-36 | `DELETE /admin/payroll/pay-structures/{id}/draft/components/{componentId}?expectedRevision=` | Super Admin | Delete a component added in this draft |
+| A-37 | `PUT /admin/payroll/pay-structures/{id}/draft/order` | Super Admin | Reorder the allowances |
+| A-38 | `PUT /admin/payroll/pay-structures/{id}/draft/statutory-categories` | Super Admin | Switch statutory categories on or off |
+| A-39 | `POST /admin/payroll/pay-structures/{id}/draft/activation-check` | Super Admin | The Activate dialog's checklist |
+| A-40 | `POST /admin/payroll/pay-structures/{id}/draft/activate` | Super Admin | Activate the draft from a date |
+| A-41 | `POST /admin/payroll/pay-structures/versions/{versionId}/try` | `payroll.setup_view` | "Try it": one sample credit |
+
+**A-25, the list.**
+- Each row: `{id, vacancyType, label, name, rateUnit, revision, lastChangedAt, lastChangedBy, inForce, upcoming[], draft, message}`.
+  - `inForce` and `upcoming[]` are `{versionId, versionNo, effectiveFrom}`.
+  - `draft` is `{versionId, versionNo, createdAt, createdBy}`, left out when there is no draft.
+
+```json
+[{"id": "f2000000-0000-0000-0000-000000000002", "vacancyType": "DAILY", "label": "Daily", "name": "Daily", "rateUnit": "day", "revision": 3, "inForce": {"versionId": "f0000000-0000-0000-0000-000000000002", "versionNo": 1, "effectiveFrom": "2026-01-01"}, "upcoming": []}]
+```
+
+**A-26, form-rules.** Use it so the screen hardcodes no rule.
+- Returns `{asOf, vacancyType, label, rateUnit, sections[], kinds[], methods[], events[], legalLimits[], fieldLimits, statutoryCategories[], tryIt, cancellation, structureId, revision, draft}`.
+  - `legalLimits[]` include the next scheduled change.
+  - `fieldLimits` has the lengths, value limits and "starts after" limits.
+  - `tryIt` has the Try it fields and their defaults.
+  - `draft` has the base candidates.
+  - `cancellation` is always null. Read the cancellation windows from the Payroll Setting `CANCELLATION_WINDOWS`.
+
+**A-27, version history.** Newest first: `[{versionId, versionNo, state, effectiveFrom, inForce, upcoming, activatedAt, activatedBy, note, createdAt, createdBy}]`. `state` is DRAFT or ACTIVE.
+
+**A-28, one version.**
+- Returns `{structureId, vacancyType, label, rateUnit, versionId, versionNo, state, effectiveFrom, inForce, upcoming, activatedAt, activatedBy, note, revision, checks, sections[], fixedValuesNote, statutoryCategories[], statutoryHeading, statutoryText[]}`.
+- `checks` is for drafts only: `{blocks[], warnings[]}`.
+- `sections[]` is `{code, title, pctUse, components[]}`. `code` is PAY_RATE_BREAKUP, BENEFITS or EXTRA_PAY; `pctUse` is the 100% check.
+- **A component:** `{componentId, kind, builtIn, name, payslipName, active, displayOrder, calculationMethod, methodLabel, value, unitText, insidePayRate, companyMin, companyMax, countsAsWages, statutoryCategoryIds, baseComponents[{componentId, name}], applyBonusCeiling, paidWhen, event, startsAfterHours, formulaText, limitsText, ruleShort, rowNote, canBeInactive, canDelete, draftChange}`.
+  - `draftChange` is NEW or CHANGED compared with the latest active version.
+  - `startsAfterHours` holds whole numbers here: `{defaultHours, minHours, maxHours}`.
+- `statutoryCategories[]` is the structure's switch row: `{statutoryCategoryId, code, name, enabled, activeInLaw}`.
+
+**A-29, start a draft.**
+- Body: `{"expectedRevision": 3}`.
+- The draft starts as a copy of the highest activated version.
+
+**A-30, discard the draft.** Returns the A-25 row, with the message "Draft discarded."
+
+**A-31, copy from another type.**
+- Copies another type's highest activated version into this draft. It creates the draft, or replaces it.
+- Body: `{"expectedRevision": 3}`.
+- It never refuses because of rule problems. Those show in `draft.checks`, and dropped base items show in `warnings`.
+
+**A-32, add a component.**
+- **Body fields:**
+  - `section` (required): PAY_RATE_BREAKUP, BENEFITS or EXTRA_PAY. The section decides the kind: Allowance, Other Benefit or Other Extra Pay.
+  - `expectedRevision`, `name`, `payslipName` (empty means the same as the name).
+  - `calculationMethod`: PCT_OF_PAY_RATE, PCT_OF_COMPONENTS, FLAT_AMOUNT, DAYS_OF_PAY or MULTIPLE_OF_RATE.
+  - `value`: at most 4 decimals.
+  - `insidePayRate`: Benefits only.
+  - `companyMin` and `companyMax`: not for the Pay Rate Breakup.
+  - `countsAsWages`.
+  - `statutoryCategoryIds[]` and `baseComponentIds[]`, each at most 100.
+  - `applyBonusCeiling`: Statutory Bonus only.
+  - `paidWhen`: Other Extra Pay only. EVERY_SHIFT, NIGHT_SHIFT, WEEK_OFF_WORKED or FESTIVAL_WORKED.
+  - `startsAfterHours`: Overtime Pay only, `{defaultHours, minHours, maxHours}`.
+
+```json
+{"section": "PAY_RATE_BREAKUP", "expectedRevision": 4, "name": "Shift Allowance", "payslipName": "Shift", "calculationMethod": "PCT_OF_PAY_RATE", "value": 5, "countsAsWages": false, "statutoryCategoryIds": []}
+```
+
+**A-33, validate while typing.**
+- The body is the A-32 form, plus an optional `componentId` (when editing) and a `requestId`, which is echoed back.
+- Returns `{requestId, revision, ok, problems[], warnings[], checks, pctUse, methods[], effectiveMethod, unitLabel, baseCandidates[], droppedBaseItems[], formulaText, limitsText}`.
+- Rule problems never make it a 422.
+- **Errors:**
+  - 404 for an unknown structure or component, or when there is no draft.
+  - 400 for a new component without a section.
+
+**A-34, save an edited component.**
+- Send the whole form (the A-32 fields without `section`).
+- 404 when the draft has no such component.
+
+**A-35, active or inactive.**
+- Body: `{"active": false, "expectedRevision": 5}`.
+- Basic Pay, the balance, Statutory Bonus and Earned Leave can't be made inactive (422). Each component's `canBeInactive` (A-28) says whether the action is allowed.
+- Making a component active again can be refused when the inside of the pay rate would go over 100%.
+
+**A-36, delete a component.**
+- Only a component added in this draft, and not used as a base anywhere else, can be deleted.
+- Built-ins, and components that are in an activated version, are refused (422). Each component's `canDelete` (A-28) says whether the action is allowed.
+
+**A-37, reorder the allowances.**
+- Body: `{allowanceIds[], expectedRevision}`. List every allowance of the draft, inactive ones too; at most 100.
+- **Errors:**
+  - 422 "The order must list every allowance of this draft exactly once."
+  - 422 when an allowance would use one that is worked out after it.
+
+**A-38, statutory switch row.**
+- Body: `{categories[{statutoryCategoryId, enabled}] (1 to 50), expectedRevision}`. Only the listed categories change.
+- Switching on is refused for a category that is inactive in the law and has no scheduled change that activates it.
+- An unknown category gives 422 "Unknown statutory category."
+
+**A-39, activation check.**
+- Body: `{"effectiveFrom": "2027-01-01"}`. It saves nothing.
+- Returns `{items[{status, text, code, componentIds}], canActivate, blockCount, warnCount, revision}`. `status` is OK, WARN or BLOCK.
+
+**A-40, activate.**
+- Body: `{"effectiveFrom": "2027-01-01", "note": "Adds Shift Allowance", "expectedRevision": 6}`. The note is at most 500 characters.
+- `effectiveFrom` must be today or later, and after every activated version's date.
+- Any BLOCK line gives 422, with each block as a `fieldErrors` entry. WARN lines come back in `warnings`.
+- **What happens on success:**
+  - The draft becomes ACTIVE and read-only.
+  - Vacancies published on or after the date get this version.
+  - Running vacancies keep their locked version.
+
+**A-41, Try it.**
+- **Body:** `{payRate, minimumDailyWage, units, hours, daysInMonth, workedShifts, workerAge, esicEligible, nightShift, employeePfAlreadyThisMonth, companyValues, serviceFeePercent, asOf}`.
+  - `payRate` and `minimumDailyWage` are required. `units` is also required on Piece Rate.
+  - `companyValues` is a map from component id to a number.
+- **Response:** `{structureId, vacancyType, versionId, versionNo, state, asOf, inputsUsed, assumptions[], serviceFeePercent, gstPercent, statutoryVersionsUsed[], earning, minimumWageFloor, minWageTopUp, lowDay, belowZero, benefitPayout, benefitPayoutLabel, lines[], statutoryRows[], totals, overtime, paidPerEvent[], notes[]}`.
+  - Amounts have 6 decimals.
+  - `benefitPayout` is WITH_EACH_CREDIT or INTO_FUND.
+- **Errors:**
+  - 422, for example "Overtime Pay must be between 1× and 3×." or "No value for “GST” on 01-Jan-2027."
+  - 404 for an unknown version.
+  - With several input problems, the message is "The Try it inputs have N problems. Fix them and try again."
+
+Enum values used on these screens:
+
+| Enum | Values |
+|---|---|
+| `kind` (ComponentKind) | BASIC_PAY, BALANCE_OF_PAY_RATE, ALLOWANCE, STATUTORY_BONUS, EARNED_LEAVE, OTHER_BENEFIT, OVERTIME_PAY, NIGHT_ALLOWANCE, WEEK_OFF_WORK_PAY, FESTIVAL_PAY, CANCELLATION_COMPENSATION, OTHER_EXTRA_PAY |
+| `calculationMethod` | PCT_OF_PAY_RATE, PCT_OF_COMPONENTS, FLAT_AMOUNT, DAYS_OF_PAY, MULTIPLE_OF_RATE |
+| `paidWhen` (PayEvent) | EVERY_SHIFT, NIGHT_SHIFT, WEEK_OFF_WORKED, FESTIVAL_WORKED, OVERTIME_HOURS, LATE_CANCELLATION |
+| `section` | PAY_RATE_BREAKUP, BENEFITS, EXTRA_PAY |
+
+### 6.4 Deduction Types (A-15 to A-18)
+
+| Id | Endpoint | Permission |
+|---|---|---|
+| A-15 | `GET /admin/payroll/deduction-types?status=` | `payroll.deduction_type_manage` OR `deduction.view` OR `deduction.create` |
+| A-16 | `POST /admin/payroll/deduction-types` | `payroll.deduction_type_manage` |
+| A-17 | `PUT /admin/payroll/deduction-types/{id}` | `payroll.deduction_type_manage` |
+| A-18 | `PATCH /admin/payroll/deduction-types/{id}/status` | `payroll.deduction_type_manage` |
+
+**A-15, the list.** It feeds the Deduction Types screen, and the type picker and filter on the Deductions screens.
+- `status` is optional: ACTIVE or INACTIVE.
+- Returns `[{id, name, payslipName, needsApproval, displayOrder, status, createdAt, updatedAt}]`, in screen order.
+- Seeded types:
+  - Food, Accommodation and Travel, which need no approval;
+  - Custom (payslip name "Other deduction"), which needs approval.
+
+```json
+[{"id": "7d000000-0000-0000-0000-000000000004", "name": "Custom", "payslipName": "Other deduction", "needsApproval": true, "displayOrder": 4, "status": "ACTIVE", "createdAt": "2026-12-23T06:00:00Z", "updatedAt": "2026-12-23T06:00:00Z"}]
+```
+
+**A-16, add a type, and A-17, edit a type.**
+- Body: `{name, payslipName, needsApproval}`.
+  - `name` is at most 100 characters, and unique ignoring capitals and spaces.
+  - `payslipName` is at most 100 characters; blank means the same as the name.
+  - `needsApproval` is required.
+- Returns `{deductionType, message}`, for example the message "Added Uniform wash. No code change needed."
+  - A new type goes last and starts Active.
+  - A rename also shows on old credits.
+- **A Super Admin is needed** to add a type with `needsApproval: false`, or to switch an existing type from true to false.
+  - Anyone else gets 403 `ACCESS_DENIED` with the generic message "You do not have permission to perform this action".
+  - So hide or disable that choice for anyone who is not a Super Admin.
+- **Errors:**
+  - 400 "Request validation failed" when `name` or `payslipName` is longer than 100 characters.
+  - 422 with `fieldErrors`:
+    - `name`: "Name is required."; "“<name>” already exists (names ignore capital letters and spaces)."
+    - `needsApproval`: "Choose whether this type needs approval."
+  - 404 "Deduction type not found".
+
+```json
+{"name": "Uniform wash", "payslipName": "", "needsApproval": true}
+```
+
+**A-18, Active or Inactive.**
+- Body: `{"status": "INACTIVE"}`. It sets an explicit target; it is not a toggle.
+- An Inactive type can't be used for new deductions; existing deductions keep applying.
+
+### 6.5 Payroll Settings (A-42 to A-46)
+
+| Id | Endpoint | Permission |
+|---|---|---|
+| A-42 | `GET /admin/payroll/settings?asOf=` | `payroll.setup_view` |
+| A-43 | `GET /admin/payroll/settings/{key}/history` | `payroll.setup_view` |
+| A-44 | `POST /admin/payroll/settings` | Super Admin |
+| A-45 | `POST /admin/payroll/settings/preview` | Super Admin |
+| A-46 | `DELETE /admin/payroll/settings/{id}` | Super Admin |
+
+**A-42, the list.** Every setting, in screen order.
+- **A setting row:** `{key, group, groupLabel, label, type, unit, changesOnlyFromFirstOfMonth, usedFor, choices[{value, label}], limits{min, minExclusive, max, wholeNumber}, current, upcoming[]}`.
+  - `type` is NUMBER, CHOICE, MONTH_DAYS, TIME_WINDOW or CANCELLATION_WINDOWS.
+  - `current` is the change in force; `upcoming[]` are the later changes.
+- **A change row:** `{id, key, value, displayValue, effectiveFrom, reason, status, createdBy, createdAt}`, where `status` is ACTIVE or CANCELLED.
+- Build the screen from this metadata. Don't hardcode the keys.
+
+**A-43, history.**
+- Change rows, newest first, CANCELLED ones included.
+- An unknown key is a 400.
+
+**A-44, schedule a change.**
+- Body: `{key, value, effectiveFrom, reason}`.
+  - `value` is raw JSON, shaped by the setting's `type` (table below).
+  - `effectiveFrom` must be a future date. For MONTH_DAYS it must be the 1st of a month.
+  - `reason` is required, at most 500 characters.
+- Returns `{setting, message, warnings[]}`, for example the message "Normal working-day hours changes to 9 hours from 01-Jan-2027. Until then the current value stays."
+- **Errors:** 422 with `fieldErrors`. The cases are:
+  - a value outside its limits;
+  - a second change on the same date;
+  - the value already in force ("That is already the value on <date>.");
+  - grace minimum, default and maximum out of order (minimum ≤ default ≤ maximum).
+
+```json
+{"key": "MONTH_DAYS", "value": {"mode": "FIXED", "days": 26}, "effectiveFrom": "2027-02-01", "reason": "Fixed 26-day month agreed"}
+```
+
+**A-45, preview.**
+- The same body; `reason` is not needed. It saves nothing.
+- Returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text}`. `text` includes a worked example for Month days and Cancellation.
+
+**A-46, cancel a future change.**
+- The change is kept, as CANCELLED. Returns `{setting, message, warnings[]}`.
+- **Errors:**
+  - 404 "Payroll setting change not found".
+  - 422 "This change was already cancelled."
+  - 422 "This value is in force since <date>. A value in force can't be cancelled; schedule a new change instead."
+
+**Value shapes by `type`:**
+
+| `type` | `value` | Field errors |
+|---|---|---|
+| NUMBER | `9` | Outside `limits` |
+| CHOICE | `"BLOCK"`: one of `choices[].value` | |
+| MONTH_DAYS | `{"mode": "CALENDAR"}` or `{"mode": "FIXED", "days": 26}`; `days` is 20 to 31 | `value.mode`: "Pick Calendar (CALENDAR) or Fixed (FIXED)." |
+| TIME_WINDOW | `{"start": "22:00", "end": "06:00"}` | "The start and end can't be the same time."; `value.start` and `value.end`: "Enter the time as HH:mm (24-hour), for example 22:00." |
+| CANCELLATION_WINDOWS | `[{"withinHours": null, "percent": 0}, {"withinHours": 24, "percent": 25}, {"withinHours": 12, "percent": 50}, {"withinHours": 3, "percent": 100}]`. The first window has no hours. The hours go down and the percent never goes down. | "Send the windows as a list, the first one without hours."; "Add at least one window after the first."; `value[i].withinHours` and `value[i].percent` |
+
+**The 26 keys, in screen order.** Groups (`groupLabel`):
+- MONTH_AND_TIME ("Month & time");
+- LEGAL_LIMITS ("Legal limits");
+- DEDUCTIONS ("Deductions");
+- PIECE_RATE ("Piece rate");
+- CANCELLATION ("Cancellation");
+- FUNDS ("Funds");
+- ALERTS ("Alerts");
+- ATTENDANCE_AND_VACANCY ("Attendance & vacancy");
+- BILLING ("Billing").
+
+| # | Key | Group | Label | Type, unit, limits | Value after the deploy |
+|---|---|---|---|---|---|
+| 1 | MONTH_DAYS | Month & time | Month days | MONTH_DAYS; changes only from the 1st of a month | New; seeded CALENDAR |
+| 2 | NORMAL_WORKING_DAY_HOURS | Month & time | Normal working-day hours | NUMBER, hours, 1 to 24 | Copied from the old payroll rate |
+| 3 | NIGHT_SHIFT_WINDOW | Month & time | Night shift window | TIME_WINDOW | New; seeded 22:00 to 06:00 |
+| 4 | STATUTORY_MIN_BONUS_PERCENT | Legal limits | Bonus legal minimum | NUMBER, %, 0 to 100 | Copied |
+| 5 | BONUS_BASE_CEILING | Legal limits | Bonus base ceiling | NUMBER, ₹, above 0 | Copied |
+| 6 | STATUTORY_MIN_OVERTIME_MULTIPLIER | Legal limits | Overtime legal minimum multiplier | NUMBER, ×, 1 to 10 | New; seeded 2 |
+| 7 | STATUTORY_MIN_EL_DAYS_SALARY | Legal limits | EL floor (Salary) | NUMBER, days / month, 0 to 31 | New; seeded 1.25 |
+| 8 | SALARY_MIN_WAGE_CHECK_DAYS | Legal limits | Salary minimum-wage check: days | NUMBER, days, whole, 20 to 31 | The old STANDARD_MONTH_DAYS, renamed |
+| 9 | MAX_TOTAL_DEDUCTION_PERCENT | Deductions | Maximum total deductions | NUMBER, % of gross, 0 to 100 | New; seeded 50 |
+| 10 | MIN_WAGE_WALL | Deductions | Minimum-wage wall | CHOICE: ON, OFF | New; seeded ON |
+| 11 | PIECE_RATE_MIN_WAGE_TOP_UP | Piece rate | Minimum-wage top-up for Piece Rate | CHOICE: ON, OFF | New; seeded OFF |
+| 12 | CANCELLATION_WINDOWS | Cancellation | Cancellation Compensation windows | CANCELLATION_WINDOWS | New; seeded as in the table above |
+| 13 | CANCELLATION_PIECE_RATE_DAY_WAGE | Cancellation | Piece Rate one-day wage (for cancellation) | NUMBER, ₹, 0 or more | New; seeded 300 |
+| 14 | BONUS_EL_PAYOUT_OTHER | Funds | Bonus & EL payout: Daily / Hourly / Piece | CHOICE: WITH_EACH_CREDIT, INTO_FUND | New; seeded WITH_EACH_CREDIT |
+| 15 | BONUS_EL_PAYOUT_SALARY | Funds | Bonus & EL payout: Salary | CHOICE: WITH_EACH_CREDIT, INTO_FUND | New; seeded INTO_FUND |
+| 16 | GROSS_PAY_CAP_ENFORCEMENT | Alerts | Gross pay cap enforcement | CHOICE: WARN, BLOCK | Copied from the old payroll setting |
+| 17 | GRACE_PERIOD_DEFAULT_MINUTES | Attendance & vacancy | Grace period: default | NUMBER, minutes, whole, 0 to 240 | Copied |
+| 18 | GRACE_PERIOD_MIN_MINUTES | Attendance & vacancy | Grace period: minimum | NUMBER, minutes, whole, 0 to 240 | Copied |
+| 19 | GRACE_PERIOD_MAX_MINUTES | Attendance & vacancy | Grace period: maximum | NUMBER, minutes, whole, 0 to 240 | Copied |
+| 20 | EARLIEST_CHECK_IN_HOURS | Attendance & vacancy | Earliest check-in | NUMBER, hours, whole, 0 to 12 | New; seeded 2 |
+| 21 | FORGOTTEN_CHECKOUT_CUTOFF_HOURS | Attendance & vacancy | Forgotten check-out cut-off | NUMBER, hours, whole, 1 to 12 | New; seeded 4 |
+| 22 | AUTO_EXIT_ABSENCE_DAYS | Attendance & vacancy | Auto-exit absence days | NUMBER, days, whole, 1 to 31 | Copied |
+| 23 | AUTO_REFILL_MIN_DAYS_REMAINING | Attendance & vacancy | Auto-refill minimum days remaining | NUMBER, days, whole, 1 to 365 | Copied |
+| 24 | TRIAL_MAX_DAYS_SALARY | Attendance & vacancy | Trial max days (Salary) | NUMBER, days, whole, 1 to 31 | Copied |
+| 25 | TRIAL_MAX_HOURS_OTHER | Attendance & vacancy | Trial max hours (others) | NUMBER, hours, 1 to 24 | Copied |
+| 26 | GST_PERCENT | Billing | GST | NUMBER, %, 0 to 100 | Copied |
+
+**Where the old rate and setting keys went** (the frontend's `RATE_TYPES` and `SETTING_KEYS`):
+
+| Old key | Where it is now |
+|---|---|
+| EMPLOYEE_PF_PERCENT | EPF row "Employee PF" (WORKER, 12%, wage ceiling 15000) |
+| EMPLOYER_EPF_PERCENT | EPF row "Employer EPF" (COMPANY, 3.67%) |
+| EMPLOYER_EPS_PERCENT | EPF row "Employer EPS" (COMPANY, 8.33%; it stops at age 58 and its amount moves to Employer EPF) |
+| EMPLOYER_EDLI_PERCENT | EPF row "EDLI" (COMPANY, 0.5%) |
+| EMPLOYER_PF_ADMIN_PERCENT | EPF row "Admin Charges" (COMPANY, 0.5%) |
+| PF_WAGE_CEILING | The `wageCeiling` of a statutory row (seeded on Employee PF only) |
+| EMPLOYEE_ESIC_PERCENT | ESIC row "Employee ESIC" (WORKER, 0.75%) |
+| EMPLOYER_ESIC_PERCENT | ESIC row "Employer ESIC" (COMPANY, 3.25%) |
+| GRATUITY_PERCENT | GRATUITY row "Gratuity" (COMPANY, 4.81%) |
+| STANDARD_MONTH_DAYS | Renamed to the setting **SALARY_MIN_WAGE_CHECK_DAYS**. (MONTH_DAYS is a new, separate setting.) |
+| STATUTORY_MIN_BONUS_PERCENT, BONUS_BASE_CEILING, GST_PERCENT, NORMAL_WORKING_DAY_HOURS, TRIAL_MAX_DAYS_SALARY, TRIAL_MAX_HOURS_OTHER, AUTO_EXIT_ABSENCE_DAYS, GRACE_PERIOD_DEFAULT_MINUTES, GRACE_PERIOD_MIN_MINUTES, GRACE_PERIOD_MAX_MINUTES, AUTO_REFILL_MIN_DAYS_REMAINING | The setting with the same key |
+| DEFAULT_BONUS_PERCENT, DEFAULT_EL_PERCENT | Deleted. The defaults and limits are now the Statutory Bonus and Earned Leave components of each Pay Structure, and a vacancy picks its values through `payValues`. |
+| GROSS_PAY_CAP_ENFORCEMENT (old payroll settings) | The setting `GROSS_PAY_CAP_ENFORCEMENT` (CHOICE) |
+| `STATUTORY_HEADS = ["WAGE_BASE_TEST"]` | Gone. Use each component's `countsAsWages` tick. |
+
+The statutory figures above are the seeds from 01-Jan-2026, all rounded UP. The screen shows what A-19 returns.
+
+---
+
+## 7. Payroll credits, Retry now, anomalies, reports and month close
+
+Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), screens `cred`, `sweep`, `close` and `rep`.
+
+### 7.1 Retry now
+
+**C-33 `POST /admin/payroll/credits/sweep`** (`payroll.run_sweep`, no body)
+- `data` used to be a number. It is now `PayrollSweepResponse`:
+  - Counters: `absencesRecorded`, `assignmentsVisited`, `daysProcessed`, `creditsCreated`, `assignmentsSettled`.
+  - `problemCount` and `problems[{vacancyApplicationId, message}]`: the first 100 only.
+  - `waitingCount` and `waiting[{vacancyApplicationId, date, reason}]`: the first 100 only.
+- **What it is:** the "Retry now" behind the background crediting.
+  - It re-walks unsettled assignments up to yesterday and credits what is missing.
+  - It records absences, and runs the day-1 no-show and auto-exit rules.
+  - It is safe to run again at any time: it never credits a day twice.
+- **Until step 1h-4, it is the only thing that runs** the absences close-out, Salary week-off paid days, failed-credit retries, trial forfeits and settling. So an admin presses it once a day.
+- **What to show:**
+  - Label the button "Retry now".
+  - Show the counters and both lists, with "showing 100 of N" when a count is above 100.
+
+| `waiting[].reason` | Meaning |
+|---|---|
+| ATTENDANCE_MISSING | A working day of an active assignment has no attendance row yet |
+| APPROVAL_PENDING | A decision about the day is waiting for an admin. This also covers a day already paid whose overtime or week-off work still waits: only that extra is credited later. |
+| CHECKOUT_MISSING | The worker checked in but there is no check-out yet; fix it with the forgotten check-out flow |
+| UNITS_PENDING | A Piece Rate day whose units are not yet recorded and approved |
+| FIRST_DAY_PENDING | A Salary week-off before the worker's first attendance. It is paid once the worker has attended; a day-1 no-show gets nothing. |
+
+```json
+{"absencesRecorded": 3, "assignmentsVisited": 41, "daysProcessed": 118, "creditsCreated": 96, "assignmentsSettled": 2, "problemCount": 0, "problems": [], "waitingCount": 1, "waiting": [{"vacancyApplicationId": "a0000000-0000-0000-0000-000000000001", "date": "2026-12-22", "reason": "APPROVAL_PENDING"}]}
+```
+
+### 7.2 Credits
+
+**C-34 `GET /admin/payroll/credits`** (`payroll.view_credits`)
+- **New parameters:**
+  - `trial` (boolean): true lists only trial credits, false only the others.
+  - `payrollMonth` (`yyyy-MM`): only the credits paid in that month.
+- `creditTypes` is now DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK, CORRECTION.
+  - TRIAL and FESTIVAL are gone. Sending them gives 400 "Invalid value for parameter 'creditTypes'".
+  - A trial day is now a normal credit with `trial: true`.
+  - Today only DAY, SALARY_DAY, OVERTIME and WEEK_OFF_WORK are produced. FESTIVAL_WORK and CORRECTION come with Phase 2.
+- **Sort keys:** `creditDate` (the default, descending), `payrollMonth`, `creditType`, `status`, `netAmount`, `createdAt`.
+- **Row** (`PayrollCreditResponse`): `{id, vacancyApplicationId, workerId, companyId, attendanceId, creditDate, payrollMonth, creditType, trial, status, grossAmount, workerStatutoryTotal, companyStatutoryTotal, fundTotal, totalDeductionsApplied, netAmount, minWageTopUp, belowMinimumWage, overtimeMinutes, payrollMonthCloseId, correctsCreditId, createdAt}`.
+  - Removed: `grossEarning`, `basic`, `hra`, `conveyance`, `bonus`, `el`, `employeePf`, `employeeEsic`, `employerPfTotal`, `employerEsic`, `gratuity`.
+  - `netAmount`, which goes to the wallet, is gross minus worker statutory, minus the fund total, minus deductions. The server works it out.
+- The status values are unchanged: HELD, OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT, FORFEITED.
+- **What to do:**
+  - Show columns `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal` and `netAmount`.
+  - Add a `payrollMonth` column and filter.
+  - Flag `belowMinimumWage`, and show `minWageTopUp`.
+  - Resolve worker and company names once per page (§1.6).
+
+```json
+{"id": "c7000000-0000-0000-0000-000000000001", "vacancyApplicationId": "a0000000-0000-0000-0000-000000000001", "workerId": "d0000000-0000-0000-0000-000000000001", "companyId": "c0000000-0000-0000-0000-000000000001", "attendanceId": "ad000000-0000-0000-0000-000000000001", "creditDate": "2026-12-22", "payrollMonth": "2026-12", "creditType": "DAY", "trial": false, "status": "OPEN", "grossAmount": 800.000000, "workerStatutoryTotal": 96.000000, "companyStatutoryTotal": 163.240000, "fundTotal": 0.000000, "totalDeductionsApplied": 0.000000, "netAmount": 704.000000, "minWageTopUp": 0.000000, "belowMinimumWage": false, "createdAt": "2026-12-22T13:46:02Z"}
+```
+
+**C-35 `GET /admin/payroll/credits/{id}`** (`payroll.view_credits`)
+- It returns the list fields, plus:
+  - `versions`: `{vacancyPayStructureId, payStructureVersionId, payStructureVersionNo, minimumWageRateId}`.
+  - `earnings[]`: `{payComponentId, name, payslipName, kind, section, lineKind, insidePayRate, extraPayPart, goesTo, amount}`.
+    - `lineKind` is COMPONENT, MONTH_END_ADJUSTMENT or ARREARS.
+    - `goesTo` is WALLET or FUND.
+  - `statutory[]`: `{statutoryComponentId, statutoryComponentRateId, categoryCode, name, paidBy, reportField, ratePercent, baseAmount, amount, note}`.
+  - `deductions[]`: `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}`. The old `type` field is removed.
+  - `snapshot`: the settings and facts the engine used (`settings`, `monthDays`, `facts`, `statutoryVersions`, `eligibility`, `structureNotes`). Show it as a collapsed, read-only JSON view for support, and build no logic on its inner keys. Its `facts` hold a part day's `minutesInShift` and `share` (§11.8).
+- What to do: show the earnings, statutory rows and deductions as lists built from the data. Never recompute an amount.
+
+### 7.3 Anomalies
+
+**C-36 `GET /admin/payroll/anomalies`, C-37 `POST /admin/payroll/anomalies/{id}/resolve`** (`payroll.manage_anomalies`)
+- The `anomalyType` filter and the response add **MISSING_DOB**.
+- Its text: "No date of birth on file for this worker, so the statutory age rules (e.g. EPS stops at 58) used age 0."
+- All types: MISSING_UAN, MISSING_ESIC, MISSING_DOB, NEGATIVE_NET, DEDUCTION_CAPPED.
+
+### 7.4 Reports
+
+All four reports need `payroll.view_reports`, and their parameters are required. A missing one now gives 400 "Missing parameter '<name>'" instead of 500.
+
+| Report | What `month` means | Which credits count |
+|---|---|---|
+| Payslip | Payroll month | Payable only: OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT |
+| Salary sheet | Payroll month | Payable only |
+| ECR/ESIC file | Payroll month | Payable only |
+| Earning calendar | **Work** month (the credit's `creditDate`) | Every credit of that work month, HELD and FORFEITED included, with `status` and `payrollMonth` |
+
+Label the month pickers "Payroll month" or "Work month" to match.
+
+**C-40 `GET /admin/payroll/reports/payslip`** (`workerId`, `month`)
+- The response: `{workerId, workerCode, workerName, yearMonth, earnings[], workerStatutory[], companyStatutory[], deductions[], totalGross, totalWorkerStatutory, totalCompanyStatutory, totalDeductions, totalToFunds, totalNet, lineItems[]}`.
+- Added:
+  - `earnings[]`: `{payComponentId, name, kind, section, goesTo, amount}`;
+  - `workerStatutory[]` and `companyStatutory[]`, each `{statutoryComponentId, categoryCode, name, amount}`;
+  - `deductions[]`: `{deductionId, deductionTypeId, payslipName, reason, amount}`;
+  - `totalGross`, `totalWorkerStatutory`, `totalCompanyStatutory`, `totalToFunds`.
+- Removed totals: `totalGrossEarning`, `totalBasic`, `totalHra`, `totalConveyance`, `totalBonus`, `totalEl`, `totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`, `totalOvertimeGross`.
+- `lineItems[]` have the new credit row shape (C-34).
+- **Show `companyStatutory[]` and `totalCompanyStatutory` in a separate "Paid by the company, for information" block** (decided 24 Dec, as in the setup mockup v3.4). The company pays them, so they never reduce the worker's `totalNet`.
+
+**C-41 `GET /admin/payroll/reports/salary-sheet`** (`companyId`, `month`)
+- Row: `{workerId, workerCode, workerName, creditDaysCount, totalGross, earnings[], totalToFunds, totalWorkerStatutory, totalCompanyStatutory, statutory[], totalDeductions, totalNet}`.
+  - `statutory[]` is `{statutoryComponentId, categoryCode, name, paidBy, amount}`.
+- Removed: `totalGrossEarning`, `totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`.
+- `creditDaysCount` can be more than the days in the month, because late credits from earlier months are paid in this one.
+
+**C-39 `GET /admin/payroll/reports/ecr-esic-file`** (`companyId`, `month`)
+- Row: `{workerId, workerCode, workerName, uanNumber, esicNumber, fields[]}`.
+  - `fields[]` is `{reportField, categoryCode, paidBy, wages, amount}`.
+- Removed: `totalEmployeePf`, `totalEmployerPf`, `totalEmployeeEsic`, `totalEmployerEsic`.
+- Show one column or line per `reportField`.
+
+**C-38 `GET /admin/payroll/reports/earning-calendar`** (`workerId`, `month`)
+- Row: `{creditId, creditDate, payrollMonth, companyId, companyName, jobType, trial, status, gross, workerStatutory[], workerStatutoryTotal, fundTotal, deductions[], totalDeductionsApplied, net}`.
+  - `jobType` takes the new credit types.
+  - `deductions[]` now has `deductionTypeId` and `deductionTypeName`.
+- Removed: `employeePf`, `employeeEsic`, and `deductions[].type`.
+
+### 7.5 Month close: same path, new behaviour
+
+The endpoints are unchanged (`payroll.close_month`):
+- `GET /admin/payroll/month-close/{companyId}/{yearMonth}`;
+- `POST .../close-earnings`;
+- `POST .../close-fully`;
+- `POST .../challan-details`.
+
+What changed:
+- **A month must have ended (IST) before it can be closed.** Both closes give 422, for example: "December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027."
+- Both closes move credits by `payrollMonth`, and leave HELD credits alone.
+- A day approved after the earnings close, but before the full close, still counts in that month.
+- **The wrong state is still a 500** (`INTERNAL_ERROR`), not a 422:
+  - close-earnings needs the month OPEN;
+  - close-fully needs it EARNINGS_CLOSED.
+
+  Enable each button only in the right state, and keep both disabled for the current and future months.
+- GET on a month never closed: 404 "No month-close record yet for this company and month - nothing has been closed."
+- The response is unchanged: `{id, companyId, yearMonth, state, earningsClosedAt, fullyClosedAt, trrn, challanNumber, challanFiledAt, creditsAdvanced}`.
+
+---
+
+## 8. Deductions
+
+Screens: Deductions and the deduction modal. The type picker and filter come from A-15 (§6.4). The permissions are unchanged: `deduction.view`, `deduction.create`, `deduction.approve`.
+
+**C-42 `GET /admin/deductions`**
+- The `types` query parameter is removed; it is ignored if sent. Use `deductionTypeIds` instead: UUIDs, as a repeated parameter.
+- In each row, `deductionType` is replaced by `deductionTypeId` and `deductionTypeName` (the type's current name).
+- Sort keys: `amount`, `recurring`, `approvalStatus`, `createdAt`. There is no default sort.
+  - Sorting by `deductionType` gives 400 "Cannot sort by 'deductionType'. Allowed fields: amount, approvalStatus, createdAt, recurring".
+
+**C-43 `POST /admin/deductions`**
+- The body's `deductionType` enum (FOOD, ACCOMMODATION, TRAVEL, CUSTOM) is replaced by `deductionTypeId` (a UUID, required). Leaving it out gives 400.
+- An unknown type gives 404 "Deduction type not found".
+- An Inactive type gives 422, with a field error on `deductionTypeId`: "“<Name>” is Inactive. Pick an active deduction type."
+- Whether the deduction needs approval comes from the type's `needsApproval`, fixed when the deduction is made.
+
+```json
+{"deductionTypeId": "7d000000-0000-0000-0000-000000000001", "amount": 120.00, "recurring": false, "reason": "Canteen, week 51"}
+```
+
+Only `deductionTypeId` is new in that example; the other fields are unchanged and shown for context.
+
+**C-44 `POST /admin/deductions/bulk`**
+- The same body change as C-43.
+- An unknown or Inactive type fails the whole request (404 or 422).
+
+**C-45 `GET /admin/deductions/{id}`**
+- The same response change as C-42.
+
+**C-46 `POST /admin/deductions/{id}/decide`**
+- The same response change as C-42.
+- A deduction needs a decision only if its type needed approval when the deduction was made. The old rule, "the type is CUSTOM", is gone.
+
+What to do:
+- Use A-15 with `status=ACTIVE` for the picker, and all types for the filter.
+- Show `deductionTypeName`.
+
+---
+
+## 9. Errors
+
+### 9.1 Codes
+
+Every error uses the envelope from §1.4.
+
+| Code | HTTP | When |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Bean validation fails; the message is "Request validation failed" and the details are in `fieldErrors`. Also an invalid enum or UUID in a parameter ("Invalid value for parameter '<name>'"), an unknown sort key, an upload that is too large, and the service's own 400s. **New: a missing required query parameter is now 400 "Missing parameter '<name>'"; it used to be a 500.** |
+| `MALFORMED_REQUEST` | 400 | The body is missing or can't be parsed: "Request body is missing or malformed". This includes an unknown enum value inside the JSON body, and a plain `boolean` or `integer` field left out of the body, which Swagger may not list as required (for example `lunchPaid` in the cost preview and the vacancy form): always send those fields. |
+| `UNAUTHENTICATED` | 401 | Not signed in: "Authentication is required" |
+| `UNAUTHORIZED` | 401 | Raised by the auth flows (unchanged) |
+| `ACCESS_DENIED` | 403 | A missing permission; a non-Super Admin on a Super Admin endpoint; or a deduction type with `needsApproval: false` without a Super Admin. The message is always "You do not have permission to perform this action". |
+| `MUST_CHANGE_PASSWORD` | 403 | A forced password change is pending (unchanged) |
+| `RESOURCE_NOT_FOUND` | 404 | An unknown record, for example "Deduction type not found", "This Pay Structure has no draft. Start one first.", "Designation switch change not found", "Payroll setting change not found", or no pay terms (A-10) |
+| `NOT_FOUND` | 404 | An unknown endpoint: "No such endpoint". This includes the removed ones (see the note below). |
+| `METHOD_NOT_ALLOWED` | 405 | "HTTP method not supported for this endpoint" |
+| `CONFLICT` | 409 | A duplicate ("This conflicts with an existing record ..."), an optimistic lock ("This record was changed by someone else just now - please refresh and try again"), or a stale Pay Structure `expectedRevision` or a second draft |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | "Content-Type must be application/json" |
+| `BUSINESS_RULE_VIOLATION` | 422 | A business rule refused the request. **It can now carry `fieldErrors`**: one entry per problem, and `field` may be left out. Used by vacancy `payValues`, `overtimeAllowed` and publish; Statutory; Pay Structures; Settings; designation switches; and deduction types. With several problems, the message is "The change has N problems. Fix them and try again." (or the vacancy wording in §4.2). |
+| `DAY_CREDITED` | 422 | **New.** The day is credited to payroll, so its attendance is locked (§9.2) |
+| `CHECK_IN_CLOSED` | 422 | **New.** A check-in outside every shift's check-in window. Nothing is saved. |
+| `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time, or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
+| `PAYROLL_RATE_NOT_CONFIGURED` | 500 | A Payroll Setting has no value for a date. The old name is kept. |
+| `INTERNAL_ERROR` | 500 | Anything unexpected: "An unexpected error occurred". This includes month close in the wrong state. |
+
+Calling a removed endpoint is expected to give 404 `NOT_FOUND` "No such endpoint". The one exception is `GET /admin/vacancies/type-field-config`: it now matches `GET /admin/vacancies/{id}`, so it gives 400 "Invalid value for parameter 'id'". Both results were worked out from the mappings, not run.
+
+### 9.2 Attendance lock messages
+
+| Situation | Code | Message |
+|---|---|---|
+| Manual entry on a credited day | 422 `DAY_CREDITED` | "The shift of <d MMM yyyy> is already credited to payroll, so its attendance is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which isn't available yet." |
+| Manual entry on a week-off paid as a day off | 422 `DAY_CREDITED` | "The week-off of <d MMM yyyy> is already credited to payroll as a paid day off, so attendance can't be entered for it. That change needs a payroll correction, which isn't available yet." |
+| Units on a credited day | 422 `DAY_CREDITED` | "The shift of <d MMM yyyy> is already credited to payroll with its approved units, so units can't be recorded again. A different count needs a payroll correction, which isn't available yet." |
+| Approve or reject on a credited day (not OVERTIME or WEEK_OFF_WORK) | 422 `DAY_CREDITED` | "The shift of <d MMM yyyy> is already credited to payroll, so this request can't be decided any more: on a credited day only overtime and week-off work can still be approved or rejected. Any other change needs a payroll correction, which isn't available yet." |
+| Any attendance change on a settled assignment | 422 `BUSINESS_RULE_VIOLATION` | "This assignment's pay is settled, so its attendance can't be changed; that needs a payroll correction, which isn't available yet." |
+
+How to handle errors:
+- Show `error.message` as it is.
+- When `fieldErrors` is present, put each message next to its field. Show entries without a `field` at the top of the form.
+
+---
+
+## 10. Permissions
+
+### 10.1 Codes deleted and added
+
+| Migration | Deleted | Added |
+|---|---|---|
+| V67 | `vacancy.view_applicants`, `vacancy.assign_worker` (no endpoint ever checked them) | |
+| V68 | | `payroll.setup_view` ("View payroll setup: statutory components, pay structures and payroll settings") |
+| V69 | `pay_component.view`, `pay_component.create`, `pay_component.toggle_status`, `pay_component_statutory_mapping.view`, `pay_component_statutory_mapping.create`, `pay_component_statutory_mapping.toggle_status` | |
+| V70 | `payroll_rate.view`, `payroll_rate.create`, `payroll_rate.toggle_status`, `payroll_setting.view`, `payroll_setting.create`, `payroll_setting.toggle_status` | |
+| V71 | | `payroll.deduction_type_manage` |
+| V76 | `vacancy.manage_field_config` | |
+
+- No code was renamed.
+- The deleted codes are **not** remapped. Roles that held them simply lose them, along with the menu entries they gated.
+- **The two new codes are granted to no role.** Until a Super Admin grants them (§10.5), only a Super Admin can open Payroll Setup or the Deduction Types screen.
+
+### 10.2 Endpoint to permission
+
+| Area | Endpoints | Permission |
+|---|---|---|
+| Attendance | Check-in, check-out | `attendance.record` |
+| Attendance | Manual entry, bulk manual entry, units | `attendance.manual_entry` |
+| Attendance | Forgotten check-out | `attendance.mark_forgotten_checkout` |
+| Attendance | GET by id, settings GET, daily and monthly reports, history (A-6), approvals queue (A-1), summary (A-2) | `attendance.view` |
+| Attendance | Approve, reject, bulk approve (A-3 to A-5) | `attendance.approve` |
+| Vacancy | List, GET by id, cost preview, type rules (A-7), pay options (A-8), cost preview POST (A-9), pay terms (A-10) | `vacancy.view` |
+| Vacancy | Create; update; publish | `vacancy.create`; `vacancy.edit`; `vacancy.publish` |
+| Vacancy | Assign; remove | `vacancy_application.assign`; `vacancy_application.remove` |
+| Masterdata | Designations; skill categories; worker filter options | `designation.*`; `skill_category.*`; `workers.view` (unchanged) |
+| Masterdata | Designation statutory switches GET (A-12) | `payroll.setup_view` |
+| Payroll Setup | Statutory reads (A-19, A-20); Pay Structure reads (A-25 to A-28) and Try it (A-41); settings reads (A-42, A-43) | `payroll.setup_view` |
+| Payroll Setup | Deduction types list (A-15) | `payroll.deduction_type_manage` OR `deduction.view` OR `deduction.create` |
+| Payroll Setup | Deduction types add, edit, status (A-16 to A-18) | `payroll.deduction_type_manage`. Choosing `needsApproval: false` also needs a Super Admin. |
+| Payroll | Retry now (C-33) | `payroll.run_sweep` |
+| Payroll | Credits list and detail | `payroll.view_credits` |
+| Payroll | Anomalies list and resolve | `payroll.manage_anomalies` |
+| Payroll | Reports | `payroll.view_reports` |
+| Payroll | Month close | `payroll.close_month` |
+| Deductions | List and GET; create and bulk; decide | `deduction.view`; `deduction.create`; `deduction.approve` |
+
+### 10.3 Super Admin only
+
+These endpoints check for a Super Admin, not a permission code. A role can't grant them.
+- `PUT /admin/attendance/settings/{companyId}` (unchanged).
+- A-11: `PUT /admin/masterdata/designations/{id}/gross-pay-cap`.
+- A-13 and A-14: designation statutory switches PUT and DELETE.
+- A-21 to A-24: statutory create, new version, preview and cancel.
+- A-29 to A-40: every Pay Structure draft write, validate, activation check and activate.
+- A-44 to A-46: settings change, preview and cancel.
+- `POST /admin/uniform/settings` and `POST /admin/uniform/settings/{id}/status` (unchanged).
+
+Everyone else gets 403 `ACCESS_DENIED`. Hide or disable these buttons for anyone who is not a Super Admin.
+
+### 10.4 Detecting a Super Admin
+
+- `GET /admin/account/me` returns `superAdmin: true` for a Super Admin. Its other fields are `id`, `username`, `email`, `fullName`, `roles`, `authorities` and `mustChangePassword`.
+- `GET /admin/account/my-permissions` returns `["*"]` for a Super Admin.
+  - It is refused with 403 `MUST_CHANGE_PASSWORD` while a forced password change is pending.
+  - `me` keeps working in that state.
+- Gate on either one, but treat `"*"` as "every permission". The server still checks every request.
+
+### 10.5 Granting the new codes
+
+- A Super Admin adds `payroll.setup_view` and `payroll.deduction_type_manage` to staff roles on the existing Roles screen.
+  - `GET /admin/permissions` lists the codes.
+  - `PUT /admin/roles/{id}` (`admin_roles.edit`) **replaces** the role's whole `permissionCodes` list, so send the complete list.
+- An admin can't grant a permission they don't hold. They get 422 "You cannot grant a permission you do not hold yourself." So at first only a Super Admin can grant the two new codes.
+
+### 10.6 Gates to change in atw-admin
+
+- Remove the checks on every deleted code (menu entries, Field Config, Payroll Configuration, the vacancy form, attendance settings).
+- Gate Statutory, Pay Structures and Payroll Settings on `payroll.setup_view`.
+- Gate Deduction Types on `payroll.deduction_type_manage`.
+- Gate the Super Admin-only buttons on the Super Admin check (§10.4).
+
+The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md).
+
+---
+
+## 11. Behaviours the UI must reflect
+
+### 11.1 Credits happen in the background; Retry now catches up
+- A day is credited **in the background, moments after it becomes final**. A day becomes final on:
+  - a check-out;
+  - an approval or a rejection;
+  - a self-approved manual entry;
+  - units being recorded.
+- So right after the action, `credited` can still be false. Fetch the day again (A-6, or the report) before showing it as credited.
+- Retry now (C-33) catches up on anything missed and explains what is waiting. Until step 1h-4, an admin presses it once a day.
+
+### 11.2 Credited days are locked
+- Once `credited` is true, the day's attendance can't change.
+- Refused with 422 `DAY_CREDITED`:
+  - manual entry and units;
+  - approve or reject of MANUAL_ENTRY, FORGOTTEN_CHECKOUT, LATE_ARRIVAL, NORMAL_DAY and UNITS.
+- Only the OVERTIME decision (with fewer minutes allowed) and the WEEK_OFF_WORK decision can still be decided.
+- Any other change needs a payroll correction (Phase 2).
+- In the UI: turn off the edit actions on a credited row, and show a lock badge.
+- The approvals queue item has no `credited` flag yet (§1.6). There, show the 422 text.
+
+### 11.3 Settled assignments refuse changes
+- An assignment is settled once all three are true:
+  - it has ended (or its vacancy's end date has passed);
+  - every employed day is credited or pays nothing;
+  - no HELD credit is left.
+- After that, manual entries and units get 422 "This assignment's pay is settled, so its attendance can't be changed; that needs a payroll correction, which isn't available yet."
+- In bulk entry, this fails only that one entry.
+- Extending the vacancy's end date reopens the assignment.
+
+### 11.4 Approvals: one row per decision, Reject, bulk approve and the queue
+- One day can have several decisions at once, for example MANUAL_ENTRY and OVERTIME.
+- Each decision has its own status, requester, decider, minutes or units, and `overdue` flag.
+- A request replaced by a newer one becomes CANCELLED, with `supersededAt` set. `approvalHistory` keeps all of them.
+- **Maker-checker:** the maker of a request can't decide it; a different admin holding `attendance.approve` must. Two exceptions:
+  - a decision is SELF_APPROVED at once when no other active admin holds `attendance.approve`;
+  - the admin who flagged a forgotten check-out may approve it.
+- Reject always needs a reason. Its effect depends on the subject (§3.4, A-4).
+- Bulk approve takes up to 200 ids. Each is approved as it stands, and partial success is normal.
+- **The queue screen needs:**
+  - tabs per subject, with the A-2 counts;
+  - an overdue filter;
+  - row checkboxes for bulk approve;
+  - a reject dialog with a reason;
+  - an approve dialog with minutes, units or a check-out time for the matching subjects.
+
+### 11.5 Manual entry and the normal-day mode
+- Companies have a 4th approval mode, `normalDayApprovalMode`, AUTO by default. When it is MANUAL, every on-time check-in opens a NORMAL_DAY decision that must be decided before the day is credited.
+- The overtime mode now defaults to **MANUAL** for companies with no settings of their own. Companies with their own settings keep their choice.
+- A manual entry opens MANUAL_ENTRY, plus OVERTIME and WEEK_OFF_WORK when those modes are MANUAL. The refusal order is in §3.3 (C-6).
+
+### 11.6 Check-in window and check-out closing time
+- **The check-in window** opens `EARLIEST_CHECK_IN_HOURS` (default 2) before the shift starts, and closes at the shift end.
+  - A night shift belongs to the date it starts on.
+  - When two windows overlap, the next shift wins.
+  - Outside every window: 422 `CHECK_IN_CLOSED`.
+- **The closing time for check-out** is the earlier of:
+  - the shift end plus `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (default 4);
+  - the moment the next date's check-in window opens.
+
+  It is never before the shift end itself.
+- Examples with the defaults (4 and 2 hours):
+
+| Shift | Check-out closes at |
+|---|---|
+| 09:00 to 18:00 | 22:00 |
+| 22:00 to 06:00 | 10:00 the next day |
+| 06:00 to 02:00 | 04:00 |
+| 08:00 to 08:00 (24 hours) | 08:00 |
+
+- At or after closing: 422 `CHECK_OUT_CLOSED`, and the day is flagged as a forgotten check-out.
+- **Day 1** is the first shift whose check-in window is still open when the worker is accepted.
+- In the UI: show the window and the closing time on the punch screen. Treat `CHECK_OUT_CLOSED` as "flagged for approval", not as a plain failure.
+
+### 11.7 Forgotten check-out
+- A day can be flagged in four ways:
+  - by hand (C-7), once the shift has ended;
+  - automatically, when a check-out comes too late;
+  - automatically, when the worker checks in for a later shift;
+  - automatically, when the assignment ends while the worker is checked in. This includes removing the worker (§4.4).
+- The check-out is pre-filled at the scheduled shift end, or at the moment the assignment ended if that came first.
+  - `checkOutPrefilled` is true, and no overtime is recorded.
+- The approver may move the time **earlier** (`checkOutAt` on A-3). A forgotten check-out can't be rejected.
+
+### 11.8 Part days are paid by their share of the shift
+- The server pays day pay × the minutes present inside the shift ÷ the shift minutes, for Salary, Daily and Hourly. Example: present 13:00 to 18:00 on a 09:00 to 18:00 shift paid ₹800 gives 5/9 × ₹800 = ₹444.44.
+- Piece Rate still pays units × rate. Only its minimum-wage floor shrinks by the share.
+- An unpaid lunch is taken off in proportion. A check-in within the grace period counts from the shift start.
+- The credit's `snapshot.facts` records `minutesInShift` and `share`. Show the snapshot only as read-only JSON (§7.2), and build no logic on its keys.
+- In the UI: never assume a full day. Show the amount the server sends.
+
+### 11.9 Trial clock and HELD, released and forfeited credits
+- How the trial is counted:
+  - a Salary trial counts days;
+  - every other type's trial counts **paid hours inside the shift**, from final days only, never overtime.
+- Trial days are normal credits with `trial: true`. The TRIAL credit type no longer exists.
+- In an **unpaid** trial, the credits stay **HELD**:
+  - when the worker passes the trial, they are **released** and paid in the next open payroll month;
+  - if the assignment finishes without a pass, they become **FORFEITED**.
+- Month close leaves HELD credits alone, and the payslip doesn't count them.
+- In the UI: show the `trial` flag, and the HELD, released and forfeited states.
+
+### 11.10 Overtime is its own approval
+- Overtime is recorded only from a check-out.
+  - It is never more than the time from the scheduled shift end to the check-out.
+  - It is paid only when the vacancy allows overtime.
+- It is credited as its own OVERTIME credit, on top of the day's credit.
+- A pending OVERTIME or WEEK_OFF_WORK decision **doesn't hold the day back**. The day is credited, and the extra credit follows once the decision is approved.
+- The approver may allow fewer minutes. Rejecting pays no overtime.
+
+### 11.11 Salary week-offs are paid by the walk
+- A Salary assignment gets a `SALARY_DAY` credit for **every employed calendar day**, worked days and week-offs alike, so a full month pays the whole salary.
+- Daily, Hourly and Piece Rate get a `DAY` credit only for the days worked.
+- A week-off before the worker's first attendance waits, with the reason `FIRST_DAY_PENDING`.
+- A rejected manual entry on a week-off becomes an unworked WEEK_OFF, and it is still paid as a day off.
+- **The one exception to "a waiting day never holds back later days":** a Salary worker's paid week-off waits while an earlier working day is still open. "Open" means:
+  - no attendance row yet;
+  - a pending MANUAL_ENTRY, FORGOTTEN_CHECKOUT, LATE_ARRIVAL or NORMAL_DAY decision;
+  - or no check-out.
+
+  Example: Sunday's paid day off waits while Saturday's manual entry waits for approval. Rejecting that entry can auto-exit the worker on Saturday, and a paid day off can't be taken back until Phase 2. Retry now lists the wait in `waiting[]`.
+
+### 11.12 Late credits go into the next open month
+- Each credit has two dates: `creditDate` (the work date) and `payrollMonth` (the month it is paid in).
+- A credit made after its work month was fully closed keeps its work date, but is paid in the **next month that isn't fully closed**. Examples: a late approval, or an unpaid trial passed later.
+- In the UI: show both dates. Filter the credits list by `payrollMonth` for payout views.
+
+### 11.13 Month close only after the month has ended
+- Close-earnings and close-fully give 422 until the month has ended (IST).
+- Both move credits by `payrollMonth`, and leave HELD credits alone.
+- A day approved between the earnings close and the full close still counts in that month.
+- In the UI: turn off both close buttons for the current and future months, and show each only in its right state (§7.5).
+
+### 11.14 Reports and the payslip use the payroll month
+- The payslip, salary sheet and ECR/ESIC file use the **payroll month**, and count payable credits only.
+- The earning calendar uses the **work month**, and shows every credit with its `status` and `payrollMonth` (§7.4).
+- `creditDaysCount` on the salary sheet can be more than the days in the month.
+
+### 11.15 Vacancy form rules
+- There is no Field Config. Lunch, trial and week-off days show for every type.
+- The payout frequency is fixed per type and read-only (A-7).
+- **The trial unit depends on the type:**
+  - Salary uses days, up to `TRIAL_MAX_DAYS_SALARY`.
+  - The other types use hours, up to `TRIAL_MAX_HOURS_OTHER`.
+  - The wrong unit gives 400; going over the cap gives 422.
+  - A trial no worker could pass is refused at publish, and when a published vacancy's start moves later.
+- **Overtime:**
+  - The overtime switch shows only when `overtimeOffered` is true.
+  - The multiplier, the base and the "starts after" hours come from the Pay Structure.
+  - If "starts after" can't fit before the check-out closes, that is a quote **block**.
+- **Pay options:** one field per `editable` option, with its limits and unit, except Festival Pay, which stays hidden (A-8). The fixed values show read-only in the cost preview.
+- **Cost preview:**
+  - Use A-9 while the form is being typed, and C-17 for a saved vacancy.
+  - `blocks` would stop a publish; `warnings` don't.
+  - `grandTotal` includes the fee and GST.
+- **Pay terms are locked at publish** (A-10).
+  - After publish, `payValues`, `overtimeAllowed` and the trial can't change (Tier 1).
+  - A later Pay Structure change never affects a published vacancy.
+
+---
+
+## 12. Data after the deploy
+
+The user chose **keep and migrate**. The deploy is a normal one: migrations V67 to V80 run on Azure dev's existing data.
+
+| What | After the deploy |
+|---|---|
+| Companies, workers (KYC, face), vacancies, applications, attendance days | Kept |
+| Old attendance approvals (V78) | Copied into `approvals[]`. A pending one becomes PENDING. A decided forgotten check-out becomes APPROVED. The other decided ones keep their status. |
+| Company attendance settings (V78) | Kept. Companies without settings of their own now get the overtime mode MANUAL. `normalDayApprovalMode` starts AUTO. |
+| Vacancies that are not DRAFT (V73, V80) | They get pay terms (A-10) on their type's Pay Structure version 1, with the **default values** and `quoteSnapshot: {"backfilled": true}`, starting on the vacancy's first day (the earliest of its start date, first attendance day and publish day; V80), so all of its attendance can be credited. The old pay values (bonus %, EL, overtime terms, night allowance, cost snapshots) are dropped, not carried over. `payValues` is empty, which means the defaults. |
+| Vacancy payout frequency (V76) | Reset from the type: SALARY becomes MONTHLY, every other type DAILY. WEEKLY is gone. |
+| Vacancy trials (V77) | A trial saved in the unit the type doesn't use is cleared. Salary keeps days; the other types keep hours. |
+| Designations (V72) | A designation whose old PF, ESIC or Gratuity flag was off gets an Off switch for that category from 01-Jan-2026 (A-12). The old flags are dropped. |
+| Statutory (V68) | EPF, ESIC and GRATUITY, version 1 from 01-Jan-2026, with the rows in §6.5 |
+| Pay Structures (V69) | Salary, Daily, Hourly and Piece Rate, version 1 ACTIVE from 01-Jan-2026, "activated by" System. Piece Rate has no Overtime Pay. |
+| Payroll Settings (V70, V78) | The old rates and settings are copied (STANDARD_MONTH_DAYS becomes SALARY_MIN_WAGE_CHECK_DAYS), and the new keys are seeded (§6.5) |
+| Deduction types and deductions (V71) | Food, Accommodation, Travel and Custom are seeded. Existing deductions point to the matching type. |
+| **Payroll credits, credit deductions, anomalies, month-close rows (V74)** | **All deleted, by design.** Each deduction's "applied" mark is reset, so it is applied again to the new credits. |
+| Permissions (V67 to V76) | §10.1 |
+
+**Right after the deploy:**
+1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`). It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
+2. Check the result's `problems` and `waiting` lists.
+3. Then press Retry now once a day until step 1h-4 adds the background jobs.
+
+Azure keeps 7 days of automatic database backups.
+
+---
+
+## 13. Final table: old endpoint to new endpoint
+
+| # | Old endpoint | New endpoint(s) | What to do in the frontend |
+|---|---|---|---|
+| R-1 | `POST /admin/attendance/{attendanceId}/approve` | `POST /admin/attendance/approvals/{approvalId}/approve`, `.../reject`, `POST /admin/attendance/approvals/bulk-approve` | Decide each decision `id` from `approvals[]` or the queue. `editedCheckOutAt` becomes `checkOutAt` (FORGOTTEN_CHECKOUT only). Add Reject with a reason. Handle the own-request 422 and `DAY_CREDITED`. |
+| R-2 | `POST /admin/attendance/{attendanceId}/units/approve` | The same, on the UNITS decision | Optional `approvedUnits` (0 up to the units recorded, 2 decimals). Reject pays 0 units. |
+| R-3 | `GET /admin/vacancies/type-field-config` | `GET /admin/vacancies/type-rules`, `GET /admin/payroll/pay-options?vacancyType=` | Always show lunch, trial and week-off. Payout frequency is read-only. Build the pay fields from the options. |
+| R-4 | `PUT /admin/vacancies/type-field-config/{vacancyType}/{fieldKey}` | None | Delete the Field Config screen, route, menu entry and `vacancy.manage_field_config` checks |
+| R-5 | `PUT /admin/masterdata/designations/{id}/statutory-settings` | `PUT /admin/masterdata/designations/{id}/gross-pay-cap`; `GET` and `PUT /admin/payroll/designations/{designationId}/statutory`; `DELETE .../statutory/{switchId}` | The cap is its own Super Admin action. Add the dated switches panel. |
+| R-6 | `GET /admin/pay-components` | `GET /admin/payroll/pay-structures`, `GET .../{id}/versions/{versionId}` | Build the Pay Structures screen from the mockup |
+| R-7 | `POST /admin/pay-components` | `POST .../{id}/draft`, then `POST .../{id}/draft/components` | Edit through a draft with `expectedRevision`. Show `fieldErrors`. |
+| R-8 | `POST /admin/pay-components/bulk-status` | `PATCH .../{id}/draft/components/{componentId}/status` | One component at a time, then Activate |
+| R-9 | `GET /admin/pay-components/{id}` | `GET .../{id}/versions/{versionId}` | Read the component inside `sections[]` |
+| R-10 | `POST /admin/pay-components/{id}/status` | `PATCH .../draft/components/{componentId}/status` | `{active, expectedRevision}`. Built-ins can't be made inactive. |
+| R-11 | `GET /admin/pay-components/statutory-mappings` | The component's `statutoryCategoryIds` and `countsAsWages`; `PUT .../draft/statutory-categories` | Tick columns for the categories and "Counts as wages" |
+| R-12 | `POST /admin/pay-components/statutory-mappings` | `POST .../draft/components`, `PUT .../draft/components/{componentId}` | Set the ticks in the component form |
+| R-13 | `POST /admin/pay-components/statutory-mappings/bulk-status` | None | Remove |
+| R-14 | `GET /admin/pay-components/statutory-mappings/current` | `GET .../{id}/versions/{versionId}` (the version in force) | Read the ticks from the version |
+| R-15 | `GET /admin/pay-components/statutory-mappings/{id}` | `GET .../{id}/versions/{versionId}` | Read the ticks from the version |
+| R-16 | `POST /admin/pay-components/statutory-mappings/{id}/status` | `PUT .../draft/components/{componentId}` | Untick in a draft, then Activate |
+| R-17 | `GET /admin/payroll-rates` | `GET /admin/payroll/statutory-categories`, `GET /admin/payroll/settings` | Statutory rates are category rows; other rates are settings (§6.5) |
+| R-18 | `POST /admin/payroll-rates` | `POST /admin/payroll/statutory-categories/{id}/versions` (+ `/preview`), `POST /admin/payroll/settings` (+ `/preview`) | Changes are dated, need a reason, and are previewed first |
+| R-19 | `POST /admin/payroll-rates/bulk-status` | None | Remove. Only future changes can be cancelled. |
+| R-20 | `GET /admin/payroll-rates/current` | `inForce` (statutory), `current` (settings) | Read the values in force from the list endpoints |
+| R-21 | `GET /admin/payroll-rates/{id}` | `GET .../statutory-categories/{id}/versions`, `GET /admin/payroll/settings/{key}/history` | History views |
+| R-22 | `POST /admin/payroll-rates/{id}/status` | `DELETE .../statutory-categories/{id}/versions/{versionId}`, `DELETE /admin/payroll/settings/{id}` | Cancel a future change only |
+| R-23 | `GET /admin/payroll-settings` | `GET /admin/payroll/settings` | 26 keys with metadata, grouped by `group` |
+| R-24 | `POST /admin/payroll-settings` | `POST /admin/payroll/settings` (+ `/preview`) | `value` is raw JSON by type. A reason and a future date are needed. |
+| R-25 | `POST /admin/payroll-settings/bulk-status` | None | Remove |
+| R-26 | `GET /admin/payroll-settings/current` | `GET /admin/payroll/settings` (`current`) | Read `current` |
+| R-27 | `GET /admin/payroll-settings/{id}` | `GET /admin/payroll/settings/{key}/history` | Look up history by key, not id |
+| R-28 | `POST /admin/payroll-settings/{id}/status` | `DELETE /admin/payroll/settings/{id}` | Cancel a future change only |
+| C-1 | `GET /admin/attendance/settings/{companyId}` | Same | Show `normalDayApprovalMode` |
+| C-2 | `PUT /admin/attendance/settings/{companyId}` | Same | Send `normalDayApprovalMode`. Read the grace range from `GET /admin/payroll/settings`. |
+| C-3 | `GET /admin/attendance/{id}` | Same | Use `approvals[]` and `checkOutPrefilled`. Drop the `approval*` fields. Add WEEK_OFF. |
+| C-4 | `POST /admin/attendance/{vacancyApplicationId}/check-in` | Same | As C-3, plus handle `CHECK_IN_CLOSED` |
+| C-5 | `POST /admin/attendance/{vacancyApplicationId}/check-out` | Same | As C-3, plus handle `CHECK_OUT_CLOSED` (the day is flagged) |
+| C-6 | `POST /admin/attendance/manual-entry` | Same | Read `row.credited`, `row.approvals[]` and `approvalHistory[]`. `approvedBy` is removed. Handle the new 422s, including `DAY_CREDITED`. |
+| C-7 | `POST /admin/attendance/{attendanceId}/forgotten-checkout` | Same | As C-6. Show the pre-filled time. |
+| C-8 | `POST /admin/attendance/{attendanceId}/units` | Same | As C-6. At most 2 decimals. Handle `DAY_CREDITED` and the settled 422. |
+| C-9 | `POST /admin/attendance/manual-entry/bulk` | Same | 1 to 200 ids. Show the per-item failures. |
+| C-10 | `GET /admin/attendance/reports/daily` | Same | Remove the `approvalStatus` filter. Show the decisions, `credited` and WEEK_OFF. |
+| C-11 | `GET /admin/attendance/reports/monthly` | Same | The same row changes as C-10 |
+| C-12 | `GET /admin/vacancies` | Same | Drop the removed pay and cost fields. Read `payValues`. Payout frequency is DAILY or MONTHLY. |
+| C-13 | `GET /admin/vacancies/{id}` | Same, plus `GET /admin/payroll/vacancies/{vacancyId}/pay-terms` | As C-12. Show the locked terms of a published vacancy. |
+| C-14 | `POST /admin/vacancies` | Same, plus pay options and `POST /admin/payroll/cost-preview` | Send `payValues`. Send the trial field for the type. Show the overtime switch only if offered. |
+| C-15 | `PUT /admin/vacancies/{id}` | Same | As C-14, sending the full `payValues` set. The trial and `payValues` are Tier 1. |
+| C-16 | `POST /admin/vacancies/{id}/publish` | Same | Show `fieldErrors` and the publish `warnings` |
+| C-17 | `GET /admin/vacancies/{id}/cost-preview` | Same | Show `quote` (lines, statutory rows, totals, blocks), `locked` and `totalForHeadcount` |
+| C-18 | `GET /admin/masterdata/designations` | Same | Drop `pfEnabled`, `esicEnabled`, `gratuityEnabled` |
+| C-19 | `POST /admin/masterdata/designations` | Same | Drop the three flags |
+| C-20 | `GET /admin/masterdata/designations/{id}` | Same | Drop the three flags |
+| C-21 | `PUT /admin/masterdata/designations/{id}` | Same | Drop the three flags |
+| C-22 | `DELETE /admin/masterdata/designations/{id}/image` | Same | Drop the three flags |
+| C-23 | `PUT /admin/masterdata/designations/{id}/image` | Same | Drop the three flags |
+| C-24 | `DELETE /admin/masterdata/designations/{id}/skill-category` | Same | Drop the three flags |
+| C-25 | `PUT /admin/masterdata/designations/{id}/skill-category` | Same | Drop the three flags |
+| C-26 | `POST /admin/masterdata/designations/{id}/status` | Same | Drop the three flags |
+| C-27 | `GET /admin/masterdata/skill-categories` | Same | `designations[]` loses the three flags |
+| C-28 | `POST /admin/masterdata/skill-categories` | Same | `designations[]` loses the three flags |
+| C-29 | `GET /admin/masterdata/skill-categories/{id}` | Same | `designations[]` loses the three flags |
+| C-30 | `PUT /admin/masterdata/skill-categories/{id}` | Same | `designations[]` loses the three flags |
+| C-31 | `POST /admin/masterdata/skill-categories/{id}/status` | Same | `designations[]` loses the three flags |
+| C-32 | `GET /admin/workers/filter-options` | Same | `designations[]` loses the three flags |
+| C-33 | `POST /admin/payroll/credits/sweep` | Same | Label it "Retry now". Show the result object (counters, problems, waiting). |
+| C-34 | `GET /admin/payroll/credits` | Same | New types; the `trial` and `payrollMonth` filters; the new money columns |
+| C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions` |
+| C-36 | `GET /admin/payroll/anomalies` | Same | Add MISSING_DOB |
+| C-37 | `POST /admin/payroll/anomalies/{id}/resolve` | Same | Add MISSING_DOB |
+| C-38 | `GET /admin/payroll/reports/earning-calendar` | Same | Work month. Statutory lines and deduction type names. |
+| C-39 | `GET /admin/payroll/reports/ecr-esic-file` | Same | Payroll month. One line per `fields[]` entry. |
+| C-40 | `GET /admin/payroll/reports/payslip` | Same | Payroll month; payable credits only. Lists built from the data, and the new totals. |
+| C-41 | `GET /admin/payroll/reports/salary-sheet` | Same | Payroll month. `earnings[]`, `statutory[]` and the new totals. |
+| C-42 | `GET /admin/deductions` | Same, plus `GET /admin/payroll/deduction-types` | The `deductionTypeIds` filter. Show `deductionTypeName`. The sort keys changed. |
+| C-43 | `POST /admin/deductions` | Same | Send `deductionTypeId`, picked from the active types |
+| C-44 | `POST /admin/deductions/bulk` | Same | Send `deductionTypeId` |
+| C-45 | `GET /admin/deductions/{id}` | Same | Show `deductionTypeName` |
+| C-46 | `POST /admin/deductions/{id}/decide` | Same | Show `deductionTypeName`. Approval now comes from the type. |
+
+**New endpoints with no old counterpart.** Build these:
+- **Attendance:**
+  - `GET /admin/attendance/approvals` and `.../summary`: the queue and its badges.
+  - `GET /admin/attendance/{attendanceId}/history`: the day view.
+- **Vacancy:**
+  - `GET /admin/vacancies/type-rules`.
+  - `POST /admin/payroll/cost-preview`: the live cost box.
+  - `GET /admin/payroll/vacancies/{vacancyId}/pay-terms`.
+- **Payroll Setup:**
+  - The 4 Deduction Types endpoints.
+  - `POST /admin/payroll/statutory-categories`: create a category.
+  - The Pay Structures form-rules, validate, Try it, copy-from, order and activation-check endpoints.
+  - `POST /admin/payroll/settings/preview`.

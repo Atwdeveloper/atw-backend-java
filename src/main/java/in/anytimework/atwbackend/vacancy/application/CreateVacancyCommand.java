@@ -1,8 +1,7 @@
 package in.anytimework.atwbackend.vacancy.application;
 
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -15,8 +14,10 @@ import java.util.UUID;
  * on {@link in.anytimework.atwbackend.vacancy.domain.Vacancy} that is known at creation time, i.e.
  * every field except the system-assigned ones ({@code vacancyCode} is server-generated, {@code status}
  * always starts {@code DRAFT}, {@code headcountFilled} always starts 0, and
- * {@code firstApplicantAt}/{@code publishedAt}/every {@code cost*}/{@code minimumWageRateSnapshot}
- * column stays {@code null} until {@link in.anytimework.atwbackend.vacancy.domain.Vacancy#publish}).
+ * {@code firstApplicantAt}/{@code publishedAt} stay {@code null} until
+ * {@link in.anytimework.atwbackend.vacancy.domain.Vacancy#publish}). {@code payValues} are the company's picks for
+ * the Pay Structure's Benefits and Extra Pay, checked by payroll's {@code VacancyPayTermsService.checkDraftPayTerms}
+ * (with {@code overtimeAllowed}). There is no payout frequency: the service copies it from the type's rule.
  *
  * <p>Deliberately lighter validation than {@link UpdateVacancyCommand}: while {@code DRAFT}, no lock
  * tier applies at all - see {@code VacancyService.create}'s Javadoc for the exact, small set of checks
@@ -50,18 +51,15 @@ public record CreateVacancyCommand(
         boolean foodProvided,
         List<String> weekOffDays,
         boolean overtimeAllowed,
-        BigDecimal overtimeRateMultiplier,
-        Integer overtimeMinimumHours,
-        WageBase overtimeBase,
-        PayoutFrequency payoutFrequency,
-        BigDecimal bonusPercent,
-        BigDecimal elAmount,
+        List<VacancyPayValue> payValues,
         boolean transportSafetyConfirmed,
         Integer trialPeriodDays,
         Integer trialPeriodHours,
         boolean trialPeriodPaid,
         boolean autoRefillEnabled,
-        BigDecimal minimumRating,
-        BigDecimal nightAllowanceAmount
+        BigDecimal minimumRating
 ) {
+    public CreateVacancyCommand {
+        payValues = payValues == null ? List.of() : List.copyOf(payValues);
+    }
 }

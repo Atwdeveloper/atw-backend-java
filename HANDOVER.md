@@ -89,8 +89,10 @@ changes are needed between local and Azure — only these variables differ.
 2026-11-17 — the automation below didn't exist when §4's manual example was first written, and that
 example is now misleading if followed for an ongoing deploy):** `.github/workflows/deploy-backend.yml`
 (push to `develop`, or manual dispatch) builds the jar, pushes the image to ACR, then
-`.github/actions/backend-tasks` (`operation: deploy`) rebuilds the **entire** env-var set on every
-run from two sources and pushes it with one `az containerapp update --set-env-vars`:
+`.github/actions/backend-tasks` (`operation: deploy`) collects the variables from two sources and
+pushes them, with the new image, in one `az containerapp update --set-env-vars`. That command **adds
+or updates** the variables it is given and leaves every other variable on the container as it is
+(verified live on 2026-11-23): it does not rebuild the whole set. The two sources:
 - **Plain (non-secret) values** → an **Azure App Configuration** key-value, key named
   `backend-<kebab-case>`, **label `dev`**, ordinary text content-type (no Key Vault references or
   feature flags allowed here — the action rejects those). `backend-face-auth-base-url` becomes the
@@ -102,9 +104,12 @@ run from two sources and pushes it with one `az containerapp update --set-env-va
 - A setting must live in **exactly one** of the two stores — the action errors out if the same
   derived name exists in both, or if an App Configuration entry isn't a plain value.
 - Practical effect: **every variable in the tables below needs a matching `backend-*` entry in App
-  Configuration or Key Vault (labeled/scoped to this dev environment) to survive the next deploy** —
-  anything set only via a one-off `az containerapp update --env-vars` (as in §4's bootstrap example)
-  gets overwritten the next time this pipeline runs.
+  Configuration or Key Vault (labeled/scoped to this dev environment)**, so that the store, not the
+  container, is the source of truth. A variable set only by hand with `az containerapp update
+  --env-vars` (as in §4's bootstrap example) is overwritten at the next deploy when a store entry with
+  the same name exists, and otherwise **survives unnoticed**. Deleting a store entry does **not**
+  remove the variable from the container: removing it there is a separate, deliberate step
+  (`az containerapp update --remove-env-vars NAME`).
 
 ### Required outside a developer's own machine
 
@@ -396,7 +401,7 @@ empty V17 table (V21).
 ## 7. Validate the deployment (smoke test)
 
 Once running, against the app's public URL `<BASE>` (replace `<challengeId>`/`<otp>`/`<token>` with
-real values returned by each step — see **FRONTEND_HANDOVER.md** for the full endpoint reference):
+real values returned by each step — see **FRONTEND_HANDOVER.md**, the frontend entry point that links to every module's API reference):
 
 ```bash
 # 1. Health
@@ -462,7 +467,7 @@ dockerized Postgres/Redis/the app itself — see §9) and produces exactly the r
   just at its natural 15-minute expiry.
 - **Refresh-token reuse is detected, not just rejected.** Replaying a token that was already rotated
   away (not merely expired) revokes every token in that session's rotation chain, not just the
-  replayed one — see FRONTEND_HANDOVER.md §3.2.
+  replayed one — see FRONTEND_HANDOVER.md §9.2.
 - **OTP brute-force is rate-limited and the limit is actually enforced** (persists across concurrent
   attempts too) — 5 wrong codes locks the challenge; resends are cooldown- and count-limited. On top
   of that, `login`/`verify-otp`/`resend-otp`/`forgot-password`/`reset-password`/`accept-invite` now
@@ -530,7 +535,7 @@ quirk, unrelated to the app or to how Azure's build pipeline will behave.
 - **Business-date calculations (e.g. minimum-wage effective-dating) use `Asia/Kolkata` explicitly**
   (`ClockConfig`), independent of the container host's or JVM's default timezone — no `TZ` env var is
   needed for "today" to resolve correctly against Indian statutory dates.
-- See **FRONTEND_HANDOVER.md** for the complete API reference (every endpoint, every error code) and
+- See **FRONTEND_HANDOVER.md** (the frontend entry point: every error code, and links to each module's endpoint reference) and
   **postman/** for ready-to-import Postman collections, split by module (Auth & Account, RBAC &
   Staff, Masterdata, Health, Worker, Worker-KYC, Worker-FaceAuth, Company, Vacancy, Attendance, and
   Payroll) rather than bundled into one file — both are kept current as the API evolves. The Company

@@ -3,9 +3,11 @@
 Backend service for ATW, built with **Spring Boot 4.1** on **Java 25**, using **PostgreSQL**
 (schema managed by **Flyway**) and **Redis**.
 
-> **Current status:** this repo contains a small **smoke-test API** used to validate the Azure
-> deployment environment before real feature work begins. The temporary bits (the `testapi`
-> package and the `test_item` table) will be removed once the environment is proven.
+> **Current status:** the ATW admin API, a modular monolith with these modules: identity (admin login, RBAC,
+> staff), masterdata, company, worker, KYC, face authentication, vacancy, attendance, payroll and uniform, plus
+> internal document storage and notifications. The payroll redesign Phase 1 is built up to step 1h-3
+> (23 Dec 2026).
+> **Frontend developers: start at [`FRONTEND_HANDOVER.md`](FRONTEND_HANDOVER.md).**
 > **Deploying to Azure? See [`HANDOVER.md`](HANDOVER.md).**
 
 ## Tech stack
@@ -38,25 +40,37 @@ environment variables (defaults target `localhost`):
 
 Flyway applies migrations from `src/main/resources/db/migration` on startup.
 
-## Smoke-test endpoints
+## Health and API docs
 
 | Method | Path | Description |
 |---|---|---|
 | GET | `/actuator/health` | Health (open; shows db/redis detail when authenticated) |
-| GET | `/api/test/items` | List test items |
-| GET | `/api/test/items/{id}` | Get one (404 if missing) |
-| POST | `/api/test/items` | Create — body `{"name":"..."}` |
+| GET | `/swagger-ui.html` | Swagger UI, the interactive API docs (open; redirects to `/swagger-ui/index.html`) |
+| GET | `/v3/api-docs` | The OpenAPI JSON (open) |
+
+Every API path starts with `/api/v1`. Admin endpoints live under `/api/v1/admin/...` and need a bearer token
+from the two-step admin login (`POST /api/v1/admin/auth/login`, then `POST /api/v1/admin/auth/verify-otp`).
 
 ```bash
-curl -X POST http://localhost:8080/api/test/items \
-  -H "Content-Type: application/json" -d '{"name":"hello"}'
-curl http://localhost:8080/api/test/items
+curl http://localhost:8080/actuator/health
 ```
+
+## For frontend developers
+
+- Start at [`FRONTEND_HANDOVER.md`](FRONTEND_HANDOVER.md): environments, conventions, what changed, and a map
+  of every frontend document.
+- Azure dev: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io` (Swagger UI at
+  `/swagger-ui/index.html`).
+- Postman: import every file in [`postman/`](postman/): the collections plus the Local and Azure dev
+  environments.
+- Clickable mockups: [`docs/payroll-redesign-mockup.html`](docs/payroll-redesign-mockup.html) (Payroll Setup)
+  and [`docs/payroll-operations-mockup.html`](docs/payroll-operations-mockup.html) (attendance and payroll
+  operations).
 
 ## Build a container image
 
 ```bash
-docker build -t atw-backend:smoke .
+docker build -t atw-backend .
 ```
 
 See [`HANDOVER.md`](HANDOVER.md) for the full Azure deployment guide.

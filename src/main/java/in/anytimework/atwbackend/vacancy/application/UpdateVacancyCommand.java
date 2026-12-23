@@ -1,8 +1,7 @@
 package in.anytimework.atwbackend.vacancy.application;
 
-import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
-import in.anytimework.atwbackend.vacancy.domain.WageBase;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -27,11 +26,11 @@ import java.util.UUID;
  *   <li>Tier 1 (locks forever once {@code PUBLISHED}): {@code designationId}, {@code companyAddressId},
  *       {@code vacancyType}, {@code shiftStartTime}, {@code shiftEndTime}, {@code lunchDurationMinutes},
  *       {@code lunchPaid}, {@code foodProvided}, {@code weekOffDays}, {@code overtimeAllowed},
- *       {@code overtimeRateMultiplier}, {@code overtimeMinimumHours}, {@code overtimeBase},
- *       {@code payoutFrequency}, {@code bonusPercent}, {@code elAmount}, {@code transportSafetyConfirmed}.</li>
+ *       {@code payValues} (compared as a set), {@code transportSafetyConfirmed}, {@code trialPeriodDays},
+ *       {@code trialPeriodHours}, {@code trialPeriodPaid}. (The payout frequency is not a field: the service copies
+ *       it from the type's rule.)</li>
  *   <li>Tier 2 (locks only once {@code PUBLISHED} <em>and</em> a first applicant has joined):
- *       {@code startDate}, {@code trialPeriodDays}, {@code trialPeriodHours}, {@code trialPeriodPaid},
- *       {@code autoRefillEnabled}, {@code minimumRating}, {@code nightAllowanceAmount}.</li>
+ *       {@code startDate}, {@code autoRefillEnabled}, {@code minimumRating}.</li>
  *   <li>Directional once {@code PUBLISHED} (freely bidirectional while {@code DRAFT}): {@code payRate}
  *       (increase-only), {@code headcountRequired} (increase-only, and never below
  *       {@code headcountFilled} - that floor applies in every status, not only once published),
@@ -54,12 +53,7 @@ public record UpdateVacancyCommand(
         boolean foodProvided,
         List<String> weekOffDays,
         boolean overtimeAllowed,
-        BigDecimal overtimeRateMultiplier,
-        Integer overtimeMinimumHours,
-        WageBase overtimeBase,
-        PayoutFrequency payoutFrequency,
-        BigDecimal bonusPercent,
-        BigDecimal elAmount,
+        List<VacancyPayValue> payValues,
         boolean transportSafetyConfirmed,
         LocalDate startDate,
         Integer trialPeriodDays,
@@ -67,9 +61,11 @@ public record UpdateVacancyCommand(
         boolean trialPeriodPaid,
         boolean autoRefillEnabled,
         BigDecimal minimumRating,
-        BigDecimal nightAllowanceAmount,
         BigDecimal payRate,
         int headcountRequired,
         LocalDate endDate
 ) {
+    public UpdateVacancyCommand {
+        payValues = payValues == null ? List.of() : List.copyOf(payValues);
+    }
 }

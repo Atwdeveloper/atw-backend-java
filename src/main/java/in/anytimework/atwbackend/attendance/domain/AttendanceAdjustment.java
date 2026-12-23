@@ -24,8 +24,8 @@ import java.util.UUID;
  * just without the sibling fields that only matter for a row that can change after creation.
  *
  * <p>{@code oldValue}/{@code newValue} are plain stringified values, not typed per-field - a generic log
- * for ANY attendance field a future edit path might touch (today: only {@code checkOutAt}, via {@code
- * ManualAttendanceService.approveAttendance}'s {@code editedCheckOutAt}). {@code attendanceId} is a plain
+ * for ANY attendance field a future edit path might touch (today: only {@code checkOutAt}, when an approver moves a
+ * forgotten check-out earlier - {@code AttendanceApprovalService.approve}). {@code attendanceId} is a plain
  * UUID with a real DB foreign key (ON DELETE CASCADE - see the migration) but no JPA relationship back to
  * {@link Attendance} - this module owns both tables, so this is an intra-module reference kept as plain
  * as every cross-module one, consistent with this codebase's "no JPA relationship between satellite/audit

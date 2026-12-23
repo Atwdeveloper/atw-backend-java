@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -32,4 +33,14 @@ public interface WorkerRepository extends JpaRepository<Worker, UUID>, JpaSpecif
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select w from Worker w where w.id = :id")
     Optional<Worker> findByIdForUpdate(@Param("id") UUID id);
+
+    /**
+     * The worker's date of birth as ISO text ({@code yyyy-MM-dd}, or {@code ""} when none is on file), also for a
+     * soft-deleted worker: payroll still owes them for the days worked before the deletion. Empty only when the id
+     * never existed. Native on purpose, so the entity's {@code @SQLRestriction} doesn't hide a deleted worker; text,
+     * so the result doesn't depend on how the driver maps a SQL date.
+     */
+    @Query(value = "SELECT CASE WHEN w.date_of_birth IS NULL THEN '' ELSE to_char(w.date_of_birth, 'YYYY-MM-DD') END "
+            + "FROM worker w WHERE w.id = :workerId", nativeQuery = true)
+    List<String> findDateOfBirthTextIncludingDeleted(@Param("workerId") UUID workerId);
 }

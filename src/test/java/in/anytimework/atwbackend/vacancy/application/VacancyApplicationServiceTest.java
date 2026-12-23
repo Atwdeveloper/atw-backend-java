@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupSer
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
@@ -17,9 +18,12 @@ import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -36,10 +40,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -52,7 +58,9 @@ import static org.mockito.Mockito.when;
  * {@code VacancyRepository.findByIdForUpdate} being the only finder this class ever calls, asserted
  * below), {@link VacancyApplicationService#removeWorker}'s validation (including the
  * exitRating/removalReason-required-unless-companyCaused rule), and
- * {@link VacancyApplicationService#listApplications}.
+ * {@link VacancyApplicationService#listApplications}. Plan §18 AO-Q3: a removal publishes
+ * {@link VacancyAssignmentEndedEvent} as its last step, with the instant it recorded, and a refused one publishes
+ * nothing.
  */
 class VacancyApplicationServiceTest {
 
@@ -61,6 +69,7 @@ class VacancyApplicationServiceTest {
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final VacancyRefillSignalService refillSignalService = mock(VacancyRefillSignalService.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyId = UUID.randomUUID();
@@ -71,7 +80,13 @@ class VacancyApplicationServiceTest {
     private final UUID adminActorId = UUID.randomUUID();
 
     private VacancyApplicationService service() {
-        return new VacancyApplicationService(applications, vacancies, workerLookup, adminActorLookup, refillSignalService, clock);
+        return service(clock);
+    }
+
+    /** The service with its clock at {@code at}: for the tests that depend on the time of day. */
+    private VacancyApplicationService service(Clock at) {
+        return new VacancyApplicationService(applications, vacancies, workerLookup, adminActorLookup, refillSignalService,
+                events, at);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -80,14 +95,22 @@ class VacancyApplicationServiceTest {
         return new Vacancy("VAC0000001", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 headcountRequired, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy publishedVacancy(int headcountRequired) {
         Vacancy vacancy = draftVacancy(headcountRequired);
-        vacancy.publish(clock.instant(), new BigDecimal("500.00"), new BigDecimal("13.00"), new BigDecimal("3.25"),
-                new BigDecimal("4.81"), new BigDecimal("773.34"));
+        vacancy.publish(clock.instant());
+        return vacancy;
+    }
+
+    /** A PUBLISHED 09:00-17:00 Daily vacancy with 5 open slots, running {@code start} to {@code end}. */
+    private Vacancy publishedVacancyRunning(LocalDate start, LocalDate end, String... weekOffDays) {
+        Vacancy vacancy = new Vacancy("VAC0000002", companyId, companyAddressId, designationId, VacancyType.DAILY,
+                5, new BigDecimal("600.00"), start, end, LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
+                weekOffDays, false, PayoutFrequency.DAILY, List.of(), false, null, null, false, true, null);
+        vacancy.publish(clock.instant());
         return vacancy;
     }
 
@@ -243,6 +266,75 @@ class VacancyApplicationServiceTest {
 
         verify(vacancies).findByIdForUpdate(vacancyId);
         verify(vacancies, never()).findById(any());
+    }
+
+    // ---- directAssign: a worker assigned now must have a working day left (plan §18 AO-Q4) -------------------
+
+    @Test
+    void directAssign_whenNoWorkingDayIsLeftBeforeTheEndDate_isRefused_andChangesNothing() {
+        // 18:00 on Fri 27 Nov 2026, the vacancy's last day: its 09:00-17:00 shift has ended, so a worker assigned now
+        // could first work on Sat 28 Nov, after the end date.
+        Clock evening = Clock.fixed(Instant.parse("2026-11-27T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+
+        assertThatThrownBy(() -> service(evening).directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy has no working day left: a worker assigned now could first work on 2026-11-28, "
+                        + "after its end date (2026-11-27). Extend the vacancy's end date first.");
+        verify(applications, never()).save(any());
+        verify(vacancies, never()).save(any());
+        verify(refillSignalService, never()).closeOpenSignal(any());
+        assertThat(vacancy.getHeadcountFilled()).isZero();
+        assertThat(vacancy.getFirstApplicantAt()).isNull();
+    }
+
+    @Test
+    void directAssign_onTheEndDateWhileItsShiftStillRuns_isAllowed() {
+        // 16:59 on the last day: that shift still takes a check-in, so it is the worker's day 1.
+        Clock beforeTheShiftEnds = Clock.fixed(Instant.parse("2026-11-27T16:59:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+
+        VacancyApplicationView view = service(beforeTheShiftEnds).directAssign(vacancyId, workerId, adminActorId);
+
+        assertThat(view.respondedAt()).isEqualTo(beforeTheShiftEnds.instant());
+        assertThat(vacancy.getHeadcountFilled()).isEqualTo(1);
+    }
+
+    @Test
+    void directAssign_whenTheFirstWorkingDayAfterAWeekOffIsAfterTheEndDate_isRefused_namingThatWorkingDay() {
+        // 18:00 on Sat 28 Nov, the vacancy ending on Sun 29 Nov, its week-off: day 1 would be that Sunday, and the
+        // first day a worker assigned now could work is Mon 30 Nov.
+        Clock saturdayEvening = Clock.fixed(Instant.parse("2026-11-28T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 29), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+
+        assertThatThrownBy(() -> service(saturdayEvening).directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy has no working day left: a worker assigned now could first work on 2026-11-30, "
+                        + "after its end date (2026-11-29). Extend the vacancy's end date first.");
+        verify(applications, never()).save(any());
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void directAssign_whenEveryDayOfTheWeekIsAWeekOff_isRefused() {
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), "MONDAY",
+                "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+
+        assertThatThrownBy(() -> service().directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy has no working day: every day of the week is a week-off.");
+        verify(applications, never()).save(any());
+        verify(vacancies, never()).save(any());
     }
 
     /**
@@ -405,6 +497,49 @@ class VacancyApplicationServiceTest {
 
         verify(vacancies).findByIdForUpdate(vacancyId);
         verify(vacancies, never()).findById(any());
+    }
+
+    @Test
+    void removeWorker_publishesTheEndedEvent_asItsLastStep_withTheInstantItRecorded() {
+        Vacancy vacancy = publishedVacancy(5);
+        vacancy.incrementHeadcountFilled();
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        VacancyApplication application = new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant());
+        UUID applicationId = UUID.randomUUID();
+        ReflectionTestUtils.setField(application, "id", applicationId); // as loaded from the database
+        when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
+                vacancyId, workerId, VacancyApplicationStatus.ACCEPTED)).thenReturn(Optional.of(application));
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+
+        VacancyApplicationView view = service().removeWorker(vacancyId, workerId, WorkerRemovalReason.OTHER, 3, false,
+                adminActorId);
+
+        assertThat(view.assignmentEndedAt()).isEqualTo(clock.instant());
+        VacancyAssignmentEndedEvent expected = new VacancyAssignmentEndedEvent(applicationId,
+                AssignmentEndedReason.COMPANY_REMOVAL, clock.instant());
+        InOrder order = inOrder(applications, vacancies, refillSignalService, events);
+        order.verify(applications).save(application);
+        order.verify(vacancies).save(vacancy);
+        order.verify(refillSignalService).triggerIfEligible(vacancy, AssignmentEndedReason.COMPANY_REMOVAL);
+        order.verify(events).publishEvent(expected);
+        verifyNoMoreInteractions(events);
+    }
+
+    @Test
+    void removeWorker_refused_publishesNoEvent() {
+        // No currently-active assignment for the worker.
+        stubVacancyForUpdate(publishedVacancy(5));
+        assertThatThrownBy(() -> service().removeWorker(vacancyId, workerId, WorkerRemovalReason.OTHER, 3, false,
+                adminActorId)).isInstanceOf(BusinessRuleException.class);
+        // An active assignment, but the exit rating a removal that isn't company-caused needs is missing.
+        when(applications.findByVacancyIdAndWorkerIdAndStatusAndAssignmentEndedAtIsNull(
+                vacancyId, workerId, VacancyApplicationStatus.ACCEPTED))
+                .thenReturn(Optional.of(new VacancyApplication(vacancyId, workerId, adminActorId, clock.instant())));
+        assertThatThrownBy(() -> service().removeWorker(vacancyId, workerId, WorkerRemovalReason.OTHER, null, false,
+                adminActorId)).isInstanceOf(ValidationException.class);
+
+        verifyNoInteractions(events);
     }
 
     // =================================================================================================

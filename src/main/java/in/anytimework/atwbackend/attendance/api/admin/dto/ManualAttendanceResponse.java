@@ -6,16 +6,26 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 
-/** Full result of a manual-entry/bulk-entry/forgotten-checkout/approve action - richer than {@link AttendanceReportRowResponse} (see that record's own Javadoc on the list-vs-detail split). */
-@Schema(description = "Full detail of one attendance row after a manual-entry/forgotten-checkout/approve action.")
+/**
+ * Full detail of one attendance day: the result of a manual-entry/forgotten-checkout/units action, and of
+ * {@code GET /{attendanceId}/history} - richer than {@link AttendanceReportRowResponse} (see that record's own Javadoc on
+ * the list-vs-detail split).
+ */
+@Schema(description = "Full detail of one attendance row: returned by a manual-entry/forgotten-checkout/units action "
+        + "and by GET /api/v1/admin/attendance/{attendanceId}/history.")
 public record ManualAttendanceResponse(
         AttendanceReportRowResponse row,
-        @Schema(nullable = true) ActorRef recordedBy,
-        @Schema(nullable = true, description = "Null until this row is approved.") ActorRef approvedBy,
+        @Schema(description = "The admin who entered the day by hand; null for an online punch or a "
+                + "system-recorded absence.")
+        ActorRef recordedBy,
+        @Schema(description = "Every decision ever made on the day, replaced ones included, oldest request first. The "
+                + "current ones are also in row.approvals.")
+        List<AttendanceApprovalResponse> approvalHistory,
         List<AttendanceAdjustmentResponse> adjustments
 ) {
     public static ManualAttendanceResponse from(AttendanceDetailView view) {
-        return new ManualAttendanceResponse(AttendanceReportRowResponse.from(view.row()), view.recordedBy(), view.approvedBy(),
+        return new ManualAttendanceResponse(AttendanceReportRowResponse.from(view.row()), view.recordedBy(),
+                AttendanceApprovalResponse.from(view.approvalHistory()),
                 view.adjustments().stream().map(AttendanceAdjustmentResponse::from).toList());
     }
 }

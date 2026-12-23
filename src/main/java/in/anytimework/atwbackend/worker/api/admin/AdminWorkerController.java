@@ -48,7 +48,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -667,7 +667,7 @@ public class AdminWorkerController {
             @RequestParam(required = false) Set<UUID> stateId,
             @RequestParam(required = false) Set<UUID> cityId,
             @RequestParam(required = false) Boolean faceEnrolled,
-            @PageableDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         WorkerSearchCriteria criteria = new WorkerSearchCriteria(
                 status, industryId, designationId, skillId, kycStatus, search, registeredFrom, registeredTo,
                 stateId, cityId, faceEnrolled);

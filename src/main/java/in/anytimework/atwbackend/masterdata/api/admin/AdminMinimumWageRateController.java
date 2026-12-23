@@ -23,7 +23,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -115,7 +115,7 @@ public class AdminMinimumWageRateController {
                     + "to see currently-live rows, or only INACTIVE to see retracted ones. Omit for every status.")
             @RequestParam(required = false) Set<ActiveStatus> statuses,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description.")
-            @PageableDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
         return ApiResponse.ok(minimumWageRateService.list(
                 new MinimumWageRateSearchCriteria(stateIds, skillCategoryIds, statuses), pageable));
     }
@@ -173,7 +173,7 @@ public class AdminMinimumWageRateController {
             @Parameter(description = "Date to resolve each pair's current rate as of, `yyyy-MM-dd`. Defaults to today (server clock) when omitted.", example = "2026-04-15")
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOf,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description.")
-            @PageableDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
+            @SortDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
         return ApiResponse.ok(minimumWageRateService.listCurrent(
                 new MinimumWageRateSearchCriteria(stateIds, skillCategoryIds, null), asOf, pageable));
     }
@@ -291,7 +291,7 @@ public class AdminMinimumWageRateController {
                             { "success": true, "data": { "successCount": 1, "failures": [ { "id": "99999999-9999-4999-8999-999999999999", "reason": "Not found" } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkUpdateStatus(@Valid @RequestBody BulkUpdateMinimumWageRateStatusRequest request) {
         return ApiResponse.ok(minimumWageRateService.bulkUpdateStatus(request.ids(), request.status()));

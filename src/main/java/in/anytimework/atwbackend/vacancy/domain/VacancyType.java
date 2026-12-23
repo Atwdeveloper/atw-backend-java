@@ -3,9 +3,10 @@ package in.anytimework.atwbackend.vacancy.domain;
 import org.springframework.modulith.NamedInterface;
 
 /**
- * How a {@link Vacancy}'s {@code payRate} is structured. Drives which fields the frontend shows/
- * pre-fills by default for a given type (see {@link VacancyTypeFieldConfig}), and how {@code payRate}
- * is converted to an hourly-equivalent figure for the statutory minimum-wage comparison at publish time.
+ * How a {@link Vacancy}'s {@code payRate} is structured. Each type has fixed rules ({@link VacancyTypeRule}: its
+ * payout frequency) and its own Pay Structure, whose active components decide the pay fields of the vacancy form; the
+ * type also decides how {@code payRate} is converted to an hourly-equivalent figure for the statutory minimum-wage
+ * comparison at publish time.
  *
  * <p>Every type is now compared against the minimum wage floor at publish time (closing the Phase 1 gap
  * this Javadoc used to flag) - see the application-layer publish logic for the exact per-type hourly-
@@ -21,7 +22,7 @@ import org.springframework.modulith.NamedInterface;
  * VacancyAssignmentSummary.vacancyType()} (the attendance module's one legitimate reason to know a
  * vacancy's pay-structure type, for the SALARY-only EL-eligibility rule) takes this type, so any other
  * module calling that lookup necessarily references this enum too. Same precedent as {@code
- * payroll.domain.PayrollRateType}'s identical annotation - see that enum's own Javadoc for the full
+ * payroll.settings.domain.PayrollSettingKey}'s identical annotation - see that enum's own Javadoc for the full
  * reasoning. Without this, {@code ApplicationModules.verify()} fails.</p>
  */
 @NamedInterface("api")

@@ -59,12 +59,20 @@ public class AdminPayrollMonthCloseController {
             **Permission:** `payroll.close_month`.
 
             "1st, 10:00: Earnings close - no new attendance for the month. Salary workers' approved pending \
-            earnings become withdrawable." Every still-`OPEN` credit for this company+month moves to \
-            `EARNINGS_CLOSED`. Creates the `payroll_month_close` row if this is the first close action taken \
-            for this company+month. Rejected (500, an operator-mistake guard) if this month is not currently \
-            `OPEN`.""")
+            earnings become withdrawable." Every still-`OPEN` credit of this company paid in this month (its \
+            `payrollMonth`) moves to `EARNINGS_CLOSED`: the month's own days, and any earlier month's day paid \
+            in this month; a HELD credit (an unpaid trial not decided yet) is left as it is. Creates the \
+            `payroll_month_close` row if this is the first close action taken for this company+month.
+
+            A day approved after the earnings close and before the full close (from the 1st to billing day) \
+            still counts in this month: its credit is made `EARNINGS_CLOSED` at once and the full close moves it.
+
+            Checks, in order: **404** if the company doesn't exist; **422** `BUSINESS_RULE_VIOLATION` if the \
+            month hasn't ended yet (India time), e.g. "December 2026 hasn't ended yet, so it can't be closed. \
+            Its earnings can be closed from 1 Jan 2027."; then rejected (500, an operator-mistake guard) if \
+            this month is not currently `OPEN`.""")
     @Parameter(name = "companyId", description = "Company id.")
-    @Parameter(name = "yearMonth", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "yearMonth", description = "Calendar month, `yyyy-MM`; it must have ended (India time).")
     @PostMapping("/{companyId}/{yearMonth}/close-earnings")
     @PreAuthorize("@authz.has('payroll.close_month')")
     public ApiResponse<PayrollMonthCloseResponse> closeEarnings(@PathVariable UUID companyId,
@@ -75,11 +83,21 @@ public class AdminPayrollMonthCloseController {
     @Operation(summary = "Fully close a company's month (Sec 9.2 stage 2)", description = """
             **Permission:** `payroll.close_month`.
 
-            "3rd, billing: Full close - remaining items system-approved at billing." Every credit not \
-            already `PENDING_WALLET_CREDIT` (both still-`OPEN` and `EARNINGS_CLOSED`) moves there. Rejected \
-            (500, an operator-mistake guard) unless this month is currently `EARNINGS_CLOSED`.""")
+            "3rd, billing: Full close - remaining items system-approved at billing." Every credit of this \
+            company paid in this month (its `payrollMonth`) that is not already `PENDING_WALLET_CREDIT` (both \
+            still-`OPEN` and `EARNINGS_CLOSED`) moves there; HELD credits are left as they are.
+
+            After the full close nothing more counts in this month, so its pay slips, salary sheet and ECR/ESIC \
+            file never change. A credit made later for one of its days (a late approval, or an unpaid trial that \
+            passes later) keeps its work date (`creditDate`) but is paid in the next month that isn't fully \
+            closed (its `payrollMonth`). A credit being written for this month while the close runs either \
+            finishes first and is moved by the close, or waits for the close and then goes to that next month.
+
+            Checks, in order: **404** if the company doesn't exist; **422** `BUSINESS_RULE_VIOLATION` if the \
+            month hasn't ended yet (India time), with the same message as close-earnings; then rejected (500, an \
+            operator-mistake guard) unless this month is currently `EARNINGS_CLOSED`.""")
     @Parameter(name = "companyId", description = "Company id.")
-    @Parameter(name = "yearMonth", description = "Calendar month, `yyyy-MM`.")
+    @Parameter(name = "yearMonth", description = "Calendar month, `yyyy-MM`; it must have ended (India time).")
     @PostMapping("/{companyId}/{yearMonth}/close-fully")
     @PreAuthorize("@authz.has('payroll.close_month')")
     public ApiResponse<PayrollMonthCloseResponse> closeFully(@PathVariable UUID companyId,

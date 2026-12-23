@@ -1,19 +1,42 @@
 package in.anytimework.atwbackend.payroll.api.admin.dto;
 
+import in.anytimework.atwbackend.payroll.application.EarningAmountView;
 import in.anytimework.atwbackend.payroll.application.SalarySheetRowView;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
-/** Sec 9.4 salary sheet/register row - one per worker, that company's days only for the requested month. */
+/**
+ * One spec §9.4 salary sheet / register row: one worker's totals over this company's payable credits paid in the month
+ * (its payroll month, see {@link SalarySheetRowView}). The list entries are flat, API-safe records shared with the
+ * application layer.
+ */
 public record SalarySheetRowResponse(
-        UUID workerId, String workerCode, String workerName, int creditDaysCount, BigDecimal totalGrossEarning,
-        BigDecimal totalEmployeePf, BigDecimal totalEmployeeEsic, BigDecimal totalEmployerPf, BigDecimal totalEmployerEsic,
-        BigDecimal totalGratuity, BigDecimal totalDeductions, BigDecimal totalNet
+        UUID workerId,
+        String workerCode,
+        String workerName,
+        @Schema(description = "The number of distinct work dates among the credits paid this month (a worked "
+                + "week-off's two credits are one day). Days of an earlier month paid this month (credited after that "
+                + "month's full close) count too, so it can exceed the days in the month.")
+        int creditDaysCount,
+        BigDecimal totalGross,
+        @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used.")
+        List<EarningAmountView> earnings,
+        @Schema(description = "The part of the gross paid into the funds (e.g. Salary Bonus and EL).")
+        BigDecimal totalToFunds,
+        BigDecimal totalWorkerStatutory,
+        BigDecimal totalCompanyStatutory,
+        @Schema(description = "One per (statutory row, payer), worker and company rows together.")
+        List<SalarySheetRowView.Statutory> statutory,
+        BigDecimal totalDeductions,
+        @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
+        BigDecimal totalNet
 ) {
     public static SalarySheetRowResponse from(SalarySheetRowView v) {
         return new SalarySheetRowResponse(v.workerId(), v.workerCode(), v.workerName(), v.creditDaysCount(),
-                v.totalGrossEarning(), v.totalEmployeePf(), v.totalEmployeeEsic(), v.totalEmployerPf(),
-                v.totalEmployerEsic(), v.totalGratuity(), v.totalDeductions(), v.totalNet());
+                v.totalGross(), v.earnings(), v.totalToFunds(), v.totalWorkerStatutory(), v.totalCompanyStatutory(),
+                v.statutory(), v.totalDeductions(), v.totalNet());
     }
 }

@@ -1,7 +1,10 @@
 package in.anytimework.atwbackend.devseed;
 
+import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -12,6 +15,13 @@ import java.util.UUID;
  * dev tooling - never touched by production code.
  */
 public class SeedContext {
+
+    /**
+     * The seed's "today": read once from the application {@code Clock} (India time) when the run starts, so every
+     * phase agrees on the dates. Attendance is seeded up to {@link #yesterday()}, the last day the payroll sweep and
+     * the missed-day close-out ever look at.
+     */
+    public final LocalDate today;
 
     public final Map<String, UUID> industries = new HashMap<>();
     public final Map<String, UUID> skillCategories = new HashMap<>();
@@ -37,4 +47,32 @@ public class SeedContext {
     public final Map<String, UUID> assignments = new HashMap<>();
     /** Same keys as {@link #assignments} - the vacancy each assignment belongs to, so attendance seeding can read shift/week-off config. */
     public final Map<String, UUID> assignmentVacancy = new HashMap<>();
+
+    public SeedContext(LocalDate today) {
+        this.today = Objects.requireNonNull(today, "today");
+    }
+
+    /** The last day attendance is seeded for. Today itself is never seeded: its shifts may still be going on. */
+    public LocalDate yesterday() {
+        return today.minusDays(1);
+    }
+
+    /**
+     * The latest working day on or before {@link #yesterday()}. Every seeded vacancy has Sunday off, so this is
+     * yesterday, or Saturday when yesterday was a Sunday. The deliberately unfinished items (an entry waiting for
+     * approval, units waiting for approval) and Sanjay's only day go here, at the very end of the seeded history.
+     */
+    public LocalDate lastWorkday() {
+        return workdayOnOrBefore(yesterday());
+    }
+
+    /** {@code day} itself, or the Saturday before it when {@code day} is a Sunday (the seeded vacancies' week-off). */
+    public static LocalDate workdayOnOrBefore(LocalDate day) {
+        return day.getDayOfWeek() == DayOfWeek.SUNDAY ? day.minusDays(1) : day;
+    }
+
+    /** {@code day} itself, or the Monday after it when {@code day} is a Sunday. */
+    public static LocalDate workdayOnOrAfter(LocalDate day) {
+        return day.getDayOfWeek() == DayOfWeek.SUNDAY ? day.plusDays(1) : day;
+    }
 }

@@ -25,8 +25,7 @@ public record LoginResponse(
                 example = "3fa85f64-5717-4562-b3fc-2c963f66afa6", nullable = true)
         UUID challengeId,
 
-        @Schema(description = "The issued access/refresh token pair. Present only when otpRequired=false.",
-                nullable = true)
+        @Schema(description = "The issued access/refresh token pair. Present only when otpRequired=false.")
         AuthTokens tokens,
 
         @Schema(description = "The OTP in plaintext - present only in local/test environments where "

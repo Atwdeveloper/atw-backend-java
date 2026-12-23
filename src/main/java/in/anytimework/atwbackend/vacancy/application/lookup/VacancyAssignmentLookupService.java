@@ -23,6 +23,15 @@ public interface VacancyAssignmentLookupService {
     boolean exists(UUID vacancyApplicationId);
 
     /**
+     * Whether the assignment is active right now (ACCEPTED and not ended), read fresh from the database on every call,
+     * never from an entity already loaded in the caller's transaction (plan §18 AO-Q3). A check-in asks it once more
+     * just before it saves, after the face check: an ending that committed while the worker was being verified then
+     * refuses the check-in instead of opening a day on an ended assignment. {@code false} for an unknown id; never
+     * throws.
+     */
+    boolean isActive(UUID vacancyApplicationId);
+
+    /**
      * Batch form of {@link #get} - exactly TWO queries regardless of how many ids are given (one for the
      * {@code vacancy_application} rows, one for their distinct owning {@code Vacancy} rows), never one per
      * id. An id with no matching row is simply absent from the result (a caller falls back to a generic
@@ -41,8 +50,21 @@ public interface VacancyAssignmentLookupService {
 
     /**
      * Every currently-active assignment's id, platform-wide - backs the attendance module's on-demand
-     * "close out missed days" batch job and (from this phase) the payroll engine's own per-credit sweep.
+     * "close out missed days" batch job. (The payroll credit sweep used it too until payroll redesign step 1f; it
+     * now reads {@link #findAssignmentIdsToSweep}, which also keeps finished assignments until they are settled.)
      * Deliberately unbounded/unpaginated - a background/system job, not an end-user-facing listing.
      */
     List<UUID> findActiveAssignmentIds();
+
+    /**
+     * The payroll credit sweep's work list (payroll redesign step 1f): the id of every ACCEPTED assignment whose
+     * payroll is not settled yet ({@code payroll_settled_at} is null), ordered by id. That is every active assignment,
+     * plus every finished one (ended, or its vacancy's end date has passed) that may still have days to credit or an
+     * unpaid-trial credit to release or forfeit. Once the sweep has finished with an assignment it calls
+     * {@link VacancyAssignmentEndingService#markPayrollSettled}, which drops it from this list; extending the
+     * vacancy's end date puts a not-ended assignment back. Served by the V75 partial index
+     * {@code idx_vacancy_application_to_sweep}, so it stays fast however many settled assignments pile up.
+     * Unbounded/unpaginated like {@link #findActiveAssignmentIds}: a background job's list, not a screen.
+     */
+    List<UUID> findAssignmentIdsToSweep();
 }

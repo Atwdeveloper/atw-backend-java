@@ -24,7 +24,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.web.PageableDefault;
+import org.springframework.data.web.SortDefault;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -96,7 +96,7 @@ public class AdminSkillController {
             @Parameter(description = "Case-insensitive substring match against `name`. Omit to skip this filter.", example = "Brick")
             @RequestParam(required = false) String search,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description.")
-            @PageableDefault(sort = "name") Pageable pageable) {
+            @SortDefault(sort = "name") Pageable pageable) {
         return ApiResponse.ok(skillService.list(new SkillSearchCriteria(designationIds, statuses, search), pageable));
     }
 
@@ -193,7 +193,7 @@ public class AdminSkillController {
                             { "success": true, "data": { "successCount": 1, "failures": [ { "id": "99999999-9999-4999-8999-999999999999", "reason": "Not found" } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:15:00Z", "traceId": "071829303a4b5c6d" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:15:00Z", "traceId": "071829303a4b5c6d" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkUpdateStatus(@Valid @RequestBody BulkUpdateSkillStatusRequest request) {
         return ApiResponse.ok(skillService.bulkUpdateStatus(request.ids(), request.status()));
@@ -271,7 +271,7 @@ public class AdminSkillController {
                             { "success": true, "data": { "successCount": 1, "failures": [ { "id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a", "reason": "Cannot delete this skill because it may still be assigned to workers. Remove it from those workers first, or deactivate it instead." } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "ids: must not be empty", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:15:00Z", "traceId": "071829303a4b5c6d" } }""")))
+                            { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:15:00Z", "traceId": "071829303a4b5c6d" } }""")))
     })
     public ApiResponse<BulkActionResult> bulkDelete(@Valid @RequestBody BulkIdsRequest request) {
         return ApiResponse.ok(skillService.bulkDelete(request.ids()));

@@ -5,13 +5,14 @@ import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
-import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
-import in.anytimework.atwbackend.payroll.application.lookup.PayComponentLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateLookupService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
-import in.anytimework.atwbackend.payroll.domain.PayrollRateType;
-import in.anytimework.atwbackend.payroll.domain.PayrollSettingKey;
+import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
+import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
@@ -25,11 +26,15 @@ import in.anytimework.atwbackend.vacancy.domain.Vacancy;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplicationStatus;
+import in.anytimework.atwbackend.vacancy.domain.VacancyPayChoice;
 import in.anytimework.atwbackend.vacancy.domain.VacancyRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -42,6 +47,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.DayOfWeek;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -53,8 +59,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -66,8 +75,10 @@ import static org.mockito.Mockito.when;
  * {@code CompanyServiceStatusGuardTest}'s style and organization exactly. Covers {@link VacancyService#create}'s
  * cross-module validation, the full field-locking tier enforcement and directional constraints that
  * {@link VacancyService#update} is responsible for (the most important behavior in this module - see
- * {@link Vacancy}'s class Javadoc), {@link VacancyService#publish}'s complete fail-closed validation
- * chain plus its cost-snapshot stamping, and {@link VacancyService#costPreview}'s live breakdown.
+ * {@link Vacancy}'s class Javadoc), {@link VacancyService#publish}'s fail-closed chain (DRAFT, night transport,
+ * payroll's pay-terms lock, the trial's cap and fit, the gross-pay cap) and {@link VacancyService#costPreview}. Since payroll redesign step 1e
+ * the pay checks themselves are payroll's ({@code VacancyPayTermsService}, mocked here; its own tests cover them):
+ * these tests prove the vacancy hands payroll the right facts and reacts to its answers.
  */
 class VacancyServiceTest {
 
@@ -76,9 +87,9 @@ class VacancyServiceTest {
     private final VacancyApplicationRepository applications = mock(VacancyApplicationRepository.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final DesignationLookupService designationLookup = mock(DesignationLookupService.class);
-    private final MinimumWageRateLookupService minimumWageRateLookup = mock(MinimumWageRateLookupService.class);
-    private final PayrollRateLookupService payrollRateLookup = mock(PayrollRateLookupService.class);
-    private final PayComponentLookupService payComponentLookup = mock(PayComponentLookupService.class);
+    private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
+    private final VacancyPayTermsService payTerms = mock(VacancyPayTermsService.class);
+    private final VacancyTypeRuleService typeRules = mock(VacancyTypeRuleService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEndingService = mock(VacancyAssignmentEndingService.class);
@@ -88,64 +99,60 @@ class VacancyServiceTest {
     private final UUID companyId = UUID.randomUUID();
     private final UUID companyAddressId = UUID.randomUUID();
     private final UUID designationId = UUID.randomUUID();
-    private final UUID stateId = UUID.randomUUID();
     private final UUID skillCategoryId = UUID.randomUUID();
 
     private VacancyService service() {
+        return service(clock);
+    }
+
+    /** The service with its clock at {@code at}: for the tests that depend on the time of day. */
+    private VacancyService service(Clock at) {
         return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
-                minimumWageRateLookup, payrollRateLookup, payComponentLookup, adminActorLookup, assignmentLookup,
-                assignmentEndingService, currentAdmin, clock);
+                payrollSettingLookup, payTerms, typeRules, adminActorLookup, assignmentLookup, assignmentEndingService,
+                currentAdmin, at);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
 
-    /** A DRAFT vacancy: DAILY, payRate 600.00 (above the 500.00 floor used by stubMinimumWagePasses()), bonus exactly at the 8.33% floor, a plain day shift. */
+    /** A DRAFT vacancy: DAILY, payRate 600.00, no pay picks (every Pay Structure default), a plain day shift. */
     private Vacancy draftVacancy() {
         return new Vacancy("VAC0000001", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy salaryVacancy(BigDecimal payRate) {
         return new Vacancy("VAC0000002", companyId, companyAddressId, designationId, VacancyType.SALARY,
                 5, payRate, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.MONTHLY, null, null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.MONTHLY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy hourlyVacancy(BigDecimal payRate) {
         return new Vacancy("VAC0000007", companyId, companyAddressId, designationId, VacancyType.HOURLY,
                 5, payRate, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy pieceRateVacancy(BigDecimal payRate) {
         return new Vacancy("VAC0000008", companyId, companyAddressId, designationId, VacancyType.PIECE_RATE,
                 5, payRate, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private Vacancy nightShiftVacancy(boolean transportSafetyConfirmed) {
         return new Vacancy("VAC0000003", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(22, 0), LocalTime.of(6, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                transportSafetyConfirmed, null, null, false, true, null, null);
-    }
-
-    private Vacancy lowBonusVacancy() {
-        return new Vacancy("VAC0000004", companyId, companyAddressId, designationId, VacancyType.DAILY,
-                5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
-                LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("5.00"), null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                transportSafetyConfirmed, null, null, false, true, null);
     }
 
     /** Like {@link #draftVacancy()} but with TWO week-off days, so a reorder-only update has something non-trivial to reorder. */
@@ -153,22 +160,65 @@ class VacancyServiceTest {
         return new Vacancy("VAC0000005", companyId, companyAddressId, designationId, VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY", "SATURDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
-    }
-
-    /** Like {@link #draftVacancy()} but with a caller-chosen {@code bonusPercent} - needed to construct a vacancy with {@code bonusPercent = ZERO} ("set" per {@code VacancyService.publish}'s own Javadoc) rather than {@code null} ("not set"). */
-    private Vacancy vacancyWithBonusPercent(BigDecimal bonusPercent) {
-        return new Vacancy("VAC0000006", companyId, companyAddressId, designationId, VacancyType.DAILY,
-                5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
-                LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                new String[]{"SUNDAY"}, false, null, null, null, PayoutFrequency.WEEKLY, bonusPercent, null,
-                false, null, null, false, true, null, null);
+                new String[]{"SUNDAY", "SATURDAY"}, false, PayoutFrequency.DAILY, List.of(),
+                false, null, null, false, true, null);
     }
 
     private void publishFixture(Vacancy vacancy) {
-        vacancy.publish(clock.instant(), new BigDecimal("500.00"), new BigDecimal("13.00"), new BigDecimal("3.25"),
-                new BigDecimal("4.81"), new BigDecimal("773.34"));
+        vacancy.publish(clock.instant());
+    }
+
+    private static final UUID BONUS_ID = UUID.fromString("00000000-0000-0000-0000-0000000000b1");
+    private static final UUID OVERTIME_ID = UUID.fromString("00000000-0000-0000-0000-0000000000a1");
+
+    /** A DRAFT vacancy with two pay picks: Bonus 10% and Overtime Pay 2× starting after 1 h. */
+    private Vacancy vacancyWithPicks() {
+        Vacancy vacancy = draftVacancy();
+        vacancy.updatePayTerms(true, vacancy.getPayoutFrequency(), List.of(
+                new VacancyPayChoice(BONUS_ID, new BigDecimal("10"), null),
+                new VacancyPayChoice(OVERTIME_ID, new BigDecimal("2"), 1)));
+        return vacancy;
+    }
+
+    private static List<VacancyPayValue> payValuesOf(Vacancy v) {
+        return v.getPayValues().stream()
+                .map(c -> new VacancyPayValue(c.getPayComponentId(), c.getValue(), c.getStartsAfterHours())).toList();
+    }
+
+    /** A payroll quote with only what the vacancy reads filled in: gross pay per day, warnings and the grand total. */
+    private static VacancyPayQuote quote(BigDecimal grossPayPerDay, List<String> warnings, BigDecimal grandTotal) {
+        VacancyPayQuote.Totals totals = new VacancyPayQuote.Totals(null, null, null, null, null, null, null, null, null,
+                null, null, grandTotal);
+        return new VacancyPayQuote(UUID.randomUUID(), 1, LocalDate.of(2026, 11, 27), "One day", new BigDecimal("600.00"),
+                new BigDecimal("7.5"), false, new BigDecimal("500.00"), null, grossPayPerDay, List.of(), List.of(), totals,
+                null, List.of(), List.of(), List.of(), warnings, List.of(), List.of(), null);
+    }
+
+    /** Like {@link #quote} with the shift's paid hours payroll reports ({@code null} for Salary). */
+    private static VacancyPayQuote quoteWithPayableHours(String payableHours) {
+        VacancyPayQuote q = quote(new BigDecimal("650"), List.of(), new BigDecimal("900"));
+        return new VacancyPayQuote(q.payStructureVersionId(), q.versionNo(), q.asOf(), q.quotedFor(), q.payRate(),
+                payableHours == null ? null : new BigDecimal(payableHours), q.nightShift(), q.minimumDailyWage(),
+                q.minimumWage(), q.grossPayPerDay(), q.lines(), q.statutoryRows(), q.totals(), q.overtime(),
+                q.paidPerEvent(), q.valuesUsed(), q.blocks(), q.warnings(), q.notes(), q.statutoryVersions(),
+                q.assumptions());
+    }
+
+    /** {@code vacancy} cut to the dates {@code from}..{@code to} with a trial, for the publish trial-fit tests. */
+    private static Vacancy withDatesAndTrial(Vacancy vacancy, LocalDate from, LocalDate to, Integer days, Integer hours) {
+        vacancy.updateEngagementTerms(from, vacancy.isAutoRefillEnabled(), vacancy.getMinimumRating());
+        vacancy.updateEndDate(to);
+        vacancy.updateTrial(days, hours, false);
+        return vacancy;
+    }
+
+    private void stubLock(VacancyPayQuote quote) {
+        when(payTerms.lockAtPublish(any(), any(), any())).thenReturn(quote);
+    }
+
+    private void stubCap(String cap) {
+        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId,
+                cap == null ? null : new BigDecimal(cap)));
     }
 
     private void stubForUpdate(Vacancy vacancy) {
@@ -184,35 +234,22 @@ class VacancyServiceTest {
         when(designationLookup.getExisting(any())).thenReturn(Map.of(designationId, designation));
     }
 
-    private void stubPayrollRate(PayrollRateType type, String value) {
-        when(payrollRateLookup.getRateValue(eq(type), any())).thenReturn(new BigDecimal(value));
+    private void stubSetting(PayrollSettingKey key, String value) {
+        when(payrollSettingLookup.getNumber(eq(key), any())).thenReturn(new BigDecimal(value));
     }
 
-    private void stubMonthDaysAndHours() {
-        stubPayrollRate(PayrollRateType.STANDARD_MONTH_DAYS, "26");
-        stubPayrollRate(PayrollRateType.NORMAL_WORKING_DAY_HOURS, "8");
+    /** The night shift window's starting value (V70): every publish reads it once its earlier checks pass. */
+    @BeforeEach
+    void stubNightShiftWindow() {
+        when(payrollSettingLookup.getNightShiftWindow(any()))
+                .thenReturn(new NightShiftWindow(LocalTime.of(22, 0), LocalTime.of(6, 0)));
     }
 
-    /** Minimum wage resolves to a 500.00/day floor; also stubs the two payroll constants (month-days/day-hours) every hourly-equivalent conversion needs, and the real V49-seeded excluded-component set (BONUS, EL). */
-    private void stubMinimumWagePasses() {
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
-        when(companyLookup.addressStateIdIfBelongsToCompany(companyId, companyAddressId)).thenReturn(Optional.of(stateId));
-        when(minimumWageRateLookup.resolve(eq(stateId), eq(skillCategoryId), any()))
-                .thenReturn(Optional.of(new MinimumWageRateSummary(UUID.randomUUID(), new BigDecimal("500.00"), LocalDate.of(2020, 1, 1))));
-        stubMonthDaysAndHours();
-        when(payComponentLookup.wageBaseExcludedComponentCodes(any())).thenReturn(Set.of("BONUS", "EL"));
-    }
-
-    /** Every payroll rate publish/costPreview might resolve beyond the minimum-wage ones above - the real V49-seeded values. */
-    private void stubAllPayrollRatesPresent() {
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPF_PERCENT, "3.67");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EDLI_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT, "3.25");
-        stubPayrollRate(PayrollRateType.GRATUITY_PERCENT, "4.81");
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+    /** The seeded type rules (V76): Salary is paid monthly, every other type daily. */
+    @BeforeEach
+    void stubTypeRules() {
+        when(typeRules.payoutFrequency(any())).thenAnswer(inv -> inv.getArgument(0) == VacancyType.SALARY
+                ? PayoutFrequency.MONTHLY : PayoutFrequency.DAILY);
     }
 
     /** A full-replace update command that matches every one of {@code v}'s current persisted values exactly - applying it is always a no-op. */
@@ -221,10 +258,9 @@ class VacancyServiceTest {
                 v.getDesignationId(), v.getCompanyAddressId(), v.getVacancyType(),
                 v.getShiftStartTime(), v.getShiftEndTime(), v.getLunchDurationMinutes(),
                 v.isLunchPaid(), v.isFoodProvided(), List.of(v.getWeekOffDays()),
-                v.isOvertimeAllowed(), v.getOvertimeRateMultiplier(), v.getOvertimeMinimumHours(), v.getOvertimeBase(),
-                v.getPayoutFrequency(), v.getBonusPercent(), v.getElAmount(), v.isTransportSafetyConfirmed(),
+                v.isOvertimeAllowed(), payValuesOf(v), v.isTransportSafetyConfirmed(),
                 v.getStartDate(), v.getTrialPeriodDays(), v.getTrialPeriodHours(), v.isTrialPeriodPaid(),
-                v.isAutoRefillEnabled(), v.getMinimumRating(), v.getNightAllowanceAmount(),
+                v.isAutoRefillEnabled(), v.getMinimumRating(),
                 v.getPayRate(), v.getHeadcountRequired(), v.getEndDate());
     }
 
@@ -232,138 +268,143 @@ class VacancyServiceTest {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), type, b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withStartDate(Vacancy v, LocalDate startDate) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), startDate,
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), startDate,
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withPayRate(Vacancy v, BigDecimal payRate) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), payRate, b.headcountRequired(), b.endDate());
+                b.minimumRating(), payRate, b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withHeadcountRequired(Vacancy v, int headcountRequired) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), headcountRequired, b.endDate());
+                b.minimumRating(), b.payRate(), headcountRequired, b.endDate());
     }
 
     private UpdateVacancyCommand withEndDate(Vacancy v, LocalDate endDate) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), endDate);
+                b.minimumRating(), b.payRate(), b.headcountRequired(), endDate);
     }
 
     private UpdateVacancyCommand withLunchPaid(Vacancy v, boolean lunchPaid) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), lunchPaid, b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withWeekOffDays(Vacancy v, List<String> weekOffDays) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), weekOffDays,
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
-    private UpdateVacancyCommand withBonusPercent(Vacancy v, BigDecimal bonusPercent) {
+    private UpdateVacancyCommand withPayValues(Vacancy v, List<VacancyPayValue> payValues) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), bonusPercent, b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), payValues, b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withTrialPeriodDays(Vacancy v, Integer trialPeriodDays) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 trialPeriodDays, b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withTrialPeriodHours(Vacancy v, Integer trialPeriodHours) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), trialPeriodHours, b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
+    }
+
+    private UpdateVacancyCommand withTrialPeriodPaid(Vacancy v, boolean trialPeriodPaid) {
+        UpdateVacancyCommand b = updateCommandFrom(v);
+        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
+                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
+                b.trialPeriodDays(), b.trialPeriodHours(), trialPeriodPaid, b.autoRefillEnabled(),
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
+    }
+
+    private UpdateVacancyCommand withDates(Vacancy v, LocalDate startDate, LocalDate endDate) {
+        UpdateVacancyCommand b = updateCommandFrom(v);
+        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
+                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), startDate,
+                b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
+                b.minimumRating(), b.payRate(), b.headcountRequired(), endDate);
+    }
+
+    private UpdateVacancyCommand withOvertimeAllowed(Vacancy v, boolean overtimeAllowed) {
+        UpdateVacancyCommand b = updateCommandFrom(v);
+        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
+                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
+                overtimeAllowed, b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
+                b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withMinimumRating(Vacancy v, BigDecimal minimumRating) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                minimumRating, b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
-    }
-
-    private UpdateVacancyCommand withOvertimeMinimumHours(Vacancy v, Integer overtimeMinimumHours) {
-        UpdateVacancyCommand b = updateCommandFrom(v);
-        return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
-                b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), overtimeMinimumHours, b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
-                b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), b.autoRefillEnabled(),
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                minimumRating, b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private UpdateVacancyCommand withAutoRefillEnabled(Vacancy v, boolean autoRefillEnabled) {
         UpdateVacancyCommand b = updateCommandFrom(v);
         return new UpdateVacancyCommand(b.designationId(), b.companyAddressId(), b.vacancyType(), b.shiftStartTime(),
                 b.shiftEndTime(), b.lunchDurationMinutes(), b.lunchPaid(), b.foodProvided(), b.weekOffDays(),
-                b.overtimeAllowed(), b.overtimeRateMultiplier(), b.overtimeMinimumHours(), b.overtimeBase(),
-                b.payoutFrequency(), b.bonusPercent(), b.elAmount(), b.transportSafetyConfirmed(), b.startDate(),
+                b.overtimeAllowed(), b.payValues(), b.transportSafetyConfirmed(), b.startDate(),
                 b.trialPeriodDays(), b.trialPeriodHours(), b.trialPeriodPaid(), autoRefillEnabled,
-                b.minimumRating(), b.nightAllowanceAmount(), b.payRate(), b.headcountRequired(), b.endDate());
+                b.minimumRating(), b.payRate(), b.headcountRequired(), b.endDate());
     }
 
     private CreateVacancyCommand createCommand() {
         return new CreateVacancyCommand(companyId, companyAddressId, designationId, VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
+                List.of("SUNDAY"), false, List.of(),
+                false, null, null, false, true, null);
     }
 
     /** Like {@link #createCommand()} but with a caller-chosen {@code vacancyType}/{@code trialPeriodDays}/{@code trialPeriodHours} - needed for {@code validateTrialPeriodCaps} tests. */
@@ -371,8 +412,8 @@ class VacancyServiceTest {
         return new CreateVacancyCommand(companyId, companyAddressId, designationId, vacancyType,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                List.of("SUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, trialPeriodDays, trialPeriodHours, false, true, null, null);
+                List.of("SUNDAY"), false, List.of(),
+                false, trialPeriodDays, trialPeriodHours, false, true, null);
     }
 
     // ---- create(): cross-module validation ---------------------------------------------------------
@@ -418,8 +459,8 @@ class VacancyServiceTest {
         CreateVacancyCommand command = new CreateVacancyCommand(companyId, companyAddressId, designationId, VacancyType.DAILY,
                 5, new BigDecimal("600.00"), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
                 LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
-                List.of("FUNDAY"), false, null, null, null, PayoutFrequency.WEEKLY, new BigDecimal("8.33"), null,
-                false, null, null, false, true, null, null);
+                List.of("FUNDAY"), false, List.of(),
+                false, null, null, false, true, null);
 
         assertThatThrownBy(() -> service().create(command))
                 .isInstanceOf(ValidationException.class)
@@ -443,6 +484,21 @@ class VacancyServiceTest {
         assertThat(view.headcountFilled()).isZero();
         assertThat(view.autoRefillEnabled()).isTrue();
         verify(statusHistory).save(any());
+        verify(payTerms).checkDraftPayTerms(PayStructureType.DAILY, List.of(), false);
+    }
+
+    @Test
+    void create_payValuesRefusedByPayroll_throws_andSavesNothing() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        org.mockito.Mockito.doThrow(new BusinessRuleException("Statutory Bonus must be between 8.33% and 20%."))
+                .when(payTerms).checkDraftPayTerms(any(), any(), anyBoolean());
+
+        assertThatThrownBy(() -> service().create(createCommand()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("Statutory Bonus");
+        verify(vacancies, never()).save(any());
     }
 
     // ---- create(): trial-period length caps (TRIAL_MAX_DAYS_SALARY / TRIAL_MAX_HOURS_OTHER) ----------
@@ -452,7 +508,7 @@ class VacancyServiceTest {
         when(companyLookup.isActive(companyId)).thenReturn(true);
         when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
         when(designationLookup.exists(designationId)).thenReturn(true);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2.0");
 
         assertThatThrownBy(() -> service().create(createCommand(VacancyType.SALARY, 3, null)))
                 .isInstanceOf(BusinessRuleException.class)
@@ -468,7 +524,7 @@ class VacancyServiceTest {
         when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
         when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_DAYS_SALARY, "2.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2.0");
 
         assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, 2, null)))
                 .doesNotThrowAnyException();
@@ -479,7 +535,7 @@ class VacancyServiceTest {
         when(companyLookup.isActive(companyId)).thenReturn(true);
         when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
         when(designationLookup.exists(designationId)).thenReturn(true);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatThrownBy(() -> service().create(createCommand(VacancyType.DAILY, null, 5)))
                 .isInstanceOf(BusinessRuleException.class)
@@ -495,25 +551,82 @@ class VacancyServiceTest {
         when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
         when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatCode(() -> service().create(createCommand(VacancyType.DAILY, null, 4)))
                 .doesNotThrowAnyException();
     }
 
     @Test
-    void create_salaryVacancy_trialPeriodHoursIsIgnoredByTheCapCheck_sinceSalaryUsesTrialPeriodDaysInstead() {
+    void create_salaryVacancy_withTrialPeriodHours_isRefused_aSalaryTrialIsInDays() {
         when(companyLookup.isActive(companyId)).thenReturn(true);
         when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
         when(designationLookup.exists(designationId)).thenReturn(true);
-        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L);
+
+        assertThatThrownBy(() -> service().create(createCommand(VacancyType.SALARY, null, 4)))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("'trialPeriodHours' is not used by a SALARY vacancy: its trial is set in days "
+                        + "(trialPeriodDays). Leave trialPeriodHours empty.");
+        verify(vacancies, never()).save(any());
+    }
+
+    @Test
+    void create_nonSalaryVacancy_withTrialPeriodDays_isRefused_theirTrialIsInHours() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+
+        for (VacancyType type : List.of(VacancyType.DAILY, VacancyType.HOURLY, VacancyType.PIECE_RATE)) {
+            assertThatThrownBy(() -> service().create(createCommand(type, 1, null)))
+                    .isInstanceOf(ValidationException.class)
+                    .hasMessage("'trialPeriodDays' is only for a SALARY vacancy: a " + type + " vacancy's trial is set "
+                            + "in hours (trialPeriodHours). Leave trialPeriodDays empty.");
+        }
+        verify(vacancies, never()).save(any());
+    }
+
+    // ---- create(): the payout frequency comes from the type's rule (plan §18 AJ-2) --------------------
+
+    @Test
+    void create_setsThePayoutFrequencyFromTheTypeRule() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        when(vacancies.nextVacancyCodeSequenceValue()).thenReturn(1L, 2L);
         when(vacancies.save(any())).thenAnswer(inv -> inv.getArgument(0));
         stubNamesHappyPath();
-        // No TRIAL_MAX_HOURS_OTHER stub at all - if the check wrongly validated hours for SALARY too,
-        // the unstubbed lookup would return null and this would NPE instead of succeeding.
 
-        assertThatCode(() -> service().create(createCommand(VacancyType.SALARY, null, 999)))
-                .doesNotThrowAnyException();
+        VacancyView daily = service().create(createCommand());
+        VacancyView salary = service().create(createCommand(VacancyType.SALARY, null, null));
+        when(typeRules.payoutFrequency(VacancyType.DAILY)).thenReturn(PayoutFrequency.MONTHLY); // a later migration
+        VacancyView dailyAfterTheRuleChanged = service().create(createCommand());
+
+        assertThat(daily.payoutFrequency()).isEqualTo(PayoutFrequency.DAILY);
+        assertThat(salary.payoutFrequency()).isEqualTo(PayoutFrequency.MONTHLY);
+        assertThat(dailyAfterTheRuleChanged.payoutFrequency())
+                .as("read from the rule each time, not a fixed Salary/other mapping")
+                .isEqualTo(PayoutFrequency.MONTHLY);
+    }
+
+    // ---- create(): "overtime allowed" goes to payroll, which refuses it without an active Overtime Pay ---------
+
+    @Test
+    void create_overtimeAllowed_isHandedToPayroll_whichRefusesItWithoutAnActiveOvertimePay() {
+        when(companyLookup.isActive(companyId)).thenReturn(true);
+        when(companyLookup.addressBelongsToCompany(companyId, companyAddressId)).thenReturn(true);
+        when(designationLookup.exists(designationId)).thenReturn(true);
+        org.mockito.Mockito.doThrow(new BusinessRuleException("Overtime can’t be allowed: the Piece Rate Pay Structure "
+                + "in force has no active Overtime Pay. Turn overtime off."))
+                .when(payTerms).checkDraftPayTerms(PayStructureType.PIECE_RATE, List.of(), true);
+        CreateVacancyCommand pieceWithOvertime = new CreateVacancyCommand(companyId, companyAddressId, designationId,
+                VacancyType.PIECE_RATE, 5, new BigDecimal("25.00"), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 31), LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true, false,
+                List.of("SUNDAY"), true, List.of(), false, null, null, false, true, null);
+
+        assertThatThrownBy(() -> service().create(pieceWithOvertime))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("no active Overtime Pay");
+        verify(vacancies, never()).save(any());
     }
 
     // ---- update(): Tier 1 - locks the instant status first becomes PUBLISHED ------------------------
@@ -555,7 +668,7 @@ class VacancyServiceTest {
 
     // ---- update(): Tier 1 - more fields tested both ways, so the tier's enforcement isn't proven by a
     // single representative field alone (lunchPaid: boolean; weekOffDays: order-independent array;
-    // bonusPercent: BigDecimal, including the scale-invariant no-op; overtimeMinimumHours: the new field) -
+    // payValues: compared as a set, scale-invariant, and checked by payroll only while DRAFT) -------------
 
     @Test
     void update_tier1Field_lunchPaid_whileDraft_isFreelyEditable() {
@@ -617,62 +730,71 @@ class VacancyServiceTest {
     }
 
     @Test
-    void update_tier1Field_bonusPercent_whileDraft_isFreelyEditable() {
-        Vacancy vacancy = draftVacancy(); // bonusPercent = 8.33
+    void update_tier1Field_payValues_whileDraft_isFreelyEditable_andCheckedByPayroll() {
+        Vacancy vacancy = draftVacancy(); // no picks
         stubForUpdate(vacancy);
         stubNamesHappyPath();
+        List<VacancyPayValue> picks = List.of(new VacancyPayValue(BONUS_ID, new BigDecimal("12"), null));
 
-        assertThatCode(() -> service().update(UUID.randomUUID(), withBonusPercent(vacancy, new BigDecimal("10.00"))))
+        assertThatCode(() -> service().update(UUID.randomUUID(), withPayValues(vacancy, picks)))
                 .doesNotThrowAnyException();
-        assertThat(vacancy.getBonusPercent()).isEqualByComparingTo("10.00");
+        assertThat(payValuesOf(vacancy)).containsExactlyElementsOf(picks);
+        verify(payTerms).checkDraftPayTerms(PayStructureType.DAILY, picks, false);
     }
 
     @Test
-    void update_tier1Field_bonusPercent_oncePublished_changedValue_isRejected() {
-        Vacancy vacancy = draftVacancy(); // bonusPercent = 8.33
-        publishFixture(vacancy);
-        stubForUpdate(vacancy);
-
-        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withBonusPercent(vacancy, new BigDecimal("10.00"))))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("bonusPercent");
-        assertThat(vacancy.getBonusPercent()).isEqualByComparingTo("8.33");
-    }
-
-    @Test
-    void update_tier1Field_bonusPercent_oncePublished_sameValueDifferentScale_isNoOpNotAnError() {
-        // "8.330" is the SAME value as the persisted "8.33", merely a different BigDecimal scale -
-        // rejectIfBigDecimalChanged compares via compareTo, never Objects.equals (see its own Javadoc),
-        // so this must be a no-op, not a rejection.
-        Vacancy vacancy = draftVacancy(); // bonusPercent = 8.33
-        publishFixture(vacancy);
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-
-        assertThatCode(() -> service().update(UUID.randomUUID(), withBonusPercent(vacancy, new BigDecimal("8.330"))))
-                .doesNotThrowAnyException();
-    }
-
-    @Test
-    void update_tier1Field_overtimeMinimumHours_whileDraft_isFreelyEditable() {
-        Vacancy vacancy = draftVacancy(); // overtimeMinimumHours = null
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-
-        assertThatCode(() -> service().update(UUID.randomUUID(), withOvertimeMinimumHours(vacancy, 8)))
-                .doesNotThrowAnyException();
-        assertThat(vacancy.getOvertimeMinimumHours()).isEqualTo(8);
-    }
-
-    @Test
-    void update_tier1Field_overtimeMinimumHours_oncePublished_changedValue_isRejected() {
+    void update_tier1Field_payValues_whileDraft_refusedByPayroll_changesNothing() {
         Vacancy vacancy = draftVacancy();
+        stubForUpdate(vacancy);
+        org.mockito.Mockito.doThrow(new BusinessRuleException("Statutory Bonus must be between 8.33% and 20%."))
+                .when(payTerms).checkDraftPayTerms(any(), any(), anyBoolean());
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(),
+                withPayValues(vacancy, List.of(new VacancyPayValue(BONUS_ID, new BigDecimal("50"), null)))))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(vacancy.getPayValues()).isEmpty();
+    }
+
+    @Test
+    void update_tier1Field_payValues_oncePublished_changedValue_isRejected() {
+        Vacancy vacancy = vacancyWithPicks(); // Bonus 10, Overtime 2× after 1 h
         publishFixture(vacancy);
         stubForUpdate(vacancy);
 
-        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withOvertimeMinimumHours(vacancy, 8)))
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withPayValues(vacancy, List.of(
+                new VacancyPayValue(BONUS_ID, new BigDecimal("12"), null),
+                new VacancyPayValue(OVERTIME_ID, new BigDecimal("2"), 1)))))
                 .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("overtimeMinimumHours");
+                .hasMessageContaining("payValues");
+        verify(payTerms, never()).checkDraftPayTerms(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void update_tier1Field_payValues_oncePublished_sameValuesReorderedAndRescaled_isNoOpNotAnError() {
+        // Same two picks, opposite order, "10.0000" for 10 - compared as a set, scale-invariant (VacancyPayChoice
+        // equality), so this must succeed; payroll is not asked again once published.
+        Vacancy vacancy = vacancyWithPicks();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        assertThatCode(() -> service().update(UUID.randomUUID(), withPayValues(vacancy, List.of(
+                new VacancyPayValue(OVERTIME_ID, new BigDecimal("2.00"), 1),
+                new VacancyPayValue(BONUS_ID, new BigDecimal("10.0000"), null)))))
+                .doesNotThrowAnyException();
+        verify(payTerms, never()).checkDraftPayTerms(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void update_tier1Field_payValues_oncePublished_droppingAPick_isRejected() {
+        Vacancy vacancy = vacancyWithPicks();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withPayValues(vacancy, List.of(
+                new VacancyPayValue(BONUS_ID, new BigDecimal("10"), null)))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("payValues");
     }
 
     // ---- update(): Tier 2 - locks only once PUBLISHED and firstApplicantAt is set -------------------
@@ -715,60 +837,252 @@ class VacancyServiceTest {
                 .doesNotThrowAnyException();
     }
 
-    // ---- update(): Tier 2 - more fields tested both ways (trialPeriodDays: Integer; minimumRating:
-    // BigDecimal; autoRefillEnabled: the new field), so the tier's enforcement isn't proven by startDate
-    // alone -------------------------------------------------------------------------------------------
+    // ---- update(): the trial is Tier 1 since step 1g (spec §6.4, plan §18 AJ-6) and checked only while DRAFT --------
 
     @Test
-    void update_tier2Field_trialPeriodDays_publishedButNoApplicantYet_isStillFreelyEditable() {
-        Vacancy vacancy = draftVacancy(); // trialPeriodDays = null, firstApplicantAt stays null
+    void update_tier1Field_trial_oncePublished_changedValue_isRejected_evenBeforeAnyWorkerJoins() {
+        Vacancy vacancy = draftVacancy(); // DAILY, no trial, firstApplicantAt stays null
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 4)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodHours' cannot be changed once a vacancy is published.");
+        assertThat(vacancy.getTrialPeriodHours()).isNull();
+    }
+
+    @Test
+    void update_tier1Field_trialPeriodDays_oncePublished_changedValue_isRejected() {
+        Vacancy vacancy = salaryVacancy(new BigDecimal("30000.00"));
+        vacancy.updateTrial(2, null, false);
+        publishFixture(vacancy); // firstApplicantAt stays null
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodDays(vacancy, 1)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodDays' cannot be changed once a vacancy is published.");
+        assertThat(vacancy.getTrialPeriodDays()).isEqualTo(2);
+    }
+
+    @Test
+    void update_tier1Field_trialPeriodPaid_oncePublished_changedValue_isRejected() {
+        Vacancy vacancy = draftVacancy();
+        vacancy.updateTrial(null, 4, false);
+        publishFixture(vacancy); // firstApplicantAt stays null
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodPaid(vacancy, true)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodPaid' cannot be changed once a vacancy is published.");
+        assertThat(vacancy.isTrialPeriodPaid()).isFalse();
+    }
+
+    @Test
+    void update_tier1Field_trial_oncePublished_sameValue_isANoOp_andNotCheckedAgainstALoweredCap() {
+        Vacancy vacancy = draftVacancy();
+        vacancy.updateTrial(null, 4, false);
         publishFixture(vacancy);
         stubForUpdate(vacancy);
         stubNamesHappyPath();
 
-        assertThatCode(() -> service().update(UUID.randomUUID(), withTrialPeriodDays(vacancy, 30)))
+        assertThatCode(() -> service().update(UUID.randomUUID(), withHeadcountRequired(vacancy, 6)))
                 .doesNotThrowAnyException();
-        assertThat(vacancy.getTrialPeriodDays()).isEqualTo(30);
+        assertThat(vacancy.getTrialPeriodHours()).isEqualTo(4);
+        assertThat(vacancy.getHeadcountRequired()).isEqualTo(6);
+        verify(payrollSettingLookup, never()).getNumber(eq(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER), any());
     }
 
     @Test
-    void update_tier2Field_trialPeriodDays_oncePublishedAndFirstApplicantSet_changedValue_isRejected() {
-        Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy);
-        vacancy.markFirstApplicant(clock.instant());
+    void update_trial_whileDraft_pastTheCap_isRejected() {
+        Vacancy vacancy = draftVacancy(); // DAILY, trialPeriodHours = null
         stubForUpdate(vacancy);
-
-        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodDays(vacancy, 30)))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("trialPeriodDays");
-    }
-
-    // ---- update(): trial-period length caps enforced even while TIER2 is still unlocked (closes the
-    // gap a publish()-only check would leave open - see VacancyService.validateTrialPeriodCaps's Javadoc) -
-
-    @Test
-    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_pastTheCap_isRejected() {
-        Vacancy vacancy = draftVacancy(); // DAILY, trialPeriodHours = null, firstApplicantAt stays null
-        publishFixture(vacancy);
-        stubForUpdate(vacancy);
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 5)))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("trialPeriodHours");
+        assertThat(vacancy.getTrialPeriodHours()).isNull();
     }
 
     @Test
-    void update_nonSalaryVacancy_trialPeriodHours_publishedButNoApplicantYet_atCap_succeeds() {
+    void update_trial_whileDraft_atCap_succeeds() {
         Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy);
         stubForUpdate(vacancy);
         stubNamesHappyPath();
-        stubPayrollRate(PayrollRateType.TRIAL_MAX_HOURS_OTHER, "4.0");
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0");
 
         assertThatCode(() -> service().update(UUID.randomUUID(), withTrialPeriodHours(vacancy, 4)))
                 .doesNotThrowAnyException();
         assertThat(vacancy.getTrialPeriodHours()).isEqualTo(4);
+    }
+
+    @Test
+    void update_trial_whileDraft_inTheWrongUnit_isRefused() {
+        Vacancy vacancy = draftVacancy(); // DAILY: its trial is in hours
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withTrialPeriodDays(vacancy, 2)))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("'trialPeriodDays' is only for a SALARY vacancy");
+        assertThat(vacancy.getTrialPeriodDays()).isNull();
+    }
+
+    // ---- update(): until the first worker joins, a published start date can move, but the trial must still fit ----
+
+    @Test
+    void update_oncePublished_movingTheStartDateLater_soTheSalaryTrialNoLongerFits_isRefused() {
+        // Mon 4 to Fri 8 Jan 2027, published with a 2-day trial. Starting on Thu 7 leaves Thu and Fri, exactly the
+        // trial, which can't be passed, and the trial itself can no longer shrink (Tier 1).
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2027, 1, 4),
+                LocalDate.of(2027, 1, 8), 2, null);
+        publishFixture(vacancy); // firstApplicantAt stays null, so the start date is still open
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2027, 1, 7))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2027-01-07 to 2027-01-08 it has 2 "
+                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "than it. Choose an earlier start date or extend the end date (the trial can't change once "
+                        + "published).");
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 4));
+        verify(vacancies, never()).save(any());
+        verify(payTerms, never()).paidMinutesPerShift(any(), any(), anyInt(), anyBoolean()); // Salary counts days
+    }
+
+    @Test
+    void update_oncePublished_movingTheStartDateLater_withTheEndDateExtendedInTheSameRequest_isAccepted() {
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2027, 1, 4),
+                LocalDate.of(2027, 1, 8), 2, null);
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        // Thu 7 to Sat 9 Jan: 3 working days for a 2-day trial.
+        service().update(UUID.randomUUID(), withDates(vacancy, LocalDate.of(2027, 1, 7), LocalDate.of(2027, 1, 9)));
+
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 7));
+        assertThat(vacancy.getEndDate()).isEqualTo(LocalDate.of(2027, 1, 9));
+    }
+
+    @Test
+    void update_oncePublished_movingTheStartDateLater_soTheHourTrialNoLongerFits_isRefused_onPayrollsPaidMinutes() {
+        // The 09:00-17:00 shift with a paid lunch is 8 paid hours (payroll's figure). An 8-hour trial fits on Mon 4 and
+        // Tue 5 Jan 2027 (16 h); starting on Tue 5 leaves exactly 8 h.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2027, 1, 4), LocalDate.of(2027, 1, 5), null, 8);
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        when(payTerms.paidMinutesPerShift(LocalTime.of(9, 0), LocalTime.of(17, 0), 30, true)).thenReturn(480L);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2027, 1, 5))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (8 hours) doesn't fit this vacancy: on 2027-01-05 it has 8 h of paid work (1 "
+                        + "working day x 8 h), and a worker passes a trial only by working longer than it. Choose an "
+                        + "earlier start date or extend the end date (the trial can't change once published).");
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 4));
+    }
+
+    @Test
+    void update_oncePublished_aStartDateMovedEarlier_orStillNotPastToday_isNotCheckedForTheTrial() {
+        // Today is Fri 27 Nov 2026. From today this vacancy (8 paid hours a day, an 8-hour trial, ending today) has no
+        // room left for its trial, but none of these moves takes away a day a worker could still work.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27),
+                null, 8);
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2026, 11, 25))); // still before today
+        service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2026, 11, 27))); // today
+        service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2026, 11, 18))); // earlier
+
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2026, 11, 18));
+        verify(payTerms, never()).paidMinutesPerShift(any(), any(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void update_whileDraft_movingTheStartDateLater_isNotCheckedForTheTrial_soADaysTrialIsNotRefused() {
+        // The same move refused above once published: in DRAFT the fit is publish's check, so moving the start to Thu 7
+        // Jan 2027 (2 working days left for a 2-day trial) is saved.
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2027, 1, 4),
+                LocalDate.of(2027, 1, 8), 2, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2027, 1, 7)));
+
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 7));
+    }
+
+    @Test
+    void update_whileDraft_movingTheStartDateLater_isNotCheckedForTheTrial_soPayrollsPaidMinutesAreNotAsked() {
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2027, 1, 4), LocalDate.of(2027, 1, 5), null, 8);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "8");
+
+        service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2027, 1, 5)));
+
+        assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 5));
+        verify(payTerms, never()).paidMinutesPerShift(any(), any(), anyInt(), anyBoolean());
+    }
+
+    // ---- update(): the payout frequency follows the type while DRAFT and is kept from publish on ----------
+
+    @Test
+    void update_whileDraft_changingTheType_movesThePayoutFrequencyWithIt() {
+        Vacancy vacancy = draftVacancy(); // DAILY -> DAILY
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), withVacancyType(vacancy, VacancyType.SALARY));
+
+        assertThat(vacancy.getVacancyType()).isEqualTo(VacancyType.SALARY);
+        assertThat(vacancy.getPayoutFrequency()).isEqualTo(PayoutFrequency.MONTHLY);
+        verify(typeRules).payoutFrequency(VacancyType.SALARY); // the submitted type's rule, read from the table
+    }
+
+    @Test
+    void update_oncePublished_keepsThePayoutFrequencyOfPublish_evenIfTheRuleChangedSince() {
+        Vacancy vacancy = draftVacancy(); // DAILY -> DAILY
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(typeRules.payoutFrequency(VacancyType.DAILY)).thenReturn(PayoutFrequency.MONTHLY); // a later migration
+
+        service().update(UUID.randomUUID(), withHeadcountRequired(vacancy, 6));
+
+        assertThat(vacancy.getPayoutFrequency()).isEqualTo(PayoutFrequency.DAILY);
+    }
+
+    // ---- update(): "overtime allowed" is checked by payroll while DRAFT ---------------------------------------
+
+    @Test
+    void update_whileDraft_turningOvertimeOn_isCheckedByPayroll() {
+        Vacancy vacancy = draftVacancy(); // DAILY, overtime off
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), withOvertimeAllowed(vacancy, true));
+
+        verify(payTerms).checkDraftPayTerms(PayStructureType.DAILY, List.of(), true);
+        assertThat(vacancy.isOvertimeAllowed()).isTrue();
+    }
+
+    @Test
+    void update_whileDraft_changingTheType_checksThePicksAndOvertimeAgainstTheNewType() {
+        Vacancy vacancy = draftVacancy(); // DAILY
+        vacancy.updatePayTerms(true, vacancy.getPayoutFrequency(), List.of()); // overtime on: Daily offers it
+        stubForUpdate(vacancy);
+        org.mockito.Mockito.doThrow(new BusinessRuleException("Overtime can’t be allowed: the Piece Rate Pay Structure "
+                        + "in force has no active Overtime Pay. Turn overtime off."))
+                .when(payTerms).checkDraftPayTerms(PayStructureType.PIECE_RATE, List.of(), true);
+
+        assertThatThrownBy(() -> service().update(UUID.randomUUID(), withVacancyType(vacancy, VacancyType.PIECE_RATE)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("Piece Rate Pay Structure");
+        assertThat(vacancy.getVacancyType()).isEqualTo(VacancyType.DAILY);
+        verify(payTerms, never()).checkDraftPayTerms(eq(PayStructureType.DAILY), any(), anyBoolean());
     }
 
     @Test
@@ -939,10 +1253,20 @@ class VacancyServiceTest {
     }
 
     private VacancyAssignmentSummary otherActiveAssignment(UUID otherVacancyId, UUID workerId, LocalDate otherStart, LocalDate otherEnd) {
+        return otherActiveAssignmentAcceptedAt(otherVacancyId, workerId, otherStart.atStartOfDay(clock.getZone()).toInstant(),
+                otherStart, otherEnd);
+    }
+
+    /**
+     * Another active 09:00-17:00 booking of the worker, on a vacancy running {@code otherVacancyStart} to
+     * {@code otherEnd}, accepted at {@code acceptedAt}: its days start on its day 1 (plan §18 AO-Q4).
+     */
+    private VacancyAssignmentSummary otherActiveAssignmentAcceptedAt(UUID otherVacancyId, UUID workerId, Instant acceptedAt,
+                                                                    LocalDate otherVacancyStart, LocalDate otherEnd) {
         return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
-                otherStart.atStartOfDay(clock.getZone()).toInstant(), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
-                Set.of(), new BigDecimal("600.00"), null, null, false, null, null, null, PayoutFrequency.WEEKLY, null, null,
-                false, true, otherEnd, null, null);
+                acceptedAt, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                Set.of(), new BigDecimal("600.00"), false, PayoutFrequency.DAILY, null, null,
+                false, true, otherEnd, null, null, otherVacancyStart, null, null, 30, true, null);
     }
 
     @Test
@@ -1071,8 +1395,10 @@ class VacancyServiceTest {
         when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
         VacancyAssignmentSummary inactiveOverlapping = new VacancyAssignmentSummary(otherApplicationId, otherVacancyId,
                 workerId, UUID.randomUUID(), false /* NOT active */, originalEnd.plusDays(3).atStartOfDay(clock.getZone()).toInstant(),
-                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"), null, null,
-                false, null, null, null, PayoutFrequency.WEEKLY, null, null, false, true, originalEnd.plusDays(20), null, null);
+                VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"),
+                false, PayoutFrequency.DAILY, null, null, false, true, originalEnd.plusDays(20), null, null,
+                originalEnd.plusDays(3), originalEnd.plusDays(5).atStartOfDay(clock.getZone()).toInstant(),
+                AssignmentEndedReason.COMPANY_REMOVAL, 30, true, null);
         when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId, inactiveOverlapping));
 
         service().update(vacancyId, withEndDate(vacancy, extended));
@@ -1109,6 +1435,57 @@ class VacancyServiceTest {
     }
 
     @Test
+    void update_endDateExtension_otherAssignmentAcceptedBeforeItsVacancyStarts_countsFromThatStart_noFalseConflict() {
+        // Plan §18 AO-Q4: the other booking's days start on its day 1 - its vacancy's start date, 15 Jan 2027, after the
+        // extended window (1 to 10 Jan 2027) - not on the day the worker was accepted for it (26 Nov 2026).
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate extended = vacancy.getEndDate().plusDays(10); // 2027-01-10
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignmentAcceptedAt(UUID.randomUUID(), workerId, Instant.parse("2026-11-26T10:00:00Z"),
+                        LocalDate.of(2027, 1, 15), LocalDate.of(2027, 2, 28))));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateExtension_otherAssignmentWithNoWorkingDay_isNoConflict() {
+        // Plan §18 AO-Q4: accepted at 18:00 on 25 Nov, after the last 09:00-17:00 shift of a vacancy ending that day,
+        // the other booking's day 1 (26 Nov) is after its end date. It books no day, so it can't overlap the extended
+        // window (21 Nov to 10 Dec) although its dates touch it.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), null,
+                null);
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignmentAcceptedAt(UUID.randomUUID(), workerId, Instant.parse("2026-11-25T18:00:00Z"),
+                        LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 25))));
+
+        service().update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 12, 10)));
+
+        verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
     void update_endDate_noOpResubmit_neverChecksForExtensionConflicts() {
         // Resubmitting the SAME endDate is not an extension at all - the overlap check must not even query.
         Vacancy vacancy = draftVacancy();
@@ -1120,6 +1497,77 @@ class VacancyServiceTest {
 
         verify(applications, never()).findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), any());
         verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    // ---- update(): an end date moved later reopens payroll on the running assignments (payroll redesign step 1f).
+    // The payroll sweep stops visiting an assignment once its payroll is settled; the added days must still be paid. --
+
+    @Test
+    void update_endDateMovedLater_clearsPayrollSettledOnTheVacancysRunningAssignments_inOneUpdate() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(vacancyId, withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
+
+        verify(applications, times(1)).clearPayrollSettledOfRunningAssignments(
+                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
+    }
+
+    @Test
+    void update_endDateMovedLater_clearsPayrollSettledOnlyAfterEndingTheConflictingWorkers() {
+        // A worker ended for EXTENSION_CONFLICT keeps his old end date, so his payroll must stay settled: the clear
+        // runs after his ending (the repository flushes it first) and only touches assignments that haven't ended.
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate originalEnd = vacancy.getEndDate();
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerId = UUID.randomUUID();
+        UUID otherApplicationId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherActiveAssignment(UUID.randomUUID(), workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
+
+        service().update(vacancyId, withEndDate(vacancy, originalEnd.plusDays(10)));
+
+        InOrder order = inOrder(assignmentEndingService, applications);
+        order.verify(assignmentEndingService).endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
+        order.verify(applications).clearPayrollSettledOfRunningAssignments(
+                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
+    }
+
+    @Test
+    void update_endDateUnchanged_neverClearsPayrollSettled() {
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+
+        service().update(UUID.randomUUID(), updateCommandFrom(vacancy));
+
+        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
+    }
+
+    @Test
+    void update_endDateMovedEarlierWhileDraft_neverClearsPayrollSettled() {
+        // Only a LATER end date adds days to pay; an earlier one (allowed while DRAFT) reopens nothing.
+        Vacancy vacancy = draftVacancy();
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        LocalDate earlier = vacancy.getEndDate().minusDays(5);
+
+        service().update(UUID.randomUUID(), withEndDate(vacancy, earlier));
+
+        assertThat(vacancy.getEndDate()).isEqualTo(earlier);
+        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
     }
 
     @Test
@@ -1144,479 +1592,567 @@ class VacancyServiceTest {
         verify(vacancies, never()).save(any());
     }
 
-    // ---- publish(): minimum wage resolution + floor ---------------------------------------------------
+    // ---- publish(): payroll checks and locks the pay terms (VacancyPayTermsService.lockAtPublish) --------
 
     @Test
-    void publish_noMinimumWageRateConfigured_throwsBusinessRule() {
+    void publish_handsPayrollTheVacancyFacts_andTheAdmin() {
+        Vacancy vacancy = vacancyWithPicks(); // DAILY 600.00, 09:00-17:00, 30 min paid lunch, Sunday off, overtime on
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quote(new BigDecimal("650"), List.of(), new BigDecimal("900")));
+        UUID adminId = UUID.randomUUID();
+        when(currentAdmin.id()).thenReturn(Optional.of(adminId));
+
+        service().publish(UUID.randomUUID());
+
+        ArgumentCaptor<VacancyPayFacts> facts = ArgumentCaptor.forClass(VacancyPayFacts.class);
+        verify(payTerms).lockAtPublish(eq(vacancy.getId()), facts.capture(), eq(adminId));
+        VacancyPayFacts f = facts.getValue();
+        assertThat(f.vacancyType()).isEqualTo(PayStructureType.DAILY);
+        assertThat(f.companyId()).isEqualTo(companyId);
+        assertThat(f.companyAddressId()).isEqualTo(companyAddressId);
+        assertThat(f.designationId()).isEqualTo(designationId);
+        assertThat(f.payRate()).isEqualByComparingTo("600.00");
+        assertThat(f.shiftStartTime()).isEqualTo(LocalTime.of(9, 0));
+        assertThat(f.shiftEndTime()).isEqualTo(LocalTime.of(17, 0));
+        assertThat(f.lunchDurationMinutes()).isEqualTo(30);
+        assertThat(f.lunchPaid()).isTrue();
+        assertThat(f.weekOffDays()).containsExactly(DayOfWeek.SUNDAY);
+        assertThat(f.overtimeAllowed()).isTrue();
+        assertThat(f.payValues()).containsExactlyInAnyOrder(
+                new VacancyPayValue(BONUS_ID, new BigDecimal("10"), null),
+                new VacancyPayValue(OVERTIME_ID, new BigDecimal("2"), 1));
+    }
+
+    // ---- publish(): the trial must fit inside the vacancy's working days (plan §18 AJ-6) ---------------------
+
+    @Test
+    void publish_salaryTrialLongerThanTheWorkingDays_isRefused_andNothingIsStamped() {
+        // Tuesday 1 Dec 2026 only: 1 working day.
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 1), 2, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (2 days) doesn't fit this vacancy: on 2026-12-01 it has 1 working day (week-off "
+                        + "days not counted), and a worker passes a trial only by working longer than it. Shorten the "
+                        + "trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+        verify(statusHistory, never()).save(any());
+    }
+
+    @Test
+    void publish_salaryTrial_exactlyAsLongAsTheWorkingDays_isRefused_aTrialIsPassedOnlyByWorkingLongerThanIt() {
+        // Sat 5 to Mon 7 Dec 2026 with Sunday off: 2 working days, exactly a 2-day trial (a worker who works both
+        // days in full has worked the trial, not passed it: attendance needs more, e.g. 4h01m for a 4-hour trial).
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 12, 5),
+                LocalDate.of(2026, 12, 7), 2, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2026-12-05 to 2026-12-07 it has 2 "
+                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "than it. Shorten the trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_salaryTrial_weekOffDaysDontCount_butATrialWithADayToSparePublishes() {
+        // Sat 5 to Tue 8 Dec 2026 with Sunday off: 3 working days (Sat, Mon, Tue) for a 2-day trial.
+        Vacancy fits = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 12, 5),
+                LocalDate.of(2026, 12, 8), 2, null);
+        stubForUpdate(fits);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        service().publish(UUID.randomUUID());
+
+        assertThat(fits.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_hourTrialLongerThanWorkingDaysTimesPaidHours_isRefused() {
+        // The spec's example: a 1-day vacancy with a 3-hour paid shift can never pass a 4-hour trial.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 1),
+                null, 4);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("3"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: on 2026-12-01 it has 3 h of paid work (1 "
+                        + "working day x 3 h), and a worker passes a trial only by working longer than it. Shorten the "
+                        + "trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_hourTrial_exactlyFillingTheWorkingDays_isRefused() {
+        // Sat 5 to Mon 7 Dec 2026 with Sunday off: 2 working days x 2.5 paid hours = 5 hours, exactly the trial.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 5),
+                LocalDate.of(2026, 12, 7), null, 5);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("2.5"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "8");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (5 hours) doesn't fit this vacancy: from 2026-12-05 to 2026-12-07 it has 5 h of "
+                        + "paid work (2 working days x 2 h 30 min), and a worker passes a trial only by working longer "
+                        + "than it. Shorten the trial or extend the vacancy.");
+    }
+
+    @Test
+    void publish_hourTrial_withPaidHoursToSpare_publishes() {
+        // Sat 5 to Tue 8 Dec 2026 with Sunday off: 3 working days x 2.5 paid hours = 7.5 hours for a 5-hour trial.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 5),
+                LocalDate.of(2026, 12, 8), null, 5);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("2.5"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "8");
+
+        service().publish(UUID.randomUUID());
+
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_hourTrial_onAShiftWithNoPaidHours_isRefused() {
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31),
+                null, 1);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("0"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 hour) can't be passed: this vacancy's shift has no paid hours.");
+    }
+
+    @Test
+    void publish_withoutATrial_isNeverCheckedForFit() {
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 1),
+                null, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("0"));
+
+        service().publish(UUID.randomUUID());
+
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_hourTrial_isComparedInWholeMinutes_soAShiftOf7h40ExactlyFillingTheTrialIsRefused() {
+        // Tue 1 to Thu 3 Dec 2026: 3 working days x 7 h 40 min = 23 h, exactly a 23-hour trial. Payroll's hours are
+        // 7.666...667 (34 digits, rounded up), so comparing in hours would find 23.000...001 and let it through.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 3), null, 23);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("7.666666666666666666666666666666667"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "24");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (23 hours) doesn't fit this vacancy: from 2026-12-01 to 2026-12-03 it has 23 h "
+                        + "of paid work (3 working days x 7 h 40 min), and a worker passes a trial only by working "
+                        + "longer than it. Shorten the trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_hourTrial_turnsPayrollsHoursBackIntoTheExactMinutes_soA3h20ShiftReads3h20NotOneMinuteLess() {
+        // 3 h 20 min is 3.333...333 hours (34 digits, rounded down), which is 199.99...98 minutes: cutting off the
+        // fraction would make it 3 h 19 min.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 1), null, 4);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("3.333333333333333333333333333333333"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: on 2026-12-01 it has 3 h 20 min of paid "
+                        + "work (1 working day x 3 h 20 min), and a worker passes a trial only by working longer than "
+                        + "it. Shorten the trial or extend the vacancy.");
+    }
+
+    @Test
+    void publish_countsOnlyTheDaysFromToday_whenTheStartDateHasPassed() {
+        // Today is Fri 27 Nov 2026. Mon 23 to Sat 28 Nov with Sunday off has 6 working days, but nobody can join
+        // before publish: only Fri 27 and Sat 28 are left, exactly a 2-day trial.
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 23),
+                LocalDate.of(2026, 11, 28), 2, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2026-11-27 to 2026-11-28 it has 2 "
+                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "than it. Shorten the trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_aTrialOnAVacancyWhoseEndDateHasPassed_isRefused() {
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 20),
+                LocalDate.of(2026, 11, 26), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: a worker joining now would start on 2026-11-27, "
+                        + "after its end date (2026-11-26), so no worker can work it. Extend the vacancy.");
+    }
+
+    @Test
+    void publish_anHourTrialOnAVacancyWhoseEndDateHasPassed_isRefused() {
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 11, 20),
+                LocalDate.of(2026, 11, 26), null, 4);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("7.5"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (4 hours) doesn't fit this vacancy: a worker joining now would start on "
+                        + "2026-11-27, after its end date (2026-11-26), so no worker can work it. Extend the vacancy.");
+    }
+
+    @Test
+    void publish_afterTodaysShiftHasEnded_countsTheDaysAWorkerCanStillJoinFromTomorrow() {
+        // 18:00 on Fri 27 Nov 2026, after the day's 09:00-17:00 shift ended: a worker accepted now starts on Sat 28 Nov
+        // (plan §18 AO-Q4), so Mon 23 to Sat 28 Nov leaves them one working day - exactly a 1-day trial.
+        Clock evening = Clock.fixed(Instant.parse("2026-11-27T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 23),
+                LocalDate.of(2026, 11, 28), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service(evening).publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: on 2026-11-28 it has 1 working day (week-off "
+                        + "days not counted), and a worker passes a trial only by working longer than it. Shorten the "
+                        + "trial or extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_whileTodaysShiftStillRuns_countsToday() {
+        // 16:59 on Fri 27 Nov: the shift still takes a check-in, so a worker accepted now starts today - Fri 27 and
+        // Sat 28 Nov are 2 working days, more than the 1-day trial.
+        Clock beforeTheShiftEnds = Clock.fixed(Instant.parse("2026-11-27T16:59:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 23),
+                LocalDate.of(2026, 11, 28), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        service(beforeTheShiftEnds).publish(UUID.randomUUID());
+
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_onItsEndDateAfterTheLastShiftEnded_isRefused_aWorkerJoiningNowWouldStartTheNextDay() {
+        Clock evening = Clock.fixed(Instant.parse("2026-11-27T18:00:00Z"), ZoneOffset.UTC);
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 11, 20),
+                LocalDate.of(2026, 11, 27), 1, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2");
+
+        assertThatThrownBy(() -> service(evening).publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("The trial (1 day) doesn't fit this vacancy: a worker joining now would start on 2026-11-28, "
+                        + "after its end date (2026-11-27), so no worker can work it. Extend the vacancy.");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_trialOverTheCapInForceToday_isRefused_evenIfItWasWithinTheCapWhenTheDraftWasSaved() {
+        // Saved as a 5-hour trial under a cap of 5; the cap in force on publish day is 4. After publish the trial
+        // can't change any more (Tier 1), so publish is the last chance to catch it.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 31), null, 5);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("7.5"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0000"); // a NUMERIC(14,4) setting, as the database gives it
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodHours' (5) exceeds the maximum allowed for a non-SALARY vacancy (4 hours).");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+        verify(statusHistory, never()).save(any());
+        verify(payrollSettingLookup).getNumber(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, LocalDate.of(2026, 11, 27));
+    }
+
+    @Test
+    void publish_checksTheTrialCapAfterPayrollsLock_andBeforeTheFit() {
+        // A 5-hour trial over today's cap of 4 that doesn't fit one 4-hour day either: the cap is reported (plan §18
+        // AK-11), so an admin who extends the vacancy isn't refused again for the cap.
+        Vacancy vacancy = withDatesAndTrial(hourlyVacancy(new BigDecimal("120.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 1), null, 5);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours("4"));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, "4.0000");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodHours' (5) exceeds the maximum allowed for a non-SALARY vacancy (4 hours).");
+        InOrder order = inOrder(payTerms, payrollSettingLookup);
+        order.verify(payTerms).lockAtPublish(any(), any(), any());
+        order.verify(payrollSettingLookup).getNumber(PayrollSettingKey.TRIAL_MAX_HOURS_OTHER, LocalDate.of(2026, 11, 27));
+    }
+
+    @Test
+    void publish_aSalaryTrialOverTheCapInForceToday_namesTheCapInWholeDays() {
+        Vacancy vacancy = withDatesAndTrial(salaryVacancy(new BigDecimal("30000.00")), LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 31), 3, null);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quoteWithPayableHours(null));
+        stubSetting(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "2.0000");
+
+        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("'trialPeriodDays' (3) exceeds the maximum allowed for a SALARY vacancy (2 days).");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+    }
+
+    @Test
+    void publish_payrollRefuses_propagates_andNeverStampsOrWritesHistory() {
         Vacancy vacancy = draftVacancy();
         stubForUpdate(vacancy);
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
-        when(companyLookup.addressStateIdIfBelongsToCompany(companyId, companyAddressId)).thenReturn(Optional.of(stateId));
-        when(minimumWageRateLookup.resolve(eq(stateId), eq(skillCategoryId), any())).thenReturn(Optional.empty());
+        when(payTerms.lockAtPublish(any(), any(), any())).thenThrow(new BusinessRuleException(
+                "The pay rate after the Benefits inside it is ₹62.50 an hour, below minimum wage ₹70.00 an hour (§6.3)."));
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("minimum wage");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
+        assertThat(vacancy.getPublishedAt()).isNull();
+        verify(statusHistory, never()).save(any());
         verify(vacancies, never()).save(any());
     }
 
     @Test
-    void publish_designationWithNoSkillCategoryAssigned_throwsBusinessRule_withoutCallingMinimumWageLookup() {
-        // A distinct code path from the test above: designation.skillCategoryId() == null short-circuits
-        // to "no rate configured" WITHOUT ever calling minimumWageRateLookup.resolve (see
-        // VacancyService.publish's own Javadoc: "Missing entirely (including a designation with no skill
-        // category assigned - nothing to resolve a rate against)").
+    void publish_payrollWarnings_comeBackOnTheResponse() {
         Vacancy vacancy = draftVacancy();
         stubForUpdate(vacancy);
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", null));
-        when(companyLookup.addressStateIdIfBelongsToCompany(companyId, companyAddressId)).thenReturn(Optional.of(stateId));
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("minimum wage");
-        verify(minimumWageRateLookup, never()).resolve(any(), any(), any());
-        verify(vacancies, never()).save(any());
-    }
-
-    @Test
-    void publish_cannotResolveCompanyAddressState_throwsBusinessRule() {
-        // addressStateIdIfBelongsToCompany can legitimately return empty (e.g. the address's own
-        // stateId is simply unset) - this is required config, so it must fail closed exactly like a
-        // missing rate, never be silently treated as "no state filter".
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
-        when(companyLookup.addressStateIdIfBelongsToCompany(companyId, companyAddressId)).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("state");
-        verify(vacancies, never()).save(any());
-    }
-
-    @Test
-    void publish_payRateBelowMinimumWageFloor_forDailyType_throwsBusinessRule() {
-        Vacancy vacancy = draftVacancy(); // payRate 600.00, DAILY
-        stubForUpdate(vacancy);
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
-        when(companyLookup.addressStateIdIfBelongsToCompany(companyId, companyAddressId)).thenReturn(Optional.of(stateId));
-        when(minimumWageRateLookup.resolve(eq(stateId), eq(skillCategoryId), any()))
-                .thenReturn(Optional.of(new MinimumWageRateSummary(UUID.randomUUID(), new BigDecimal("700.00"), LocalDate.of(2020, 1, 1))));
-        stubMonthDaysAndHours();
-        when(payComponentLookup.wageBaseExcludedComponentCodes(any())).thenReturn(Set.of("BONUS", "EL"));
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("below the minimum wage");
-    }
-
-    // ---- publish(): minimum-wage check now runs for every VacancyType - SALARY/HOURLY hard-block just
-    // like DAILY; PIECE_RATE never hard-blocks (informational only) --------------------------------------
-
-    @Test
-    void publish_salaryType_belowHourlyEquivalentFloor_isHardBlocked() {
-        // 100.00/month is absurdly low once converted to an hourly equivalent (100/26/8 ~= 0.48/hour) -
-        // SALARY is NO LONGER exempt from this check (closing the Phase 1 gap VacancyType's own Javadoc
-        // used to flag).
-        Vacancy vacancy = salaryVacancy(new BigDecimal("100.00"));
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("below the minimum wage");
-    }
-
-    @Test
-    void publish_hourlyType_belowFloor_isHardBlocked() {
-        Vacancy vacancy = hourlyVacancy(new BigDecimal("10.00")); // 10.00/hour < the 500/8 = 62.50/hour floor
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("below the minimum wage");
-    }
-
-    @Test
-    void publish_pieceRateType_belowFloor_neverHardBlocks_andSurfacesInformationalHourlyEquivalent() {
-        Vacancy vacancy = pieceRateVacancy(new BigDecimal("1.00")); // absurdly low - would fail every other type
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
         stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quote(new BigDecimal("650"), List.of("Overtime Pay 1.5× is below the legal minimum 2× (§2.5)."),
+                new BigDecimal("900")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
-        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        // PIECE_RATE's hourly-equivalent is the raw rate, unchanged (flagged assumption - see
-        // VacancyCostCalculator's own class Javadoc): no bonus/EL is set on this fixture, so it equals payRate.
-        assertThat(view.hourlyEquivalentWageBase()).isEqualByComparingTo("1.00");
-    }
-
-    @Test
-    void publish_hourlyType_atOrAboveFloor_succeeds() {
-        Vacancy vacancy = hourlyVacancy(new BigDecimal("100.00")); // 100.00/hour >= the 62.50/hour floor
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-
-        assertThatCode(() -> service().publish(UUID.randomUUID())).doesNotThrowAnyException();
+        assertThat(view.warnings()).containsExactly("Overtime Pay 1.5× is below the legal minimum 2× (§2.5).");
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
     }
 
-    @Test
-    void publish_bonusPercentNotSet_statutoryMinBonusMissing_doesNotBlockPublish() {
-        // bonusPercent is null ("not set") - the entire statutory-bonus-floor check must be skipped, so
-        // a missing STATUTORY_MIN_BONUS_PERCENT rate must NOT block this publish. A comfortably high
-        // SALARY payRate (well above the 62.50/hour floor once converted) so the (now-universal)
-        // minimum-wage check itself does not also block this publish for an unrelated reason.
-        Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPF_PERCENT, "3.67");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EPS_PERCENT, "8.33");
-        stubPayrollRate(PayrollRateType.EMPLOYER_EDLI_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_PF_ADMIN_PERCENT, "0.5");
-        stubPayrollRate(PayrollRateType.EMPLOYER_ESIC_PERCENT, "3.25");
-        stubPayrollRate(PayrollRateType.GRATUITY_PERCENT, "4.81");
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
-        stubNamesHappyPath();
-        // STATUTORY_MIN_BONUS_PERCENT is deliberately left unstubbed - the verify(never()) below proves
-        // the check is truly skipped, not merely coincidentally tolerant.
-
-        assertThatCode(() -> service().publish(UUID.randomUUID())).doesNotThrowAnyException();
-        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT), any());
-    }
-
-    @Test
-    void publish_bonusPercentSet_statutoryMinBonusRateNotConfigured_propagatesPayrollRateNotConfigured() {
-        // A missing PAYROLL rate is a configuration gap (see PayrollRateNotConfiguredException's own
-        // Javadoc), deliberately a different exception/HTTP status than a plain business-rule rejection.
-        Vacancy vacancy = draftVacancy(); // bonusPercent = 8.33 (set)
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT), any()))
-                .thenThrow(new PayrollRateNotConfiguredException("not configured"));
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(PayrollRateNotConfiguredException.class);
-    }
-
-    @Test
-    void publish_bonusPercentBelowStatutoryFloor_throwsBusinessRule() {
-        Vacancy vacancy = lowBonusVacancy(); // bonus 5.00% < 8.33% floor
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("below the statutory minimum bonus");
-    }
-
-    @Test
-    void publish_bonusPercentZero_isTreatedAsSetAndRejectedIfBelowStatutoryFloor() {
-        // "If bonusPercent is set (non-null; zero counts as 'set')" - see VacancyService.publish's own
-        // Javadoc. BigDecimal.ZERO is non-null, so (unlike the test above) the floor check DOES run, and
-        // 0.00% is below any realistic statutory floor.
-        Vacancy vacancy = vacancyWithBonusPercent(BigDecimal.ZERO);
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageContaining("below the statutory minimum bonus");
-    }
-
-    // ---- publish(): designation-gated employer PF/ESIC/gratuity - each individually zero (and never
-    // even resolved) when that designation switch is disabled --------------------------------------------
-
-    @Test
-    void publish_designationPfDisabled_employerPfIsZeroAndNeverResolved() {
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, false, true, true, null));
-
-        VacancyView view = service().publish(UUID.randomUUID());
-
-        assertThat(view.costPfPercentUsed()).isEqualByComparingTo("0.00");
-        assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("3.25");
-        assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("4.81");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_EPF_PERCENT), any());
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_EPS_PERCENT), any());
-    }
-
-    @Test
-    void publish_designationEsicDisabled_employerEsiIsZeroAndNeverResolved() {
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, false, true, null));
-
-        VacancyView view = service().publish(UUID.randomUUID());
-
-        assertThat(view.costPfPercentUsed()).isEqualByComparingTo("13.00");
-        assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("0.00");
-        assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("4.81");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.EMPLOYER_ESIC_PERCENT), any());
-    }
-
-    @Test
-    void publish_designationGratuityDisabled_gratuityIsZeroAndNeverResolved() {
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, false, null));
-
-        VacancyView view = service().publish(UUID.randomUUID());
-
-        assertThat(view.costPfPercentUsed()).isEqualByComparingTo("13.00");
-        assertThat(view.costEsiPercentUsed()).isEqualByComparingTo("3.25");
-        assertThat(view.costGratuityPercentUsed()).isEqualByComparingTo("0.00");
-        verify(payrollRateLookup, never()).getRateValue(eq(PayrollRateType.GRATUITY_PERCENT), any());
-    }
-
-    @Test
-    void publish_designationPfEnabled_missingEmployerSubRate_propagatesPayrollRateNotConfigured() {
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubPayrollRate(PayrollRateType.STATUTORY_MIN_BONUS_PERCENT, "8.33");
-        // EMPLOYER_EPF_PERCENT (the first of the four PF sub-rates) deliberately left unstubbed.
-        when(payrollRateLookup.getRateValue(eq(PayrollRateType.EMPLOYER_EPF_PERCENT), any()))
-                .thenThrow(new PayrollRateNotConfiguredException("not configured"));
-
-        assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
-                .isInstanceOf(PayrollRateNotConfiguredException.class);
-    }
-
-    // ---- publish(): PF wage ceiling - applied only to the PF base, never ESI/gratuity -------------------
-
-    @Test
-    void publish_payRateAboveCeiling_employerPfCappedButPercentStoredAsIs() {
-        // 20000.00 SALARY > the 15000.00 ceiling - employerPf (rupee) is capped, but the STORED
-        // costPfPercentUsed is still the plain configured percent (13.00), never the effective/capped one.
-        Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-
-        VacancyView view = service().publish(UUID.randomUUID());
-
-        assertThat(view.costPfPercentUsed()).isEqualByComparingTo("13.00");
-        // rate=20000.00, bonus=0, el=0, employerPf=15000.00x13%=1950.00, employerEsi=20000x3.25%=650.00,
-        // gratuity=20000x4.81%=962.00 -> subtotal=23562.00.
-        assertThat(view.costBeforeFeePerWorkerSnapshot()).isEqualByComparingTo("23562.00");
-    }
-
-    // ---- publish(): gross-pay cap (SALARY/DAILY only, compared on a DAILY basis) - WARN surfaces a
-    // warning and still publishes; BLOCK rejects; HOURLY/PIECE_RATE never trigger it at all ------------
+    // ---- publish(): gross-pay cap (SALARY/DAILY only: payroll gives grossPayPerDay only for those) - WARN
+    // surfaces a warning and still publishes; BLOCK rejects; no gross pay per day never reads the cap -----
 
     @Test
     void publish_grossPayExceedsCap_warnEnforcement_publishesWithWarning() {
-        // SALARY 20000.00/month / standardMonthDays(26) = 769.23/day (rounded) - exceeds this 700.00/day cap.
-        Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00")); // bonusPercent/elAmount both null
+        Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("700.00")));
-        when(payrollRateLookup.getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("WARN");
+        stubCap("700.00");
+        stubLock(quote(new BigDecimal("769.230769"), List.of(), new BigDecimal("25000")));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("WARN");
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        assertThat(view.warnings()).isNotEmpty();
-        assertThat(view.warnings().get(0)).contains("gross pay cap").contains("per day");
+        assertThat(view.warnings()).hasSize(1);
+        assertThat(view.warnings().get(0)).contains("769.23").contains("gross pay cap").contains("per day");
     }
 
     @Test
     void publish_grossPayExceedsCap_blockEnforcement_rejectsPublish() {
-        // Same daily-equivalent math as the WARN case above: 769.23/day > this 700.00/day cap.
         Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("700.00")));
-        when(payrollRateLookup.getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("BLOCK");
+        stubCap("700.00");
+        stubLock(quote(new BigDecimal("769.230769"), List.of(), new BigDecimal("25000")));
+        when(payrollSettingLookup.getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any())).thenReturn("BLOCK");
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("gross pay cap")
                 .hasMessageContaining("per day");
+        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
         verify(vacancies, never()).save(any());
     }
 
     @Test
     void publish_grossPayWithinCap_enforcementSettingNeverResolved() {
-        // 769.23/day is comfortably under this 2000.00/day cap - no warning, enforcement setting untouched.
         Vacancy vacancy = salaryVacancy(new BigDecimal("20000.00"));
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("2000.00")));
+        stubCap("2000.00");
+        stubLock(quote(new BigDecimal("769.230769"), List.of(), new BigDecimal("25000")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
     }
 
     @Test
-    void publish_hourlyType_neverAppliesGrossPayCap_regardlessOfPayRate() {
-        // Sky-high pay rate + a tiny cap - if the check applied at all to HOURLY, this would trip it.
+    void publish_noGrossPayPerDay_hourlyOrPieceRate_neverReadsTheCap() {
         Vacancy vacancy = hourlyVacancy(new BigDecimal("100000.00"));
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
         stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("1.00")));
+        stubLock(quote(null, List.of(), new BigDecimal("900000")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
         assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
+        verify(designationLookup, never()).get(any());
+        verify(payrollSettingLookup, never()).getChoice(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
     }
 
-    @Test
-    void publish_pieceRateType_neverAppliesGrossPayCap_regardlessOfPayRate() {
-        Vacancy vacancy = pieceRateVacancy(new BigDecimal("100000.00"));
-        stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
-        stubNamesHappyPath();
-        when(designationLookup.get(designationId))
-                .thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId, true, true, true, new BigDecimal("1.00")));
-
-        VacancyView view = service().publish(UUID.randomUUID());
-
-        assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        assertThat(view.warnings()).isEmpty();
-        verify(payrollRateLookup, never()).getSettingValue(eq(PayrollSettingKey.GROSS_PAY_CAP_ENFORCEMENT), any());
-    }
-
-    // ---- publish(): night-shift / transport-safety gate -----------------------------------------------
+    // ---- publish(): night-shift / transport-safety gate (checked BEFORE payroll is asked) ------------
 
     @Test
-    void publish_nightShiftWithoutTransportSafetyConfirmed_throwsBusinessRule() {
+    void publish_nightShiftWithoutTransportSafetyConfirmed_throwsBusinessRule_beforePayrollIsAsked() {
         Vacancy vacancy = nightShiftVacancy(false);
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
 
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("night-shift");
+        verify(payTerms, never()).lockAtPublish(any(), any(), any());
     }
 
     @Test
     void publish_nightShiftWithTransportSafetyConfirmed_succeeds() {
         Vacancy vacancy = nightShiftVacancy(true);
         stubForUpdate(vacancy);
-        stubMinimumWagePasses();
-        stubAllPayrollRatesPresent();
         stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quote(new BigDecimal("650"), List.of(), new BigDecimal("900")));
 
         assertThatCode(() -> service().publish(UUID.randomUUID())).doesNotThrowAnyException();
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
     }
 
-    // ---- publish(): happy path - snapshot stamping + status history -----------------------------------
+    // ---- publish(): happy path - stamping + status history -------------------------------------------
 
     @Test
-    void publish_happyPath_stampsSnapshotValuesAndWritesStatusHistory() {
-        Vacancy vacancy = draftVacancy(); // payRate 600.00, DAILY, bonus 8.33
+    void publish_happyPath_stampsPublishedAtAndWritesStatusHistory() {
+        Vacancy vacancy = draftVacancy();
         stubForUpdate(vacancy);
-        stubMinimumWagePasses(); // minWage 500.00/day <= the hourly-equivalent wage base - passes
-        stubAllPayrollRatesPresent(); // PF sub-rates sum 13.00, ESI 3.25, gratuity 4.81
         stubNamesHappyPath();
+        stubCap(null);
+        stubLock(quote(new BigDecimal("650"), List.of(), new BigDecimal("900")));
 
         VacancyView view = service().publish(UUID.randomUUID());
 
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.PUBLISHED);
-        assertThat(vacancy.getPublishedAt()).isNotNull();
-        assertThat(vacancy.getMinimumWageRateSnapshot()).isEqualByComparingTo("500.00");
-        assertThat(vacancy.getCostPfPercentUsed()).isEqualByComparingTo("13.00");
-        assertThat(vacancy.getCostEsiPercentUsed()).isEqualByComparingTo("3.25");
-        assertThat(vacancy.getCostGratuityPercentUsed()).isEqualByComparingTo("4.81");
-        // wage=600.00, bonus=round(600x8.33%)=49.98, el=0.00; PF base is ceiling-capped (600x26=15600 >
-        // 15000.00) to 15000/26=576.9230769231 -> employerPf=round(x13%)=75.00; employerEsi=round(600x3.25%)
-        // =19.50; gratuity=round(600x4.81%)=28.86 -> subtotal=600+49.98+0+75.00+19.50+28.86=773.34.
-        assertThat(vacancy.getCostBeforeFeePerWorkerSnapshot()).isEqualByComparingTo("773.34");
+        assertThat(vacancy.getPublishedAt()).isEqualTo(clock.instant());
         assertThat(view.status()).isEqualTo(VacancyStatus.PUBLISHED);
-        assertThat(view.costBeforeFeePerWorkerSnapshot()).isEqualByComparingTo("773.34");
         assertThat(view.warnings()).isEmpty();
         verify(statusHistory).save(any());
     }
 
-    // ---- costPreview(): live for DRAFT, stamped-percentage-based for PUBLISHED, always headcount-live ---
+    // ---- costPreview(): payroll's quote - today's version for DRAFT, the locked one once published ------
 
     @Test
-    void costPreview_draftVacancy_resolvesFreshRatesAndDesignationFlags() {
-        Vacancy vacancy = draftVacancy(); // DAILY, payRate 600.00, bonus 8.33, headcountRequired 5
+    void costPreview_draftVacancy_usesPayrollsPreview() {
+        Vacancy vacancy = vacancyWithPicks(); // headcountRequired 5
         when(vacancies.findById(any())).thenReturn(Optional.of(vacancy));
-        when(designationLookup.get(designationId)).thenReturn(new DesignationSummary(designationId, "Helper", skillCategoryId));
-        stubMonthDaysAndHours();
-        stubAllPayrollRatesPresent();
+        when(payTerms.preview(any())).thenReturn(quote(null, List.of(), new BigDecimal("773.34")));
 
         VacancyCostPreviewView preview = service().costPreview(UUID.randomUUID());
 
+        assertThat(preview.locked()).isFalse();
         assertThat(preview.headcountRequired()).isEqualTo(5);
-        assertThat(preview.perWorkerSubtotal()).isEqualByComparingTo("773.34"); // same arithmetic as the publish happy-path test
-        assertThat(preview.grandTotal()).isEqualByComparingTo("3866.70"); // 773.34 x 5
+        assertThat(preview.totalForHeadcount()).isEqualByComparingTo("3866.70"); // 773.34 x 5
+        ArgumentCaptor<VacancyPayFacts> facts = ArgumentCaptor.forClass(VacancyPayFacts.class);
+        verify(payTerms).preview(facts.capture());
+        assertThat(facts.getValue().payValues()).hasSize(2);
+        verify(payTerms, never()).previewLocked(any(), any());
     }
 
     @Test
-    void costPreview_publishedVacancy_reusesStampedPercentages_notTodaysDesignationFlags() {
+    void costPreview_publishedVacancy_usesTheLockedTerms() {
         Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy); // stamps pf=13.00, esi=3.25, gratuity=4.81 (see publishFixture)
+        publishFixture(vacancy);
         when(vacancies.findById(any())).thenReturn(Optional.of(vacancy));
-        stubMonthDaysAndHours();
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
-        // Deliberately do NOT stub designationLookup.get at all - if costPreview tried to re-resolve the
-        // designation for a PUBLISHED vacancy, this test would fail with a NullPointerException/unstubbed
-        // call, proving the stamped percentages are reused verbatim instead.
+        when(payTerms.previewLocked(any(), any())).thenReturn(quote(null, List.of(), new BigDecimal("773.34")));
 
         VacancyCostPreviewView preview = service().costPreview(UUID.randomUUID());
 
-        assertThat(preview.perWorkerSubtotal()).isEqualByComparingTo("773.34");
-        verify(designationLookup, never()).get(any());
+        assertThat(preview.locked()).isTrue();
+        verify(payTerms).previewLocked(eq(vacancy.getId()), any());
+        verify(payTerms, never()).preview(any());
     }
 
     @Test
-    void costPreview_grandTotal_multipliesPerWorkerSubtotalByCurrentHeadcountRequired() {
+    void costPreview_total_multipliesTheGrandTotalByCurrentHeadcountRequired() {
         Vacancy vacancy = draftVacancy();
         publishFixture(vacancy);
         ReflectionTestUtils.setField(vacancy, "headcountRequired", 10); // increased since publish, directional-only field
         when(vacancies.findById(any())).thenReturn(Optional.of(vacancy));
-        stubMonthDaysAndHours();
-        stubPayrollRate(PayrollRateType.PF_WAGE_CEILING, "15000.00");
+        when(payTerms.previewLocked(any(), any())).thenReturn(quote(null, List.of(), new BigDecimal("773.34")));
 
         VacancyCostPreviewView preview = service().costPreview(UUID.randomUUID());
 
         assertThat(preview.headcountRequired()).isEqualTo(10);
-        assertThat(preview.grandTotal()).isEqualByComparingTo("7733.40"); // 773.34 x 10
+        assertThat(preview.totalForHeadcount()).isEqualByComparingTo("7733.40"); // 773.34 x 10
     }
 
     @Test
