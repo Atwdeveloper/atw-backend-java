@@ -24,12 +24,19 @@ import java.util.stream.Collectors;
 
 /**
  * The shared building blocks for attendance decisions (payroll redesign step 1h-2, plan §18 AL-2): opening a request
- * (which replaces the current one of the same subject), reading a day's current decisions, and the read rules the
- * payroll sweep and the trial clock share. Deciding (approve, reject, bulk) and the queue are
- * {@link AttendanceApprovalService}'s; this class has no permission checks (the controllers' job).
+ * (which replaces the current one of the same subject), reading a day's current decisions, and the read rules that
+ * {@link DayPayStatus} (the one finality rule of the day-final event, the payroll walk and the crediting routine) and
+ * the trial clock build on. Deciding (approve, reject, bulk) and the queue are {@link AttendanceApprovalService}'s;
+ * this class has no permission checks (the controllers' job).
  *
  * <p>Every write here must run while the day's {@code attendance} row is locked, the order every writer uses (lock the
  * day, then its decisions), so two requests on the same day never race.</p>
+ *
+ * <p><b>Credits on events</b> (payroll redesign step 1h-3, plan §18 AP-4). Every write that decides something about a
+ * day - approve, reject, bulk approve, and a request opened self-approved by a manual entry or recorded units - is
+ * followed, in the same transaction and while the row is still locked, by {@link AttendanceService#publishIfFinal}:
+ * the day is credited once that transaction commits (when it has a credit to make then). A request opened pending
+ * makes the day wait instead - all of it, or only its own extra pay for overtime and week-off work.</p>
  */
 @Component
 public class AttendanceApprovals {

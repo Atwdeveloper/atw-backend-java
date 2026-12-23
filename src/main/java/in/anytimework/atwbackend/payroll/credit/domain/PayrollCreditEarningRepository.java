@@ -18,17 +18,17 @@ public interface PayrollCreditEarningRepository extends JpaRepository<PayrollCre
     List<PayrollCreditEarning> findByPayrollCreditIdIn(Collection<UUID> payrollCreditIds);
 
     /**
-     * Each worker's earning lines over a company's credits in these statuses across a date range, summed by the
-     * database per (worker, component, section, destination): the salary sheet's earnings breakdown (e.g. Basic, HRA,
-     * and a Bonus or EL paid into its fund), never one query per worker.
+     * Each worker's earning lines over a company's credits of one payroll month (the 1st of the month) in these
+     * statuses, summed by the database per (worker, component, section, destination): the salary sheet's earnings
+     * breakdown (e.g. Basic, HRA, and a Bonus or EL paid into its fund), never one query per worker.
      */
     @Query("select c.workerId as workerId, e.payComponentId as payComponentId, e.section as section, "
             + "e.goesTo as goesTo, sum(e.amount) as amount "
             + "from PayrollCreditEarning e, PayrollCredit c where e.payrollCreditId = c.id "
-            + "and c.companyId = :companyId and c.creditDate between :from and :to and c.status in :statuses "
+            + "and c.companyId = :companyId and c.payrollMonth = :payrollMonth and c.status in :statuses "
             + "group by c.workerId, e.payComponentId, e.section, e.goesTo")
     List<WorkerComponentTotal> sumByWorkerAndComponent(@Param("companyId") UUID companyId,
-                                                       @Param("from") LocalDate from, @Param("to") LocalDate to,
+                                                       @Param("payrollMonth") LocalDate payrollMonth,
                                                        @Param("statuses") Collection<PayrollCreditStatus> statuses);
 
     /** One worker's summed earning lines for one component and destination ({@link #sumByWorkerAndComponent}). */

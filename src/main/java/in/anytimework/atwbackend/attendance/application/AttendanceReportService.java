@@ -20,8 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,7 +38,8 @@ import java.util.UUID;
  * vacancyApplicationId}s via {@code vacancy.application.lookup.VacancyAssignmentLookupService} first -
  * this codebase's standing cross-module-reference convention, never a direct reach into the vacancy
  * module's own repositories. Each row carries the day's current decisions (payroll redesign step 1h-2), read for the
- * whole page in one query.
+ * whole page in one query, and whether its day is already credited to payroll (step 1h-3, plan §18 AP-6), read for the
+ * whole page in one more query.
  */
 @Service
 @Transactional(readOnly = true)
@@ -44,17 +47,20 @@ public class AttendanceReportService {
 
     private final AttendanceRepository attendances;
     private final AttendanceApprovals approvals;
+    private final CreditedDayLock creditedDayLock;
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
 
     public AttendanceReportService(AttendanceRepository attendances, AttendanceApprovals approvals,
+                                   CreditedDayLock creditedDayLock,
                                    VacancyAssignmentLookupService vacancyApplicationLookup,
                                    WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
                                    Clock clock) {
         this.attendances = attendances;
         this.approvals = approvals;
+        this.creditedDayLock = creditedDayLock;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
@@ -128,19 +134,34 @@ public class AttendanceReportService {
     /** Everything {@link #toView} needs, resolved ONCE per whole page/range - never once per row. */
     private record BatchContext(Map<UUID, VacancyAssignmentSummary> appSummaries, Map<UUID, WorkerSummary> workers,
                                 Map<UUID, List<AttendanceApproval>> decisions, Map<UUID, String> adminNames,
-                                Instant now) {
+                                Map<UUID, Set<LocalDate>> credited, Instant now) {
     }
 
     private BatchContext resolveBatchContext(List<Attendance> rows) {
-        Map<UUID, VacancyAssignmentSummary> appSummaries = vacancyApplicationLookup.getAll(
-                rows.stream().map(Attendance::getVacancyApplicationId).distinct().toList());
+        List<UUID> assignmentIds = rows.stream().map(Attendance::getVacancyApplicationId).distinct().toList();
+        Map<UUID, VacancyAssignmentSummary> appSummaries = vacancyApplicationLookup.getAll(assignmentIds);
         Map<UUID, WorkerSummary> workers = resolveWorkers(
                 appSummaries.values().stream().map(VacancyAssignmentSummary::workerId).distinct().toList());
         Map<UUID, List<AttendanceApproval>> decisions = approvals.currentByDay(
                 rows.stream().map(Attendance::getId).toList());
         Set<UUID> adminIds = AttendanceApprovals.adminIds(decisions.values().stream().flatMap(List::stream).toList());
         Map<UUID, String> adminNames = adminIds.isEmpty() ? Map.of() : adminActorLookup.findNames(adminIds);
-        return new BatchContext(appSummaries, workers, decisions, adminNames, clock.instant());
+        return new BatchContext(appSummaries, workers, decisions, adminNames, creditedDays(rows, assignmentIds),
+                clock.instant());
+    }
+
+    /**
+     * Which of the rows' days are already credited to payroll (plan §18 AP-6): ONE query for the whole page or month,
+     * over its assignments from its earliest to its latest date, and none at all when there are no rows. A read needs
+     * no lock: a day credited a moment later simply shows as credited on the next read.
+     */
+    private Map<UUID, Set<LocalDate>> creditedDays(List<Attendance> rows, List<UUID> assignmentIds) {
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        LocalDate from = rows.stream().map(Attendance::getAttendanceDate).min(Comparator.naturalOrder()).orElseThrow();
+        LocalDate to = rows.stream().map(Attendance::getAttendanceDate).max(Comparator.naturalOrder()).orElseThrow();
+        return creditedDayLock.creditedDates(assignmentIds, from, to);
     }
 
     private static AttendanceView toView(Attendance attendance, BatchContext ctx) {
@@ -152,6 +173,8 @@ public class AttendanceReportService {
                 attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
                 attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
                 attendance.isBulkEntry(), attendance.getUnitsCompleted(),
+                ctx.credited().getOrDefault(attendance.getVacancyApplicationId(), Set.of())
+                        .contains(attendance.getAttendanceDate()),
                 AttendanceApprovals.views(ctx.decisions().getOrDefault(attendance.getId(), List.of()), ctx.adminNames(),
                         ctx.now()));
     }

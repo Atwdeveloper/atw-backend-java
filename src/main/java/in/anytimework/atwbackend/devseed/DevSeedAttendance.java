@@ -37,7 +37,8 @@ import java.util.UUID;
  * genuinely pending to demo. Recording as one admin and approving as the other through the approvals queue's own
  * service (both super-admins - see {@link SeedContext#secondAdminId}) keeps most days cleanly {@code APPROVED}, and a
  * deliberate few requests are left pending on purpose instead. Those few sit at the end of the history
- * ({@link SeedContext#lastWorkday()}), because the sweep stops at the first unfinished day and waits.</p>
+ * ({@link SeedContext#lastWorkday()}), where the sweep reports them as the first unfinished day of their assignment
+ * (since step 1h-3 it carries on past them, and the settled mark stops before them).</p>
  *
  * <p><strong>Why no OVERTIME credit is seeded anywhere.</strong> A manual entry records overtime from its times (payroll
  * redesign step 1h-2), but every seeded check-out is within the grace after the shift end, so none is recorded. Nobody

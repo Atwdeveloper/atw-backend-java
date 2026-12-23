@@ -19,6 +19,10 @@ import java.util.UUID;
  * A worker's running totals for one month (plan §9.5): what each capped statutory row (Employee PF today) has
  * already taken this month across every company, which the engine needs to cap the next credit (spec §3.3).
  *
+ * <p>The month is the credit's payroll month, the month it is paid in (plan §18 AL-9): a late credit paid in December
+ * for a November day is capped against what the worker has already taken in December and adds to December. The
+ * ceiling, rate and rounding still come from the work date's rate row.</p>
+ *
  * <p>{@link #lock} creates any missing rows and locks them until the transaction ends, always in the same order, so
  * credits of the same worker and month (two assignments, two sweeps, two app instances) run one after the other
  * instead of both using the same headroom. {@link #peek} reads without locking, for an unpaid-trial (HELD) credit,
@@ -35,7 +39,10 @@ class RunningTotals {
         this.repository = repository;
     }
 
-    /** Creates the missing rows and locks the worker's rows for {@code month}; nothing is read when {@code rowIds} is empty. */
+    /**
+     * Creates the missing rows and locks the worker's rows for {@code month} (a payroll month); nothing is read when
+     * {@code rowIds} is empty.
+     */
     Month lock(UUID workerId, YearMonth month, Collection<UUID> rowIds) {
         if (rowIds.isEmpty()) {
             return new Month(Map.of(), true);

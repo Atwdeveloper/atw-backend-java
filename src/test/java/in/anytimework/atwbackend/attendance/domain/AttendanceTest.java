@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * rejected manual entry makes the day an absence, but never on a day whose check-out was face-verified - that punch
  * proves the worker was there and would be lost. {@code AttendanceApprovalService} refuses such a rejection first, with
  * a message for the admin ({@code AttendanceApprovalServiceTest}); the entity refuses it again should any caller skip
- * that check. Pure Java: no Spring, no database.
+ * that check. Step 1h-3 (plan §18 AP-3): on a week-off the rejected entry makes an unworked week-off
+ * ({@link AttendanceStatus#WEEK_OFF}) instead, under the same guard. Pure Java: no Spring, no database.
  */
 class AttendanceTest {
 
@@ -36,11 +37,11 @@ class AttendanceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = AttendanceStatus.class, names = {"ABSENT_EXCUSED", "ABSENT_UNEXCUSED"})
-    void rejectManualEntry_onADayWithAFaceVerifiedCheckOut_isRefused_andChangesNothing(AttendanceStatus absence) {
+    @EnumSource(value = AttendanceStatus.class, names = {"ABSENT_EXCUSED", "ABSENT_UNEXCUSED", "WEEK_OFF"})
+    void rejectManualEntry_onADayWithAFaceVerifiedCheckOut_isRefused_andChangesNothing(AttendanceStatus outcome) {
         Attendance day = enteredThenCheckedOutByFace();
 
-        assertThatThrownBy(() -> day.rejectManualEntry(absence))
+        assertThatThrownBy(() -> day.rejectManualEntry(outcome))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("A day with a face-verified check-out can't lose it to a rejected manual entry");
 
@@ -55,13 +56,13 @@ class AttendanceTest {
 
     @ParameterizedTest
     @EnumSource(value = AttendanceStatus.class, names = {"PRESENT", "ON_LEAVE_PAID"})
-    void rejectManualEntry_toAStatusThatIsNotAnAbsence_isRefusedBeforeTheFaceCheck(AttendanceStatus status) {
+    void rejectManualEntry_toAStatusThatIsNeitherAnAbsenceNorAWeekOff_isRefusedBeforeTheFaceCheck(AttendanceStatus status) {
         // The argument is checked first, so a wrong call reads as one whatever the day holds.
         Attendance day = enteredThenCheckedOutByFace();
 
         assertThatThrownBy(() -> day.rejectManualEntry(status))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("A rejected manual entry becomes an absence, not " + status);
+                .hasMessage("A rejected manual entry becomes an absence or a week-off, not " + status);
         assertThat(day.getStatus()).isEqualTo(AttendanceStatus.PRESENT);
         assertThat(day.getCheckOutAt()).isEqualTo(CHECK_OUT);
     }
@@ -82,5 +83,29 @@ class AttendanceTest {
         assertThat(day.getUnitsCompleted()).isNull();
         assertThat(day.getUnitsRecordedByAdminId()).isNull();
         assertThat(day.getEntryMethod()).isEqualTo(EntryMethod.MANUAL);
+    }
+
+    @Test
+    void rejectManualEntry_onAWeekOff_makesAnUnworkedWeekOff_neverAnAbsence() {
+        // Plan §18 AP-3: Sunday 6 December 2026, a week-off, entered by hand and rejected. The day loses its times,
+        // overtime and units exactly as an absence would, but stays a week-off (it pays like one with no row), and
+        // keeps its forgotten check-out mark (AO-5).
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        Attendance day = new Attendance(ASSIGNMENT, sunday, Instant.parse("2026-12-06T03:30:00Z"), null, null, ADMIN,
+                false);
+        day.markForgottenCheckout(Instant.parse("2026-12-06T12:30:00Z"));
+        day.recordUnitsCompleted(new BigDecimal("8"), ADMIN);
+
+        day.rejectManualEntry(AttendanceStatus.WEEK_OFF);
+
+        assertThat(day.getStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(day.getCheckInAt()).isNull();
+        assertThat(day.getCheckOutAt()).isNull();
+        assertThat(day.getOvertimeMinutes()).isNull();
+        assertThat(day.getUnitsCompleted()).isNull();
+        assertThat(day.getUnitsRecordedByAdminId()).isNull();
+        assertThat(day.getEntryMethod()).isEqualTo(EntryMethod.MANUAL);
+        assertThat(day.isCheckOutPrefilled()).isTrue();
+        assertThat(day.getAttendanceDate()).isEqualTo(sunday);
     }
 }

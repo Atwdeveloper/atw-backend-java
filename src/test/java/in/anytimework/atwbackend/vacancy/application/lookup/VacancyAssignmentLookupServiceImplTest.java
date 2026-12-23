@@ -52,6 +52,9 @@ import static org.mockito.Mockito.when;
  *
  * <p>Plan §18 AO-Q3: {@code endAssignment} publishes {@link VacancyAssignmentEndedEvent} as its last step, with the
  * instant it recorded, and nothing when it is refused; {@code isActive} asks the database every time.</p>
+ *
+ * <p>Payroll redesign step 1h-3 (plan §18 AP-1): the summary carries when payroll settled the assignment
+ * ({@code payrollSettledAt}), so attendance can refuse edits on a settled assignment.</p>
  */
 class VacancyAssignmentLookupServiceImplTest {
 
@@ -345,5 +348,26 @@ class VacancyAssignmentLookupServiceImplTest {
         assertThat(summary.assignmentEndedReason()).isNull();
         assertThat(summary.lunchDurationMinutes()).isEqualTo(30);
         assertThat(summary.lunchPaid()).isTrue();
+        assertThat(summary.payrollSettledAt()).isNull();
+    }
+
+    @Test
+    void getAndGetAll_carryWhenPayrollSettledTheAssignment() {
+        Vacancy vacancy = vacancy(LocalDate.of(2026, 10, 5), LocalDate.of(2026, 11, 20), 30, true);
+        ReflectionTestUtils.setField(vacancy, "id", vacancyId);
+        VacancyApplication application = acceptedAssignment();
+        Instant settledAt = Instant.parse("2026-11-22T20:30:00Z");
+        application.markPayrollSettled(settledAt);
+        when(applications.findById(applicationId)).thenReturn(Optional.of(application));
+        when(vacancies.findById(vacancyId)).thenReturn(Optional.of(vacancy));
+        when(applications.findAllById(List.of(applicationId))).thenReturn(List.of(application));
+        when(vacancies.findAllById(List.of(vacancyId))).thenReturn(List.of(vacancy));
+
+        assertThat(service().get(applicationId).payrollSettledAt()).isEqualTo(settledAt);
+        assertThat(service().getAll(List.of(applicationId)).get(applicationId).payrollSettledAt()).isEqualTo(settledAt);
+
+        // An end-date extension clears the marker (VacancyService.update): the summary then says "not settled".
+        application.clearPayrollSettled();
+        assertThat(service().get(applicationId).payrollSettledAt()).isNull();
     }
 }

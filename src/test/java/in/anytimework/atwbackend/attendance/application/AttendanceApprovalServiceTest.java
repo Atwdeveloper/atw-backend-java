@@ -11,6 +11,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -32,6 +33,7 @@ import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,6 +47,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -69,6 +72,7 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -89,6 +93,12 @@ import static org.mockito.Mockito.when;
  *
  * <p>The clock is fixed at 10:00 IST on Wednesday 2 December 2026. The days are on Tuesday 1 December, on a Daily
  * vacancy's 09:00-18:00 shift.</p>
+ *
+ * <p>Step 1h-3 (plan §18 AP-3, AP-4, AP-6): on a day already credited to payroll only overtime and week-off work can be
+ * decided, and every other request is refused word for word; every decision offers the day to payroll
+ * ({@code AttendanceService#publishIfFinal}, verified on the mock); and a rejected manual entry on a week-off date
+ * leaves an unworked week-off, never an absence. The credited-day lock is a REAL {@link CreditedDayLock} over a mocked
+ * payroll lookup ({@link #payroll}); no day is credited unless a test says so ({@link #credited}).</p>
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
 class AttendanceApprovalServiceTest {
@@ -100,11 +110,19 @@ class AttendanceApprovalServiceTest {
     /** When an admin entered a day or its units (20:00 IST), and when a forgotten check-out was flagged (22:00 IST). */
     private static final Instant ENTERED_AT = ist(DAY, 20, 0);
     private static final Instant FLAGGED_AT = ist(DAY, 22, 0);
+    /** Sunday 29 November 2026: the vacancy's week-off before {@link #DAY}. */
+    private static final LocalDate SUNDAY = LocalDate.of(2026, 11, 29);
+    /** {@code CreditedDayLock.LockedEdit.DECISION}'s refusal for {@link #DAY}, word for word (plan §18 AP-6). */
+    private static final String DECISION_LOCKED = "The shift of 1 Dec 2026 is already credited to payroll, so this "
+            + "request can't be decided any more: on a credited day only overtime and week-off work can still be "
+            + "approved or rejected. Any other change needs a payroll correction, which isn't available yet.";
 
     private final AttendanceApprovalRepository approvalRepository = mock(AttendanceApprovalRepository.class);
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final AttendanceAdjustmentRepository adjustments = mock(AttendanceAdjustmentRepository.class);
     private final AttendanceService attendanceService = mock(AttendanceService.class);
+    /** Payroll's lookup behind the real {@link CreditedDayLock}: Mockito's default answer is "no credit on the day". */
+    private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
@@ -130,12 +148,13 @@ class AttendanceApprovalServiceTest {
             workerId, companyId, true, ist(LocalDate.of(2026, 11, 2), 10, 0), VacancyType.DAILY, LocalTime.of(9, 0),
             LocalTime.of(18, 0), Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, PayoutFrequency.DAILY,
             null, null, false, false, LocalDate.of(2026, 12, 31), null, null, LocalDate.of(2026, 11, 2), null, null,
-            60, false);
+            60, false, null);
 
     private AttendanceApprovalService service() {
         return new AttendanceApprovalService(approvalRepository,
                 new AttendanceApprovals(approvalRepository, adminActorLookup), attendances, adjustments,
-                attendanceService, assignmentLookup, workerLookup, adminActorLookup, clock, transactionManager);
+                attendanceService, new CreditedDayLock(payroll, attendances), assignmentLookup, workerLookup,
+                adminActorLookup, clock, transactionManager);
     }
 
     @BeforeEach
@@ -224,6 +243,21 @@ class AttendanceApprovalServiceTest {
         when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
     }
 
+    /** Payroll holds a credit of this test's assignment on {@code date}: the day is locked (plan §18 AP-6). */
+    private void credited(LocalDate date) {
+        when(payroll.hasCreditOn(vacancyApplicationId, date)).thenReturn(true);
+    }
+
+    /** Asserts {@code call} is refused as a credited day: 422 {@code DAY_CREDITED} with exactly {@code message}. */
+    private static void assertDayCredited(ThrowingCallable call, String message) {
+        assertThatThrownBy(call)
+                .isInstanceOfSatisfying(DayCreditedException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+                    assertThat(e.getCode()).isEqualTo("DAY_CREDITED");
+                })
+                .hasMessage(message);
+    }
+
     // =================================================================================================================
     // who may decide, and the locks
     // =================================================================================================================
@@ -270,11 +304,17 @@ class AttendanceApprovalServiceTest {
 
         service().approve(id, approverAdminId, null, null, null);
 
-        InOrder order = inOrder(approvalRepository, attendances);
+        InOrder order = inOrder(approvalRepository, attendances, payroll, attendanceService);
         order.verify(approvalRepository).findAttendanceIdById(id);
         order.verify(attendances).findByIdForUpdate(day.getId());
         order.verify(approvalRepository).findByIdForUpdate(id);
+        // Step 1h-3: a normal day holds the day, so payroll's answer is read under both locks (plan §18 AP-6); the day
+        // is offered to payroll once the decision is saved (AP-4).
+        order.verify(payroll).hasCreditOn(vacancyApplicationId, DAY);
         order.verify(approvalRepository).save(normal);
+        order.verify(attendanceService).publishIfFinal(day, assignment);
+        // Deciding always has the day's row to lock, so the day lock (never taken after a row lock) isn't taken.
+        verify(attendances, never()).lockAssignmentDays(anyLong());
     }
 
     @Test
@@ -286,11 +326,15 @@ class AttendanceApprovalServiceTest {
 
         service().reject(id, approverAdminId, "Not on the company's list for that day.");
 
-        InOrder order = inOrder(approvalRepository, attendances);
+        InOrder order = inOrder(approvalRepository, attendances, payroll, attendanceService);
         order.verify(approvalRepository).findAttendanceIdById(id);
         order.verify(attendances).findByIdForUpdate(day.getId());
         order.verify(approvalRepository).findByIdForUpdate(id);
+        // Step 1h-3, as for approve (plan §18 AP-6, AP-4).
+        order.verify(payroll).hasCreditOn(vacancyApplicationId, DAY);
         order.verify(approvalRepository).save(normal);
+        order.verify(attendanceService).publishIfFinal(day, assignment);
+        verify(attendances, never()).lockAssignmentDays(anyLong());
     }
 
     @Test
@@ -659,7 +703,7 @@ class AttendanceApprovalServiceTest {
                 companyId, false, ist(LocalDate.of(2026, 11, 2), 10, 0), VacancyType.DAILY, LocalTime.of(9, 0),
                 LocalTime.of(18, 0), Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, PayoutFrequency.DAILY,
                 null, null, false, false, LocalDate.of(2026, 12, 31), null, null, LocalDate.of(2026, 11, 2), removedAt,
-                AssignmentEndedReason.COMPANY_REMOVAL, 60, false);
+                AssignmentEndedReason.COMPANY_REMOVAL, 60, false, null);
         when(assignmentLookup.get(vacancyApplicationId)).thenReturn(removed);
         when(attendanceService.forgottenCheckoutLimit(DAY, removed)).thenReturn(new ForgottenCheckoutLimit(removedAt, true));
         when(attendanceService.timeText(ist(DAY, 9, 0))).thenReturn("09:00 on 1 Dec 2026");
@@ -859,6 +903,8 @@ class AttendanceApprovalServiceTest {
         InOrder order = inOrder(attendances, attendanceService);
         order.verify(attendances).save(day);
         order.verify(attendanceService).endIfAbsenceStreak(assignment, DAY);
+        // Then the day, as the rejection leaves it, is offered to payroll (step 1h-3, plan §18 AP-4).
+        order.verify(attendanceService).publishIfFinal(day, assignment);
         // The answer shows the day as it is now.
         assertThat(item.attendanceStatus()).isEqualTo(AttendanceStatus.ABSENT_UNEXCUSED);
         assertThat(item.checkInAt()).isNull();
@@ -884,6 +930,46 @@ class AttendanceApprovalServiceTest {
         assertThat(day.getCheckInAt()).isNull();
         verify(attendances).save(day);
         verify(attendanceService, never()).endIfAbsenceStreak(any(), any());
+    }
+
+    @Test
+    void reject_aManualEntryOnAWeekOffDate_makesItAnUnworkedWeekOff_notAnAbsence() {
+        // Plan §18 AP-3: Sunday is the vacancy's week-off, so the worker owed no work that day. A rejected entry leaves
+        // an unworked week-off - no absence (leave isn't asked, nothing counts toward the auto-exit run), and a Salary
+        // assignment is paid the day off.
+        Attendance day = withId(new Attendance(vacancyApplicationId, SUNDAY, ist(SUNDAY, 9, 0), ist(SUNDAY, 18, 30), 30,
+                makerAdminId, false));
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, makerAdminId);
+        AttendanceApproval overtime = pending(ApprovalSubject.OVERTIME, day, makerAdminId);
+        AttendanceApproval weekOffWork = pending(ApprovalSubject.WEEK_OFF_WORK, day, makerAdminId);
+        UUID id = stored(entry, day);
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId()))
+                .thenReturn(List.of(entry, overtime, weekOffWork));
+
+        AttendanceApprovalQueueItem item = service().reject(id, approverAdminId,
+                "The worker was not on site that day.");
+
+        assertThat(entry.getStatus()).isEqualTo(ApprovalStatus.REJECTED);
+        assertThat(entry.getRejectReason()).isEqualTo("The worker was not on site that day.");
+        // The day: an unworked week-off, without its times or overtime; still a MANUAL row (where it came from).
+        assertThat(day.getStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(day.getCheckInAt()).isNull();
+        assertThat(day.getCheckOutAt()).isNull();
+        assertThat(day.getOvertimeMinutes()).isNull();
+        assertThat(day.getEntryMethod()).isEqualTo(EntryMethod.MANUAL);
+        verify(attendanceService, never()).absenceStatus(any(), any());
+        verify(attendanceService, never()).endIfAbsenceStreak(any(), any());
+        // Its other decisions are retired as for any rejected entry (plan §18 AO-7).
+        assertThat(overtime.getStatus()).isEqualTo(ApprovalStatus.CANCELLED);
+        assertThat(weekOffWork.getStatus()).isEqualTo(ApprovalStatus.CANCELLED);
+        assertThat(List.of(overtime, weekOffWork)).allSatisfy(d -> assertThat(d.getSupersededAt()).isEqualTo(NOW));
+        verify(approvalRepository).flush();
+        // Saved, then offered to payroll as it now is (plan §18 AP-4).
+        InOrder order = inOrder(attendances, attendanceService);
+        order.verify(attendances).save(day);
+        order.verify(attendanceService).publishIfFinal(day, assignment);
+        assertThat(item.attendanceStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(item.checkInAt()).isNull();
     }
 
     @Test
@@ -1130,6 +1216,176 @@ class AttendanceApprovalServiceTest {
         assertThat(result.failures()).hasSize(200)
                 .allSatisfy(failure -> assertThat(failure.reason()).isEqualTo("Attendance request not found"));
         verify(transactionManager, times(200)).getTransaction(any());
+    }
+
+    // =================================================================================================================
+    // step 1h-3: the credited-day lock (plan §18 AP-6) and offering the day to payroll (AP-4)
+    // =================================================================================================================
+
+    @Test
+    void approve_overtimeOnACreditedDay_forFewerMinutes_isAllowed_withoutAskingPayroll() {
+        // The shift was credited once its check-out was final; its overtime is a separate credit of its own, so it can
+        // still be approved - for fewer minutes too (plan §18 AO-6) - and payroll isn't even asked.
+        Attendance day = punchedDay();
+        AttendanceApproval overtime = AttendanceApproval.overtime(day.getId(), 90, null, day.getCheckOutAt());
+        UUID id = stored(overtime, day);
+        credited(DAY);
+
+        service().approve(id, approverAdminId, 60, null, null);
+
+        assertThat(overtime.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(overtime.getApprovedMinutes()).isEqualTo(60);
+        verify(payroll, never()).hasCreditOn(any(), any());
+        verify(attendanceService).publishIfFinal(day, assignment);
+    }
+
+    @Test
+    void reject_weekOffWorkOnACreditedDay_isAllowed_withoutAskingPayroll() {
+        // Sunday 29 Nov, the week-off, was worked and its shift credited. Rejecting the week-off work pays the hours
+        // without the week-off extra - a separate credit of its own - and changes no attendance fact.
+        Attendance day = punchedDay(SUNDAY);
+        AttendanceApproval weekOffWork = AttendanceApproval.request(day.getId(), ApprovalSubject.WEEK_OFF_WORK, null,
+                day.getCheckInAt());
+        UUID id = stored(weekOffWork, day);
+        credited(SUNDAY);
+
+        service().reject(id, approverAdminId, "The company didn't ask for Sunday work.");
+
+        assertThat(weekOffWork.getStatus()).isEqualTo(ApprovalStatus.REJECTED);
+        assertThat(day.getStatus()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(day.getCheckInAt()).isEqualTo(ist(SUNDAY, 9, 20));
+        verify(payroll, never()).hasCreditOn(any(), any());
+        verify(attendances, never()).save(any());
+        verify(attendanceService).publishIfFinal(day, assignment);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ApprovalSubject.class, names = {"OVERTIME", "WEEK_OFF_WORK"}, mode = EnumSource.Mode.EXCLUDE)
+    void approveOrReject_anyOtherRequestOnACreditedDay_isRefusedWithDayCredited_andChangesNothing(
+            ApprovalSubject subject) {
+        // None can normally be pending on a credited day (its first credit needs every day-holding decision made), so
+        // this is the backstop for requests opened before step 1h-3 and for bugs.
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = pending(subject, day, makerAdminId);
+        UUID id = stored(request, day);
+        credited(DAY);
+
+        assertDayCredited(() -> service().approve(id, approverAdminId, null, null, null), DECISION_LOCKED);
+        assertDayCredited(() -> service().reject(id, approverAdminId, "Not agreed with the company."), DECISION_LOCKED);
+
+        assertThat(request.isPending()).isTrue();
+        assertThat(day.getStatus()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(day.getCheckInAt()).isEqualTo(ist(DAY, 9, 0));
+        verify(approvalRepository, never()).save(any());
+        verify(attendances, never()).save(any());
+        verify(attendanceService, never()).absenceStatus(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void approveOrReject_aRequestNoLongerPendingOnACreditedDay_saysSo_withoutAskingPayroll() {
+        // Already decided: that is the answer, whatever payroll holds - the pending check comes first.
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, makerAdminId);
+        entry.approve(otherApproverId, ENTERED_AT.plus(Duration.ofHours(1)), null, null);
+        UUID id = stored(entry, day);
+        credited(DAY);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This request is no longer waiting for a decision (it is APPROVED).");
+        assertThatThrownBy(() -> service().reject(id, approverAdminId, "Not agreed with the company."))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This request is no longer waiting for a decision (it is APPROVED).");
+        verify(payroll, never()).hasCreditOn(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void approve_theMakersOwnRequestOnACreditedDay_getsTheCreditedDayRefusal() {
+        // The lock is checked before maker-checker: whoever asks, the day can't change any more.
+        Attendance day = manualDay(approverAdminId);
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, approverAdminId);
+        UUID id = stored(entry, day);
+        credited(DAY);
+
+        assertDayCredited(() -> service().approve(id, approverAdminId, null, null, null), DECISION_LOCKED);
+
+        assertThat(entry.isPending()).isTrue();
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void bulkApprove_onACreditedDay_approvesTheOvertime_andReportsTheManualEntryWithTheLockMessage() {
+        // Each request is decided in its own transaction, so the refused one fails alone (plan §18 AP-6).
+        transactionsAvailable();
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, makerAdminId);
+        UUID entryId = stored(entry, day);
+        AttendanceApproval overtime = pending(ApprovalSubject.OVERTIME, day, makerAdminId);
+        UUID overtimeId = stored(overtime, day);
+        credited(DAY);
+
+        BulkActionResult result = service().bulkApprove(List.of(entryId, overtimeId), approverAdminId);
+
+        assertThat(result.successCount()).isEqualTo(1);
+        assertThat(result.failures()).containsExactly(new BulkActionFailure(entryId, DECISION_LOCKED));
+        assertThat(entry.isPending()).isTrue();
+        assertThat(overtime.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(overtime.getApprovedMinutes()).isEqualTo(30);
+        verify(transactionManager).commit(transactionStatus);
+        verify(transactionManager).rollback(transactionStatus);
+        verify(attendanceService).publishIfFinal(day, assignment); // once: for the approved overtime
+    }
+
+    @ParameterizedTest
+    @EnumSource(ApprovalSubject.class)
+    void approve_offersTheDayToPayroll_onceTheDecisionIsSaved(ApprovalSubject subject) {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = pending(subject, day, makerAdminId);
+        UUID id = stored(request, day);
+
+        service().approve(id, approverAdminId, null, null, null);
+
+        // Plan §18 AP-4: inside the decision's transaction, after the save; payroll is told only if the day is final.
+        InOrder order = inOrder(approvalRepository, attendanceService);
+        order.verify(approvalRepository).save(request);
+        order.verify(attendanceService).publishIfFinal(day, assignment);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ApprovalSubject.class, names = "FORGOTTEN_CHECKOUT", mode = EnumSource.Mode.EXCLUDE)
+    void reject_offersTheDayToPayroll_asTheRejectionLeavesIt(ApprovalSubject subject) {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = pending(subject, day, makerAdminId);
+        UUID id = stored(request, day);
+        when(attendanceService.absenceStatus(vacancyApplicationId, DAY)).thenReturn(AttendanceStatus.ABSENT_UNEXCUSED);
+
+        service().reject(id, approverAdminId, "Not agreed with the company.");
+
+        // Plan §18 AP-4: after the rejection is saved - for a manual entry, after the day is saved as an absence too.
+        InOrder order = inOrder(approvalRepository, attendances, attendanceService);
+        order.verify(approvalRepository).save(request);
+        if (subject == ApprovalSubject.MANUAL_ENTRY) {
+            order.verify(attendances).save(day);
+        }
+        order.verify(attendanceService).publishIfFinal(day, assignment);
+    }
+
+    @Test
+    void approveOrReject_refusedForAnotherReason_offersNothingToPayroll() {
+        // The maker's own request: refused, nothing decided, so there is nothing new to credit.
+        Attendance day = manualDay(approverAdminId);
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, approverAdminId);
+        UUID id = stored(entry, day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("You made this request, so a different admin must decide it.");
+        assertThatThrownBy(() -> service().reject(id, approverAdminId, "Entered by mistake."))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("You made this request, so a different admin must decide it.");
+        verify(attendanceService, never()).publishIfFinal(any(), any());
     }
 
     // =================================================================================================================

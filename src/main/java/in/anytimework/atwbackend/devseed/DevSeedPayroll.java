@@ -122,10 +122,11 @@ public class DevSeedPayroll {
     /**
      * Step 2: the first sweep, one seeded assignment at a time ({@code sweepOne}). Deliberately NOT {@code runSweep()}:
      * that first closes out missed days (every working day up to yesterday with no attendance becomes an absence),
-     * and the rest of Ajay's history isn't seeded yet - it would mark his days absent and auto-exit him after three.
-     * {@code sweepOne} only credits what is on record and stops at the first day still missing or unfinished. So
-     * this pass credits most of the history and saves Ajay's day 1 and Sanjay's only day HELD (their unpaid 2-day
-     * trial isn't passed yet). Expected waiting: Ajay (rest of his attendance), loader_a and warehouse_packer
+     * and the rest of Ajay's history isn't seeded yet - it would mark their days absent and auto-exit them after
+     * three. {@code sweepOne} only credits what is on record: it reports the first day still missing or unfinished and
+     * carries on past it (a Salary week-off after a working day with no row yet waits too). So this pass credits most
+     * of the history the events left behind and saves Ajay's day 1 and Sanjay's only day HELD (their unpaid 2-day
+     * trial isn't passed yet). Expected waiting: Ajay (the rest of their attendance), loader_a and warehouse_packer
      * (their gaps, closed out in step 6) and the three deliberately unfinished items (see {@link #runFullSweep}).
      */
     public void sweepEachAssignment(SeedContext ctx) {

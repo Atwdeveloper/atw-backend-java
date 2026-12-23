@@ -12,6 +12,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -24,12 +25,15 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
@@ -55,13 +59,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -79,6 +86,11 @@ import static org.mockito.Mockito.when;
  * check-out cut-off), on a running assignment (the limit is the shift end, no ending cap). The tests of an ended
  * assignment (plan §18 AO-Q3) stub the limit and the cap that assignment has.</p>
  *
+ * <p>The credited-day lock (payroll redesign step 1h-3, plan §18 AP-6) is a REAL {@link CreditedDayLock} over a mocked
+ * payroll lookup ({@link #payroll}), so its refusals are checked word for word; no day is credited unless a test says
+ * so ({@link #credited}). {@code AttendanceService#reopenPayProgress} and {@code #publishIfFinal} (AP-5, AP-4) are
+ * verified on the mock.</p>
+ *
  * <p>The clock is fixed at 12:00 IST on Tuesday 1 December 2026, so Monday 30 November is yesterday: its shift ended at
  * 18:00 and stopped taking a check-out at 22:00. The default assignment is a Daily vacancy with Sunday off (29 November
  * is a Sunday). Another admin holds {@code attendance.approve}, so a maker's requests wait for a decision unless a test
@@ -95,11 +107,16 @@ class ManualAttendanceServiceTest {
     private static final Instant NOW = at(TODAY, 12, 0);
     /** When the decisions a test puts in the store beforehand were asked for (earlier today). */
     private static final Instant EARLIER = at(TODAY, 8, 0);
+    /** The refusal for an assignment whose pay is settled (plan §18 AP-1), word for word. */
+    private static final String SETTLED = "This assignment's pay is settled, so its attendance can't be changed; that "
+            + "needs a payroll correction, which isn't available yet.";
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final AttendanceAdjustmentRepository adjustments = mock(AttendanceAdjustmentRepository.class);
     private final AttendanceApprovalRepository approvalRepository = mock(AttendanceApprovalRepository.class);
     private final AttendanceService attendanceService = mock(AttendanceService.class);
+    /** Payroll's lookup behind the real {@link CreditedDayLock}: Mockito's default answer is "no credit on the day". */
+    private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
     private final AttendanceSettingService settingService = mock(AttendanceSettingService.class);
     private final VacancyAssignmentLookupService vacancyApplicationLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
@@ -176,8 +193,9 @@ class ManualAttendanceServiceTest {
 
     /** The service with its clock fixed at {@code now}: {@link #NOW}, unless a test needs another moment. */
     private ManualAttendanceService serviceAt(Instant now) {
-        return new ManualAttendanceService(attendances, adjustments, approvals, attendanceService, settingService,
-                vacancyApplicationLookup, workerLookup, adminActorLookup, Clock.fixed(now, IST), transactionManager);
+        return new ManualAttendanceService(attendances, adjustments, approvals, attendanceService,
+                new CreditedDayLock(payroll, attendances), settingService, vacancyApplicationLookup, workerLookup,
+                adminActorLookup, Clock.fixed(now, IST), transactionManager);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -196,7 +214,7 @@ class ManualAttendanceServiceTest {
         return new VacancyAssignmentSummary(applicationId, vacancyId, workerId, companyId, true,
                 at(LocalDate.of(2026, 11, 1), 10, 0), type, LocalTime.of(9, 0), LocalTime.of(18, 0),
                 Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, null, null, null, false, false, null, null,
-                null, LocalDate.of(2026, 11, 1), null, null, 60, false);
+                null, LocalDate.of(2026, 11, 1), null, null, 60, false, null);
     }
 
     private VacancyAssignmentSummary dayShift() {
@@ -212,7 +230,7 @@ class ManualAttendanceServiceTest {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, false,
                 at(LocalDate.of(2026, 11, 1), 10, 0), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0),
                 Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, null, null, null, false, false, null, null,
-                null, LocalDate.of(2026, 11, 1), endedAt, reason, 60, false);
+                null, LocalDate.of(2026, 11, 1), endedAt, reason, 60, false, null);
     }
 
     /** {@link #dayShift()}'s assignment, but with the worker accepted at {@code acceptedAt}. */
@@ -220,7 +238,16 @@ class ManualAttendanceServiceTest {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, acceptedAt,
                 VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(DayOfWeek.SUNDAY),
                 new BigDecimal("800.00"), true, null, null, null, false, false, null, null, null,
-                LocalDate.of(2026, 11, 1), null, null, 60, false);
+                LocalDate.of(2026, 11, 1), null, null, 60, false, null);
+    }
+
+    /** {@code type}'s assignment as {@link #assignment} has it, ended at 20:00 on 30 Nov and its pay settled since. */
+    private VacancyAssignmentSummary settled(UUID applicationId, VacancyType type) {
+        return new VacancyAssignmentSummary(applicationId, vacancyId, workerId, companyId, false,
+                at(LocalDate.of(2026, 11, 1), 10, 0), type, LocalTime.of(9, 0), LocalTime.of(18, 0),
+                Set.of(DayOfWeek.SUNDAY), new BigDecimal("800.00"), true, null, null, null, false, false, null, null,
+                null, LocalDate.of(2026, 11, 1), at(DAY, 20, 0), AssignmentEndedReason.COMPANY_REMOVAL, 60, false,
+                at(TODAY, 9, 0));
     }
 
     /** The company's attendance setting in force: 15 minutes' grace, late arrivals and normal days Auto. */
@@ -299,6 +326,55 @@ class ManualAttendanceServiceTest {
         row.rejectManualEntry(AttendanceStatus.ABSENT_UNEXCUSED);
         forgotten.supersede(EARLIER);
         return row;
+    }
+
+    /**
+     * Sunday 29 Nov (the week-off) entered by hand, then its entry rejected, as
+     * {@code AttendanceApprovalService.reject} leaves such a day (plan §18 AP-3): an unworked week-off without times,
+     * the entry REJECTED.
+     */
+    private Attendance rejectedOnTheWeekOff() {
+        Attendance row = enteredEarlier(SUNDAY, at(SUNDAY, 9, 0), at(SUNDAY, 18, 0), null);
+        AttendanceApproval entry = seed(AttendanceApproval.manualEntry(row.getId(), recordedByAdminId, at(SUNDAY, 9, 0),
+                at(SUNDAY, 18, 0), EARLIER));
+        entry.reject(approvingAdminId, EARLIER, "The worker was not on site.");
+        row.rejectManualEntry(AttendanceStatus.WEEK_OFF);
+        return row;
+    }
+
+    /** Payroll holds a credit of this test's assignment on {@code date}: the day is locked (plan §18 AP-6). */
+    private void credited(LocalDate date) {
+        when(payroll.hasCreditOn(vacancyApplicationId, date)).thenReturn(true);
+    }
+
+    /** Asserts {@code call} is refused as a credited day: 422 {@code DAY_CREDITED} with exactly {@code message}. */
+    private static void assertDayCredited(ThrowingCallable call, String message) {
+        assertThatThrownBy(call)
+                .isInstanceOfSatisfying(DayCreditedException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+                    assertThat(e.getCode()).isEqualTo("DAY_CREDITED");
+                })
+                .hasMessage(message);
+    }
+
+    /** The refusal of an entry on a credited shift ({@code LockedEdit.ENTRY}), word for word. */
+    private static String entryLocked(String date) {
+        return "The shift of " + date + " is already credited to payroll, so its attendance is locked and can't be "
+                + "entered again. Overtime or week-off work still waiting for a decision can be approved (overtime "
+                + "with fewer minutes) or rejected; any other change needs a payroll correction, which isn't available "
+                + "yet.";
+    }
+
+    /** The refusal of an entry on a week-off credited as a paid day off ({@code LockedEdit.ENTRY_PAID_DAY_OFF}). */
+    private static String paidDayOffLocked(String date) {
+        return "The week-off of " + date + " is already credited to payroll as a paid day off, so attendance can't be "
+                + "entered for it. That change needs a payroll correction, which isn't available yet.";
+    }
+
+    /** The refusal of units on a credited shift ({@code LockedEdit.UNITS}), word for word. */
+    private static String unitsLocked(String date) {
+        return "The shift of " + date + " is already credited to payroll with its approved units, so units can't be "
+                + "recorded again. A different count needs a payroll correction, which isn't available yet.";
     }
 
     /** {@code count} different assignment ids. */
@@ -1708,5 +1784,329 @@ class ManualAttendanceServiceTest {
         AttendanceApproval units = current(ApprovalSubject.UNITS);
         assertThat(units.getStatus()).isEqualTo(ApprovalStatus.PENDING);
         assertThat(units.getRequestedUnits()).isEqualByComparingTo("12");
+    }
+
+    // =================================================================================================
+    // step 1h-3 - the credited-day lock (plan §18 AP-6), settled assignments (AP-1), and payroll's part (AP-4, AP-5)
+    // =================================================================================================
+
+    @Test
+    void recordManualAttendance_onACreditedDay_isRefusedWithDayCredited_andChangesNothing() {
+        // Entered earlier, approved, and credited to payroll since: its attendance is locked.
+        Attendance day = enteredEarlier(DAY, at(DAY, 9, 30), at(DAY, 18, 0), null);
+        AttendanceApproval entry = seed(AttendanceApproval.manualEntry(day.getId(), recordedByAdminId, at(DAY, 9, 30),
+                at(DAY, 18, 0), EARLIER));
+        entry.approve(approvingAdminId, EARLIER, null, null);
+        stubExistingRow(day);
+        credited(DAY);
+
+        assertDayCredited(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId), entryLocked("30 Nov 2026"));
+
+        assertThat(day.getCheckInAt()).isEqualTo(at(DAY, 9, 30));
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).containsExactly(entry);
+        assertThat(entry.isCurrent()).isTrue();
+        verify(attendanceService, never()).reopenPayProgress(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void recordManualAttendance_onASalaryWeekOffPaidAsADayOff_isRefusedWithThePaidDayOffMessage() {
+        // Sunday 29 Nov has no attendance: the Salary assignment was credited a paid day off for it (plan §18 AP-3).
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(assignment(vacancyApplicationId, VacancyType.SALARY));
+        credited(SUNDAY);
+
+        assertDayCredited(() -> service().recordManualAttendance(vacancyApplicationId, SUNDAY, at(SUNDAY, 9, 0),
+                at(SUNDAY, 18, 0), recordedByAdminId), paidDayOffLocked("29 Nov 2026"));
+
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+    }
+
+    @Test
+    void recordManualAttendance_onAWeekOffRowPaidAsADayOff_isRefusedWithThePaidDayOffMessage() {
+        // A rejected entry left Sunday 29 Nov an unworked week-off (plan §18 AP-3), since credited to the Salary
+        // assignment as a paid day off.
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(assignment(vacancyApplicationId, VacancyType.SALARY));
+        Attendance weekOff = rejectedOnTheWeekOff();
+        stubExistingRow(weekOff);
+        credited(SUNDAY);
+
+        assertDayCredited(() -> service().recordManualAttendance(vacancyApplicationId, SUNDAY, at(SUNDAY, 9, 0),
+                at(SUNDAY, 18, 0), recordedByAdminId), paidDayOffLocked("29 Nov 2026"));
+
+        assertThat(weekOff.getStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        verify(attendances, never()).save(any());
+    }
+
+    @Test
+    void recordManualAttendance_onACreditedWorkedWeekOff_isRefusedWithTheShiftMessage() {
+        // Sunday 29 Nov was worked (entered by hand) and credited since: a shift, not a paid day off.
+        Attendance worked = enteredEarlier(SUNDAY, at(SUNDAY, 9, 0), at(SUNDAY, 18, 0), null);
+        stubExistingRow(worked);
+        credited(SUNDAY);
+
+        assertDayCredited(() -> service().recordManualAttendance(vacancyApplicationId, SUNDAY, at(SUNDAY, 9, 30),
+                at(SUNDAY, 18, 0), recordedByAdminId), entryLocked("29 Nov 2026"));
+
+        assertThat(worked.getCheckInAt()).isEqualTo(at(SUNDAY, 9, 0));
+        verify(attendances, never()).save(any());
+    }
+
+    @Test
+    void recordManualAttendance_onAWeekOffRowNotCredited_isEnteredAgain_asADayWorked() {
+        // The same unworked week-off on the Daily assignment: no paid day off, so nothing is credited, and the
+        // corrected entry goes through like any other.
+        Attendance weekOff = rejectedOnTheWeekOff();
+        stubExistingRow(weekOff);
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, SUNDAY, at(SUNDAY, 9, 0),
+                at(SUNDAY, 18, 0), recordedByAdminId);
+
+        assertThat(result.row().id()).isEqualTo(weekOff.getId());
+        assertThat(result.row().status()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(result.row().entryMethod()).isEqualTo(EntryMethod.MANUAL);
+        assertThat(result.row().checkInAt()).isEqualTo(at(SUNDAY, 9, 0));
+        assertThat(result.row().credited()).isFalse();
+        verify(payroll, times(2)).hasCreditOn(vacancyApplicationId, SUNDAY); // the lock, then the answer's flag
+        verify(attendances).save(weekOff);
+        assertThat(current(ApprovalSubject.MANUAL_ENTRY).getStatus()).isEqualTo(ApprovalStatus.PENDING);
+        verify(attendanceService).reopenPayProgress(vacancyApplicationId, SUNDAY);
+        verify(attendanceService).publishIfFinal(weekOff, dayShift());
+    }
+
+    @Test
+    void recordManualAttendance_onACreditedDay_isRefusedBeforeEveryTimeRule() {
+        // The check-in is outside the shift's window and the check-out past its closing time, but the day is credited:
+        // its attendance is locked whatever the times say, so the lock's refusal is the one given.
+        when(attendanceService.inCheckInWindow(any(), eq(DAY), eq(at(DAY, 18, 30)))).thenReturn(false);
+        credited(DAY);
+
+        assertDayCredited(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 18, 30),
+                at(DAY, 23, 0), recordedByAdminId), entryLocked("30 Nov 2026"));
+
+        verify(attendanceService, never()).inCheckInWindow(any(), any(), any());
+        verify(attendanceService, never()).checkOutClosesAt(any(), any());
+        verify(attendances, never()).save(any());
+        verify(attendanceService, never()).reopenPayProgress(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void recordManualAttendance_locksTheDayThenTheRow_andReadsTheCreditUnderBoth_beforeAnyTimeRuleOrWrite() {
+        // A close-out absence the worker did come for, entered again.
+        Attendance absence = withId(new Attendance(vacancyApplicationId, DAY, AttendanceStatus.ABSENT_UNEXCUSED));
+        stubExistingRow(absence);
+
+        service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0), at(DAY, 18, 0), recordedByAdminId);
+
+        // The global lock order (plan §18 AP-6): the assignment's day lock (the day may have no row yet), then the
+        // day's row; payroll's answer is read under both, before the time rules, and the day is written after it.
+        InOrder order = inOrder(attendanceService, attendances, payroll);
+        order.verify(attendanceService).requireEmployedOn(dayShift(), DAY);
+        order.verify(attendances).lockAssignmentDays(CreditedDayLock.dayLockKey(vacancyApplicationId));
+        order.verify(attendances).findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, DAY);
+        order.verify(payroll).hasCreditOn(vacancyApplicationId, DAY);
+        order.verify(attendanceService).inCheckInWindow(dayShift(), DAY, at(DAY, 9, 0));
+        order.verify(attendances).save(absence);
+        order.verify(attendanceService).reopenPayProgress(vacancyApplicationId, DAY);
+        order.verify(attendanceService).publishIfFinal(absence, dayShift());
+    }
+
+    @Test
+    void recordManualAttendance_onADateNotEmployed_isRefusedBeforeAnyLockOrCreditRead() {
+        doThrow(new BusinessRuleException("The shift of 30 Nov 2026 is outside this assignment's working days "
+                + "(1 Dec 2026 onwards).")).when(attendanceService).requireEmployedOn(any(), eq(DAY));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("outside this assignment's working days");
+
+        verify(attendances, never()).lockAssignmentDays(anyLong());
+        verify(attendances, never()).findByVacancyApplicationIdAndAttendanceDateForUpdate(any(), any());
+        verifyNoInteractions(payroll);
+    }
+
+    @Test
+    void recordManualAttendance_onASettledAssignment_isRefused_beforeAnyLockOrOtherRule() {
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(settled(vacancyApplicationId, VacancyType.DAILY));
+
+        assertThatThrownBy(() -> service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId))
+                .isInstanceOfSatisfying(BusinessRuleException.class,
+                        e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT))
+                .hasMessage(SETTLED);
+
+        // Plan §18 AP-1: refused as soon as the assignment is read - no employed-day check, no lock, no credit read.
+        verify(attendanceService, never()).requireEmployedOn(any(), any());
+        verify(attendances, never()).lockAssignmentDays(anyLong());
+        verify(attendances, never()).findByVacancyApplicationIdAndAttendanceDateForUpdate(any(), any());
+        verifyNoInteractions(payroll);
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+        verify(attendanceService, never()).reopenPayProgress(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void recordManualAttendance_accepted_movesTheSettledMarkBack_andOffersTheDayToPayroll_afterItsDecisions() {
+        // No other admin could approve: the entry is self-approved, so it may leave the day final at once.
+        when(adminActorLookup.existsOtherAdminWithPermission(recordedByAdminId, "attendance.approve"))
+                .thenReturn(false);
+
+        AttendanceDetailView result = service().recordManualAttendance(vacancyApplicationId, DAY, at(DAY, 9, 0),
+                at(DAY, 18, 0), recordedByAdminId);
+
+        ArgumentCaptor<Attendance> saved = ArgumentCaptor.forClass(Attendance.class);
+        verify(attendances).save(saved.capture());
+        AttendanceApproval entry = current(ApprovalSubject.MANUAL_ENTRY);
+        assertThat(entry.getStatus()).isEqualTo(ApprovalStatus.SELF_APPROVED);
+        // Inside the entry's transaction, once the day and its decision are saved (plan §18 AP-5, AP-4).
+        InOrder order = inOrder(attendances, approvalRepository, attendanceService);
+        order.verify(attendances).save(saved.getValue());
+        order.verify(approvalRepository).save(entry);
+        order.verify(attendanceService).reopenPayProgress(vacancyApplicationId, DAY);
+        order.verify(attendanceService).publishIfFinal(saved.getValue(), dayShift());
+        // Payroll credits the day after the commit, so the answer still shows it as not credited.
+        assertThat(result.row().id()).isEqualTo(saved.getValue().getId());
+        assertThat(result.row().credited()).isFalse();
+    }
+
+    @Test
+    void recordManualAttendanceBulk_aCreditedDayOrASettledAssignment_failsAlone_theOthersAreEntered() {
+        UUID creditedId = UUID.randomUUID();
+        UUID settledId = UUID.randomUUID();
+        UUID goodId = UUID.randomUUID();
+        when(vacancyApplicationLookup.get(creditedId)).thenReturn(assignment(creditedId, VacancyType.DAILY));
+        when(vacancyApplicationLookup.get(settledId)).thenReturn(settled(settledId, VacancyType.DAILY));
+        when(vacancyApplicationLookup.get(goodId)).thenReturn(assignment(goodId, VacancyType.DAILY));
+        when(payroll.hasCreditOn(creditedId, DAY)).thenReturn(true);
+
+        BulkActionResult result = service().recordManualAttendanceBulk(List.of(creditedId, settledId, goodId), DAY,
+                at(DAY, 9, 0), at(DAY, 18, 0), recordedByAdminId);
+
+        assertThat(result.successCount()).isEqualTo(1);
+        assertThat(result.failures()).containsExactly(
+                new BulkActionFailure(creditedId, entryLocked("30 Nov 2026")),
+                new BulkActionFailure(settledId, SETTLED));
+        ArgumentCaptor<Attendance> saved = ArgumentCaptor.forClass(Attendance.class);
+        verify(attendances).save(saved.capture());
+        assertThat(saved.getValue().getVacancyApplicationId()).isEqualTo(goodId);
+        // Each item takes its own day lock in its own transaction; the settled one is refused before taking any.
+        verify(attendances).lockAssignmentDays(CreditedDayLock.dayLockKey(creditedId));
+        verify(attendances).lockAssignmentDays(CreditedDayLock.dayLockKey(goodId));
+        verify(attendances, times(2)).lockAssignmentDays(anyLong());
+        verify(transactionManager).commit(any());
+        verify(transactionManager, times(2)).rollback(any());
+        // Only the entered day moves the settled mark back and is offered to payroll.
+        verify(attendanceService).reopenPayProgress(any(), any());
+        verify(attendanceService).reopenPayProgress(goodId, DAY);
+        verify(attendanceService).publishIfFinal(any(), any());
+        verify(attendanceService).publishIfFinal(saved.getValue(), assignment(goodId, VacancyType.DAILY));
+    }
+
+    @Test
+    void recordUnitsCompleted_onACreditedDay_isRefusedWithDayCredited_andKeepsTheCreditedUnits() {
+        // A Piece Rate day credited with its approved 10 units: a different count needs a payroll correction.
+        Attendance day = punchedInAndOut(DAY);
+        day.recordUnitsCompleted(new BigDecimal("10"), recordedByAdminId);
+        AttendanceApproval units = seed(AttendanceApproval.units(day.getId(), new BigDecimal("10"), recordedByAdminId,
+                EARLIER));
+        units.approve(approvingAdminId, EARLIER, null, new BigDecimal("10"));
+        when(attendances.findByIdForUpdate(day.getId())).thenReturn(Optional.of(day));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(pieceRate());
+        credited(DAY);
+
+        assertDayCredited(() -> service().recordUnitsCompleted(day.getId(), new BigDecimal("12"), recordedByAdminId),
+                unitsLocked("30 Nov 2026"));
+
+        assertThat(day.getUnitsCompleted()).isEqualByComparingTo("10");
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).containsExactly(units);
+        assertThat(units.isCurrent()).isTrue();
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void recordUnitsCompleted_onASettledAssignment_isRefused_withoutAskingPayroll() {
+        Attendance day = punchedInAndOut(DAY);
+        when(attendances.findByIdForUpdate(day.getId())).thenReturn(Optional.of(day));
+        when(vacancyApplicationLookup.get(vacancyApplicationId))
+                .thenReturn(settled(vacancyApplicationId, VacancyType.PIECE_RATE));
+
+        assertThatThrownBy(() -> service().recordUnitsCompleted(day.getId(), new BigDecimal("12"), recordedByAdminId))
+                .isInstanceOfSatisfying(BusinessRuleException.class,
+                        e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT))
+                .hasMessage(SETTLED);
+
+        // Plan §18 AP-1: refused before payroll is asked and before anything is written.
+        verifyNoInteractions(payroll);
+        assertThat(day.getUnitsCompleted()).isNull();
+        verify(attendances, never()).save(any());
+        assertThat(savedApprovals).isEmpty();
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void recordUnitsCompleted_onANonPresentOrNonPieceRateDay_keepsItsOwnRefusal_evenWhenCredited() {
+        // Those two checks come first; the credited-day check follows them.
+        Attendance absence = withId(new Attendance(vacancyApplicationId, DAY, AttendanceStatus.ABSENT_UNEXCUSED));
+        when(attendances.findByIdForUpdate(absence.getId())).thenReturn(Optional.of(absence));
+        Attendance dailyDay = punchedInAndOut(DAY);
+        // The assignment is Daily (setUp).
+        when(attendances.findByIdForUpdate(dailyDay.getId())).thenReturn(Optional.of(dailyDay));
+        credited(DAY);
+
+        assertThatThrownBy(() -> service().recordUnitsCompleted(absence.getId(), new BigDecimal("5"),
+                recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("PRESENT day");
+        assertThatThrownBy(() -> service().recordUnitsCompleted(dailyDay.getId(), new BigDecimal("5"),
+                recordedByAdminId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("Units-completed can only be recorded for a PIECE_RATE assignment.");
+        verify(payroll, never()).hasCreditOn(any(), any());
+    }
+
+    @Test
+    void recordUnitsCompleted_readsTheCreditUnderTheRowLock_takesNoDayLock_andOffersTheDayToPayroll() {
+        Attendance day = punchedInAndOut(DAY);
+        when(attendances.findByIdForUpdate(day.getId())).thenReturn(Optional.of(day));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(pieceRate());
+
+        service().recordUnitsCompleted(day.getId(), new BigDecimal("12"), recordedByAdminId);
+
+        // Plan §18 AP-6: payroll's answer is read under the row lock, before the write; once the decision is opened the
+        // day is offered to payroll (AP-4: a self-approved count can leave it final).
+        AttendanceApproval units = current(ApprovalSubject.UNITS);
+        InOrder order = inOrder(attendances, payroll, approvalRepository, attendanceService);
+        order.verify(attendances).findByIdForUpdate(day.getId());
+        order.verify(payroll).hasCreditOn(vacancyApplicationId, DAY);
+        order.verify(attendances).save(day);
+        order.verify(approvalRepository).save(units);
+        order.verify(attendanceService).publishIfFinal(day, pieceRate());
+        // A units day always has its row: no day lock (never taken while holding a row lock). Only a manual entry
+        // moves the settled mark back (AP-5).
+        verify(attendances, never()).lockAssignmentDays(anyLong());
+        verify(attendanceService, never()).reopenPayProgress(any(), any());
+    }
+
+    @Test
+    void getDetail_marksTheDayCredited_onceAPayrollCreditExists() {
+        Attendance day = enteredEarlier(DAY, at(DAY, 9, 0), at(DAY, 18, 0), null);
+        when(attendances.findById(day.getId())).thenReturn(Optional.of(day));
+
+        assertThat(service().getDetail(day.getId()).row().credited()).isFalse();
+        credited(DAY);
+        assertThat(service().getDetail(day.getId()).row().credited()).isTrue();
+
+        // Payroll's answer for the one day shown, read without any lock: a view only shows it (plan §18 AP-6).
+        verify(payroll, times(2)).hasCreditOn(vacancyApplicationId, DAY);
+        verify(attendances, never()).lockAssignmentDays(anyLong());
     }
 }

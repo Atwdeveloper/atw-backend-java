@@ -12,14 +12,18 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * One employed day of one assignment, as the payroll sweep hands it to
- * {@link PayrollCreditIngestionService#ingestDay} (plan §8.2 flow 3). Built by the attendance module's sweep
- * ({@code attendance.application.PayrollCreditSweepService}), the one place that may read both the vacancy and the
+ * One employed day of one assignment, as attendance hands it to {@link PayrollCreditIngestionService#ingestDay}
+ * (plan §8.2 flow 3). Built by the attendance module (the crediting of a day that became final, and the payroll sweep
+ * {@code attendance.application.PayrollCreditSweepService}), the one place that may read both the vacancy and the
  * attendance modules; payroll never depends on either (they depend on payroll), so this record uses only payroll's
  * own and plain Java types.
  *
- * <p>The sweep sends a day only once it is final: every approval decided, checked out, Piece Rate units decided. Payroll
- * trusts that and decides the rest (which credits, the pay rules in force, the money).</p>
+ * <p>Attendance sends a day once it is final: checked out, nothing that holds the whole day still waiting for a
+ * decision, Piece Rate units decided. Payroll trusts that and decides the rest (which credits, the pay rules in force,
+ * the money). A day's overtime and week-off work have decisions of their own (plan §18 AJ-16, AL-3): while one is
+ * still waiting, the day is sent without it (no overtime minutes, {@link Day#weekOffWorkPayable} false), and sent again
+ * once it is decided. Payroll then makes only the credits the day doesn't have yet and never works out the day's own
+ * credit again (spec §3.3).</p>
  *
  * @param vacancyId        the vacancy: the key of its locked pay terms ({@code vacancy_pay_structure})
  * @param designationId    decides the minimum wage (skill category) and the statutory switches
@@ -157,21 +161,27 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
     /**
      * The day itself.
      *
-     * @param kind            a worked day, or a Salary week-off with no attendance (paid, plan §5 Salary month)
-     * @param weekOff         whether the date is one of the vacancy's week-off days
-     * @param attendanceId    the attendance row (empty for a paid day off)
-     * @param checkInAt       worked days only
-     * @param checkOutAt      worked days only
-     * @param overtimeMinutes approved overtime minutes (empty or 0 for none)
-     * @param unitsCompleted  Piece Rate: the approved units for the day (0 when they were rejected)
-     * @param minutesInShift  worked days only: the minutes present inside the shift (0 or more), which decide the
-     *                        day's {@link Shift#share share} (plan §18 AJ-8). Empty for a paid day off (a whole day)
-     * @param weekOffWorkRejected a worked week-off whose extra week-off pay an approver rejected (plan §18 AJ-14,
-     *                            AL-3): the day's hours are still paid, the Week-off Work credit isn't
+     * @param kind              a worked day, or a Salary week-off the worker didn't work (paid, plan §5 Salary month)
+     * @param weekOff           whether the date is one of the vacancy's week-off days
+     * @param attendanceId      the attendance row: a worked day's; for a paid day off, empty when the date has no row,
+     *                          or the row of a manual entry on that week-off that was rejected (its status is
+     *                          {@code WEEK_OFF}, plan §18 AP-3)
+     * @param checkInAt         worked days only
+     * @param checkOutAt        worked days only
+     * @param overtimeMinutes   approved overtime minutes (empty or 0 for none, and while the overtime still waits for
+     *                          its decision)
+     * @param unitsCompleted    Piece Rate: the approved units for the day (0 when they were rejected)
+     * @param minutesInShift    worked days only: the minutes present inside the shift (0 or more), which decide the
+     *                          day's {@link Shift#share share} (plan §18 AJ-8). Empty for a paid day off (a whole day)
+     * @param weekOffWorkPayable whether to make the day's Week-off Work credit now (plan §18 AJ-14, AL-3): true for a
+     *                          worked week-off whose week-off decision was approved, or that needs none (the company's
+     *                          week-off mode is Auto); false while that decision waits (the day is sent again once it
+     *                          is decided) or when it was rejected (the day's hours are still paid, the Week-off Work
+     *                          credit isn't), and always false for any other day
      */
     public record Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
                       Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift,
-                      boolean weekOffWorkRejected) {
+                      boolean weekOffWorkPayable) {
 
         public Day {
             Objects.requireNonNull(date, "date");
@@ -182,14 +192,26 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             if (kind == DayKind.WORKED && (minutesInShift == null || minutesInShift < 0)) {
                 throw new IllegalArgumentException("A worked day needs its minutes inside the shift (0 or more)");
             }
-            if (weekOffWorkRejected && (kind != DayKind.WORKED || !weekOff)) {
-                throw new IllegalArgumentException("Only a worked week-off can have its week-off pay rejected");
+            if (weekOffWorkPayable && (kind != DayKind.WORKED || !weekOff)) {
+                throw new IllegalArgumentException("Only a worked week-off can have Week-off Work pay");
             }
         }
 
         /** A Salary week-off with no attendance row. */
         public static Day paidDayOff(LocalDate date) {
-            return new Day(date, DayKind.PAID_DAY_OFF, true, null, null, null, null, null, null, false);
+            return paidDayOff(date, null);
+        }
+
+        /**
+         * A Salary week-off the worker didn't work, with its attendance row if it has one: a manual entry on the
+         * week-off that was rejected leaves a row that wasn't worked (status {@code WEEK_OFF}), which pays like a
+         * week-off with no row (plan §18 AP-3). The credit keeps the row.
+         *
+         * @param attendanceId the row, or {@code null} for a date with none (the same as
+         *                     {@link #paidDayOff(LocalDate)})
+         */
+        public static Day paidDayOff(LocalDate date, UUID attendanceId) {
+            return new Day(date, DayKind.PAID_DAY_OFF, true, attendanceId, null, null, null, null, null, false);
         }
 
         /** Whether the worker was present for at least one minute of the shift; a paid day off is a whole day. */
@@ -202,7 +224,10 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
     public enum DayKind {
         /** The worker came (an approved, checked-out attendance row). */
         WORKED,
-        /** A Salary week-off the worker didn't work: still paid, so the month pays the whole salary. */
+        /**
+         * A Salary week-off the worker didn't work (no row, or a rejected manual entry's row): still paid, so the month
+         * pays the whole salary.
+         */
         PAID_DAY_OFF
     }
 }

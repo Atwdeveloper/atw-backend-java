@@ -16,7 +16,9 @@ public record PayrollSweepResponse(
         int absencesRecorded,
         @Schema(description = "Assignments visited: every accepted assignment whose payroll isn't settled yet.")
         int assignmentsVisited,
-        @Schema(description = "Employed days handed to payroll: worked days, and Salary week-offs paid as days off.")
+        @Schema(description = "Employed days the walk handed to the crediting routine, from the day after each "
+                + "assignment's settled mark: worked days, and Salary week-offs paid as days off. A day its event "
+                + "credited already counts too and adds no credit.")
         int daysProcessed,
         @Schema(description = "Payroll credits saved (one day can have several: the day itself, week-off work, "
                 + "overtime).")
@@ -26,10 +28,12 @@ public record PayrollSweepResponse(
         int assignmentsSettled,
         @Schema(description = "How many assignments failed in this run (all of them, even past the first 100).")
         int problemCount,
-        @Schema(description = "The first 100 failures. The days credited before a failure are kept; the next run "
-                + "retries from the failing day.")
+        @Schema(description = "The first 100 failures. The days credited before a failure are kept and the settled "
+                + "mark is moved over the settled ones, so the next run retries from the first day that isn't settled "
+                + "(the failing day at the latest).")
         List<Problem> problems,
-        @Schema(description = "How many assignments stopped at a day that isn't final yet (all of them).")
+        @Schema(description = "How many assignments have a day that isn't final yet (all of them). Their walks "
+                + "carried on past it.")
         int waitingCount,
         @Schema(description = "The first 100 of those, with the first day that isn't final and what it waits for.")
         List<Waiting> waiting
@@ -43,15 +47,16 @@ public record PayrollSweepResponse(
             String message) {
     }
 
-    @Schema(name = "PayrollSweepWaiting", description = "An assignment whose walk stopped at a day that isn't final "
-            + "yet.")
+    @Schema(name = "PayrollSweepWaiting", description = "An assignment with a day that isn't final yet: the first one "
+            + "its walk met. The walk carries on past it; the settled mark stops before it.")
     public record Waiting(
             UUID vacancyApplicationId,
-            @Schema(description = "The first day that isn't final; nothing after it is credited until it is sorted "
-                    + "out.")
+            @Schema(description = "The first day that isn't final, or whose overtime or week-off work still waits "
+                    + "for a decision. The final days after it are still credited; the next run walks it again.")
             LocalDate date,
             @Schema(description = "ATTENDANCE_MISSING (no attendance row for a working day), APPROVAL_PENDING (the "
-                    + "day awaits an admin's approval), CHECKOUT_MISSING (checked in, no check-out yet), "
+                    + "day awaits an admin's approval, or a day already paid has overtime or week-off work still "
+                    + "waiting for its decision), CHECKOUT_MISSING (checked in, no check-out yet), "
                     + "UNITS_PENDING (Piece Rate units not recorded and approved yet), FIRST_DAY_PENDING (a Salary "
                     + "week-off before the worker's first attendance; paid once the worker has attended).")
             PayrollSweepResult.WaitingReason reason) {

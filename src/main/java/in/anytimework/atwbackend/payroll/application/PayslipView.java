@@ -13,10 +13,16 @@ import java.util.UUID;
  * EARNINGS_CLOSED, PENDING_WALLET_CREDIT): a HELD credit (unpaid trial not decided yet) and a FORFEITED one are left
  * out (plan §18 AI-18).
  *
+ * <p>The month is the payroll month: the slip holds the credits paid in it. Normally those are the days worked in it;
+ * a day of an earlier month credited, or released from HELD, after that month was fully closed is paid here too, and a
+ * day of this month credited after this month's full close is on a later slip (plan §18 AJ-17, AL-9). Each line item
+ * keeps its work date ({@code creditDate}) and shows its {@code payrollMonth}.</p>
+ *
  * <p>Every money figure except {@link #lineItems} is a month total, rounded up to the paisa ({@code CEILING}, spec
  * §9.1 "rounded once at month end, per worker, upward"), each on its own, so the totals may differ from the sum of
  * the rounded lists by a paisa or two.</p>
  *
+ * @param yearMonth        the payroll month (the month the credits are paid in)
  * @param earnings         one per (component, destination), labelled with the payslip name of the newest Pay
  *                         Structure version used; a Bonus or EL paid into its fund is its own entry with
  *                         {@code goesTo = FUND}
@@ -25,7 +31,7 @@ import java.util.UUID;
  * @param deductions       one per worker deduction applied this month, with its payslip name and reason
  * @param totalToFunds     the part of the gross paid into the funds instead of the wallet
  * @param totalNet         to the wallet: gross − worker statutory − to funds − deductions
- * @param lineItems        the payable credits themselves, oldest first, unrounded (6 decimals)
+ * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals)
  */
 public record PayslipView(
         UUID workerId,

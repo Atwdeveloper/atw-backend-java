@@ -66,14 +66,20 @@ public class AdminAttendanceApprovalController {
 
             For a day that could not be punched online. `checkInAt` is required; `checkOutAt` may be \
             omitted while the shift's check-out is still taken (never on an ended assignment). Creates a new \
-            row, or corrects the day's existing row (an absence, an earlier manual entry, or a rejected one \
-            entered again).
+            row, or corrects the day's existing row (an absence, an unworked week-off not yet credited, an \
+            earlier manual entry, or a rejected one entered again).
 
             **Refused, in this order:** `checkOutAt` before `checkInAt`, or a time in the future (400); an \
-            unknown `vacancyApplicationId` (404); an application never accepted, or an assignment ended as a \
-            day-1 no-show (422); a date outside the assignment's working days (from day 1 - see Check in - to \
-            the vacancy's end date; none at all for a worker accepted after the vacancy's last shift ended) \
-            or after it ended, or a check-in not before the moment it ended - payroll pays no such day (422); \
+            unknown `vacancyApplicationId` (404); an assignment whose pay is settled - changing its attendance \
+            needs a payroll correction, which isn't available yet (422); an application never accepted, or an \
+            assignment ended as a day-1 no-show (422); a date outside the assignment's working days (from day \
+            1 - see Check in - to the vacancy's end date; none at all for a worker accepted after the \
+            vacancy's last shift ended) or after it ended - payroll pays no such day (422); a day already \
+            credited to payroll, whose attendance is locked (422 with code `DAY_CREDITED`; on a week-off date \
+            with no attendance, or only a `WEEK_OFF` row, the message says it was credited as a paid day off; \
+            overtime or week-off work still waiting can be decided, any other change needs a payroll \
+            correction, which isn't available yet); a check-in not before the moment the assignment ended - \
+            payroll pays no such day (422); \
             a check-in before the worker was accepted, compared to the minute (422); a check-in outside that \
             shift's check-in window - from `EARLIEST_CHECK_IN_HOURS` before the start to the end (422); a \
             `checkOutAt` after the shift end and at or after the day's check-out closing time - \
@@ -94,7 +100,14 @@ public class AdminAttendanceApprovalController {
             **Decisions opened:** `MANUAL_ENTRY` (with the times); `OVERTIME` when the times record overtime \
             and the company's overtime mode is MANUAL; `WEEK_OFF_WORK` on a week-off day when that mode is \
             MANUAL. A DIFFERENT admin holding `attendance.approve` decides them, UNLESS no other active admin \
-            holds it - then they are `SELF_APPROVED` by the recorder at once.""")
+            holds it - then they are `SELF_APPROVED` by the recorder at once.
+
+            **Payroll:** once nothing that holds the whole day waits for a decision (the `MANUAL_ENTRY`, decided \
+            at once when self-approved, and on Piece Rate the units), payroll credits the day in the background \
+            moments later; from then on its attendance is locked and the row's `credited` is true. A pending \
+            `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: its extra credit follows when it is \
+            approved. An entry on a day payroll had already passed as unpaid (an absence the worker did come \
+            for, say) is credited the same way once decided.""")
     @PostMapping("/manual-entry")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
     public ApiResponse<ManualAttendanceResponse> recordManualAttendance(@Valid @RequestBody RecordManualAttendanceRequest request) {
@@ -110,7 +123,9 @@ public class AdminAttendanceApprovalController {
             applied across several `vacancyApplicationIds` in one action (each resulting row is stamped \
             `isBulkEntry = true`), at most 200; a repeated id is entered once. Same rules as the single entry, \
             item by item: partial success \
-            is the expected outcome, not an all-or-nothing failure - see the response's own `failures` list.""")
+            is the expected outcome, not an all-or-nothing failure - see the response's own `failures` list. \
+            An assignment whose pay is settled, or a day already credited to payroll, fails only its own \
+            item, with the same message as the single entry.""")
     @PostMapping("/manual-entry/bulk")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
     public ApiResponse<BulkActionResult> recordManualAttendanceBulk(@Valid @RequestBody BulkRecordManualAttendanceRequest request) {
@@ -149,7 +164,8 @@ public class AdminAttendanceApprovalController {
             The day's row with its current decisions, who entered it by hand (`recordedBy`), every decision \
             ever made about it (`approvalHistory`, oldest first - replaced and cancelled ones included, with \
             `supersededAt`) and every edit (`adjustments`, e.g. an approver moving a forgotten check-out's \
-            time). The approvals queue's "open the day" view. 404 for an unknown id.""")
+            time). The approvals queue's "open the day" view. `row.credited` says whether payroll has already \
+            credited the day (its attendance is then locked). 404 for an unknown id.""")
     @Parameter(name = "attendanceId", description = "Attendance row id.")
     @GetMapping("/{attendanceId}/history")
     @PreAuthorize("@authz.has('attendance.view')")
@@ -164,8 +180,12 @@ public class AdminAttendanceApprovalController {
             `UNITS` decision: a DIFFERENT admin approves the count (or fewer) or rejects it (0 units paid), \
             UNLESS no other active admin holds `attendance.approve` - then it is self-approved by the \
             recorder at once. `unitsCompleted` takes at most 8 digits before the decimal point and 2 after \
-            it, a trailing zero counting as a decimal (`12.340` is refused; send `12.34`) - else 400. Refused \
-            (422) for a non-PIECE_RATE assignment or a non-PRESENT day.""")
+            it, a trailing zero counting as a decimal (`12.340` is refused; send `12.34`) - else 400. 404 for \
+            an unknown id. Refused (422), in this order: a non-PRESENT day; a non-PIECE_RATE assignment; an \
+            assignment whose pay is settled; a day already credited to payroll (code `DAY_CREDITED`: its \
+            units were credited with the day, so a different count needs a payroll correction, which isn't \
+            available yet). Once the units are decided (at once when self-approved), payroll credits the day \
+            in the background moments later.""")
     @Parameter(name = "attendanceId", description = "Attendance row id.")
     @PostMapping("/{attendanceId}/units")
     @PreAuthorize("@authz.has('attendance.manual_entry')")
@@ -181,7 +201,8 @@ public class AdminAttendanceApprovalController {
             Every attendance row for one calendar date, optionally narrowed to one assignment, one vacancy \
             posting, or one company (the most specific id given wins: `vacancyApplicationId` > `vacancyId` \
             > `companyId`). Plain paginated query, no aggregation/export. Each row carries the day's current \
-            decisions (`approvals`); to find what waits for a decision use the approvals queue.""")
+            decisions (`approvals`); to find what waits for a decision use the approvals queue. `credited` \
+            says whether payroll has already credited the day: its attendance is then locked.""")
     @Parameter(name = "attendanceDate", description = "Required. The calendar date to report on.")
     @Parameter(name = "vacancyApplicationId", description = "Narrow to one assignment.")
     @Parameter(name = "vacancyId", description = "Narrow to one vacancy posting (every worker ever assigned to it). Ignored if vacancyApplicationId is given.")
@@ -205,7 +226,8 @@ public class AdminAttendanceApprovalController {
 
             One worker's or one assignment's attendance across a calendar month, oldest first - exactly \
             one of `vacancyApplicationId`/`workerId` must be given. Not paginated (bounded by a calendar \
-            month's own day count).""")
+            month's own day count). `credited` says whether payroll has already credited the day: its \
+            attendance is then locked.""")
     @Parameter(name = "vacancyApplicationId", description = "One specific assignment's register. Exactly one of this or workerId is required.")
     @Parameter(name = "workerId", description = "One worker's register across every assignment they held that month. Exactly one of this or vacancyApplicationId is required.")
     @Parameter(name = "month", description = "Calendar month, e.g. 2026-12.")

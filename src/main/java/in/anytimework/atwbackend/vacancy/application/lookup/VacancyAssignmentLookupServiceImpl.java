@@ -230,6 +230,7 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
                 vacancy.isOvertimeAllowed(), vacancy.getPayoutFrequency(), vacancy.getTrialPeriodDays(), vacancy.getTrialPeriodHours(),
                 vacancy.isTrialPeriodPaid(), vacancy.isAutoRefillEnabled(), vacancy.getEndDate(), vacancy.getDesignationId(),
                 vacancy.getCompanyAddressId(), vacancy.getStartDate(), application.getAssignmentEndedAt(),
-                application.getAssignmentEndedReason(), vacancy.getLunchDurationMinutes(), vacancy.isLunchPaid());
+                application.getAssignmentEndedReason(), vacancy.getLunchDurationMinutes(), vacancy.isLunchPaid(),
+                application.getPayrollSettledAt());
     }
 }

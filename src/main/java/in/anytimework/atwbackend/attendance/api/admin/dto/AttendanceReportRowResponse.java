@@ -36,6 +36,10 @@ public record AttendanceReportRowResponse(
         boolean bulkEntry,
         @Schema(nullable = true, description = "PIECE_RATE-only: the recorded completed-units count for this day. Null until recorded.")
         BigDecimal unitsCompleted,
+        @Schema(description = "Whether this day is already credited to payroll. A credited day's attendance is locked: "
+                + "it can't be entered again or have its units recorded, and only its overtime or week-off work can "
+                + "still be decided; any other change needs a payroll correction (not available yet).")
+        boolean credited,
         @Schema(description = "The day's current decisions, oldest request first; empty when the day needs none.")
         List<AttendanceApprovalResponse> approvals
 ) {
@@ -43,6 +47,6 @@ public record AttendanceReportRowResponse(
         return new AttendanceReportRowResponse(view.id(), view.vacancyApplicationId(), view.workerId(), view.workerCode(),
                 view.workerName(), view.attendanceDate(), view.status(), view.entryMethod(), view.checkInAt(), view.checkOutAt(),
                 view.checkOutPrefilled(), view.overtimeMinutes(), view.bulkEntry(), view.unitsCompleted(),
-                AttendanceApprovalResponse.from(view.approvals()));
+                view.credited(), AttendanceApprovalResponse.from(view.approvals()));
     }
 }

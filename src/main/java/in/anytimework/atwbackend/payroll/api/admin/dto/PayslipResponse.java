@@ -19,6 +19,9 @@ public record PayslipResponse(
         UUID workerId,
         String workerCode,
         String workerName,
+        @Schema(description = "The payroll month: the month these credits are paid in. A day is normally paid in the "
+                + "month it was worked; one credited after its month was fully closed is paid in the first later month "
+                + "that isn't (each line item shows its work date and payroll month).", example = "2026-12")
         YearMonth yearMonth,
         @Schema(description = "One per (component, destination), labelled with the payslip name of the newest Pay "
                 + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND.")

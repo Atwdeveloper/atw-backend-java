@@ -51,4 +51,9 @@ final class PayrollCreditSpecifications {
     static Specification<PayrollCredit> creditDateOnOrBefore(LocalDate to) {
         return (root, query, cb) -> cb.lessThanOrEqualTo(root.get("creditDate"), to);
     }
+
+    /** The credits paid in one payroll month, given as its 1st (how {@code payroll_credit.payroll_month} stores it). */
+    static Specification<PayrollCredit> hasPayrollMonth(LocalDate payrollMonth) {
+        return (root, query, cb) -> cb.equal(root.get("payrollMonth"), payrollMonth);
+    }
 }

@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.attendance.application.CreditedDayLock.LockedEdit;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
@@ -39,6 +40,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -67,7 +69,14 @@ import java.util.stream.Collectors;
  * the shift end, or the moment the assignment ended when that came earlier, plan §18 AO-Q3), the edit logged.
  * Rejecting (always with a reason) depends on the subject: a manual entry makes the day an absence (AN-2), a late
  * arrival or normal day stays paid but flagged (AN-3), overtime pays nothing, week-off work pays its hours without the
- * week-off extra, units pay 0 (AN-4). A forgotten check-out can't be rejected (MS §0.4).</p>
+ * week-off extra, units pay 0 (AN-4). A rejected manual entry on a week-off date makes it an unworked week-off: no
+ * absence, a Salary paid day off (plan §18 AP-3). A forgotten check-out can't be rejected (MS §0.4).</p>
+ *
+ * <p><b>Credited days (step 1h-3, plan §18 AP-6).</b> On a day payroll has already credited, only overtime and week-off
+ * work ({@link ApprovalSubject#extraPayOnly()}) can still be decided: each pays only its own extra credit, or none, and
+ * changes no attendance fact. Any other request is refused with 422 {@value DayCreditedException#DAY_CREDITED},
+ * checked after locking the day and then the request (approve, reject and each bulk item alike). A decision that leaves
+ * the day final has payroll credit it right after the commit (AP-4).</p>
  *
  * <p><b>Locking.</b> Approve and reject lock the day's {@code attendance} row first, then the decision - the order every
  * writer uses, so two admins deciding the same day queue up instead of racing.</p>
@@ -95,6 +104,7 @@ public class AttendanceApprovalService {
     private final AttendanceRepository attendances;
     private final AttendanceAdjustmentRepository adjustments;
     private final AttendanceService attendanceService;
+    private final CreditedDayLock creditedDayLock;
     private final VacancyAssignmentLookupService assignmentLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
@@ -103,7 +113,8 @@ public class AttendanceApprovalService {
 
     public AttendanceApprovalService(AttendanceApprovalRepository approvalRepository, AttendanceApprovals approvals,
                                      AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
-                                     AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
+                                     AttendanceService attendanceService, CreditedDayLock creditedDayLock,
+                                     VacancyAssignmentLookupService assignmentLookup,
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
                                      Clock clock, PlatformTransactionManager transactionManager) {
         this.approvalRepository = approvalRepository;
@@ -111,6 +122,7 @@ public class AttendanceApprovalService {
         this.attendances = attendances;
         this.adjustments = adjustments;
         this.attendanceService = attendanceService;
+        this.creditedDayLock = creditedDayLock;
         this.assignmentLookup = assignmentLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
@@ -194,7 +206,9 @@ public class AttendanceApprovalService {
      * {@code approvedMinutes} for overtime (1 to the minutes recorded; default all of them - reject it to pay none),
      * {@code approvedUnits} for units (0 to the units recorded; default all of them), and {@code checkOutAt} for a
      * forgotten check-out (between the check-in and its limit - the shift end, or the moment the assignment ended when
-     * that came earlier, plan §18 AO-Q3; default the check-out as pre-filled; a change is logged).
+     * that came earlier, plan §18 AO-Q3; default the check-out as pre-filled; a change is logged). On a day payroll has
+     * already credited only overtime (for fewer minutes too) and week-off work can be approved; any other request is
+     * refused with 422 {@value DayCreditedException#DAY_CREDITED} (plan §18 AP-6).
      */
     @Transactional
     public AttendanceApprovalQueueItem approve(UUID approvalId, UUID adminId, Integer approvedMinutes,
@@ -207,8 +221,12 @@ public class AttendanceApprovalService {
      * Rejects a pending request with its reason (required, at most {@value #MAX_REASON_LENGTH} characters) - see the
      * class Javadoc for what a rejection does per subject. A rejected manual entry makes the day an absence (excused
      * when leave covers it), clears its times, overtime and units, retires the day's other open requests, and counts
-     * toward the auto-exit run of unexcused absences. A manual entry whose day has a face-verified check-out can't be
-     * rejected: the worker was there (correct it with a new entry instead, plan §18 AO-17).
+     * toward the auto-exit run of unexcused absences; on one of the assignment's week-off dates it makes the day an
+     * unworked week-off instead ({@code WEEK_OFF}: no absence, nothing toward the auto-exit run, a Salary paid day off,
+     * plan §18 AP-3). A manual entry whose day has a face-verified check-out can't be rejected: the worker was there
+     * (correct it with a new entry instead, plan §18 AO-17). On a day payroll has already credited only overtime and
+     * week-off work can be rejected; any other request is refused with 422
+     * {@value DayCreditedException#DAY_CREDITED} (AP-6).
      */
     @Transactional
     public AttendanceApprovalQueueItem reject(UUID approvalId, UUID adminId, String reason) {
@@ -240,13 +258,14 @@ public class AttendanceApprovalService {
         if (decision.getSubject() == ApprovalSubject.MANUAL_ENTRY) {
             rejectManualEntry(day, locked.assignment(), now);
         }
+        attendanceService.publishIfFinal(day, locked.assignment()); // plan §18 AP-4
         return queueItem(locked);
     }
 
     /**
      * Approves several requests as they stand (overtime and units in full, a forgotten check-out as pre-filled), each
-     * in its own transaction: one that fails (already decided, the admin's own request, ...) is reported and the others
-     * still go through.
+     * in its own transaction: one that fails (already decided, the admin's own request, a day already credited to
+     * payroll, ...) is reported with its message and the others still go through.
      */
     public BulkActionResult bulkApprove(List<UUID> approvalIds, UUID adminId) {
         if (approvalIds == null || approvalIds.isEmpty()) {
@@ -315,12 +334,15 @@ public class AttendanceApprovalService {
             }
         }
         approvalRepository.save(decision);
+        attendanceService.publishIfFinal(locked.day(), locked.assignment()); // plan §18 AP-4
         return locked;
     }
 
     /**
      * Locks the request's day, then the request (the order every writer uses), and checks this admin may decide it now:
-     * it must still be pending, and a maker never decides their own request (except a forgotten check-out flag).
+     * it must still be pending, the day must not be credited to payroll yet unless the request is overtime or week-off
+     * work (plan §18 AP-6, read under both locks), and a maker never decides their own request (except a forgotten
+     * check-out flag).
      */
     private Decided lockForDecision(UUID approvalId, UUID adminId) {
         if (adminId == null) {
@@ -335,6 +357,11 @@ public class AttendanceApprovalService {
         if (!decision.isPending()) {
             throw new BusinessRuleException("This request is no longer waiting for a decision (it is "
                     + decision.getStatus() + ").");
+        }
+        if (!decision.getSubject().extraPayOnly()) {
+            // Overtime and week-off work pay only their own extra credit: they can still be decided on a credited day.
+            creditedDayLock.requireNotCredited(day.getVacancyApplicationId(), day.getAttendanceDate(),
+                    LockedEdit.DECISION);
         }
         if (decision.getSubject() != ApprovalSubject.FORGOTTEN_CHECKOUT
                 && Objects.equals(decision.getRequestedByAdminId(), adminId)) {
@@ -366,16 +393,21 @@ public class AttendanceApprovalService {
 
     /**
      * A rejected manual entry (plan §18 AN-2): the day becomes an absence, its other open requests are retired (nothing
-     * is left to decide on an absence), and an unexcused one is checked against the auto-exit run, like the close-out
-     * does. Never a day-1 no-show: the worker is known to the company.
+     * is left to decide), and an unexcused absence is checked against the auto-exit run, like the close-out does. Never
+     * a day-1 no-show: the worker is known to the company. On one of the assignment's week-off dates the day becomes
+     * an unworked week-off instead ({@code WEEK_OFF}, plan §18 AP-3): the worker owed no work that day, so it is no
+     * absence (leave isn't asked, nothing counts toward the auto-exit run) and a Salary assignment is paid the day off.
      */
     private void rejectManualEntry(Attendance day, VacancyAssignmentSummary assignment, Instant now) {
-        AttendanceStatus absence = attendanceService.absenceStatus(day.getVacancyApplicationId(), day.getAttendanceDate());
-        day.rejectManualEntry(absence);
+        LocalDate date = day.getAttendanceDate();
+        AttendanceStatus outcome = assignment.weekOffDays().contains(date.getDayOfWeek())
+                ? AttendanceStatus.WEEK_OFF
+                : attendanceService.absenceStatus(day.getVacancyApplicationId(), date);
+        day.rejectManualEntry(outcome);
         attendances.save(day);
         approvals.supersede(day.getId(), EnumSet.complementOf(EnumSet.of(ApprovalSubject.MANUAL_ENTRY)), now);
-        if (absence == AttendanceStatus.ABSENT_UNEXCUSED) {
-            attendanceService.endIfAbsenceStreak(assignment, day.getAttendanceDate());
+        if (outcome == AttendanceStatus.ABSENT_UNEXCUSED) {
+            attendanceService.endIfAbsenceStreak(assignment, date);
         }
     }
 

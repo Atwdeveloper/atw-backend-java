@@ -1266,7 +1266,7 @@ class VacancyServiceTest {
         return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), true,
                 acceptedAt, VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
                 Set.of(), new BigDecimal("600.00"), false, PayoutFrequency.DAILY, null, null,
-                false, true, otherEnd, null, null, otherVacancyStart, null, null, 30, true);
+                false, true, otherEnd, null, null, otherVacancyStart, null, null, 30, true, null);
     }
 
     @Test
@@ -1398,7 +1398,7 @@ class VacancyServiceTest {
                 VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0), Set.of(), new BigDecimal("600.00"),
                 false, PayoutFrequency.DAILY, null, null, false, true, originalEnd.plusDays(20), null, null,
                 originalEnd.plusDays(3), originalEnd.plusDays(5).atStartOfDay(clock.getZone()).toInstant(),
-                AssignmentEndedReason.COMPANY_REMOVAL, 30, true);
+                AssignmentEndedReason.COMPANY_REMOVAL, 30, true, null);
         when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId, inactiveOverlapping));
 
         service().update(vacancyId, withEndDate(vacancy, extended));

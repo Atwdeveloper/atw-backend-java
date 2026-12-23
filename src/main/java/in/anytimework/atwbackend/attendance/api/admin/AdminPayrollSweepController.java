@@ -12,7 +12,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Triggers the attendance-to-payroll-credit sweep on demand. Lives in the ATTENDANCE module's admin API
+ * Triggers the attendance-to-payroll-credit sweep on demand: since payroll redesign step 1h-3 the "retry now" behind
+ * the days credited in the background when they become final (plan §18 AP-8), plus the attendance close-out until a
+ * scheduled run exists (step 1h-4). Lives in the ATTENDANCE module's admin API
  * (not {@code payroll.api.admin}), gated by the PAYROLL module's own {@code payroll.run_sweep} permission
  * code (permission codes are plain strings, independent of which module's package exposes the endpoint) -
  * this placement mirrors {@link PayrollCreditSweepService}'s own: the orchestrator it calls must live in
@@ -20,9 +22,10 @@ import org.springframework.web.bind.annotation.RestController;
  * reasoning), so the one HTTP entry point for triggering it lives alongside it rather than in a separate
  * controller that would need to depend back on it from payroll.
  */
-@Tag(name = "Payroll - Credit sweep", description = "Records missed attendance days, then turns every assignment's "
-        + "final attendance into payroll credits up to yesterday and settles the finished assignments - callable on "
-        + "demand, no scheduled trigger exists yet.")
+@Tag(name = "Payroll - Credit sweep", description = "Retry now: records missed attendance days, then credits up to "
+        + "yesterday any final attendance not credited yet (days are normally credited in the background as soon as "
+        + "they become final), reports the days still waiting and settles the finished assignments - callable on "
+        + "demand, no scheduled run exists yet.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/credits")
 public class AdminPayrollSweepController {
@@ -33,29 +36,38 @@ public class AdminPayrollSweepController {
         this.sweepService = sweepService;
     }
 
-    @Operation(summary = "Run the payroll-credit sweep", description = """
+    @Operation(summary = "Run the payroll-credit sweep (retry now)", description = """
             **Permission:** `payroll.run_sweep`.
 
-            Runs in two steps:
+            Attendance days are credited **in the background as soon as they become final** (a check-out, an \
+            approval or rejection, a self-approved manual entry, recorded units). This endpoint is the **retry now** \
+            behind that, and it also runs the attendance close-out until a scheduled run exists. It runs in two \
+            steps:
 
             1. **Close-out first:** records an absence for every past working day nobody checked in for on the \
             active assignments (this can also end an assignment: day-1 no-show, or the auto-exit after repeated \
             absences). `absencesRecorded` counts these rows.
-            2. **Credits up to yesterday:** visits every accepted assignment whose payroll isn't settled yet and \
-            credits each employed day from where the last run stopped up to **yesterday** (today may still be going \
-            on): worked days (approved, checked out, Piece Rate units approved), and on a Salary vacancy every \
-            week-off too, so a full month pays the whole salary. Absences and leave earn no credit. Overtime is paid \
-            only when the vacancy allows it, and never for more than the time from the scheduled shift end to the \
-            check-out. Unpaid-trial credits stay HELD until the trial is passed (released) or the assignment \
-            finishes without passing it (forfeited).
+            2. **Retry the credits up to yesterday:** visits every accepted assignment whose payroll isn't settled \
+            yet and walks its employed days from the day after its **settled mark** (every day up to the mark is \
+            credited, or pays nothing) up to **yesterday** (today may still be going on), crediting what isn't \
+            credited yet: worked days (approved, checked out, Piece Rate units approved), and on a Salary vacancy \
+            every week-off too, so a full month pays the whole salary. Absences and leave earn no credit. Overtime \
+            is paid only when the vacancy allows it, and never for more than the time from the scheduled shift end \
+            to the check-out. Unpaid-trial credits stay HELD until the trial is passed (released) or the assignment \
+            finishes without passing it (forfeited). `daysProcessed` counts the days handed over again (a day \
+            credited already adds no credit); `creditsCreated` counts the new credits.
 
             **Settled assignments:** an assignment is finished once it has ended, or its vacancy's end date has \
-            passed. When every employed day is credited and no HELD credit is left it is settled \
-            (`assignmentsSettled`) and later runs skip it. Extending the vacancy's end date reopens it.
+            passed. Before it is settled, its whole employed window is checked again from day 1. When every employed \
+            day is credited (or pays nothing) and no HELD credit is left it is settled (`assignmentsSettled`) and \
+            later runs skip it. Extending the vacancy's end date reopens it.
 
-            **Waiting:** a day that isn't final yet stops that assignment's walk; the next run picks up from there. \
-            Each is listed in `waiting` with the date and the reason: `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, \
-            `CHECKOUT_MISSING` or `UNITS_PENDING`.
+            **Waiting:** a day that isn't final yet doesn't stop the walk: the final days after it are still \
+            credited, and the assignment is listed in `waiting` with its **first** waiting day and the reason: \
+            `ATTENDANCE_MISSING`, `APPROVAL_PENDING` (also a day already paid whose overtime or week-off work still \
+            waits for its decision), `CHECKOUT_MISSING`, `UNITS_PENDING` or `FIRST_DAY_PENDING` (a Salary week-off \
+            before the worker's first attendance). The settled mark stops before that day, so the next run walks it \
+            again.
 
             **Problems:** an assignment that fails (for example no locked pay terms, a missing Payroll Setting or \
             minimum wage) is listed in `problems` with the reason; the days credited before it are kept and the \

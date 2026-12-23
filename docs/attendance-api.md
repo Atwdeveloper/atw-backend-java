@@ -5,8 +5,9 @@ check-in window and the check-out closing time), the company grace-window/approv
 entry, the forgotten-checkout flow, a day's full history, PIECE_RATE units, **the attendance approvals queue**
 (every decision a day waits for, in one list — **read §2.2 before building any approval UI**), the
 daily/monthly attendance reports, leave applications, the interim EL-balance tool, and the on-demand
-payroll-credit sweep trigger that consumes everything this module records (since payroll step 1f it also
-records missed days as absences first and returns a result object — §4.6).
+payroll-credit sweep trigger (since payroll step 1f it also records missed days as absences first and returns a
+result object; since step 1h-3 it is the "retry now" behind the days payroll credits in the background as soon
+as they become final — §2.4, §4.6).
 
 > **Changed in payroll redesign step 1h-2 (22 Dec 2026) — breaking for approval screens** (plan
 > `docs/payroll-redesign-plan.md` §18 AL, AN and AO):
@@ -67,6 +68,29 @@ records missed days as absences first and returns a result object — §4.6).
 >   an approver moves the check-out only between the check-in and the pre-filled limit (§4.7).
 > - **AO-Q5 decided:** an entry for an assignment that ended as a day-1 no-show stays refused (§7 item 13).
 
+> **Changed in payroll redesign step 1h-3 (23 Dec 2026) — credits on events and the credited-day lock** (plan
+> `docs/payroll-redesign-plan.md` §18 AP-1 to AP-8). One new field (`credited`), one new error code
+> (`DAY_CREDITED`) and one new status (`WEEK_OFF`); no endpoint was added or removed.
+> - **Credits on events (§2.4, AP-4):** a day is credited **in the background, moments after the request that
+>   makes it final** — a check-out, an approval or a rejection (bulk approve included), a self-approved manual
+>   entry or self-approved units. The payroll sweep no longer does the everyday crediting.
+> - **The sweep is "retry now" (§4.6, AP-5, AP-8):** it walks each assignment from its settled mark, carries on
+>   past a day that isn't final (the final days after it are still credited) and lists the first such day in
+>   `waiting[]`. It still runs the close-out first, pays the Salary week-offs and settles finished assignments.
+> - **The credited-day lock (§2.4, AP-6):** once payroll holds any credit for a day, a manual entry (or a bulk
+>   item) and units for it are refused with **`422 DAY_CREDITED`**, and so is deciding any request on it other
+>   than overtime and week-off work. Every report row, and the `row` of a day's detail, now has **`credited`**
+>   (show a lock icon; disable the entry and units actions).
+> - **Settled assignments (§2.4, AP-1):** a manual entry or units on an assignment whose pay is settled are
+>   refused (`422 BUSINESS_RULE_VIOLATION`).
+> - **`WEEK_OFF` (§2.4, AP-3):** rejecting a manual entry made on one of the assignment's week-off days makes the
+>   day `WEEK_OFF` (an unworked week-off), not an absence: nothing toward the auto-exit, a paid day off on a
+>   Salary vacancy (paid by the sweep, not at once) and nothing on other types. It can be entered again while it
+>   isn't credited.
+> - **Late approvals (AP-2):** a day approved after its month was fully closed is still credited, on its own
+>   date, and paid in the next payroll month that isn't fully closed (`docs/payroll-api.md`, "Changes in step
+>   1h-3").
+
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
@@ -126,8 +150,14 @@ login/OTP/password-reset endpoint set, none of which live here).
 
 Per-endpoint tables below list only the **endpoint-specific** codes layered on top of the above table:
 typically `VALIDATION_ERROR` (400), `RESOURCE_NOT_FOUND` (404), `BUSINESS_RULE_VIOLATION` (422), and
-`CONFLICT` (409). Check-in and check-out add two 422 codes of their own, **`CHECK_IN_CLOSED`** and
-**`CHECK_OUT_CLOSED`** (§2.1), so the app can show a clear screen instead of a generic rule failure.
+`CONFLICT` (409). This module adds three 422 codes of its own, so the app can show a clear screen instead of a
+generic rule failure (show their `error.message` as it is: it names the dates and times):
+
+| Code | HTTP | When |
+|---|---|---|
+| `CHECK_IN_CLOSED` | 422 | A check-in outside every shift's check-in window (§2.1, §4.1). Nothing is saved. |
+| `CHECK_OUT_CLOSED` | 422 | A check-out after the day's closing time, or on an ended assignment (§2.1, §4.1). The forgotten check-out flag **is** saved: refresh the day. |
+| `DAY_CREDITED` | 422 | Since step 1h-3: the day is already credited to payroll, so its attendance is locked (§2.4) — a manual entry (single, or one bulk item), recording units, or approving or rejecting a request other than overtime and week-off work. Nothing is saved. The bulk answers list the same message per item, without the code. |
 
 > A super-admin bypasses every permission check below. **Precision note, grounded in the actual
 > authorization code (`PermissionChecker`):** the bypass checks *only* for the literal granted authority
@@ -279,7 +309,7 @@ needs nothing has `approvals: []`.
 
 | Subject | Opened when | `requestedBy` (the maker) | Holds the day? | Approve can change | Reject does (always with a reason) |
 |---|---|---|---|---|---|
-| `MANUAL_ENTRY` | every manual entry, single or bulk (§4.2) | the recording admin | yes | nothing — to correct an entry, enter the day again (AO-6) | the day becomes an **absence**: `ABSENT_EXCUSED` when a leave application that isn't rejected (pending, approved or silently approved — the close-out's rule) covers it, else `ABSENT_UNEXCUSED` (counts toward the auto-exit). Its check-in/out, overtime and units are cleared and its other current decisions are retired; the entered times stay on the decision (`enteredCheckInAt` / `enteredCheckOutAt`); an admin may enter a corrected entry (AN-2, AO-7). **Refused** while the day has a face-verified check-out (the worker checked out by face after the entry): correct the check-in with a new entry without a check-out instead (AO-17, §4.7) |
+| `MANUAL_ENTRY` | every manual entry, single or bulk (§4.2) | the recording admin | yes | nothing — to correct an entry, enter the day again (AO-6) | the day becomes an **absence**: `ABSENT_EXCUSED` when a leave application that isn't rejected (pending, approved or silently approved — the close-out's rule) covers it, else `ABSENT_UNEXCUSED` (counts toward the auto-exit) — on one of the assignment's week-off days it becomes `WEEK_OFF` instead, an unworked week-off and never an absence (step 1h-3, AP-3, §2.4). Its check-in/out, overtime and units are cleared and its other current decisions are retired; the entered times stay on the decision (`enteredCheckInAt` / `enteredCheckOutAt`); an admin may enter a corrected entry (AN-2, AO-7). **Refused** while the day has a face-verified check-out (the worker checked out by face after the entry): correct the check-in with a new entry without a check-out instead (AO-17, §4.7) |
 | `FORGOTTEN_CHECKOUT` | a day is flagged as a forgotten check-out (§2.1) | the admin who used the flag action; left out when the system flagged it | yes | `checkOutAt`: earlier, between the check-in and the day's limit — the shift end, or the moment the assignment ended when that came earlier (§2.1; logged as an adjustment) | **can't be rejected** (422): approve it, moving the time earlier (AJ-13, AJ-14) |
 | `LATE_ARRIVAL` | a check-in after the shift start + the company's grace, when its late-arrival mode is `MANUAL` | left out (the worker's punch) | yes | nothing | still paid for the time worked; the rejection stays as a flag (AJ-14) |
 | `NORMAL_DAY` | a check-in that didn't open `LATE_ARRIVAL`, when the company's normal-day mode is `MANUAL` (AJ-12; a late check-in opens only `LATE_ARRIVAL`, AO-4) | left out | yes | nothing | like a rejected late arrival: paid for the time worked, flagged (AN-3) |
@@ -289,10 +319,11 @@ needs nothing has `approvals: []`.
 
 **"Holds the day"** (plan §18 AO-1): until such a decision is made the day isn't final, so the trial clock
 doesn't count it; a pending manual entry also keeps the day out of the uniform free-quota count of days worked
-(AO-10). A pending overtime or week-off decision holds only its own extra pay. **Payroll in step 1h-2:** the
-sweep still waits while **anything** on the day is pending (`APPROVAL_PENDING`, or `UNITS_PENDING` for units,
-§4.6), so each day is credited once, complete; crediting each part as soon as it is final comes with step 1h-3
-(AJ-10).
+(AO-10). A pending overtime or week-off decision holds only its own extra pay. **Payroll since step 1h-3**
+(AP-4, §2.4): the day's own credit is made in the background as soon as nothing that holds the day is pending
+(on Piece Rate, once its units are decided too); a pending overtime or week-off decision doesn't hold it, and its
+extra credit (`OVERTIME` / `WEEK_OFF_WORK`) follows once that decision is approved — none when it is rejected.
+(In step 1h-2 the sweep waited while **anything** on the day was pending.)
 
 **Statuses** (`ApprovalStatus`):
 
@@ -328,9 +359,9 @@ every decision ever made on the day — `GET /{attendanceId}/history` (§4.2) re
 summary counts them and `overdue=true` lists them (§4.7). It is only a flag and a count: no reminder email is
 sent (that waits for the company portal, AL-6).
 
-**Days already credited.** A decision on a day the sweep has already credited (for example a day entered again
-by hand afterwards) doesn't change that credit: the sweep never walks a credited day again. Locking a credited
-day against edits comes with step 1h-3 (AJ-16).
+**Days already credited** (since step 1h-3, AP-6). A credited day's attendance is locked: on it only overtime and
+week-off work can still be approved (overtime with fewer minutes) or rejected; any other decision, a new entry
+and new units are refused with `422 DAY_CREDITED` (§2.4).
 
 ### 2.3 Who may decide — maker-checker and self-approval (plan §18 AO-3)
 
@@ -357,6 +388,85 @@ day against edits comes with step 1h-3 (AJ-16).
 - **Known gap** (AO-14): the governing spec wants the company **owner** to approve a forgotten check-out. No
   company login exists yet, so ATW admins approve them for now.
 
+### 2.4 Credits on events, the credited-day lock and settled assignments (since step 1h-3)
+
+Plan `docs/payroll-redesign-plan.md` §18 AP-1 to AP-8.
+
+**When a day is credited** (AP-4). A day is **final** when it is checked out, nothing that holds it is pending
+(a manual entry, forgotten check-out, late arrival or normal day decision) and, on Piece Rate, its units are
+decided: one rule, shared by the trial clock, the background credit and the sweep. Payroll credits a day **in the
+background, moments after the request that makes it final** has been saved. The request doesn't wait for
+payroll: its answer comes first. The requests that can make a day final:
+
+- a check-out (§4.1);
+- a manual entry, single or bulk (§4.2), or units (§4.3), when the new decisions are self-approved (§2.3);
+  otherwise the approval that follows;
+- an approve, a reject or a bulk approve (§4.7).
+
+Never a check-in, a forgotten check-out flag or the close-out. A pending overtime or week-off decision holds only
+its own extra pay: the day is credited without it, and the `OVERTIME` / `WEEK_OFF_WORK` credit follows once that
+decision is approved (none when it is rejected). Payroll makes only the credits a day doesn't have yet, so a day
+reaching payroll twice is harmless and its own credit is never worked out again.
+
+- **Unworked week-offs are paid by the sweep only.** A Salary week-off with no row, or with a `WEEK_OFF` row
+  (below), is a paid day off (`SALARY_DAY`) that only the payroll sweep makes (§4.6), with its waits: not before
+  the worker's first attendance (`FIRST_DAY_PENDING`), and not while an earlier working day of the same walk is
+  still open as a whole — no row yet, a pending manual entry, forgotten check-out, late arrival or normal day,
+  or no check-out (§4.6 item 3). Until step 1h-4's nightly run they appear after the next sweep.
+- **When crediting fails** (for example a Payroll Setting isn't set for the date), the day stays uncredited and
+  the reason goes to the server log; the request that made the day final has already succeeded. The next sweep
+  retries the day and lists the reason in `problems[]` if it still fails (§4.6); a restart of the backend retries
+  it too. Step 1h-4 adds a regular retry.
+- **Late approvals** (AP-2). A day approved after the company's month for it was fully closed is still credited
+  on its own date (`creditDate`) and paid in the next payroll month that isn't fully closed
+  (`docs/payroll-api.md` §6.1, §6.4). Entering such a day by hand is allowed.
+
+**`credited` on a day** (§3.4): `true` once payroll holds **any** credit for the day — any type (the day,
+overtime, week-off work, a Salary paid day off) in any status (`HELD` and `FORFEITED` too). Credits are never
+deleted, so a credited day never unlocks. It is on every report row (§4.4) and on the `row` of every
+`ManualAttendanceResponse` (manual entry, forgotten check-out, units, the day history). It is worked out when the
+answer is built, so the request that itself makes the day final still answers `credited: false` (the credit
+lands moments later): re-fetch the day to show the lock. `AttendanceResponse` (check-in, check-out, `GET /{id}`)
+and the queue item don't carry it (§7 item 17).
+
+**The credited-day lock** (AP-6). On a credited day these are refused with `422 DAY_CREDITED`, and nothing is
+saved (the date in the message is the attendance date):
+
+| Change | Message |
+|---|---|
+| a manual entry, single or one bulk item (§4.2) | "The shift of 4 Dec 2026 is already credited to payroll, so its attendance is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which isn't available yet." |
+| a manual entry on one of the assignment's week-off days that has no row, or only a `WEEK_OFF` row (its credit is a Salary paid day off) | "The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so attendance can't be entered for it. That change needs a payroll correction, which isn't available yet." |
+| recording units (§4.3) | "The shift of 4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. A different count needs a payroll correction, which isn't available yet." |
+| approving or rejecting any request other than `OVERTIME` and `WEEK_OFF_WORK`, single or bulk (§4.7) | "The shift of 5 Dec 2026 is already credited to payroll, so this request can't be decided any more: on a credited day only overtime and week-off work can still be approved or rejected. Any other change needs a payroll correction, which isn't available yet." |
+
+**What stays decidable:** a pending `OVERTIME` decision (approve, also with fewer minutes, or reject) and a
+pending `WEEK_OFF_WORK` decision (approve or reject). Each pays only its own extra credit, or none, and changes no
+attendance fact. No other request can normally still be pending on a credited day (a day's first credit needs
+every request that holds the day decided); migration `V79` checks that none is left over from before step
+1h-3 and stops if one is (none is expected: re-seed that database). Reads, check-ins, check-outs, the
+forgotten check-out flag and leave decisions are not affected: they never reach a credited day. Changing a
+credited day needs a payroll correction, which comes in a later phase. The bulk answers give the same message
+per item in `failures[].reason`, without the code.
+
+**Settled assignments** (AP-1). Once the sweep has settled an assignment (§4.6, item 5) its pay is final: a
+manual entry (single or one bulk item) and recording units for **any** of its days are refused with
+`422 BUSINESS_RULE_VIOLATION` "This assignment's pay is settled, so its attendance can't be changed; that needs
+a payroll correction, which isn't available yet." (a manual entry checks it right after the 404, before every
+other rule). Extending the vacancy's end date reopens the assignment, and the refusal lifts with it. A known and
+accepted race: an entry saved in the same instant as the settlement still goes through, and its day is credited
+by its own background credit.
+
+**`WEEK_OFF`** (AP-3): an unworked week-off that has a row. Only one action writes it: **rejecting a manual
+entry made on one of the assignment's week-off days** (§4.7). It is never an absence: nothing toward the
+auto-exit, and it doesn't count as attendance for the day-1 no-show check, the Salary week-off's wait for day 1
+or an ended assignment's leaving day (§4.6). It pays like a week-off with no row: on a Salary vacancy a paid day
+off (`SALARY_DAY`, with the row's id as `attendanceId`) made by the **next sweep, not at once**; nothing on other
+vacancy types. While it isn't credited it can be entered again by hand, and it becomes `PRESENT`.
+
+**The settled mark** (AP-5) is the sweep's bookmark per assignment (not on any response): every employed day up
+to it is credited in full or pays nothing. The close-out and the sweep resume after it; a manual entry on or
+before it moves it back to the day before the entry, so the sweep walks that day again.
+
 ---
 
 ## 3. Shared response & request shapes
@@ -375,7 +485,8 @@ ambiguity."
 // a late check-in (09:26 IST, grace 15 minutes) at a company whose late-arrival mode is MANUAL
 {
   "id": "uuid", "vacancyApplicationId": "uuid", "attendanceDate": "2026-12-05",
-  "status": "PRESENT",            // PRESENT | ON_LEAVE_PAID | ABSENT_EXCUSED | ABSENT_UNEXCUSED
+  "status": "PRESENT",            // PRESENT | ON_LEAVE_PAID | ABSENT_EXCUSED | ABSENT_UNEXCUSED |
+                                  // WEEK_OFF (since 1h-3)
   "entryMethod": "ONLINE_PUNCH",  // ONLINE_PUNCH | MANUAL | SYSTEM_DERIVED
   "checkInAt": "2026-12-05T03:56:00Z", "checkInLatitude": 19.07, "checkInLongitude": 72.87,
   "checkInMockLocation": false, "checkInDeviceId": "device-123",
@@ -393,7 +504,8 @@ ambiguity."
 
 GPS/mock-location/device-id/face fields are raw, **unvalidated** facts — never used to block anything (no
 real geofencing exists yet). `unitsCompleted` is **not** on this DTO at all (see §3.4 for where it does
-appear; its decision is a `UNITS` entry in `approvals`).
+appear; its decision is a `UNITS` entry in `approvals`), and neither is `credited` (since step 1h-3 it is on the
+report row only, §3.4; §7 item 17).
 
 ### 3.2 `AttendanceSettingResponse` / `UpdateAttendanceSettingRequest`
 
@@ -452,6 +564,8 @@ a forgotten check-out's time (§4.7) — approve answers with the queue item, so
   "checkInAt": "2026-12-05T03:35:00Z", "checkOutAt": "2026-12-05T12:30:00Z",
   "checkOutPrefilled": false,
   "bulkEntry": false,
+  "credited": false,                 // since 1h-3: true once payroll has credited the day (its attendance
+                                     // is then locked, §2.4)
   "approvals": [                     // since 1h-2: the day's current decisions (§3.8)
     { "id": "uuid", "attendanceId": "uuid", "subject": "MANUAL_ENTRY", "status": "PENDING",
       "requestedBy": { "id": "uuid", "name": "Priya Sharma", "userType": "ADMIN" },
@@ -467,6 +581,13 @@ a forgotten check-out's time (§4.7) — approve answers with the queue item, so
 worker record can no longer be resolved. `approvalStatus`, `approvalReason` and `unitsApprovalStatus` were
 removed in step 1h-2 — read `approvals` instead (a units decision is the entry with `subject: "UNITS"`). See §6
 for exactly how this one DTO is (and is not) shared across endpoints.
+
+**`credited`** (since step 1h-3, always present): whether payroll has already credited the day. A credited day's
+attendance is locked: it can't be entered again or have its units recorded, and only its overtime or week-off
+work can still be decided; any other change needs a payroll correction, which isn't available yet (§2.4). Show a
+lock icon and disable the entry and units actions. It is worked out when the answer is built, so the answer of
+the request that itself makes the day final still says `false` (the credit lands moments later). `status` can be
+`WEEK_OFF` since step 1h-3 (§2.4).
 
 ### 3.5 Manual-entry / units request bodies
 
@@ -565,7 +686,8 @@ the answer of approve and reject, showing the day after the change):
   "vacancyApplicationId": "uuid", "vacancyId": "uuid", "companyId": "uuid", "workerId": "uuid",
   "workerCode": "W-10234", "workerName": "Asha Devi",   // "Unknown worker" when the worker can't be found
   "attendanceDate": "2026-12-05",
-  "attendanceStatus": "PRESENT",      // the day's status NOW (a rejected manual entry shows ABSENT_EXCUSED / ABSENT_UNEXCUSED)
+  "attendanceStatus": "PRESENT",      // the day's status NOW (a rejected manual entry shows ABSENT_EXCUSED /
+                                      // ABSENT_UNEXCUSED, or WEEK_OFF on a week-off date)
   "entryMethod": "ONLINE_PUNCH",
   "checkInAt": "2026-12-05T03:28:00Z",
   "checkOutAt": "2026-12-05T14:30:00Z",
@@ -721,6 +843,13 @@ Business rules (in this order, step 1h-2; rule 3 is new in the AO follow-up):
 `status` never flips away from `PRESENT` at check-out — there is no "left early = absent" concept anywhere
 in this module.
 
+**Payroll** (since step 1h-3, §2.4): once nothing that holds the whole day waits for a decision (a late arrival,
+a normal day, and on Piece Rate the units), payroll credits the day in the background moments after the
+check-out; from then on the day's attendance is locked (a manual entry or units for it are refused with
+`422 DAY_CREDITED`). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: its extra
+credit follows when it is approved. A check-out refused with `CHECK_OUT_CLOSED` credits nothing: the day waits
+for its `FORGOTTEN_CHECKOUT` decision.
+
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
@@ -816,10 +945,13 @@ required, `checkOutAt` optional (the shift may still be going on).
 **Response:** `ApiResponse<ManualAttendanceResponse>` (§3.3). **Status: 200 OK.**
 
 Business rules, in this order (since step 1h-2 a manual entry follows the punch rules, plan §18 AO-5; the AO
-follow-up added the acceptance check in rule 4, rule 8 and the first refusal of rule 10):
+follow-up added the acceptance check in rule 4, rule 8 and the first refusal of rule 10; step 1h-3 added the
+settled refusal in rule 3 and the credited-day lock in rule 4, §2.4):
 1. `checkOutAt`, when given, can't be before `checkInAt` — 400 "checkOutAt cannot be before checkInAt."
 2. No time in the future — 400 "Attendance can't be recorded for a time still to come."
-3. `vacancyApplicationId` must exist (404). The assignment need not still be active.
+3. `vacancyApplicationId` must exist (404). The assignment need not still be active, but its pay must not be
+   settled (step 1h-3, AP-1, §2.4) — 422 "This assignment's pay is settled, so its attendance can't be changed;
+   that needs a payroll correction, which isn't available yet."
 4. The date must be a day payroll walks, and the check-in must come before the assignment ended and not before
    the worker was accepted (plan §18 AO-18 — such days used to be accepted and approved, then never paid),
    checked in this order (all 422):
@@ -836,7 +968,16 @@ follow-up added the acceptance check in rule 4, rule 8 and the first refusal of 
      was accepted at 20:00 on 1 Dec 2026, too late for that shift.");
    - the date isn't after the day the assignment ended — "The assignment ended on 3 Dec 2026, so the shift of
      4 Dec 2026 can't be recorded: payroll pays no day after the ending." The ending day itself is accepted,
-     but see the next check;
+     but see the check-in checks below;
+   - **the day isn't credited to payroll yet** (step 1h-3, AP-6, §2.4; read under the day's locks, before every
+     time rule) — `422 DAY_CREDITED` "The shift of 4 Dec 2026 is already credited to payroll, so its attendance
+     is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be
+     approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which
+     isn't available yet." On one of the assignment's week-off days with no row, or only a `WEEK_OFF` row, the
+     credit is a Salary paid day off and the message says so: "The week-off of 6 Dec 2026 is already credited
+     to payroll as a paid day off, so attendance can't be entered for it. That change needs a payroll
+     correction, which isn't available yet." A day of an already closed payroll month can still be entered:
+     once final it is paid in the next month that isn't fully closed (AP-2);
    - `checkInAt` is **before the moment** the assignment ended (the vacancy application's `assignmentEndedAt`).
      A punch needs an active assignment, so an entry follows the same rule. For example, an auto-exit recorded
      at 00:15 on 5 Dec ends the assignment before that date's 09:00 shift, so that shift can't be entered —
@@ -884,7 +1025,8 @@ follow-up added the acceptance check in rule 4, rule 8 and the first refusal of 
      2026)." When the assignment ended before that shift end, both messages name the ending instead: "... (no
      later than the moment the assignment ended, 14:00 on 30 Nov 2026)." (AO-Q3);
    - the rows it may replace: a close-out absence the worker did come for after all, an earlier manual entry,
-     and a rejected manual entry (entered again, AN-2).
+     and a rejected manual entry (entered again, AN-2) — on a week-off date that is a `WEEK_OFF` row, which can
+     be entered again while it isn't credited (step 1h-3, AP-3).
 8. On an **ended** assignment, an entered `checkOutAt` can't be after the ending (plan §18 AO-Q3; a punch takes
    no check-out at all then) — 422 "The assignment ended at 14:00 on 30 Nov 2026, so a check-out at 15:00 on 30
    Nov 2026 can't be recorded: attendance must end by the ending." After an **extension clash** the worker keeps
@@ -917,12 +1059,20 @@ What it saves:
   a `WEEK_OFF_WORK` decision opens on a week-off day in `MANUAL` mode unless the day already has one. The
   self-approval shortcut (§2.3) applies to each of them. To correct an entry, enter the day again: it reopens
   its manual-entry and overtime decisions (AO-5, AO-6).
+- **Payroll** (since step 1h-3, §2.4): an entry on a day the sweep had already passed (a close-out absence the
+  worker did come for, say) moves the assignment's settled mark back before it, so the sweep walks it again.
+  Once nothing that holds the whole day waits for a decision (the `MANUAL_ENTRY`, decided at once when
+  self-approved, and on Piece Rate the units), payroll credits the day in the background moments later; from
+  then on its attendance is locked and `row.credited` is `true` (this answer itself still shows `false`). A
+  pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: its extra credit follows when it is
+  approved.
 
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Missing required field (`fieldErrors`); `checkOutAt` before `checkInAt`; a time in the future; the check-out on file before the new check-in ("The check-out on file (12:00 on 4 Dec 2026) is before this check-in; enter the check-out time too.", or, when it is a face-verified check-out, "This day's face-verified check-out (12:00 on 4 Dec 2026) is before this check-in; enter a check-in before it."). |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyApplicationId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | An application never accepted, an assignment that ended as a day-1 no-show, an assignment with no working days (accepted after the vacancy's last shift), a date outside the assignment's working days (before day 1, or after the vacancy's end) or after the day it ended, a check-in at or after the moment the assignment ended (AO-18) or before the worker was accepted (AO-Q4); check-in outside the window; a check-out at or after the shift's check-out closing time; a face-verified check-in; a check-out in a different minute from the day's face-verified check-out (AO-17); a forgotten check-out still waiting for its decision; on a forgotten-check-out day, no check-out when none is on file (AO-17) or one past its limit (the shift end, or the moment the assignment ended); on an ended assignment, a check-out after the ending (after an extension clash: after the day's shift end) or no check-out at all (AO-Q3); no check-out while checked in on another day, or after the closing time. |
+| `BUSINESS_RULE_VIOLATION` | 422 | An assignment whose pay is settled (rule 3, step 1h-3); an application never accepted, an assignment that ended as a day-1 no-show, an assignment with no working days (accepted after the vacancy's last shift), a date outside the assignment's working days (before day 1, or after the vacancy's end) or after the day it ended, a check-in at or after the moment the assignment ended (AO-18) or before the worker was accepted (AO-Q4); check-in outside the window; a check-out at or after the shift's check-out closing time; a face-verified check-in; a check-out in a different minute from the day's face-verified check-out (AO-17); a forgotten check-out still waiting for its decision; on a forgotten-check-out day, no check-out when none is on file (AO-17) or one past its limit (the shift end, or the moment the assignment ended); on an ended assignment, a check-out after the ending (after an extension clash: after the day's shift end) or no check-out at all (AO-Q3); no check-out while checked in on another day, or after the closing time. |
+| `DAY_CREDITED` | 422 | The day is already credited to payroll (rule 4, step 1h-3, §2.4): its attendance is locked; nothing is saved. |
 | `CONFLICT` | 409 | First-ever-insert race for a brand-new `(vacancyApplicationId, attendanceDate)` pair — nothing exists yet to lock, so the database's unique constraint is the only backstop (documented in the repository's own code as a known, accepted gap, not an oversight). |
 
 #### POST `/manual-entry/bulk`
@@ -952,6 +1102,9 @@ Business rules:
 - **Every** failure of one item becomes its own `failures[]` entry and the other items go on: a rule's own
   message, or "Unexpected error; see the server logs." for anything unexpected (the details go to the server
   log only). Before step 1h-2 an unexpected database error aborted the whole batch with `409 CONFLICT`.
+- An assignment whose pay is settled, or a day already credited to payroll, fails only its own item, with the
+  same message as the single entry (step 1h-3, §2.4); `failures[].reason` carries the message only, not the
+  `DAY_CREDITED` code.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1002,7 +1155,8 @@ Read-only, new in step 1h-2 (plan §18 AO-16). Path var `attendanceId` — the a
 shape, or `attendanceId` on a decision). **Response:** `ApiResponse<ManualAttendanceResponse>` (§3.3) — one
 day's full history, the approvals queue's "open the day" view. **Status: 200 OK.**
 
-- `row` — the day as a report row (§3.4), with its current decisions in `row.approvals`.
+- `row` — the day as a report row (§3.4), with its current decisions in `row.approvals`; `row.credited` says
+  whether payroll has already credited the day (its attendance is then locked, §2.4).
 - `recordedBy` — the admin who entered the day by hand; left out for an online punch or a system absence.
 - `approvalHistory` — **every** decision ever made about the day, oldest first, replaced and cancelled ones
   included, each with `supersededAt` (left out = still current). The queue lists one `status` per call; this
@@ -1028,7 +1182,7 @@ the check-out from the shift end (18:00) to 17:15:
       "workerCode": "W-10234", "workerName": "Asha Devi",
       "attendanceDate": "2026-12-05", "status": "PRESENT", "entryMethod": "ONLINE_PUNCH",
       "checkInAt": "2026-12-05T03:56:00Z", "checkOutAt": "2026-12-05T11:45:00Z",
-      "checkOutPrefilled": true, "bulkEntry": false,
+      "checkOutPrefilled": true, "bulkEntry": false, "credited": true,
       "approvals": [ /* the current decisions: here the same two records as approvalHistory */ ]
     },
     // recordedBy left out: nobody entered this day by hand
@@ -1088,19 +1242,26 @@ Business rules:
 - Only valid for a `PIECE_RATE` assignment's `PRESENT` day — rejects every other `vacancyType` and every
   non-`PRESENT` status.
 - Recording again **overwrites** the figure and opens a new `UNITS` decision that replaces the old one (a
-  pending one is cancelled, a decided one stays in the history). The recorder may enter units again before the
-  day is credited (AN-4); a figure recorded after the day was credited doesn't change that credit (the
-  credited-day lock comes with step 1h-3, AJ-16).
+  pending one is cancelled, a decided one stays in the history). The recorder may enter units again until the
+  day is credited (AN-4); after that it is refused (step 1h-3, AP-6, §2.4) — `422 DAY_CREDITED` "The shift of
+  4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. A
+  different count needs a payroll correction, which isn't available yet."
+- Also refused for an assignment whose pay is settled (step 1h-3, AP-1) — 422 "This assignment's pay is settled,
+  so its attendance can't be changed; that needs a payroll correction, which isn't available yet." The refusals
+  come in this order: a non-`PRESENT` day, a non-`PIECE_RATE` assignment, a settled assignment, a credited day.
 - Self-approval shortcut applies (§2.3), keyed on the **units** recorder.
 - The approver may approve the count or fewer, or reject it: 0 units are paid, and the minimum-wage top-up
   still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (AN-4). The recorder (`requestedBy`) can't decide it.
-- The payroll sweep pays a `PRESENT` Piece Rate day only once its units are decided (§4.6, `UNITS_PENDING`).
+- Payroll pays a `PRESENT` Piece Rate day only once its units are decided. Once they are (at once when
+  self-approved) and nothing else holds the day, payroll credits it in the background moments later (since
+  step 1h-3, §2.4); until then the sweep lists the day as `UNITS_PENDING` (§4.6).
 
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | `unitsCompleted` null, negative, or with more than 8 digits before the decimal point or 2 after it — a trailing zero counts, so `12.340` is refused (`fieldErrors` on `unitsCompleted`; over HTTP this check answers first). The service repeats the checks, counted the same way, for callers that don't come through HTTP (AO-20): "unitsCompleted is required and cannot be negative." / "unitsCompleted can have at most 8 digits before the decimal point and 2 after it." |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `attendanceId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | The day's `status` is not `PRESENT`; the assignment's `vacancyType` is not `PIECE_RATE`. |
+| `BUSINESS_RULE_VIOLATION` | 422 | The day's `status` is not `PRESENT`; the assignment's `vacancyType` is not `PIECE_RATE`; the assignment's pay is settled (step 1h-3). |
+| `DAY_CREDITED` | 422 | The day is already credited to payroll (step 1h-3, §2.4); nothing is saved. |
 
 ---
 
@@ -1113,9 +1274,10 @@ Both endpoints below live on the same controller as §4.2/§4.3.
 **Permission:** `attendance.view`
 
 Query params: `attendanceDate` (**required**, ISO date), `vacancyApplicationId` / `vacancyId` / `companyId`
-(all optional — most-specific wins, in that order), `status` (optional `AttendanceStatus`), plus standard
-`page`/`size`/`sort`. **The `approvalStatus` filter was removed in step 1h-2** (an old client that still sends it
-is simply ignored): to find what waits for a decision, use the approvals queue (§4.7).
+(all optional — most-specific wins, in that order), `status` (optional `AttendanceStatus`; `WEEK_OFF` since
+step 1h-3), plus standard `page`/`size`/`sort`. **The `approvalStatus` filter was removed in step 1h-2** (an
+old client that still sends it is simply ignored): to find what waits for a decision, use the approvals queue
+(§4.7).
 
 **Response:** `ApiResponse<PageResponse<AttendanceReportRowResponse>>` (§3.4, §3.7) — each row with its current
 `approvals`. **Status: 200 OK.**
@@ -1127,6 +1289,8 @@ Business rules:
   an **empty page**, never an error.
 - Worker names, assignment context and the rows' decisions are batch-resolved once per page, never once per
   row.
+- `credited` (since step 1h-3, §2.4) says whether payroll has already credited the day: show a lock icon and
+  disable manual entry and units for it. It is read for the whole page in one query.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1150,6 +1314,8 @@ Business rules:
   active one) — a worker who changed assignments mid-month sees both in the same grid.
 - Unknown `vacancyApplicationId` → 404. Unknown `workerId` → an **empty list**, never an error — a
   documented asymmetry between the two filter modes.
+- Each row's `credited` (since step 1h-3, §2.4) says whether payroll has already credited the day, as in the
+  daily report: show the lock in the grid.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1298,6 +1464,15 @@ decision in the backend's architecture, not a documentation error).
 > rejected), and no week-off extra when the week-off work was rejected. It walks a day only once its shift has
 > ended — the close-out's boundary, so a night shift's yesterday waits until that shift ends this morning — and
 > reads each walk's days and their decisions from one database snapshot (plan §18 AO-19).
+>
+> **Changed in step 1h-3 (23 Dec 2026) — "retry now"** (plan §18 AP-4, AP-5, AP-8): days are now credited in the
+> background as soon as they become final (§2.4), so this endpoint is the **retry now** behind that. It still
+> runs the close-out first, pays the Salary week-offs (only the sweep pays them) and settles finished
+> assignments, and it credits any final day not credited yet (after a failed background credit, say). It walks
+> each assignment from the day after its **settled mark** instead of its latest credit; a day that isn't final
+> **no longer stops the walk** (the final days after it are still credited, and the first one is still listed
+> in `waiting[]`); and before settling an assignment it checks the whole window again from day 1. The request
+> and the response shape are unchanged.
 
 No request body, no path or query parameters at all. **Response:** `ApiResponse<PayrollSweepResponse>`.
 **Status: 200 OK** — also when some assignments failed or are waiting (they are listed in the body).
@@ -1306,23 +1481,23 @@ No request body, no path or query parameters at all. **Response:** `ApiResponse<
 |---|---|---|
 | `absencesRecorded` | int | absence rows the attendance close-out recorded first (past working days nobody checked in for, see "Step 1" below) |
 | `assignmentsVisited` | int | assignments looked at: every accepted assignment whose payroll isn't settled yet |
-| `daysProcessed` | int | employed days handed to payroll: worked days, and Salary week-offs paid as days off |
+| `daysProcessed` | int | employed days the walk handed to the crediting routine, from the day after each assignment's settled mark: worked days, and Salary week-offs paid as days off. A day its background credit already credited counts too and adds no credit (step 1h-3) |
 | `creditsCreated` | int | payroll credits saved (one day can make several: the day itself, week-off work, overtime) |
 | `assignmentsSettled` | int | assignments settled in this run: finished (ended, or the vacancy's end date has passed), every employed day credited and no `HELD` trial credit left. The sweep stops visiting them |
 | `problemCount` | int | assignments that failed in this run (all of them) |
-| `problems[]` | `{vacancyApplicationId, message}` | the **first 100** failures, each with a reason the admin can act on |
-| `waitingCount` | int | assignments whose walk stopped at a day that isn't final yet (all of them) |
-| `waiting[]` | `{vacancyApplicationId, date, reason}` | the **first 100** of those: the first day that isn't final and what it is waiting for |
+| `problems[]` | `{vacancyApplicationId, message}` | the **first 100** failures, each with a reason the admin can act on. The days credited before a failure are kept and the settled mark is moved over the settled ones, so the next run retries from the first day that isn't settled (the failing day at the latest) |
+| `waitingCount` | int | assignments with a day that isn't final yet (all of them); since step 1h-3 their walks carried on past it |
+| `waiting[]` | `{vacancyApplicationId, date, reason}` | the **first 100** of those: the first day that isn't final, or whose overtime or week-off work still waits for a decision, and what it waits for. The final days after it are still credited; the settled mark stops before it, so the next run walks it again |
 
 `waiting[].reason` values:
 
 | Reason | The day... | What the admin does |
 |---|---|---|
-| `ATTENDANCE_MISSING` | is a working day of an **active** assignment with no attendance row at all (the close-out records absences up to the same day the walk stops at, also a day missed before a later check-in, so this is rare: e.g. today's close-out failed for that assignment) | record the day (manual entry, §4.2) |
-| `APPROVAL_PENDING` | has a decision still pending: a manual entry, forgotten check-out, late arrival, normal day, overtime or week-off work. In step 1h-2 a pending overtime or week-off decision holds the day too, so each day is credited once, complete (plan §18 AO-1) | decide it in the approvals queue (§4.7) |
+| `ATTENDANCE_MISSING` | is a working day of an **active** assignment with no attendance row at all (the close-out records absences up to the same day the walk stops at, also a day missed before a later check-in, so this is rare: e.g. today's close-out failed for that assignment). Since step 1h-3 a later Salary week-off of the same walk waits too (unpaid for now), as it does after a working day still waiting `APPROVAL_PENDING` on a request that holds it, or `CHECKOUT_MISSING`: that day may still become an absence that ends the assignment before the week-off (item 3 below) | record the day (manual entry, §4.2) |
+| `APPROVAL_PENDING` | has a decision still pending that holds the day (a manual entry, forgotten check-out, late arrival or normal day), or — since step 1h-3 — is already credited but its overtime or week-off work still waits for its decision (that extra is credited once it is decided). In step 1h-2 a pending overtime or week-off decision held the whole day | decide it in the approvals queue (§4.7) |
 | `CHECKOUT_MISSING` | is `PRESENT` but has no check-out yet | the worker checks out, or the forgotten check-out flow (§2.1, §4.2) |
 | `UNITS_PENDING` | is a `PRESENT` Piece Rate day whose units are not recorded yet, or whose `UNITS` decision is still pending | record the units (§4.3) / decide them in the queue (§4.7) |
-| `FIRST_DAY_PENDING` | is a Salary week-off before the worker's first attendance (e.g. the vacancy starts on a Sunday), on an assignment that has a working day (§2.1). It is paid once the worker has attended; a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
+| `FIRST_DAY_PENDING` | is a Salary week-off (no row, or a `WEEK_OFF` row, §2.4) before the worker's first attendance (e.g. the vacancy starts on a Sunday), on an assignment that has a working day (§2.1). It is paid once the worker has attended (a `WEEK_OFF` row doesn't count as attending); a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
 
 Example (fictional ids):
 
@@ -1333,7 +1508,7 @@ Example (fictional ids):
     "absencesRecorded": 3,
     "assignmentsVisited": 42,
     "daysProcessed": 118,
-    "creditsCreated": 131,
+    "creditsCreated": 9,
     "assignmentsSettled": 2,
     "problemCount": 1,
     "problems": [
@@ -1351,9 +1526,11 @@ Example (fictional ids):
 }
 ```
 
-> This is the **only** place attendance facts described in this document — check-ins, manual entries,
-> units, and the decisions on them — actually become payroll credits. Nothing runs automatically yet; this
-> endpoint must be called (no scheduler exists this round; the background jobs come with step 1h-4).
+> **Since step 1h-3 this is no longer the only way attendance becomes payroll credits:** a worked day is
+> credited in the background as soon as it becomes final (§2.4), so `creditsCreated` is usually small. This
+> endpoint is the "retry now" behind that, and still the only thing that runs the close-out, pays the Salary
+> week-offs (with no row, or a `WEEK_OFF` row), forfeits a failed unpaid trial and settles assignments. No
+> scheduler exists yet: call it (step 1h-4 adds the nightly run and a regular retry).
 
 **Step 1 — attendance close-out first.** The run starts with the absence close-out
 (`AttendanceService.closeOutMissedDays`): for every **active** assignment it records a `SYSTEM_DERIVED` row for
@@ -1361,17 +1538,18 @@ each past working day (not a week-off) with no punch, up to yesterday — or the
 shift is still going on (a night shift ending this morning still takes its check-in until it ends, so it isn't
 marked absent before then; step 1h-2, plan §18 AO-9). The row is `ABSENT_EXCUSED` when a leave application
 that isn't rejected (pending, approved or silently approved) covers the day, otherwise `ABSENT_UNEXCUSED`. It
-starts the day after the assignment's **latest payroll credit** — not after its newest attendance row, so a
-working day missed before a later check-in still gets its absence — and never before the assignment's **day 1**
+starts the day after the assignment's **settled mark** (since step 1h-3, AP-5, §2.4; before, the day after its
+latest payroll credit) — not after its newest attendance row, so a working day missed before a later check-in
+still gets its absence — and never before the assignment's **day 1**
 (§2.1): a worker assigned before the vacancy starts is not absent before it starts (step 1f), and one accepted
 at 20:00, after that day's 09:00–18:00 shift, is not absent that day (AO follow-up, plan §18 AO-Q4). An
 assignment whose day 1 is after the vacancy's end has no day to close. It can also **end** an assignment: a
 **day-1 no-show** (judged on the first working day from day 1, and only while the worker has no attendance row
-at all — with a later row a missed first day is an ordinary absence; never when every day of the week is a
-week-off), or the auto-exit after `AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row (seeded 3,
-counted on the newest rows; a rejected manual entry that becomes an unexcused absence is checked the same way,
-§4.7). One assignment's close-out failing is logged and skipped; the rest go on. `absencesRecorded` counts these
-rows.
+at all — a `WEEK_OFF` row doesn't count, since step 1h-3; with a later row a missed first day is an ordinary
+absence; never when every day of the week is a week-off), or the auto-exit after `AUTO_EXIT_ABSENCE_DAYS`
+unexcused absences in a row (seeded 3, counted on the newest rows, a `WEEK_OFF` row skipped like a week-off with
+no row; a rejected manual entry that becomes an unexcused absence is checked the same way, §4.7). One
+assignment's close-out failing is logged and skipped; the rest go on. `absencesRecorded` counts these rows.
 
 **Step 2 — credits, assignment by assignment.** For every accepted assignment whose payroll isn't settled
 (all dates in IST):
@@ -1382,53 +1560,80 @@ rows.
    the worker has an attendance row that day, else on the day before. The leaving day never depends on when
    the sweep happened to run. A worker accepted after the vacancy's last shift has an empty window: nothing is
    credited and the assignment settles (AO-Q4).
-2. **Days walked.** From the day after the latest credit (or day 1) up to the **last day whose
-   shift has ended** or the end of the window, whichever comes first — the close-out's boundary (Step 1), one
-   shared rule since plan §18 AO-19: yesterday, or the day before while yesterday's shift is still going on.
-   Today may still be going on, so it is never credited. On a night shift (22:00–06:00) a sweep at 00:15
-   doesn't walk yesterday yet — a Salary week-off yesterday with no row isn't paid yet (the worker may still
-   check in for it), and an assignment whose last day was yesterday isn't settled yet — and from 06:00 it does.
-   Day shifts walk up to yesterday as before. The walk reads its days and their decisions from **one database
+2. **Days walked.** From the day after the assignment's **settled mark** (day 1 while it has none; before step
+   1h-3, the day after its latest credit) up to the **last day whose shift has ended** or the end of the
+   window, whichever comes first — the close-out's boundary (Step 1), one shared rule since plan §18 AO-19:
+   yesterday, or the day before while yesterday's shift is still going on. Today may still be going on, so it
+   is never credited. On a night shift (22:00–06:00) a sweep at 00:15 doesn't walk yesterday yet — a Salary
+   week-off yesterday with no row isn't paid yet (the worker may still check in for it), and an assignment
+   whose last day was yesterday isn't settled yet — and from 06:00 it does. Day shifts walk up to yesterday as
+   before. The walk reads its days and their decisions 31 days at a time, each page from **one database
    snapshot** (read-only, repeatable read), so a day approved or rejected during the run is seen wholly before
-   or wholly after the change — never the old day with the new decision (AO-19).
-3. **Each day** (the checks run in this order: a pending decision, the day's status, the check-out, the Piece
-   Rate units):
-   - `PRESENT`, checked out, **no decision pending on it** (and, for Piece Rate, its units decided) → handed to
-     payroll as a worked day. Payroll saves the day credit (`DAY`, or `SALARY_DAY` on a Salary vacancy), plus
-     `WEEK_OFF_WORK` when the day is one of the vacancy's week-offs — **unless its `WEEK_OFF_WORK` decision was
-     rejected** (the hours are still paid, AJ-14) — plus `OVERTIME` when the vacancy allows overtime and there is
-     overtime to pay.
+   or wholly after the change — never the old day with the new decision (AO-19). Since step 1h-3 a day with a
+   credit to make is then credited in its own transaction by the same routine as the background credit, which
+   locks the day's row (a Salary week-off with no row: the assignment's day lock) and reads it again: what the
+   day says then is what is paid.
+3. **Each day** (the checks run in this order: a pending decision that holds the day, the day's status, the
+   check-out, the Piece Rate units):
+   - `PRESENT`, checked out, **nothing that holds the day pending** (and, for Piece Rate, its units decided) →
+     handed to payroll as a worked day, through the same routine as the background credit (§2.4); payroll makes
+     only the credits the day doesn't have yet. Payroll saves the day credit (`DAY`, or `SALARY_DAY` on a Salary
+     vacancy), plus `WEEK_OFF_WORK` when the day is one of the vacancy's week-offs — **not while its
+     `WEEK_OFF_WORK` decision is pending, and never when it was rejected** (the hours are still paid, AJ-14) —
+     plus `OVERTIME` when the vacancy allows overtime and there is overtime to pay (not while its `OVERTIME`
+     decision is pending). A day credited while such a decision is pending is listed as `APPROVAL_PENDING`; its
+     extra is credited once the decision is made.
    - **Paid overtime** = the minutes an approver allowed (`approvedMinutes` of an approved `OVERTIME` decision),
      **none** when it was rejected, or — when the day has no `OVERTIME` decision (the company's overtime mode was
      `AUTO`) — the minutes recorded at check-out. In every case never more than the time from the **scheduled
      shift end** to the check-out, and nothing when that time doesn't pass the check-out rule (more than the
      grace, at least Overtime Pay's "starts after" hours). A later manual edit of the check-out does not
-     recompute the recorded overtime, so the sweep re-checks it against the check-out on file.
+     recompute the recorded overtime, so the crediting (background or sweep) re-checks it against the check-out
+     on file.
    - **Paid units** (Piece Rate) = the approved units (perhaps fewer than recorded); **0** when the `UNITS`
      decision was rejected.
-   - No row on a **week-off** → a paid day off (`SALARY_DAY`) on a **Salary** vacancy, so a full month pays the
-     whole salary; nothing on other vacancy types. Exception: while the worker has **no attendance row at all**, a
-     Salary week-off waits for day 1 (`FIRST_DAY_PENDING`) — day 1 may still be a no-show, which gets nothing.
-     When the assignment has no working day (every day a week-off, or none before the vacancy's end) there is no
+   - No row on a **week-off**, or a `WEEK_OFF` row (since step 1h-3, AP-3, §2.4) → a paid day off
+     (`SALARY_DAY`; a `WEEK_OFF` row's carries the row's id as `attendanceId`) on a **Salary** vacancy, so a full
+     month pays the whole salary; nothing on other vacancy types. Only the sweep pays it, never the background
+     credit. Exceptions: while the worker has **no attendance row at all** (a `WEEK_OFF` row doesn't count), a
+     Salary week-off waits for day 1 (`FIRST_DAY_PENDING`) — day 1 may still be a no-show, which gets nothing;
+     and since step 1h-3 it also waits while an earlier working day of the same walk is still open as a whole:
+     no row yet (`ATTENDANCE_MISSING`), or a row still waiting on something that holds the day — a pending
+     manual entry, forgotten check-out, late arrival or normal day (`APPROVAL_PENDING`), or no check-out
+     (`CHECKOUT_MISSING`). Such a day may still become an absence (a rejected manual entry makes a working day
+     absent) that ends the assignment before the week-off (the auto-exit), and a paid day off is never taken
+     back. A day already credited whose overtime or week-off work alone still waits holds nothing (it is
+     locked), and neither does a pending entry on a week-off date (rejected, it is an unworked week-off). When
+     the assignment has no working day (every day a week-off, or none before the vacancy's end) there is no
      no-show to wait for, so the week-off is paid (AO-Q4).
    - `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `ON_LEAVE_PAID` → no credit (an EL leave day is paid later from the
-     EL fund, Phase 2). A rejected manual entry is such an absence.
-   - No row on a working day → on an **active** assignment the walk stops (`ATTENDANCE_MISSING`); on an
-     **ended** assignment it counts as an unpaid absence and the walk goes on (the close-out never visits
-     ended assignments).
-   - A day that isn't final yet (see the `waiting[].reason` table) **stops the walk** for that assignment:
-     nothing after it is credited until it is sorted out, and the next run picks up from there.
+     EL fund, Phase 2). A manual entry rejected on a working day is such an absence.
+   - No row on a working day → on an **active** assignment the day waits (`ATTENDANCE_MISSING`); on an
+     **ended** assignment it counts as an unpaid absence (the close-out never visits ended assignments).
+   - A day that isn't final yet (see the `waiting[].reason` table) **no longer stops the walk** (since step
+     1h-3, AP-8): a day's own credit never depends on another day (only a Salary week-off waits, above), so the
+     final days after it are still credited, and the first waiting day is listed in `waiting[]`. The settled
+     mark moves over the unbroken run of settled days the walk began with and stops before that day, so the
+     next run walks it again. (Before step 1h-3 nothing after it was credited until it was sorted out.)
 4. **Unpaid trial.** While an unpaid trial is not passed, payroll saves the credits as `HELD`. Once it is
-   passed, the held credits are released (→ `OPEN`) before the walk. The trial clock also reads its days and
-   their decisions from one snapshot (AO-19).
-5. **Finished and settled.** An assignment is finished once every day of its window was walked, its last day
-   included — so that day's shift must have ended (item 2; a night shift's last day: the next morning) — it
-   ended, or its vacancy's end date passed. Then the trial is checked one last time:
+   passed, the held credits are released (→ `OPEN`) before the walk, and again after a walk that made credits
+   (the trial may have been passed while it ran); since step 1h-3 the background credit of a day releases them
+   too: first when the trial is already passed (so the day's Employee PF is capped with them counted), and after
+   the day when that day passes it. A released credit is paid in the first month that isn't fully closed, counting
+   from its own payroll month (AP-2, `docs/payroll-api.md` §4). The trial clock also reads its days and their
+   decisions from one snapshot (AO-19).
+5. **Finished and settled.** An assignment is finished once every day of its window is settled, its last day
+   included — so that day's shift must have ended (item 2; a night shift's last day: the next morning) — and it
+   ended, or its vacancy's end date passed. Since step 1h-3 (AP-5) a walk that began after the settled mark
+   first walks the whole window again from day 1 (the check before settling): a day the mark passed while it
+   wasn't settled is credited when it can be; otherwise it is listed in `waiting[]`, the mark moves back to the
+   day before it, and the assignment isn't settled. Then the trial is checked one last time:
    passed → release; not passed → the `HELD` credits are **forfeited** (also when the vacancy simply reached
    its end date). With no `HELD` credit left, the assignment is marked **settled** (`assignmentsSettled`) and
-   later runs skip it. **Extending the vacancy's end date reopens** its not-ended assignments for payroll
-   (forfeited credits stay forfeited). A vacancy reaching its end date does **not** end the assignment itself
-   (no headcount or refill side effects).
+   later runs skip it; from then on a manual entry or units for any of its days are refused (AP-1, §2.4).
+   **Extending the vacancy's end date reopens** its not-ended assignments for payroll (forfeited credits stay
+   forfeited). A vacancy reaching its end date does **not** end the assignment itself (no headcount or refill
+   side effects).
 
 Business rules:
 - Platform-wide only — never scoped to one assignment or company; there is no identifier of any kind to
@@ -1437,7 +1642,11 @@ Business rules:
   202/polling pattern.
 - **Safe to run again at any time:** a day is never credited twice (payroll's unique key per assignment, date
   and credit type). Each payroll call (one day's credits, a release, a forfeit) and the settle mark is its own
-  transaction, so a failing day keeps the days before it.
+  transaction, so a failing day keeps the days before it. It also runs safely next to the background credits
+  (§2.4): a worked day (or a `WEEK_OFF` row) is credited under its attendance row lock (`FOR UPDATE`), which the
+  background credit takes too; a Salary week-off with no row under the assignment's day lock; and payroll makes
+  only the credits a day doesn't have yet (its per-assignment lock and the unique key), so whichever comes
+  second adds nothing.
 - **Failures are reported, not hidden:** an assignment that fails is listed in `problems` and the run goes on
   with the others. A business reason keeps its own message — e.g. `No locked pay terms for this vacancy on
   05-Oct-2026: its pay terms start on the day it was published.`, `Payroll Settings are incomplete on
@@ -1569,18 +1778,25 @@ What happens:
   attendance adjustment (`check_out_at`, old and new value, you as `changedBy`, no reason — §3.3). The answer
   below doesn't carry adjustments: read it back with `GET /api/v1/admin/attendance/{attendanceId}/history`
   (§4.2). `checkOutPrefilled` stays `true`. Sending the time already on file changes nothing.
-- Once no decision that holds the day is pending, the day is final: the trial clock counts it, and the next
-  sweep pays it when nothing else on it is pending (§4.6).
+- Once nothing that holds the whole day waits for a decision (a manual entry, a forgotten check-out, a late
+  arrival, a normal day, and on Piece Rate the units), the day is final: the trial clock counts it, and payroll
+  credits it in the background moments later (since step 1h-3, §2.4); from then on its attendance is locked. A
+  pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: approving it adds only that extra
+  credit (`OVERTIME` / `WEEK_OFF_WORK`), in the background too, also on a day already credited.
 
 Refused, in this order:
 1. Unknown `approvalId` → 404 "Attendance request not found".
 2. No longer pending → 422 "This request is no longer waiting for a decision (it is APPROVED)." (already
    decided, self-approved, or retired before anyone decided it — `CANCELLED`).
-3. You made it → 422 "You made this request, so a different admin must decide it." (not for
+3. On a day already credited to payroll, any request other than `OVERTIME` or `WEEK_OFF_WORK` (since step
+   1h-3, AP-6, §2.4) → `422 DAY_CREDITED` "The shift of 5 Dec 2026 is already credited to payroll, so this
+   request can't be decided any more: on a credited day only overtime and week-off work can still be approved
+   or rejected. Any other change needs a payroll correction, which isn't available yet."
+4. You made it → 422 "You made this request, so a different admin must decide it." (not for
    `FORGOTTEN_CHECKOUT`, §2.3).
-4. A field of another subject → 400, e.g. "approvedUnits doesn't apply to an OVERTIME request." or "A
+5. A field of another subject → 400, e.g. "approvedUnits doesn't apply to an OVERTIME request." or "A
    MANUAL_ENTRY request is approved as it is: approvedMinutes, approvedUnits and checkOutAt don't apply."
-5. Out of range → 400 "approvedMinutes must be between 1 and the 120 minutes recorded; reject the overtime to
+6. Out of range → 400 "approvedMinutes must be between 1 and the 120 minutes recorded; reject the overtime to
    pay none." / "approvedUnits must be between 0 and the 40 units recorded."; for a forgotten check-out 422 "A
    forgotten check-out must be between the check-in (09:05 on 5 Dec 2026) and the shift end (18:00 on 5 Dec
    2026)." — or, when the assignment ended before the shift end, "A forgotten check-out must be between the
@@ -1612,6 +1828,7 @@ Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-...
 | `MALFORMED_REQUEST` | 400 | A body that isn't valid JSON (no body at all is fine). |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the range from the check-in to the day's limit. |
+| `DAY_CREDITED` | 422 | A request other than overtime or week-off work on a day already credited to payroll (item 3, since step 1h-3). |
 | `CONFLICT` | 409 | Rare: a concurrent write hit the optimistic lock. Approve and reject lock the day, then the decision, so two admins deciding the same day normally just wait for each other; the second one then gets the 422 "no longer waiting" above. |
 
 #### POST `/api/v1/admin/attendance/approvals/{approvalId}/reject`
@@ -1628,7 +1845,7 @@ What a rejection does:
 
 | Subject | Effect |
 |---|---|
-| `MANUAL_ENTRY` | The day becomes an absence: `ABSENT_EXCUSED` when a leave application that isn't rejected (pending, approved or silently approved — the close-out's rule) covers it, otherwise `ABSENT_UNEXCUSED`. Its check-in, check-out, overtime and units are cleared (`entryMethod` stays `MANUAL`), and its other current decisions are retired (pending ones → `CANCELLED`). An unexcused absence is checked against the auto-exit (`AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row ends the assignment), as in the close-out. The entered times stay on the decision; an admin may enter a corrected entry for the day (§4.2). (AN-2, AO-7) **Refused while the day has a face-verified check-out** (below, AO-17). |
+| `MANUAL_ENTRY` | The day becomes an absence: `ABSENT_EXCUSED` when a leave application that isn't rejected (pending, approved or silently approved — the close-out's rule) covers it, otherwise `ABSENT_UNEXCUSED`. **On one of the assignment's week-off days it becomes `WEEK_OFF` instead** (since step 1h-3, AP-3): an unworked week-off, never an absence and nothing toward the auto-exit; a Salary vacancy pays it as a day off (`SALARY_DAY`, with the row's id as `attendanceId`) at the next payroll sweep, not at once (§4.6), and other vacancy types pay nothing for it. Its check-in, check-out, overtime and units are cleared (`entryMethod` stays `MANUAL`), and its other current decisions are retired (pending ones → `CANCELLED`). An unexcused absence is checked against the auto-exit (`AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row ends the assignment), as in the close-out. The entered times stay on the decision; an admin may enter a corrected entry for the day (§4.2). (AN-2, AO-7) **Refused while the day has a face-verified check-out** (below, AO-17). |
 | `LATE_ARRIVAL`, `NORMAL_DAY` | Nothing changes on the day: it is paid for the time worked, and the rejection with its reason stays as a flag (AJ-14, AN-3). |
 | `OVERTIME` | No overtime is paid; the day stays paid. |
 | `WEEK_OFF_WORK` | The day's hours are paid; the week-off extra (`WEEK_OFF_WORK` credit) isn't. |
@@ -1638,7 +1855,9 @@ What a rejection does:
 Refused, in this order:
 1. `reason` missing or blank → 400 with `fieldErrors` (Bean Validation); longer than 500 characters once
    trimmed → 400 "The reason can be at most 500 characters." (no `fieldErrors`, AO-20).
-2. Like approve: unknown `approvalId` → 404, no longer pending → 422, your own request → 422.
+2. Like approve: unknown `approvalId` → 404, no longer pending → 422, on a day already credited to payroll any
+   request other than `OVERTIME` or `WEEK_OFF_WORK` → `422 DAY_CREDITED` (since step 1h-3, the same message),
+   your own request → 422.
 3. A `FORGOTTEN_CHECKOUT` → 422 (the table above).
 4. A `MANUAL_ENTRY` whose day has a **face-verified check-out** (the worker checked out by face on a day entered
    by hand without a check-out) → 422 "This day has a face-verified check-out (18:07 on 5 Dec 2026), so the
@@ -1654,7 +1873,14 @@ Example — reject a manual entry: `POST .../approvals/b2222222-.../reject` with
 `{ "reason": "The worker was not on site that day." }` → `data.approval` `{"status": "REJECTED", "rejectReason":
 "The worker was not on site that day.", "enteredCheckInAt": ..., "enteredCheckOutAt": ..., "decidedBy": {...}}`,
 `data.attendanceStatus: "ABSENT_UNEXCUSED"` (no leave covers the day), `data.entryMethod: "MANUAL"`, and
-`checkInAt` / `checkOutAt` left out.
+`checkInAt` / `checkOutAt` left out. On one of the assignment's week-off days the same rejection answers
+`data.attendanceStatus: "WEEK_OFF"` (since step 1h-3).
+
+**Payroll** (since step 1h-3, §2.4): a rejection that leaves nothing pending that holds the day makes the day
+final, and payroll credits what it pays in the background moments later: the hours after a rejected late
+arrival, normal day or week-off work (without the week-off extra), the day without its overtime after a
+rejected overtime, 0 units (plus the top-up when it applies) after rejected units. A rejected manual entry pays
+nothing (an absence), or, as `WEEK_OFF` on a Salary vacancy, a paid day off at the next sweep.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1662,6 +1888,7 @@ Example — reject a manual entry: `POST .../approvals/b2222222-.../reject` with
 | `MALFORMED_REQUEST` | 400 | No body at all, or not valid JSON. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out; a manual entry whose day has a face-verified check-out (AO-17). |
+| `DAY_CREDITED` | 422 | As approve: a request other than overtime or week-off work on a day already credited to payroll (since step 1h-3). |
 | `CONFLICT` | 409 | As approve. |
 
 #### POST `/api/v1/admin/attendance/approvals/bulk-approve`
@@ -1676,7 +1903,9 @@ earlier check-out, use the single approve.
 **Response:** `ApiResponse<BulkActionResult>` (§3.7). **Status: 200 OK, always** — partial success is the normal
 outcome. Each failure carries the message the single approve would give (e.g. "You made this request, so a
 different admin must decide it.", "This request is no longer waiting for a decision (it is APPROVED).",
-"Attendance request not found"), or "Unexpected error; see the server logs." for anything unexpected.
+"Attendance request not found", or since step 1h-3 the `DAY_CREDITED` message for a request other than overtime
+or week-off work on a day already credited to payroll — the message only, without the code), or "Unexpected
+error; see the server logs." for anything unexpected.
 
 ```jsonc
 // POST /api/v1/admin/attendance/approvals/bulk-approve
@@ -1700,7 +1929,7 @@ different admin must decide it.", "This request is no longer waiting for a decis
 
 | Enum | Values | Where it's used |
 |---|---|---|
-| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED` | `status` on every attendance row (`attendanceStatus` in a queue item). Check-in and manual entry produce `PRESENT`. `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` are written by the absence close-out, which (since payroll step 1f) runs as the first step of the payroll sweep (§4.6), and since step 1h-2 by a rejected manual entry (§4.7). `ON_LEAVE_PAID` is never written by anything today. Only `PRESENT` rows earn payroll credits (a Salary week-off with no row is paid too, §4.6). |
+| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` | `status` on every attendance row (`attendanceStatus` in a queue item). Check-in and manual entry produce `PRESENT`. `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` are written by the absence close-out, which (since payroll step 1f) runs as the first step of the payroll sweep (§4.6), and since step 1h-2 by a rejected manual entry (§4.7). `WEEK_OFF` (since step 1h-3, §2.4) is written only by a manual entry rejected on one of the assignment's week-off days: an unworked week-off, never an absence. `ON_LEAVE_PAID` is never written by anything today. Only `PRESENT` rows earn pay for work; a Salary week-off, with no row or a `WEEK_OFF` row, is paid as a day off by the sweep (§4.6). |
 | `EntryMethod` | `ONLINE_PUNCH`, `MANUAL`, `SYSTEM_DERIVED` | `entryMethod`. `ONLINE_PUNCH` is never overwritten (preserved even by forgotten-checkout, §4.2; a manual entry can't replace it); `MANUAL` is re-stamped on every manual entry and stays on a rejected one; `SYSTEM_DERIVED` marks the absence rows the close-out writes (first step of the payroll sweep, §4.6). |
 | `ApprovalSubject` | `MANUAL_ENTRY`, `FORGOTTEN_CHECKOUT`, `LATE_ARRIVAL`, `NORMAL_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `UNITS` | `approval.subject` — what a decision is about (§2.2). The first four hold the day; only `FORGOTTEN_CHECKOUT` can't be rejected. Replaces the old `ApprovalReason` enum. |
 | `ApprovalStatus` | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` | `approval.status` (§2.2). `PENDING` → `APPROVED` / `SELF_APPROVED` / `REJECTED` / `SYSTEM_APPROVED`; `PENDING` → `CANCELLED` when retired before anyone decided it (replaced by a newer request, or no longer applying — §2.2); a decided status never changes again. The old `NOT_REQUIRED` / `PENDING_APPROVAL` values are gone — a day that needs nothing simply has `approvals: []`. (Payroll deductions keep their own, unrelated approval status, `docs/payroll-api.md`.) |
@@ -1764,16 +1993,17 @@ different places — reported exactly as found, not assumed either way:
    how most other "unknown FK id" checks elsewhere in this codebase behave. Confirm which is "correct"
    before a frontend writes generic error-code handling that assumes one or the other.
 5. **No scheduled trigger exists yet for the on-demand processes** this module's own data depends on
-   being run regularly. Since payroll step 1f the absence close-out (which produces
-   `ABSENT_EXCUSED`/`ABSENT_UNEXCUSED` rows and can end an assignment as a day-1 no-show or auto-exit) runs
-   as the **first step of the payroll sweep** (`POST /api/v1/admin/payroll/credits/sweep`, §4.6), so both run
-   whenever an admin calls the sweep; neither has a scheduled job. The sweep credits days up to the last day
-   whose shift has ended (yesterday, or the day before during a night shift, plan §18 AO-19) and reports what
-   failed (`problems[]`) and what is waiting (`waiting[]`), but a day still waits until someone calls it. The
-   leave "silent approval" resolver that produces `SILENTLY_APPROVED` still has neither an HTTP endpoint nor a
-   scheduled job. The plan's step 1h-4 adds the background jobs (hourly forgotten check-outs,
-   nightly close-out and credits, billing-day system approvals — plan §18 AJ-18, AL-1); until then, confirm the
-   intended production trigger before relying on any of their effects appearing automatically.
+   being run regularly. Since step 1h-3 a worked day no longer waits for the sweep: it is credited in the
+   background as soon as it becomes final (§2.4). But the absence close-out (which produces
+   `ABSENT_EXCUSED`/`ABSENT_UNEXCUSED` rows and can end an assignment as a day-1 no-show or auto-exit), the
+   Salary week-offs' paid days off, the retry of a failed background credit (a restart of the backend also
+   resends it), forfeiting a failed unpaid trial and settling assignments still run only when an admin calls
+   the payroll sweep (`POST /api/v1/admin/payroll/credits/sweep`, §4.6); none has a scheduled job. The sweep
+   reports what failed (`problems[]`) and what is waiting (`waiting[]`). The leave "silent approval" resolver
+   that produces `SILENTLY_APPROVED` still has neither an HTTP endpoint nor a scheduled job. The plan's step
+   1h-4 adds the background jobs (hourly forgotten check-outs, nightly close-out and credits, billing-day system
+   approvals — plan §18 AJ-18, AL-1); until then, confirm the intended production trigger before relying on any
+   of their effects appearing automatically.
 6. **`DecideLeaveRequest.approved` has no validation and isn't `@Valid`-checked** — omitting the field from
    the request JSON entirely silently deserializes to `false` (a rejection), rather than any kind of error.
    Confirm this silent default is intended before a frontend treats "I didn't send a value" as safe.
@@ -1820,3 +2050,20 @@ different places — reported exactly as found, not assumed either way:
     nothing ends it, so it keeps counting in the vacancy's filled headcount — no code ends assignments at a
     vacancy's end yet (`VACANCY_ENDED` has no writer). Payroll credits nothing for it and settles it. Old
     development data can simply be wiped; decide whether such assignments should be ended automatically.
+17. **`credited` is only on the report row (step 1h-3).** `AttendanceReportRowResponse.credited` (§3.4) — every
+    report row, and the `row` of a day's detail — says whether a day is locked, but `AttendanceResponse`
+    (check-in, check-out, `GET /{id}`) and the queue item (`AttendanceApprovalQueueItemResponse`) don't carry
+    it, so a queue screen can't hide Approve / Reject up front on a credited day: it shows the `DAY_CREDITED`
+    message instead (only overtime and week-off work can still be decided there). Confirm whether the queue item
+    should carry it.
+18. **Known limits of credits on events (step 1h-3, plan §18 AP-1, AP-4, AP-8):**
+    - the answer of the request that makes a day final still says `credited: false`: the credit is made
+      moments after it is saved, so re-fetch the day to show the lock;
+    - a background credit that fails shows only in the server log (the request that made the day final has
+      already succeeded); the day waits for the next sweep, which retries it and lists the reason in
+      `problems[]`, or for a restart of the backend, until step 1h-4 adds a regular retry;
+    - Salary week-offs (with no row, or a `WEEK_OFF` row) are paid only by the sweep, so they appear after the
+      next sweep, not at once;
+    - an entry or units saved in the same instant as an assignment's settlement can still go through; the day
+      is then credited by its own background credit (on an unpaid trial that credit stays `HELD`, because the
+      release or forfeit has already run).

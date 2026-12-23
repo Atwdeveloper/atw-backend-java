@@ -215,7 +215,7 @@ class ShiftCalendarTest {
         return new VacancyAssignmentSummary(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 true, acceptedAt, VacancyType.DAILY, NINE, SIX_PM, weekOffDays, new BigDecimal("800.00"), false,
                 PayoutFrequency.DAILY, null, null, false, false, end, UUID.randomUUID(), UUID.randomUUID(), start, null,
-                null, 60, false);
+                null, 60, false, null);
     }
 
     @Test

@@ -278,11 +278,14 @@ class CreditRulesLoaderTest {
         assertThat(rules.input(CreditKind.DAY, Map.of()).credit().share()).isEqualByComparingTo("0");
     }
 
-    /** A worked week-off on {@link #DATE} with these times (IST) and minutes inside the 9:00-18:00 shift. */
+    /**
+     * A worked week-off on {@link #DATE} with these times (IST) and minutes inside the 9:00-18:00 shift, its Week-off
+     * Work pay due (approved, or the week-off mode is Auto).
+     */
     private static PayrollIngestionRequest.Day weekOffWorked(LocalTime checkIn, LocalTime checkOut, int minutesInShift) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
                 DATE.atTime(checkIn).toInstant(IST), DATE.atTime(checkOut).toInstant(IST), null, null, minutesInShift,
-                false);
+                true);
     }
 
     @Test

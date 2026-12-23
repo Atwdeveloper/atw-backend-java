@@ -9,7 +9,6 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UUID>, JpaSpecificationExecutor<PayrollCredit> {
@@ -20,9 +19,21 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     List<CreditType> findCreditTypes(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                      @Param("creditDate") LocalDate creditDate);
 
-    /** Where the sweep's walk over one assignment resumes; empty for an assignment with no credits yet. */
-    @Query("select max(c.creditDate) from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId")
-    Optional<LocalDate> findLatestCreditDate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+    /**
+     * Whether an assignment has any credit on a day, of any type and in any status: such a day is credited and its
+     * attendance is locked (plan §18 AJ-16). Uses {@code uq_payroll_credit_app_date_type}.
+     */
+    boolean existsByVacancyApplicationIdAndCreditDate(UUID vacancyApplicationId, LocalDate creditDate);
+
+    /**
+     * The credited days of some assignments between two dates (both included), one row per (assignment, date) however
+     * many credits the day has: any type, any status. Uses {@code uq_payroll_credit_app_date_type}.
+     */
+    @Query("select distinct new in.anytimework.atwbackend.payroll.credit.domain.CreditedDay(c.vacancyApplicationId, "
+            + "c.creditDate) from PayrollCredit c where c.vacancyApplicationId in :vacancyApplicationIds "
+            + "and c.creditDate between :from and :to")
+    List<CreditedDay> findCreditedDays(@Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds,
+                                       @Param("from") LocalDate from, @Param("to") LocalDate to);
 
     /**
      * Serialises payroll writes for one assignment until the transaction ends ({@code pg_advisory_xact_lock}): two
@@ -39,49 +50,59 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     /** Whether an assignment still has a credit in this status (the sweep settles an ended assignment only without HELD ones). */
     boolean existsByVacancyApplicationIdAndStatus(UUID vacancyApplicationId, PayrollCreditStatus status);
 
-    /** A worker's credits across a date range, oldest first (earning calendar, pay slip). */
+    /**
+     * A worker's credits across a range of work dates, oldest first (the earning calendar, which goes by the day
+     * worked, not by the month a credit is paid in).
+     */
     List<PayrollCredit> findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(UUID workerId, LocalDate from, LocalDate to);
 
-    /** A company's credits across a date range (month close). */
-    List<PayrollCredit> findByCompanyIdAndCreditDateBetweenOrderByCreditDateAsc(UUID companyId, LocalDate from, LocalDate to);
-
-    /** The OPEN credits {@code PayrollMonthCloseService.closeEarnings} advances. */
-    List<PayrollCredit> findByCompanyIdAndCreditDateBetweenAndStatus(UUID companyId, LocalDate from, LocalDate to,
-                                                                     PayrollCreditStatus status);
-
-    /** The OPEN and EARNINGS_CLOSED credits {@code PayrollMonthCloseService.closeFully} advances. */
-    List<PayrollCredit> findByCompanyIdAndCreditDateBetweenAndStatusIn(UUID companyId, LocalDate from, LocalDate to,
-                                                                       Collection<PayrollCreditStatus> statuses);
-
     /**
-     * A worker's credits in some statuses across a date range, oldest first (the pay slip reads only the payable ones:
-     * OPEN, EARNINGS_CLOSED and PENDING_WALLET_CREDIT). Uses {@code idx_payroll_credit_worker_date}.
+     * The credits of one payroll month (the 1st of the month) in one status that {@code
+     * PayrollMonthCloseService.closeEarnings} advances (OPEN). A late credit paid in this month is one of them, a
+     * credit of a day of this month that is paid in a later month isn't (plan §18 AJ-17). Uses
+     * {@code idx_payroll_credit_company_payroll_month}.
      */
-    List<PayrollCredit> findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(
-            UUID workerId, LocalDate from, LocalDate to, Collection<PayrollCreditStatus> statuses);
+    List<PayrollCredit> findByCompanyIdAndPayrollMonthAndStatus(UUID companyId, LocalDate payrollMonth,
+                                                                PayrollCreditStatus status);
 
     /**
-     * The Pay Structure versions a company's credits in these statuses used across a date range (the salary sheet
-     * names each component as the newest of them has it).
+     * The credits of one payroll month (the 1st of the month) in these statuses that {@code
+     * PayrollMonthCloseService.closeFully} advances (OPEN and EARNINGS_CLOSED). Uses
+     * {@code idx_payroll_credit_company_payroll_month}.
+     */
+    List<PayrollCredit> findByCompanyIdAndPayrollMonthAndStatusIn(UUID companyId, LocalDate payrollMonth,
+                                                                  Collection<PayrollCreditStatus> statuses);
+
+    /**
+     * A worker's credits of one payroll month (the 1st of the month) in some statuses, oldest work date first (the pay
+     * slip reads only the payable ones: OPEN, EARNINGS_CLOSED and PENDING_WALLET_CREDIT). Uses
+     * {@code idx_payroll_credit_worker_payroll_month}.
+     */
+    List<PayrollCredit> findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(
+            UUID workerId, LocalDate payrollMonth, Collection<PayrollCreditStatus> statuses);
+
+    /**
+     * The Pay Structure versions a company's credits of one payroll month (the 1st of the month) in these statuses used
+     * (the salary sheet names each component as the newest of them has it).
      */
     @Query("select distinct c.payStructureVersionId from PayrollCredit c where c.companyId = :companyId "
-            + "and c.creditDate between :from and :to and c.status in :statuses")
-    List<UUID> findPayStructureVersionIds(@Param("companyId") UUID companyId, @Param("from") LocalDate from,
-                                          @Param("to") LocalDate to,
+            + "and c.payrollMonth = :payrollMonth and c.status in :statuses")
+    List<UUID> findPayStructureVersionIds(@Param("companyId") UUID companyId,
+                                          @Param("payrollMonth") LocalDate payrollMonth,
                                           @Param("statuses") Collection<PayrollCreditStatus> statuses);
 
     /**
-     * Each worker's totals over a company's credits in these statuses across a date range (the salary sheet), summed by
-     * the database: one row per worker, whatever the number of credits. Uses {@code idx_payroll_credit_company_date}.
+     * Each worker's totals over a company's credits of one payroll month (the 1st of the month) in these statuses (the
+     * salary sheet), summed by the database: one row per worker, whatever the number of credits. A late day paid in
+     * this month counts here (plan §18 AJ-17). Uses {@code idx_payroll_credit_company_payroll_month}.
      */
     @Query("select c.workerId as workerId, count(distinct c.creditDate) as creditDays, sum(c.grossAmount) as gross, "
             + "sum(c.fundTotal) as fundTotal, sum(c.workerStatutoryTotal) as workerStatutory, "
             + "sum(c.companyStatutoryTotal) as companyStatutory, sum(c.totalDeductionsApplied) as deductions, "
             + "sum(c.netAmount) as net "
-            + "from PayrollCredit c where c.companyId = :companyId and c.creditDate between :from and :to "
+            + "from PayrollCredit c where c.companyId = :companyId and c.payrollMonth = :payrollMonth "
             + "and c.status in :statuses group by c.workerId")
-    List<WorkerTotals> sumByWorker(@Param("companyId") UUID companyId, @Param("from") LocalDate from,
-                                   @Param("to") LocalDate to,
+    List<WorkerTotals> sumByWorker(@Param("companyId") UUID companyId, @Param("payrollMonth") LocalDate payrollMonth,
                                    @Param("statuses") Collection<PayrollCreditStatus> statuses);
 
     /**
@@ -92,7 +113,10 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
 
         UUID getWorkerId();
 
-        /** The number of distinct credit dates (a worked week-off's two credits count as one day). */
+        /**
+         * The number of distinct credit (work) dates (a worked week-off's two credits count as one day). A late day
+         * paid in this month counts too, so it can be more than the days of the month.
+         */
         Long getCreditDays();
 
         BigDecimal getGross();

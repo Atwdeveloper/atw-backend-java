@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.Collection;
@@ -43,6 +44,17 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     Optional<Attendance> findByIdForUpdate(@Param("id") UUID id);
 
     /**
+     * The assignment's day lock (payroll redesign step 1h-3, plan §18 AJ-16): {@code pg_advisory_xact_lock}, held until
+     * the transaction ends and released by itself at commit or rollback; call it only inside a transaction. It lets the
+     * two writers of a day that may have no row yet run one after the other: a manual entry (which can create the day's
+     * first row) and the crediting of a Salary paid day off (which pays a date only while it has no row). Always taken
+     * before any attendance row lock and before any payroll lock, never while holding one - the order is in
+     * {@code attendance.application.CreditedDayLock}, which owns the key ({@code CreditedDayLock#dayLockKey}).
+     */
+    @Query(value = "SELECT pg_advisory_xact_lock(:key)", nativeQuery = true)
+    void lockAssignmentDays(@Param("key") long key);
+
+    /**
      * One worker's (or one assignment's) attendance across a date range, oldest first - backs the monthly
      * register grid report for BOTH its filter modes: a single {@code vacancyApplicationId} (pass a
      * one-element collection) or a worker's resolved set of {@code vacancyApplicationId}s across the month
@@ -74,15 +86,25 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
                                          @Param("date") LocalDate date);
 
     /**
-     * The most recent N attendance rows for one assignment, newest first - backs the 3-consecutive-
-     * unannounced-absence auto-exit check ({@code pageable} of size 3) and is deliberately general (any N)
-     * since the governing spec's own auto-exit threshold ({@code PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS})
-     * is admin-configurable, not hardcoded to 3.
+     * The most recent N attendance rows for one assignment that are not in {@code status}, newest first - backs the
+     * unannounced-absence auto-exit check, which leaves out {@code WEEK_OFF} rows: an unworked week-off with a row is
+     * skipped exactly like a week-off with no row, so it neither breaks nor extends a run of absences (plan §18 AP-3,
+     * step 1h-3). Deliberately general (any N, the {@code pageable}'s size) since the governing spec's own auto-exit
+     * threshold ({@code PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS}) is admin-configurable, not hardcoded to 3.
      */
-    List<Attendance> findByVacancyApplicationIdOrderByAttendanceDateDesc(UUID vacancyApplicationId, Pageable pageable);
+    List<Attendance> findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(UUID vacancyApplicationId,
+                                                                                    AttendanceStatus status,
+                                                                                    Pageable pageable);
 
-    /** The latest {@code attendanceDate} recorded for this assignment (today's check-in included); empty when it has no row at all yet - {@code closeOutMissedDays}'s day-1 no-show check. */
-    @Query("select max(a.attendanceDate) from Attendance a where a.vacancyApplicationId = :vacancyApplicationId")
+    /**
+     * The latest {@code attendanceDate} recorded for this assignment (today's check-in included), leaving out
+     * {@code WEEK_OFF} rows; empty when it has no other row yet. It answers "has the worker come yet?" for the
+     * close-out's day-1 no-show check and the payroll walk's wait for day 1. An unworked week-off with a row (a manual
+     * entry on a week-off that was rejected, plan §18 AP-3) says the worker did NOT work, so it counts no more than a
+     * week-off with no row.
+     */
+    @Query("select max(a.attendanceDate) from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
+            + "and a.status <> in.anytimework.atwbackend.attendance.domain.AttendanceStatus.WEEK_OFF")
     Optional<LocalDate> findLatestAttendanceDate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
 
     /**
@@ -96,13 +118,21 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
                                                @Param("from") LocalDate from, @Param("to") LocalDate to);
 
     /**
-     * The latest {@code attendanceDate} recorded for this assignment on or before {@code date}; empty when it has no
-     * row by then. The payroll sweep uses it to find an ended assignment's leaving day (the absence that triggered an
-     * auto-exit, or whether the worker has a row on the day the assignment ended). Served by the
-     * {@code (vacancy_application_id, attendance_date)} unique index.
+     * The latest {@code attendanceDate} recorded for this assignment on or before {@code date}, leaving out
+     * {@code WEEK_OFF} rows; empty when it has no other row by then. The crediting routine uses it to find an ended
+     * assignment's leaving day (the absence that triggered an auto-exit, or whether the worker has a row on the day the
+     * assignment ended). An unworked week-off with a row (plan §18 AP-3) counts no more than one without: it never moves
+     * an auto-exit's leaving day past the absence that triggered it, nor keeps the day a worker was removed on. Served
+     * by the {@code (vacancy_application_id, attendance_date)} unique index.
+     *
+     * <p>Read-only {@code @Transactional}: the crediting routine calls it from the day-final listener, whose
+     * {@code NOT_SUPPORTED} scope would otherwise keep the EntityManager this read opens, and its connection, until the
+     * listener returns - a second connection per listener thread while the day's own transaction runs.</p>
      */
+    @Transactional(readOnly = true)
     @Query("select max(a.attendanceDate) from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
-            + "and a.attendanceDate <= :date")
+            + "and a.attendanceDate <= :date "
+            + "and a.status <> in.anytimework.atwbackend.attendance.domain.AttendanceStatus.WEEK_OFF")
     Optional<LocalDate> findLatestAttendanceDateOnOrBefore(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                                            @Param("date") LocalDate date);
 

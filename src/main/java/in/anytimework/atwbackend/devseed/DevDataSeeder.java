@@ -6,9 +6,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 
 /**
@@ -39,21 +41,28 @@ import java.time.LocalDate;
  *
  * <p><strong>The order of the steps in {@link #run} matters:</strong></p>
  * <ul>
- *   <li><b>1.</b> Attendance up to yesterday for everyone, but only day 1 of Ajay's (machine_operator_a).</li>
- *   <li><b>2.</b> The first sweep, one assignment at a time ({@code sweepOne}). It credits most of the history and
- *   saves Ajay's day 1 and Sanjay's (machine_operator_b) only day HELD: their 2-day unpaid trial isn't passed yet. It
- *   must not be {@code runSweep()}, which closes out missed days first and would turn Ajay's not-yet-seeded days into
- *   absences and auto-exit him.</li>
- *   <li><b>3.</b> The endings: Vijay (security_guard_c) removed, company-caused, and his slot refilled with a fresh
- *   hire; Sanjay let go after failing his trial.</li>
- *   <li><b>4.</b> The rest of Ajay's attendance: his trial is passed now.</li>
+ *   <li><b>1.</b> Attendance up to yesterday for everyone, but only day 1 of Ajay's (machine_operator_a). Since
+ *   payroll redesign step 1h-3 each day an approval makes final is credited by the day-final event's listener, on
+ *   another thread, once that approval has committed (plan §18 AP-4).</li>
+ *   <li><b>2.</b> The first sweep, one assignment at a time ({@code sweepOne}). It credits whatever the listener hasn't
+ *   credited yet; Ajay's day 1 and Sanjay's (machine_operator_b) only day are saved HELD: their 2-day unpaid trial isn't
+ *   passed yet. It must not be {@code runSweep()}, which closes out missed days first and would turn Ajay's
+ *   not-yet-seeded days into absences and auto-exit them.</li>
+ *   <li><b>3.</b> The endings: Vijay (security_guard_c) removed, company-caused, and their slot refilled with a fresh
+ *   hire; Sanjay let go after failing their trial.</li>
+ *   <li><b>4.</b> The rest of Ajay's attendance: their trial is passed now.</li>
  *   <li><b>5 and 6.</b> The real sweep ({@code runSweep()}): it first closes out missed days (loader_a's three
- *   absences auto-exit him, warehouse_packer's day 1 is a no-show), then sweeps every assignment not yet settled -
+ *   absences auto-exit them, warehouse_packer's day 1 is a no-show), then sweeps every assignment not yet settled -
  *   releases Ajay's HELD day, forfeits Sanjay's HELD credits, credits the remaining days and settles the finished
  *   assignments. No separate close-out call is needed.</li>
  *   <li><b>7.</b> Month close for two companies.</li>
  *   <li><b>8.</b> One auto-raised anomaly resolved.</li>
  * </ul>
+ * <p><strong>Waiting for the day credits</strong> (plan §18 AP-4). Before steps 3, 5 and 7 the run waits, polling every
+ * 500 ms for up to 2 minutes, until the listener has no day-final event still waiting or being processed
+ * ({@link #awaitDayCredits}), so each of those steps starts from the credits the steps before it made. It then logs how
+ * many of those events failed and goes on: the sweep retries a day whose credit failed, so a failure never stops the
+ * seed.</p>
  * <p>Each sweep pass logs a short summary (counts, problems, assignments waiting), and the run ends with a summary of
  * every seeded worker's credits by status and which assignments are settled.</p>
  *
@@ -70,23 +79,43 @@ public class DevDataSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DevDataSeeder.class);
 
+    /**
+     * The day-final event listener's id in {@code event_publication.listener_id}: the attendance module's
+     * {@code AttendanceDayFinalizedListener.ID}, restated here because that listener is package-private.
+     */
+    private static final String DAY_CREDIT_LISTENER_ID = "attendance.credit-final-day";
+    /** How often, and for how long at most, the run polls for the day credits before a step. */
+    private static final Duration DAY_CREDIT_POLL = Duration.ofMillis(500);
+    private static final Duration DAY_CREDIT_WAIT = Duration.ofMinutes(2);
+    /**
+     * The listener's publications still to deliver or being delivered (Spring Modulith's {@code PUBLISHED},
+     * {@code PROCESSING} and {@code RESUBMITTED}). Never {@code completion_date IS NULL}: a FAILED publication has no
+     * completion date either, and would hold every wait for its full 2 minutes.
+     */
+    private static final String COUNT_UNFINISHED = "SELECT count(*) FROM event_publication WHERE listener_id = ? "
+            + "AND status IN ('PUBLISHED', 'PROCESSING', 'RESUBMITTED')";
+    private static final String COUNT_FAILED = "SELECT count(*) FROM event_publication WHERE listener_id = ? "
+            + "AND status = 'FAILED'";
+
     private final CompanyRepository companies;
     private final DevSeedReferenceData referenceData;
     private final DevSeedCompanies companiesAndWorkers;
     private final DevSeedVacancies vacancies;
     private final DevSeedAttendance attendance;
     private final DevSeedPayroll payroll;
+    private final JdbcTemplate jdbc;
     private final Clock clock;
 
     public DevDataSeeder(CompanyRepository companies, DevSeedReferenceData referenceData,
                          DevSeedCompanies companiesAndWorkers, DevSeedVacancies vacancies,
-                         DevSeedAttendance attendance, DevSeedPayroll payroll, Clock clock) {
+                         DevSeedAttendance attendance, DevSeedPayroll payroll, JdbcTemplate jdbc, Clock clock) {
         this.companies = companies;
         this.referenceData = referenceData;
         this.companiesAndWorkers = companiesAndWorkers;
         this.vacancies = vacancies;
         this.attendance = attendance;
         this.payroll = payroll;
+        this.jdbc = jdbc;
         this.clock = clock;
     }
 
@@ -119,18 +148,21 @@ public class DevDataSeeder implements ApplicationRunner {
         // 2. First sweep, one assignment at a time (no close-out): Ajay's day 1 and Sanjay's only day are saved HELD.
         payroll.sweepEachAssignment(ctx);
 
-        // 3. Endings: Vijay removed and his slot refilled; Sanjay let go after failing his trial.
+        // 3. Endings: Vijay removed and their slot refilled; Sanjay let go after failing their trial.
+        awaitDayCredits("the endings (step 3)");
         vacancies.endSecurityGuardCRemoval(ctx);
         vacancies.endMachineOperatorBTrialFail(ctx);
 
-        // 4. The rest of Ajay's attendance - his trial is passed now.
+        // 4. The rest of Ajay's attendance - their trial is passed now.
         attendance.seedMachineOperatorARemainder(ctx);
 
         // 5 + 6. The real sweep: close-out first (loader_a's auto-exit, warehouse_packer's no-show), then every
         // unsettled assignment (Ajay released, Sanjay forfeited, finished assignments settled).
+        awaitDayCredits("the full sweep (steps 5 and 6)");
         payroll.runFullSweep(ctx);
 
         // 7. Month close.
+        awaitDayCredits("the month close (step 7)");
         payroll.seedMonthClose(ctx);
 
         // 8. One anomaly resolved, the rest left open as a worklist.
@@ -139,5 +171,46 @@ public class DevDataSeeder implements ApplicationRunner {
         payroll.logOutcome(ctx);
         log.info("[dev-seed] Done. {} companies, {} workers, {} vacancies, {} assignments seeded.",
                 ctx.companies.size(), ctx.workers.size(), ctx.vacancies.size(), ctx.assignments.size());
+    }
+
+    /**
+     * Waits until every day-final event published so far is credited or has failed (payroll redesign step 1h-3, plan
+     * §18 AP-4): polls every 500 ms, for up to 2 minutes, until the day-credit listener has no publication still waiting
+     * or being processed, then logs how many of its publications failed and returns. It never throws for a failed or a
+     * slow credit, so the seed always goes on (the sweep retries a day whose credit failed). An interrupt ends the wait
+     * early and keeps the thread's interrupt flag.
+     *
+     * @param nextStep the step about to run, for the log
+     */
+    private void awaitDayCredits(String nextStep) {
+        long deadline = System.nanoTime() + DAY_CREDIT_WAIT.toNanos();
+        long unfinished = countDayCreditPublications(COUNT_UNFINISHED);
+        while (unfinished > 0 && System.nanoTime() - deadline < 0) {
+            try {
+                Thread.sleep(DAY_CREDIT_POLL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("[dev-seed] Interrupted while {} day credit(s) were still running; going on to {}.",
+                        unfinished, nextStep);
+                return;
+            }
+            unfinished = countDayCreditPublications(COUNT_UNFINISHED);
+        }
+        if (unfinished > 0) {
+            log.warn("[dev-seed] {} day credit(s) still running after {} s; going on to {} anyway.", unfinished,
+                    DAY_CREDIT_WAIT.toSeconds(), nextStep);
+        }
+        long failed = countDayCreditPublications(COUNT_FAILED);
+        if (failed > 0) {
+            log.warn("[dev-seed] {} day credit(s) failed so far (event_publication, listener {}); the sweep retries those "
+                    + "days. Going on to {}.", failed, DAY_CREDIT_LISTENER_ID, nextStep);
+        } else if (unfinished == 0) {
+            log.info("[dev-seed] Day credits done, none failed; going on to {}.", nextStep);
+        }
+    }
+
+    private long countDayCreditPublications(String sql) {
+        Long count = jdbc.queryForObject(sql, Long.class, DAY_CREDIT_LISTENER_ID);
+        return count != null ? count : 0;
     }
 }

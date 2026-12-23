@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.attendance.application.CreditedDayLock.LockedEdit;
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
@@ -35,12 +36,10 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -67,6 +66,12 @@ import java.util.UUID;
  * move it earlier. The governing spec
  * wants the COMPANY OWNER to approve a forgotten check-out; no company-facing login exists yet, so until then any
  * {@code attendance.approve} holder does - a KNOWN, DOCUMENTED LIMITATION.</p>
+ *
+ * <p><strong>Credited days (step 1h-3).</strong> A day payroll has already credited is locked ({@link CreditedDayLock},
+ * plan §18 AP-6): a manual entry and recorded units are refused with 422 {@value DayCreditedException#DAY_CREDITED}.
+ * Both are refused too on an assignment whose pay is settled (AP-1, a plain 422 rule failure). An accepted entry moves
+ * the assignment's settled mark back before its day (AP-5), and an entry or units that leave the day final have
+ * payroll credit it right after the commit (AP-4).</p>
  */
 @Service
 public class ManualAttendanceService {
@@ -79,12 +84,11 @@ public class ManualAttendanceService {
     /** The most assignments one bulk manual entry takes (the request's own limit, checked here too). */
     public static final int MAX_BULK = 200;
 
-    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
-
     private final AttendanceRepository attendances;
     private final AttendanceAdjustmentRepository adjustments;
     private final AttendanceApprovals approvals;
     private final AttendanceService attendanceService;
+    private final CreditedDayLock creditedDayLock;
     private final AttendanceSettingService settingService;
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
@@ -94,7 +98,7 @@ public class ManualAttendanceService {
 
     public ManualAttendanceService(AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
                                    AttendanceApprovals approvals, AttendanceService attendanceService,
-                                   AttendanceSettingService settingService,
+                                   CreditedDayLock creditedDayLock, AttendanceSettingService settingService,
                                    VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
                                    AdminActorLookupService adminActorLookup, Clock clock,
                                    PlatformTransactionManager transactionManager) {
@@ -102,6 +106,7 @@ public class ManualAttendanceService {
         this.adjustments = adjustments;
         this.approvals = approvals;
         this.attendanceService = attendanceService;
+        this.creditedDayLock = creditedDayLock;
         this.settingService = settingService;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
@@ -137,6 +142,17 @@ public class ManualAttendanceService {
      * overtime and the company's overtime mode is Manual (plan answer 3), and {@code WEEK_OFF_WORK} on a week-off day
      * when that mode is Manual (kept when one is already open or decided). All are the recorder's requests,
      * self-approved when no other admin could approve.</p>
+     *
+     * <p>Step 1h-3 adds two refusals ahead of most of these rules. After the request's own checks (a check-in given,
+     * no time in the future, the check-out not before the check-in), an assignment whose pay is settled is refused as
+     * soon as it is read (plan §18 AP-1). After the employed-day check the day is locked - the assignment's day lock,
+     * then the day's row, the global lock order of {@link CreditedDayLock} - and a day payroll has already credited is
+     * refused with 422 {@value DayCreditedException#DAY_CREDITED} before every other rule (AP-6); on a week-off date
+     * with no row, or only a {@code WEEK_OFF} row, the refusal says it was credited as a paid day off. A
+     * {@code WEEK_OFF} row that isn't credited (not Salary, or not credited yet) is entered like any other day and
+     * becomes a day worked. Once the entry is saved, the assignment's settled mark moves back before its day (AP-5)
+     * and, when the entry leaves the day final (a self-approved entry, say), payroll credits it right after the commit
+     * (AP-4).</p>
      */
     @Transactional
     public AttendanceDetailView recordManualAttendance(UUID vacancyApplicationId, LocalDate attendanceDate,
@@ -159,7 +175,9 @@ public class ManualAttendanceService {
      * across the whole loop would therefore silently fail EVERY item (not just the bad one) with an opaque
      * {@code UnexpectedRollbackException} at the very end, contradicting this method's own partial-success
      * contract. An item failing for an unexpected reason (a database error, say) is logged and reported as
-     * "Unexpected error" (step 1h-2: it used to abort the rest of the batch).
+     * "Unexpected error" (step 1h-2: it used to abort the rest of the batch). Each item takes and releases its own day
+     * lock; a credited day or a settled assignment fails only its own item, with the refusal's message (plan §18 AP-6,
+     * AP-1).
      */
     public BulkActionResult recordManualAttendanceBulk(List<UUID> vacancyApplicationIds, LocalDate attendanceDate,
                                                         Instant checkInAt, Instant checkOutAt, UUID recordedByAdminId) {
@@ -208,7 +226,19 @@ public class ManualAttendanceService {
         }
         // Also the existence check for vacancyApplicationId (throws ResourceNotFoundException).
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
+        creditedDayLock.requireNotSettled(summary); // plan §18 AP-1: before any lock or time rule
         attendanceService.requireEmployedOn(summary, attendanceDate);
+        // The credited-day lock (plan §18 AP-6), in the global lock order: the assignment's day lock (the day may have
+        // no row yet), then the day's row, then payroll's answer, so no credit can land between this check and the
+        // save. A credited day is refused before every time rule: its attendance is locked whatever the times say.
+        creditedDayLock.lockDays(vacancyApplicationId);
+        Attendance attendance = attendances
+                .findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, attendanceDate)
+                .orElse(null);
+        boolean weekOffDate = summary.weekOffDays().contains(attendanceDate.getDayOfWeek());
+        creditedDayLock.requireNotCredited(vacancyApplicationId, attendanceDate,
+                weekOffDate && (attendance == null || attendance.getStatus() == AttendanceStatus.WEEK_OFF)
+                        ? LockedEdit.ENTRY_PAID_DAY_OFF : LockedEdit.ENTRY);
         Instant endedAt = summary.assignmentEndedAt();
         if (endedAt != null && !checkInAt.isBefore(endedAt)) {
             // Nobody works after the ending: e.g. an auto-exit recorded just after midnight ends the assignment before
@@ -228,7 +258,8 @@ public class ManualAttendanceService {
         }
         if (!attendanceService.inCheckInWindow(summary, attendanceDate, checkInAt)) {
             throw new BusinessRuleException("The check-in must be inside the check-in window of the shift of "
-                    + DATE.format(attendanceDate) + " (" + attendanceService.checkInWindowText(summary, attendanceDate) + ").");
+                    + AttendanceService.DATE.format(attendanceDate) + " ("
+                    + attendanceService.checkInWindowText(summary, attendanceDate) + ").");
         }
         if (checkOutAt != null) {
             // A punch can't check out once the day's check-out has closed (AL-10, AO-Q1), so neither can an entry: no
@@ -243,17 +274,14 @@ public class ManualAttendanceService {
                 requireCheckOutByTheEnding(attendanceDate, checkOutAt, summary);
                 throw new BusinessRuleException(closesAt.equals(shiftEnd)
                         ? "The check-out can be at most the shift end (" + attendanceService.timeText(shiftEnd)
-                                + "): the shift of " + DATE.format(attendanceDate) + " stops taking check-outs at its "
-                                + "end, the same limit a punch has."
-                        : "The check-out must be before the shift of " + DATE.format(attendanceDate)
+                                + "): the shift of " + AttendanceService.DATE.format(attendanceDate)
+                                + " stops taking check-outs at its end, the same limit a punch has."
+                        : "The check-out must be before the shift of " + AttendanceService.DATE.format(attendanceDate)
                                 + " stops taking check-outs (" + attendanceService.timeText(closesAt)
                                 + "), the same limit a punch has.");
             }
         }
 
-        Attendance attendance = attendances
-                .findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, attendanceDate)
-                .orElse(null);
         List<AttendanceApproval> current = attendance == null ? List.of() : approvals.current(attendance.getId());
         // A face-verified check-out sent back as the app shows it (to the minute) is that same check-out: the exact
         // punch is kept (AO-17).
@@ -292,6 +320,11 @@ public class ManualAttendanceService {
             attendance = attendances.save(attendance);
         }
         openEntryDecisions(attendance, current, resultingCheckOut, overtime, summary, recordedByAdminId, now);
+        // The entry may change a day the walk has already passed (a close-out absence the worker did come for, say):
+        // move the settled mark back before it (plan §18 AP-5). When the entry leaves the day final (self-approved,
+        // say), payroll credits it right after this transaction commits (AP-4).
+        attendanceService.reopenPayProgress(vacancyApplicationId, attendanceDate);
+        attendanceService.publishIfFinal(attendance, summary);
         return new Recorded(attendance, summary);
     }
 
@@ -368,8 +401,9 @@ public class ManualAttendanceService {
         }
         Instant closesAt = attendanceService.checkOutClosesAt(attendanceDate, summary);
         if (!now.isBefore(closesAt)) {
-            throw new BusinessRuleException("The shift of " + DATE.format(attendanceDate) + " no longer takes a check-out "
-                    + "(it closed at " + attendanceService.timeText(closesAt) + "); enter the check-out time too.");
+            throw new BusinessRuleException("The shift of " + AttendanceService.DATE.format(attendanceDate)
+                    + " no longer takes a check-out (it closed at " + attendanceService.timeText(closesAt)
+                    + "); enter the check-out time too.");
         }
     }
 
@@ -427,7 +461,7 @@ public class ManualAttendanceService {
         Instant now = clock.instant();
         Instant shiftEnd = attendanceService.shiftEndAt(attendance.getAttendanceDate(), summary);
         if (summary.assignmentEndedAt() == null && now.isBefore(shiftEnd)) {
-            throw new BusinessRuleException("The shift of " + DATE.format(attendance.getAttendanceDate())
+            throw new BusinessRuleException("The shift of " + AttendanceService.DATE.format(attendance.getAttendanceDate())
                     + " hasn't ended yet (it ends at " + attendanceService.timeText(shiftEnd)
                     + "); the worker can still check out.");
         }
@@ -439,7 +473,10 @@ public class ManualAttendanceService {
      * Records (or corrects) a PIECE_RATE day's completed units and opens their {@code UNITS} decision (plan §18 AN-4:
      * the approver may allow the count or fewer, or reject it), replacing any earlier one - same maker-checker shape as
      * a manual entry. Refused for a non-PIECE_RATE assignment, a day that isn't {@code PRESENT} (units only make sense
-     * for a day worked), and a negative count.
+     * for a day worked), and a negative count; then (step 1h-3) for an assignment whose pay is settled (plan §18 AP-1)
+     * and, read under the day's row lock, for a day payroll has already credited (422
+     * {@value DayCreditedException#DAY_CREDITED}, AP-6). Units that leave the day final (self-approved, say) have
+     * payroll credit it right after the commit (AP-4).
      */
     @Transactional
     public AttendanceDetailView recordUnitsCompleted(UUID attendanceId, BigDecimal unitsCompleted, UUID recordedByAdminId) {
@@ -457,11 +494,17 @@ public class ManualAttendanceService {
         if (summary.vacancyType() != VacancyType.PIECE_RATE) {
             throw new BusinessRuleException("Units-completed can only be recorded for a PIECE_RATE assignment.");
         }
+        creditedDayLock.requireNotSettled(summary); // plan §18 AP-1
+        // Read under the row lock taken above (plan §18 AP-6). No day lock: a units day always has its row, and the day
+        // lock is never taken while holding a row lock.
+        creditedDayLock.requireNotCredited(attendance.getVacancyApplicationId(), attendance.getAttendanceDate(),
+                LockedEdit.UNITS);
         Instant now = clock.instant();
         attendance.recordUnitsCompleted(unitsCompleted, recordedByAdminId);
         attendance = attendances.save(attendance);
         approvals.open(AttendanceApproval.units(attendance.getId(), unitsCompleted, recordedByAdminId, now),
                 !approvals.otherApproverExists(recordedByAdminId));
+        attendanceService.publishIfFinal(attendance, summary); // plan §18 AP-4
         return toDetailView(attendance, summary);
     }
 
@@ -478,7 +521,10 @@ public class ManualAttendanceService {
         return toDetailView(attendance, vacancyApplicationLookup.get(attendance.getVacancyApplicationId()));
     }
 
-    /** The detail view of one day: worker, current decisions, every decision ever made, edits - names looked up once. */
+    /**
+     * The detail view of one day: worker, current decisions, every decision ever made, edits - names looked up once -
+     * and whether payroll has already credited the day (plan §18 AP-6).
+     */
     AttendanceDetailView toDetailView(Attendance attendance, VacancyAssignmentSummary appSummary) {
         WorkerSummary worker = resolveWorkerOrNull(appSummary.workerId());
         List<AttendanceAdjustment> adjustmentRows = adjustments.findByAttendanceIdOrderByCreatedAtAsc(attendance.getId());
@@ -498,6 +544,7 @@ public class ManualAttendanceService {
                 attendance.getAttendanceDate(), attendance.getStatus(), attendance.getEntryMethod(), attendance.getCheckInAt(),
                 attendance.getCheckOutAt(), attendance.isCheckOutPrefilled(), attendance.getOvertimeMinutes(),
                 attendance.isBulkEntry(), attendance.getUnitsCompleted(),
+                creditedDayLock.isCredited(attendance.getVacancyApplicationId(), attendance.getAttendanceDate()),
                 AttendanceApprovals.views(history.stream().filter(AttendanceApproval::isCurrent).toList(), adminNames, now));
 
         // Unlike ActorRefs.fromAdminId's own "null means SYSTEM" convention (right for an automatic transition), a null

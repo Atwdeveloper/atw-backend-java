@@ -56,6 +56,12 @@ import java.util.stream.Collectors;
  * ({@link #PAYABLE}); a HELD credit (an unpaid trial not decided yet) and a FORFEITED one are left out. The earning
  * calendar lists every credit with its status.</p>
  *
+ * <p><b>Which month</b> (plan §18 AJ-17, AL-9): the pay slip, salary sheet and ECR read a month's credits by their
+ * payroll month ({@code payroll_credit.payroll_month}, the month each credit is paid in), so they show the days worked
+ * in the month plus any day of an earlier month credited, or released from HELD, after that month was fully closed;
+ * a fully closed month's outputs never change. The earning calendar stays by work date (it is day-wise and read next
+ * to the attendance register by date) and shows each credit's payroll month.</p>
+ *
  * <p><b>Rounding</b> (spec §9.1 "daily figures are kept to the paisa and rounded once at month end, per worker,
  * upward"): every month figure is rounded up to 2 decimals ({@link #roundUpAtMonthEnd}); day figures (the calendar rows,
  * the pay slip's line items) keep their 6 decimals.</p>
@@ -111,16 +117,16 @@ public class PayrollReportService {
     // =================================================================================================================
 
     /**
-     * Spec §9.4 pay slip: one worker's month across every company, from the payable credits (see {@link PayslipView}).
-     * Queries: the worker, the credits, then (only when there are credits) one each for the earning lines, the
-     * component names, the statutory lines, the rate rows, and the deduction lines.
+     * Spec §9.4 pay slip: one worker's payroll month across every company, from the payable credits paid in it (see
+     * {@link PayslipView}). Queries: the worker, the credits, then (only when there are credits) one each for the
+     * earning lines, the component names, the statutory lines, the rate rows, and the deduction lines.
      *
      * @throws ResourceNotFoundException when the worker doesn't exist
      */
     public PayslipView payslip(UUID workerId, YearMonth yearMonth) {
         WorkerSummary worker = workerLookup.get(workerId);
-        List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(
-                workerId, yearMonth.atDay(1), yearMonth.atEndOfMonth(), PAYABLE);
+        List<PayrollCredit> credits = payrollCredits.findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(
+                workerId, yearMonth.atDay(1), PAYABLE);
         List<UUID> creditIds = credits.stream().map(PayrollCredit::getId).toList();
 
         BigDecimal gross = ZERO;
@@ -204,10 +210,11 @@ public class PayrollReportService {
     // =================================================================================================================
 
     /**
-     * Spec §9.4 earning calendar: one row per credit of the worker's month, any status (see
-     * {@link EarningCalendarRowView}), by date and then credit type. The deductions are the ones saved with each credit
-     * ({@link DeductionBreakdownResolver}), never worked out again. Queries: the credits, then one each for the company
-     * names, the deduction lines (3), the worker's statutory lines and their rate rows (3).
+     * Spec §9.4 earning calendar: one row per credit for a day worked in the worker's month (by work date, whatever
+     * month it is paid in), any status (see {@link EarningCalendarRowView}), by date and then credit type. The
+     * deductions are the ones saved with each credit ({@link DeductionBreakdownResolver}), never worked out again.
+     * Queries: the credits, then one each for the company names, the deduction lines (3), the worker's statutory lines
+     * and their rate rows (3).
      */
     public List<EarningCalendarRowView> earningCalendar(UUID workerId, YearMonth yearMonth) {
         List<PayrollCredit> credits = new ArrayList<>(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
@@ -220,11 +227,12 @@ public class PayrollReportService {
         Map<UUID, String> companyNames = resolveCompanyNames(credits.stream().map(PayrollCredit::getCompanyId).toList());
         Map<UUID, List<DeductionAmount>> deductionsByCredit = deductionBreakdown.resolveForCredits(creditIds);
         Map<UUID, List<StatutoryAmountView>> workerStatutoryByCredit = workerStatutoryByCredit(creditIds);
-        return credits.stream().map(c -> new EarningCalendarRowView(c.getId(), c.getCreditDate(), c.getCompanyId(),
-                companyNames.getOrDefault(c.getCompanyId(), UNKNOWN_COMPANY), c.getCreditType(), c.isTrial(),
-                c.getStatus(), c.getGrossAmount(), workerStatutoryByCredit.getOrDefault(c.getId(), List.of()),
-                c.getWorkerStatutoryTotal(), c.getFundTotal(), deductionsByCredit.getOrDefault(c.getId(), List.of()),
-                c.getTotalDeductionsApplied(), c.getNetAmount())).toList();
+        return credits.stream().map(c -> new EarningCalendarRowView(c.getId(), c.getCreditDate(),
+                c.getPayrollYearMonth(), c.getCompanyId(), companyNames.getOrDefault(c.getCompanyId(), UNKNOWN_COMPANY),
+                c.getCreditType(), c.isTrial(), c.getStatus(), c.getGrossAmount(),
+                workerStatutoryByCredit.getOrDefault(c.getId(), List.of()), c.getWorkerStatutoryTotal(),
+                c.getFundTotal(), deductionsByCredit.getOrDefault(c.getId(), List.of()), c.getTotalDeductionsApplied(),
+                c.getNetAmount())).toList();
     }
 
     /** The worker's own statutory lines of each credit (one query for the whole month), unrounded. */
@@ -251,32 +259,31 @@ public class PayrollReportService {
     // =================================================================================================================
 
     /**
-     * Spec §9.4 salary sheet / register: one row per worker over this company's payable credits of the month, ordered
-     * by worker code. Summed by the database with three aggregate queries (per worker; per worker, component and
-     * destination; per worker, statutory row, rate row and payer), whatever the number of credits; then one query each
-     * for the versions used, their component names, the rate rows (3) and the workers.
+     * Spec §9.4 salary sheet / register: one row per worker over this company's payable credits paid in the month (its
+     * payroll month), ordered by worker code. Summed by the database with three aggregate queries (per worker; per
+     * worker, component and destination; per worker, statutory row, rate row and payer), whatever the number of
+     * credits; then one query each for the versions used, their component names, the rate rows (3) and the workers.
      *
      * @throws ResourceNotFoundException when the company doesn't exist
      */
     public List<SalarySheetRowView> salarySheet(UUID companyId, YearMonth yearMonth) {
         requireCompany(companyId);
-        LocalDate from = yearMonth.atDay(1);
-        LocalDate to = yearMonth.atEndOfMonth();
-        List<WorkerTotals> totals = payrollCredits.sumByWorker(companyId, from, to, PAYABLE);
+        LocalDate payrollMonth = yearMonth.atDay(1);
+        List<WorkerTotals> totals = payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE);
         if (totals.isEmpty()) {
             return List.of();
         }
 
         Map<UUID, Map<EarningKey, EarningTotal>> earningsByWorker = new HashMap<>();
-        for (WorkerComponentTotal t : earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)) {
+        for (WorkerComponentTotal t : earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)) {
             earningsByWorker.computeIfAbsent(t.getWorkerId(), k -> new LinkedHashMap<>())
                     .merge(new EarningKey(t.getPayComponentId(), t.getGoesTo()),
                             new EarningTotal(t.getSection(), t.getAmount()), EarningTotal::plus);
         }
         PayComponentNameReader.Names names = componentNames.read(
-                payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE));
+                payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE));
 
-        List<WorkerRateTotal> rateTotals = statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE);
+        List<WorkerRateTotal> rateTotals = statutoryLines.sumByWorkerAndRate(companyId, payrollMonth, PAYABLE);
         Map<UUID, RateDetail> rates = statutoryRates.details(rateTotals.stream()
                 .map(WorkerRateTotal::getStatutoryComponentRateId).distinct().toList());
         Map<UUID, Map<StatutoryKey, StatutoryTotal>> statutoryByWorker = new HashMap<>();
@@ -325,16 +332,17 @@ public class PayrollReportService {
     // =================================================================================================================
 
     /**
-     * Spec §9.4 ECR / ESIC file data: one row per worker with EPF or ESIC lines on this company's payable credits of
-     * the month, each report field summed by the database (wages = the lines' bases, amount = their amounts), ordered by
-     * worker code. UAN and ESIC numbers come from one batched worker lookup (see {@link EcrEsicRowView}).
+     * Spec §9.4 ECR / ESIC file data: one row per worker with EPF or ESIC lines on this company's payable credits paid
+     * in the month (its payroll month), each report field summed by the database (wages = the lines' bases, amount =
+     * their amounts), ordered by worker code. UAN and ESIC numbers come from one batched worker lookup (see
+     * {@link EcrEsicRowView}).
      *
      * @throws ResourceNotFoundException when the company doesn't exist
      */
     public List<EcrEsicRowView> ecrEsicFile(UUID companyId, YearMonth yearMonth) {
         requireCompany(companyId);
         List<WorkerReportFieldTotal> sums = new ArrayList<>(statutoryLines.sumByWorkerAndReportField(companyId,
-                yearMonth.atDay(1), yearMonth.atEndOfMonth(), PAYABLE, ECR_CATEGORY_CODES));
+                yearMonth.atDay(1), PAYABLE, ECR_CATEGORY_CODES));
         if (sums.isEmpty()) {
             return List.of();
         }

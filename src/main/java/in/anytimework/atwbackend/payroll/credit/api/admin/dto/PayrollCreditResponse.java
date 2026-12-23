@@ -8,21 +8,30 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.UUID;
 
 /**
  * One payroll credit in the admin list (and a pay slip's {@code lineItems}). Amounts keep 6 decimals; every total is
  * the sum of the credit's lines, so {@code netAmount = grossAmount − workerStatutoryTotal − fundTotal −
- * totalDeductionsApplied}.
+ * totalDeductionsApplied}. {@code creditDate} is the day worked and {@code payrollMonth} ({@code yyyy-MM}) the month
+ * the credit is paid in (see {@link PayrollCreditView}).
  */
 public record PayrollCreditResponse(
         UUID id,
         UUID vacancyApplicationId,
         UUID workerId,
         UUID companyId,
-        @Schema(description = "The attendance row the credit came from; empty for a Salary week-off.", nullable = true)
+        @Schema(description = "The attendance row the credit came from; empty for a Salary week-off with no "
+                + "attendance row (the paid day off of an unworked WEEK_OFF row keeps that row's id).", nullable = true)
         UUID attendanceId,
+        @Schema(description = "The day worked (the work date). The earning calendar lists the credit on this date.")
         LocalDate creditDate,
+        @Schema(description = "The month the credit is paid in (yyyy-MM): its pay slip, salary sheet, ECR/ESIC file "
+                + "and month close. Normally the work month; a credit made, or released from HELD, after the "
+                + "company's work month was fully closed is paid in the first later month that isn't fully closed.",
+                example = "2026-12")
+        YearMonth payrollMonth,
         @Schema(description = "DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK (not produced yet) or "
                 + "CORRECTION (Phase 2).", example = "SALARY_DAY")
         CreditType creditType,
@@ -57,9 +66,9 @@ public record PayrollCreditResponse(
 ) {
     public static PayrollCreditResponse from(PayrollCreditView v) {
         return new PayrollCreditResponse(v.id(), v.vacancyApplicationId(), v.workerId(), v.companyId(),
-                v.attendanceId(), v.creditDate(), v.creditType(), v.trial(), v.status(), v.grossAmount(),
-                v.workerStatutoryTotal(), v.companyStatutoryTotal(), v.fundTotal(), v.totalDeductionsApplied(),
-                v.netAmount(), v.minWageTopUp(), v.belowMinimumWage(), v.overtimeMinutes(), v.payrollMonthCloseId(),
-                v.correctsCreditId(), v.createdAt());
+                v.attendanceId(), v.creditDate(), v.payrollMonth(), v.creditType(), v.trial(), v.status(),
+                v.grossAmount(), v.workerStatutoryTotal(), v.companyStatutoryTotal(), v.fundTotal(),
+                v.totalDeductionsApplied(), v.netAmount(), v.minWageTopUp(), v.belowMinimumWage(), v.overtimeMinutes(),
+                v.payrollMonthCloseId(), v.correctsCreditId(), v.createdAt());
     }
 }

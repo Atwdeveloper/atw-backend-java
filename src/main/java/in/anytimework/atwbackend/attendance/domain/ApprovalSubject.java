@@ -5,8 +5,8 @@ package in.anytimework.atwbackend.attendance.domain;
  * effect on pay, so a day can wait on several decisions at once and each is decided on its own.
  *
  * <p>The first four are about the day itself: until they are decided the day isn't final, and the trial clock doesn't
- * count it (AL-8). {@link #OVERTIME} and {@link #WEEK_OFF_WORK} gate only their own extra credit (AJ-10, AL-3).
- * {@link #UNITS} gates a Piece Rate day's pay.</p>
+ * count it (AL-8). {@link #OVERTIME} and {@link #WEEK_OFF_WORK} gate only their own extra credit (AJ-10, AL-3;
+ * {@link #extraPayOnly}). {@link #UNITS} gates a Piece Rate day's pay.</p>
  */
 public enum ApprovalSubject {
 
@@ -31,6 +31,17 @@ public enum ApprovalSubject {
     /** Whether this decision is about the day itself: the day isn't final (credited, counted by the trial) until decided. */
     public boolean holdsDay() {
         return this == MANUAL_ENTRY || this == FORGOTTEN_CHECKOUT || this == LATE_ARRIVAL || this == NORMAL_DAY;
+    }
+
+    /**
+     * Whether this decision is only about its own extra pay, never the day's pay or its times: overtime and week-off
+     * work (plan §18 AJ-10, AL-3). A pending one holds back only that extra credit, never the day's own credit, and
+     * these are the only requests still decided once the day is credited (AJ-16, AO-1; payroll redesign step 1h-3).
+     * Listed explicitly, so a subject added later holds the whole day, and is locked on a credited day, unless it is
+     * added here. No subject is both this and {@link #holdsDay()}.
+     */
+    public boolean extraPayOnly() {
+        return this == OVERTIME || this == WEEK_OFF_WORK;
     }
 
     /** Whether an approver may reject it. A forgotten check-out is re-timed instead (AJ-14). */

@@ -32,8 +32,9 @@ import java.util.UUID;
 
 /**
  * The admin reads of payroll credits (design §5.6, §20.4): the paginated list and the single-credit detail. Credits are
- * written only by the payroll sweep ({@link PayrollCreditService}) and advanced only by the month close; this class
- * never changes anything. Permissions are checked by the controller ({@code payroll.view_credits}).
+ * written only by the credit writer ({@link PayrollCreditService}) and advanced only by the trial's release or forfeit
+ * and the month close; this class never changes anything. Permissions are checked by the controller
+ * ({@code payroll.view_credits}).
  *
  * <p>Flow of the detail: {@code AdminPayrollCreditController.get} → {@link #get} → the credit row, then one query per
  * line table (earning, statutory, deduction lines), one for the component names of the credit's Pay Structure version
@@ -44,7 +45,8 @@ import java.util.UUID;
 public class PayrollCreditQueryService {
 
     /** The columns the list can be sorted by: real scalar columns of {@code payroll_credit}. */
-    static final Set<String> ALLOWED_SORT = Set.of("netAmount", "creditDate", "creditType", "status", "createdAt");
+    static final Set<String> ALLOWED_SORT = Set.of("netAmount", "creditDate", "payrollMonth", "creditType", "status",
+            "createdAt");
 
     /** Statutory lines: by category, the worker's own share first, then by name. */
     private static final Comparator<PayrollCreditDetailView.StatutoryLine> STATUTORY_ORDER = Comparator
@@ -113,7 +115,9 @@ public class PayrollCreditQueryService {
 
     /**
      * The admin list: paginated, filterable, sortable (only by {@link #ALLOWED_SORT}). The table grows by several rows
-     * per worker per day, so it is never read whole. Each row is the credit's header only (no line queries).
+     * per worker per day, so it is never read whole. Each row is the credit's header only (no line queries). The
+     * credit-date bounds filter the work date and {@code payrollMonth} the month the credit is paid in (plan §18 AJ-17,
+     * AL-9); the two can be combined.
      *
      * @throws in.anytimework.atwbackend.shared.exception.ValidationException when sorted by a column not allowed
      */
@@ -145,6 +149,9 @@ public class PayrollCreditQueryService {
             predicates.add(PayrollCreditSpecifications.creditDateOnOrAfter(criteria.creditDateFrom()));
         } else if (criteria.creditDateTo() != null) {
             predicates.add(PayrollCreditSpecifications.creditDateOnOrBefore(criteria.creditDateTo()));
+        }
+        if (criteria.payrollMonth() != null) {
+            predicates.add(PayrollCreditSpecifications.hasPayrollMonth(criteria.payrollMonth().atDay(1)));
         }
         Page<PayrollCredit> page = credits.findAll(Specifications.allOf(predicates), pageable);
         return PageResponse.from(page.map(PayrollCreditView::from));

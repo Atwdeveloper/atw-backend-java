@@ -119,6 +119,12 @@ public class AdminAttendanceController {
             overtime-threshold computation exactly as specified; recorded overtime opens an `OVERTIME` \
             decision when the company's overtime mode is MANUAL (the default).
 
+            **Payroll:** once nothing that holds the whole day waits for a decision (a late arrival, a normal \
+            day, and on Piece Rate the units), payroll credits the day in the background moments after the \
+            check-out; from then on the day's attendance is locked (a manual entry or units for it are refused \
+            with 422 `DAY_CREDITED`). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day \
+            back: its extra credit follows when it is approved.
+
             **The closing time:** a day takes its check-out until the EARLIER of its shift end plus \
             `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (a Payroll Setting, 4 by default) and the moment the next \
             date's check-in opens (that shift's start minus `EARLIEST_CHECK_IN_HOURS`, 2 by default) - never \

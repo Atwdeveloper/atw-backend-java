@@ -2,10 +2,14 @@ package in.anytimework.atwbackend.payroll.credit;
 
 import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.attendance.application.SweepOutcome;
+import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
+import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseView;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Assignment;
+import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Company;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
+import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -15,10 +19,14 @@ import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -30,30 +38,40 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
+import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.LUNCH_MINUTES;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.OCT_1;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.OCT_31;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.SHIFT_END;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.SHIFT_START;
+import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.instant;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.money;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Concurrency tests of payroll redesign step 1f against the real database (the local {@code atw_test} Postgres):
- * two threads start the same payroll work at the same moment, and the result must be what one thread alone would
- * have produced.
+ * Concurrency tests of the payroll credit writer (payroll redesign steps 1f and 1h-3) against the real database (the
+ * local {@code atw_test} Postgres): two threads start payroll work at the same moment, and the result must be what the
+ * two would have produced one after the other.
  *
  * <ul>
  *   <li>The same assignment swept twice at once, or the same day ingested twice at once, makes exactly one set of
  *       credits: the credit writer takes a per-assignment database lock and re-checks which credits already exist
- *       before making any.</li>
+ *       before making any. Since step 1h-3 a day also reaches payroll from its day-final event (plan §18 AP-4), so a
+ *       day with a set of three credits (the day, its Week-off Work, its overtime) is raced too, and so is a day sent
+ *       without its waiting overtime against the same day sent with the approved minutes.</li>
  *   <li>One worker on two assignments (two companies) in the same month, both swept at once, never pays more Employee
  *       PF than the monthly ceiling allows: the worker's month running total is locked while each credit reads and
  *       adds to it (spec Example 5, plan §9.5).</li>
+ *   <li>A company's full month close racing the credit of a day of that month (step 1h-3, plan §18 AP-2, AP-7): the
+ *       close holds the month's lock exclusively and every credit holds it shared, so the credit is either closed with
+ *       the month or counted in the next month that isn't fully closed, never left OPEN in a fully closed month.</li>
  * </ul>
  *
  * <p>Like {@link PayrollCreditSweepIntegrationTest}, the data comes from {@link CreditTestFixture} (October 2026), the
  * tests commit (they are not {@code @Transactional}: two threads can't share one test transaction) and every row a
- * test made is deleted after it.</p>
+ * test made is deleted after it, its companies' month closes included. Attendance rows are inserted with SQL and
+ * payroll is called directly (the walk never publishes), so no day-final event is published and there is no
+ * background crediting to wait for. The attendance side's own races (AttendanceDayCreditor against a manual entry or an
+ * approval: the credited-day lock, AP-6) are in attendance's CreditedDayLockConcurrencyIntegrationTest.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -62,6 +80,13 @@ class PayrollCreditConcurrencyIntegrationTest {
 
     /** A Saturday: Thursday 1 Oct to Saturday 10 Oct is 10 calendar days, 9 working days (Sunday 4 Oct is off). */
     private static final LocalDate OCT_10 = LocalDate.of(2026, 10, 10);
+    private static final LocalDate OCT_2 = LocalDate.of(2026, 10, 2);
+    /** A Sunday: every test vacancy's week-off. */
+    private static final LocalDate OCT_4 = LocalDate.of(2026, 10, 4);
+    private static final LocalDate NOV_1 = LocalDate.of(2026, 11, 1);
+    private static final YearMonth OCTOBER = YearMonth.of(2026, 10);
+    /** A check-out two hours after the 18:00 shift end: 120 overtime minutes. */
+    private static final LocalTime EIGHT_PM = LocalTime.of(20, 0);
 
     @Autowired
     private ApplicationContext context;
@@ -69,6 +94,10 @@ class PayrollCreditConcurrencyIntegrationTest {
     private PayrollCreditSweepService sweep;
     @Autowired
     private PayrollCreditIngestionService ingestion;
+    @Autowired
+    private PayrollMonthCloseService monthCloses;
+    @Autowired
+    private JdbcTemplate jdbc;
 
     private CreditTestFixture fx;
 
@@ -132,6 +161,62 @@ class PayrollCreditConcurrencyIntegrationTest {
     }
 
     /**
+     * Step 1h-3 (plan §18 AP-4): a day now reaches payroll from its day-final event as well as from the payroll walk's
+     * "retry now" (and two app instances can each run either), so the same day can be ingested twice at the same
+     * moment. A worked Sunday with approved overtime has a set of three credits - the day, its Week-off Work and its
+     * overtime - and the two calls make that set once: one makes all three, the other none. (AttendanceDayCreditor,
+     * the attendance routine that sends a day, is package-private to attendance; its races are in attendance's
+     * CreditedDayLockConcurrencyIntegrationTest.)
+     */
+    @Test
+    void twoThreadsIngestingTheSameDayAtOnceMakeItsWholeCreditSetOnce() throws Exception {
+        Assignment a = fx.assign(fx.newWorker(), fx.company(), VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1,
+                OCT_31, true, null, null, false);
+        UUID attendanceId = fx.present(a, OCT_4, SHIFT_START, EIGHT_PM, 120);
+        PayrollIngestionRequest request = dayWithExtras(a, OCT_4, attendanceId, true, 120);
+
+        List<Attempt<Integer>> attempts = race(() -> ingestion.ingestDay(request), () -> ingestion.ingestDay(request));
+
+        assertThat(attempts).allSatisfy(attempt -> assertThat(attempt.failure()).as("no thread failed").isNull());
+        assertThat(attempts).extracting(Attempt::result).as("credits each call made").containsExactlyInAnyOrder(3, 0);
+        List<CreditRow> credits = fx.credits(a.applicationId());
+        assertThat(credits).extracting(CreditRow::type)
+                .containsExactlyInAnyOrder("DAY", "OVERTIME", "WEEK_OFF_WORK");
+        assertThat(credits).extracting(CreditRow::date).containsOnly(OCT_4);
+        assertThat(credits).extracting(CreditRow::attendanceId).containsOnly(attendanceId);
+        assertThat(credits).filteredOn(c -> c.type().equals("OVERTIME")).extracting(CreditRow::overtimeMinutes)
+                .containsExactly(120);
+    }
+
+    /**
+     * Step 1h-3 (plan §18 AP-4, AJ-16): a waiting overtime decision holds only its own extra pay, so the check-out's
+     * event sends the day without the overtime and the approval's event sends it again with the approved minutes - and
+     * the two can meet. Sent at the same moment, the day still gets one DAY credit and one OVERTIME credit with the
+     * approved 60 minutes: whichever call runs first makes what it can, the other only what is still missing.
+     */
+    @Test
+    void aDaySentWithoutAndWithItsApprovedOvertimeAtOnceGetsTheDayAndTheOvertimeOnce() throws Exception {
+        Assignment a = fx.assign(fx.newWorker(), fx.company(), VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1,
+                OCT_31, true, null, null, false);
+        UUID attendanceId = fx.present(a, OCT_2, SHIFT_START, EIGHT_PM, 120);
+        PayrollIngestionRequest waiting = dayWithExtras(a, OCT_2, attendanceId, false, null);
+        PayrollIngestionRequest approved = dayWithExtras(a, OCT_2, attendanceId, false, 60);
+
+        List<Attempt<Integer>> attempts = race(() -> ingestion.ingestDay(waiting),
+                () -> ingestion.ingestDay(approved));
+
+        assertThat(attempts).allSatisfy(attempt -> assertThat(attempt.failure()).as("no thread failed").isNull());
+        assertThat(attempts.stream().map(Attempt::result).toList())
+                .as("credits made without the overtime and with it: the day and then the overtime, or both at once")
+                .isIn(List.of(1, 1), List.of(0, 2));
+        List<CreditRow> credits = fx.credits(a.applicationId());
+        assertThat(credits).extracting(CreditRow::type).containsExactlyInAnyOrder("DAY", "OVERTIME");
+        assertThat(credits).extracting(CreditRow::attendanceId).containsOnly(attendanceId);
+        assertThat(credits).filteredOn(c -> c.type().equals("OVERTIME")).extracting(CreditRow::overtimeMinutes)
+                .as("the approved minutes").containsExactly(60);
+    }
+
+    /**
      * Scenario 10c (spec Example 5 under load): two 60,000 Salary assignments of one worker at two companies over the
      * same ten October days, swept at the same moment. Uncapped, their Basic alone (about 19,350) would pay well over
      * the Employee PF ceiling (15,000 x 12% = 1,800 a month); the month's running total must stop exactly at the
@@ -163,6 +248,61 @@ class PayrollCreditConcurrencyIntegrationTest {
                 .isEqualByComparingTo(money(fx.cappedStatutoryTotal(worker, OCT_1, OCT_31)));
         assertThat(taken).as("the two salaries reach the ceiling").isEqualByComparingTo(ceiling);
         assertThat(fx.cappedLineCount(worker)).as("the lines the ceiling cut say so").isPositive();
+    }
+
+    /**
+     * Step 1h-3 (plan §18 AP-2, AP-7; the month lock of AJ-17): a company's full close of October racing the credit of
+     * one of its October days, October's earnings being closed already. The close takes the month's lock exclusively
+     * and each credit takes it shared, so the two never overlap. Either the credit commits first - it starts
+     * EARNINGS_CLOSED with October's close, and the full close then moves it with the month's other credit - or the
+     * close commits first and the credit, finding October fully closed, counts in November, OPEN. Either way no OPEN or
+     * EARNINGS_CLOSED credit is left in the fully closed month. Three rounds, each with a company of its own (a month
+     * closes only once), so both orders are likely to be met; whichever happened is checked in full.
+     */
+    @Test
+    void aFullCloseRacingTheCreditOfADayOfItsMonthLeavesNoOpenCreditInTheClosedMonth() throws Exception {
+        for (int round = 1; round <= 3; round++) {
+            String at = "round " + round;
+            Company company = fx.newCompany();
+            Assignment a = fx.assign(fx.newWorker(), company, VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1,
+                    OCT_31, false, null, null, false);
+            UUID oct1 = fx.present(a, OCT_1, SHIFT_START, SHIFT_END, null);
+            assertThat(ingestion.ingestDay(fx.workedDay(a, OCT_1, oct1, SHIFT_START, SHIFT_END))).as(at)
+                    .isEqualTo(1);
+            UUID closeId = monthCloses.closeEarnings(company.id(), OCTOBER).id();
+            UUID oct2 = fx.present(a, OCT_2, SHIFT_START, SHIFT_END, null);
+            PayrollIngestionRequest lateDay = fx.workedDay(a, OCT_2, oct2, SHIFT_START, SHIFT_END);
+            Supplier<Object> fullClose = () -> monthCloses.closeFully(company.id(), OCTOBER);
+            Supplier<Object> credit = () -> ingestion.ingestDay(lateDay);
+
+            List<Attempt<Object>> attempts = race(fullClose, credit);
+
+            assertThat(attempts).as(at)
+                    .allSatisfy(attempt -> assertThat(attempt.failure()).as("no thread failed").isNull());
+            PayrollMonthCloseView closed = (PayrollMonthCloseView) attempts.get(0).result();
+            assertThat(closed.id()).as(at).isEqualTo(closeId);
+            assertThat(closed.state()).as(at).isEqualTo(PayrollMonthCloseState.FULLY_CLOSED);
+            assertThat(attempts.get(1).result()).as("%s: the late day's credit", at).isEqualTo(1);
+
+            CreditRow first = creditOn(a, OCT_1);
+            assertThat(first.status()).as(at).isEqualTo("PENDING_WALLET_CREDIT");
+            assertThat(closeIdOf(first.id())).as(at).isEqualTo(closeId);
+            CreditRow late = creditOn(a, OCT_2);
+            if (late.payrollMonth().equals(OCT_1)) {
+                // The credit committed first: the full close found it and closed it with the month.
+                assertThat(late.status()).as(at).isEqualTo("PENDING_WALLET_CREDIT");
+                assertThat(closeIdOf(late.id())).as(at).isEqualTo(closeId);
+                assertThat(closed.creditsAdvanced()).as("%s: 1 and 2 Oct closed", at).isEqualTo(2);
+            } else {
+                // The close committed first: the credit counts in the next month that isn't fully closed.
+                assertThat(late.payrollMonth()).as(at).isEqualTo(NOV_1);
+                assertThat(late.status()).as(at).isEqualTo("OPEN");
+                assertThat(closeIdOf(late.id())).as(at).isNull();
+                assertThat(closed.creditsAdvanced()).as("%s: only 1 Oct closed", at).isEqualTo(1);
+            }
+            assertThat(stillOpenIn(company.id(), OCT_1))
+                    .as("%s: OPEN or EARNINGS_CLOSED credits left in fully closed October", at).isZero();
+        }
     }
 
     // ============================================================================================ the race
@@ -202,5 +342,46 @@ class PayrollCreditConcurrencyIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    // ============================================================================================= helpers
+
+    /**
+     * A day worked from 09:00 to 20:00 on a vacancy that allows overtime, as attendance hands it to payroll: the whole
+     * shift inside it, the overtime minutes approved so far ({@code null} while the overtime decision waits) and, on a
+     * week-off, its Week-off Work payable (approved, or the company's week-off mode is Auto). The fixture's
+     * {@code workedDay} has neither extra.
+     */
+    private static PayrollIngestionRequest dayWithExtras(Assignment a, LocalDate date, UUID attendanceId,
+                                                         boolean weekOff, Integer overtimeMinutes) {
+        int minutesInShift = (int) Duration.between(SHIFT_START, SHIFT_END).toMinutes();
+        return new PayrollIngestionRequest(a.applicationId(), a.vacancyId(), a.workerId(), a.companyId(),
+                a.designationId(), a.companyAddressId(), a.payType(), a.payRate(),
+                new PayrollIngestionRequest.Shift(SHIFT_START, SHIFT_END, LUNCH_MINUTES, false), true,
+                PayrollIngestionRequest.Trial.NONE,
+                new PayrollIngestionRequest.Day(date, PayrollIngestionRequest.DayKind.WORKED, weekOff, attendanceId,
+                        instant(date, SHIFT_START), instant(date, EIGHT_PM), overtimeMinutes, null, minutesInShift,
+                        weekOff));
+    }
+
+    /** The assignment's one credit on {@code date}, read back from the database. */
+    private CreditRow creditOn(Assignment a, LocalDate date) {
+        List<CreditRow> found = fx.credits(a.applicationId()).stream().filter(c -> c.date().equals(date)).toList();
+        assertThat(found).as("one credit on %s", date).hasSize(1);
+        return found.get(0);
+    }
+
+    /** The month close a credit is part of ({@code payroll_month_close_id}); {@code null} while it is OPEN. */
+    private UUID closeIdOf(UUID creditId) {
+        return jdbc.queryForObject("SELECT payroll_month_close_id FROM payroll_credit WHERE id = ?", UUID.class,
+                creditId);
+    }
+
+    /** How many of the company's credits paid in {@code payrollMonth} are still OPEN or EARNINGS_CLOSED. */
+    private int stillOpenIn(UUID companyId, LocalDate payrollMonth) {
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM payroll_credit WHERE company_id = ? "
+                + "AND payroll_month = ? AND status IN ('OPEN', 'EARNINGS_CLOSED')", Integer.class, companyId,
+                payrollMonth);
+        return count == null ? 0 : count;
     }
 }

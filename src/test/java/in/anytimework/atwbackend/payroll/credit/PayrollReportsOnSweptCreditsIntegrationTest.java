@@ -8,6 +8,7 @@ import in.anytimework.atwbackend.payroll.application.PayrollReportService;
 import in.anytimework.atwbackend.payroll.application.PayslipView;
 import in.anytimework.atwbackend.payroll.application.SalarySheetRowView;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Assignment;
+import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
@@ -50,6 +51,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@link #monthFigure}): so the test proves the reports' own queries, grouping and status filter, not just that they
  * run. A's pay-rate lines also prove the rounding itself: 31 day lines of 6 decimals add up a few millionths over the
  * month, and the pay slip still shows lines that add up to exactly ₹15,000.</p>
+ *
+ * <p>The month is the payroll month (plan §18 AP-7): the pay slip, salary sheet and ECR / ESIC file add up the credits
+ * paid in October, and so do this test's own sums; the earning calendar lists them by the day worked. Every credit here
+ * is paid in its work month, October, which the company hasn't closed (AP-2), and says so in {@code payrollMonth}.</p>
+ *
+ * <p>The attendance rows are inserted with plain SQL, which publishes no day-final event (plan §18 AP-4), so the sweep
+ * is the only path that credits them and its counts are exact.</p>
  *
  * <p>Not {@code @Transactional}: the sweep commits each day, so {@link CreditTestFixture#cleanUp()} deletes the
  * test's rows afterwards.</p>
@@ -149,6 +157,8 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         PayslipView slip = reports.payslip(salaryWorker, OCTOBER);
         SalarySheetRowView salaryRow = rowOf(sheet, salaryWorker);
         assertThat(slip.lineItems()).hasSize(31);
+        assertThat(slip.lineItems()).extracting(PayrollCreditView::payrollMonth)
+                .as("each line is paid in its work month").containsOnly(OCTOBER);
         assertThat(slip.totalGross()).isEqualByComparingTo(salaryRow.totalGross());
         assertThat(slip.totalNet()).isEqualByComparingTo(salaryRow.totalNet());
         assertThat(slip.totalToFunds()).isEqualByComparingTo(salaryRow.totalToFunds());
@@ -179,11 +189,15 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         assertThat(calendar).hasSize(31);
         assertThat(calendar).extracting(EarningCalendarRowView::creditDate).isSorted();
         assertThat(calendar).extracting(EarningCalendarRowView::status).containsOnly(PayrollCreditStatus.OPEN);
+        assertThat(calendar).extracting(EarningCalendarRowView::payrollMonth)
+                .as("each row shows the month it is paid in: its work month").containsOnly(OCTOBER);
         assertThat(calendar.stream().map(EarningCalendarRowView::gross).reduce(BigDecimal.ZERO, BigDecimal::add))
                 .isEqualByComparingTo(creditSum(salaryWorker, "gross_amount"));
         List<EarningCalendarRowView> trialCalendar = reports.earningCalendar(trialWorker, OCTOBER);
         assertThat(trialCalendar).extracting(EarningCalendarRowView::status)
                 .containsExactly(PayrollCreditStatus.HELD);
+        assertThat(trialCalendar).extracting(EarningCalendarRowView::payrollMonth)
+                .as("a HELD credit gets its payroll month when it is made").containsExactly(OCTOBER);
 
         // ---- ECR / ESIC file: EPF and ESIC fields only, wages and amounts as the stored lines add up.
         List<EcrEsicRowView> ecr = reports.ecrEsicFile(fx.company().id(), OCTOBER);
@@ -235,44 +249,49 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         }
     }
 
-    /** One {@code payroll_credit} money column summed over the worker's payable October credits, 6 decimals. */
+    /**
+     * One {@code payroll_credit} money column summed over the worker's payable credits paid in October (payroll month,
+     * plan §18 AP-7), 6 decimals.
+     */
     private BigDecimal creditSum(UUID workerId, String column) {
         return jdbc.queryForObject("SELECT COALESCE(SUM(" + column + "), 0) FROM payroll_credit WHERE worker_id = ? "
-                + "AND credit_date BETWEEN ? AND ? AND status IN " + PAYABLE_SQL, BigDecimal.class,
-                workerId, OCT_1, OCT_31);
+                + "AND payroll_month = ? AND status IN " + PAYABLE_SQL, BigDecimal.class, workerId, OCT_1);
     }
 
-    /** The worker's payable earning lines summed per "component id|destination". */
+    /** The worker's payable earning lines paid in October summed per "component id|destination". */
     private Map<String, BigDecimal> earningSums(UUID workerId) {
         return jdbc.query("SELECT e.pay_component_id, e.goes_to, SUM(e.amount) AS total FROM payroll_credit_earning e "
                         + "JOIN payroll_credit c ON c.id = e.payroll_credit_id WHERE c.worker_id = ? "
-                        + "AND c.credit_date BETWEEN ? AND ? AND c.status IN " + PAYABLE_SQL
+                        + "AND c.payroll_month = ? AND c.status IN " + PAYABLE_SQL
                         + " GROUP BY e.pay_component_id, e.goes_to",
                 (rs, n) -> Map.entry(rs.getObject("pay_component_id") + "|" + rs.getString("goes_to"),
                         rs.getBigDecimal("total")),
-                workerId, OCT_1, OCT_31).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+                workerId, OCT_1).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    /** How many (statutory row, payer) pairs the worker's payable statutory lines have. */
+    /** How many (statutory row, payer) pairs the worker's payable statutory lines paid in October have. */
     private int statutoryRowCount(UUID workerId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(DISTINCT (s.statutory_component_id, s.paid_by)) "
                 + "FROM payroll_credit_statutory s JOIN payroll_credit c ON c.id = s.payroll_credit_id "
-                + "WHERE c.worker_id = ? AND c.credit_date BETWEEN ? AND ? AND c.status IN " + PAYABLE_SQL,
-                Integer.class, workerId, OCT_1, OCT_31);
+                + "WHERE c.worker_id = ? AND c.payroll_month = ? AND c.status IN " + PAYABLE_SQL,
+                Integer.class, workerId, OCT_1);
         return count == null ? 0 : count;
     }
 
-    /** The worker's EPF / ESIC statutory lines summed per "report field|payer": {wages (bases), amount}. */
+    /**
+     * The worker's EPF / ESIC statutory lines paid in October summed per "report field|payer": {wages (bases),
+     * amount}.
+     */
     private Map<String, BigDecimal[]> ecrSums(UUID workerId) {
         return jdbc.query("SELECT r.report_field, s.paid_by, SUM(s.base_amount) AS wages, SUM(s.amount) AS amount "
                         + "FROM payroll_credit_statutory s JOIN payroll_credit c ON c.id = s.payroll_credit_id "
                         + "JOIN statutory_component_rate r ON r.id = s.statutory_component_rate_id "
                         + "JOIN statutory_category_version v ON v.id = r.statutory_category_version_id "
                         + "JOIN statutory_category cat ON cat.id = v.statutory_category_id "
-                        + "WHERE c.worker_id = ? AND c.credit_date BETWEEN ? AND ? AND c.status IN " + PAYABLE_SQL
+                        + "WHERE c.worker_id = ? AND c.payroll_month = ? AND c.status IN " + PAYABLE_SQL
                         + " AND cat.code IN ('EPF', 'ESIC') GROUP BY r.report_field, s.paid_by",
                 (rs, n) -> Map.entry(rs.getString("report_field") + "|" + rs.getString("paid_by"),
                         new BigDecimal[] {rs.getBigDecimal("wages"), rs.getBigDecimal("amount")}),
-                workerId, OCT_1, OCT_31).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+                workerId, OCT_1).stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 }

@@ -17,44 +17,45 @@ public interface PayrollCreditStatutoryRepository extends JpaRepository<PayrollC
     List<PayrollCreditStatutory> findByPayrollCreditIdIn(Collection<UUID> payrollCreditIds);
 
     /**
-     * What an assignment's HELD credits in a date range have already taken on some statutory rows, summed per row:
-     * the credit writer adds it to the month's running totals for the next HELD credit of the same trial, so the
-     * trial's held days see each other under a monthly ceiling (they are added to the totals only on release).
-     * Returned as {@code [statutoryComponentId, sum(amount)]} pairs.
+     * What an assignment's HELD credits of one payroll month (the 1st of the month) have already taken on some
+     * statutory rows, summed per row: the credit writer adds it to that month's running totals for the next HELD
+     * credit of the same trial, so the trial's held days see each other under a monthly ceiling (they are added to the
+     * totals only on release). Returned as {@code [statutoryComponentId, sum(amount)]} pairs.
      */
     @Query("select s.statutoryComponentId, sum(s.amount) from PayrollCreditStatutory s, PayrollCredit c "
             + "where c.id = s.payrollCreditId and c.vacancyApplicationId = :vacancyApplicationId "
             + "and c.status = in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.HELD "
-            + "and c.creditDate between :from and :to and s.statutoryComponentId in :componentIds "
+            + "and c.payrollMonth = :payrollMonth and s.statutoryComponentId in :componentIds "
             + "group by s.statutoryComponentId")
     List<Object[]> sumHeldByComponent(@Param("vacancyApplicationId") UUID vacancyApplicationId,
-                                      @Param("from") LocalDate from, @Param("to") LocalDate to,
+                                      @Param("payrollMonth") LocalDate payrollMonth,
                                       @Param("componentIds") Collection<UUID> componentIds);
 
     /** One payer's statutory lines of a batch of credits (the earning calendar shows the worker's own, in one query). */
     List<PayrollCreditStatutory> findByPayrollCreditIdInAndPaidBy(Collection<UUID> payrollCreditIds, PaidBy paidBy);
 
     /**
-     * Each worker's statutory lines over a company's credits in these statuses across a date range, summed by the
-     * database per (worker, statutory row, rate row, payer): the salary sheet. The rate row is kept apart (with the
-     * latest date it was used) so the caller can name each statutory row as its newest rate row does; a month that
-     * crosses a law change has two rate rows for one statutory row.
+     * Each worker's statutory lines over a company's credits of one payroll month (the 1st of the month) in these
+     * statuses, summed by the database per (worker, statutory row, rate row, payer): the salary sheet. The rate row is
+     * kept apart (with the latest work date it was used on) so the caller can name each statutory row as its newest
+     * rate row does; a month that crosses a law change, or holds a late day of an earlier month, has two rate rows for
+     * one statutory row.
      */
     @Query("select c.workerId as workerId, s.statutoryComponentId as statutoryComponentId, "
             + "s.statutoryComponentRateId as statutoryComponentRateId, s.paidBy as paidBy, sum(s.amount) as amount, "
             + "max(c.creditDate) as lastCreditDate "
             + "from PayrollCreditStatutory s, PayrollCredit c where s.payrollCreditId = c.id "
-            + "and c.companyId = :companyId and c.creditDate between :from and :to and c.status in :statuses "
+            + "and c.companyId = :companyId and c.payrollMonth = :payrollMonth and c.status in :statuses "
             + "group by c.workerId, s.statutoryComponentId, s.statutoryComponentRateId, s.paidBy")
-    List<WorkerRateTotal> sumByWorkerAndRate(@Param("companyId") UUID companyId, @Param("from") LocalDate from,
-                                             @Param("to") LocalDate to,
+    List<WorkerRateTotal> sumByWorkerAndRate(@Param("companyId") UUID companyId,
+                                             @Param("payrollMonth") LocalDate payrollMonth,
                                              @Param("statuses") Collection<PayrollCreditStatus> statuses);
 
     /**
-     * Each worker's statutory lines over a company's credits in these statuses across a date range, summed by the
-     * database per (worker, category, report field, payer), for the categories asked for (the ECR / ESIC file: EPF
-     * and ESIC). {@code wages} is the sum of the lines' bases, {@code amount} the sum of their amounts. The report field
-     * and category come from the rate row each line used.
+     * Each worker's statutory lines over a company's credits of one payroll month (the 1st of the month) in these
+     * statuses, summed by the database per (worker, category, report field, payer), for the categories asked for (the
+     * ECR / ESIC file: EPF and ESIC). {@code wages} is the sum of the lines' bases, {@code amount} the sum of their
+     * amounts. The report field and category come from the rate row each line used.
      */
     @Query("select c.workerId as workerId, cat.code as categoryCode, r.reportField as reportField, "
             + "s.paidBy as paidBy, sum(s.baseAmount) as wages, sum(s.amount) as amount "
@@ -62,11 +63,11 @@ public interface PayrollCreditStatutoryRepository extends JpaRepository<PayrollC
             + "StatutoryCategoryVersion v, StatutoryCategory cat "
             + "where s.payrollCreditId = c.id and r.id = s.statutoryComponentRateId "
             + "and v.id = r.statutoryCategoryVersionId and cat.id = v.statutoryCategoryId "
-            + "and c.companyId = :companyId and c.creditDate between :from and :to and c.status in :statuses "
+            + "and c.companyId = :companyId and c.payrollMonth = :payrollMonth and c.status in :statuses "
             + "and cat.code in :categoryCodes "
             + "group by c.workerId, cat.code, r.reportField, s.paidBy")
     List<WorkerReportFieldTotal> sumByWorkerAndReportField(@Param("companyId") UUID companyId,
-                                                           @Param("from") LocalDate from, @Param("to") LocalDate to,
+                                                           @Param("payrollMonth") LocalDate payrollMonth,
                                                            @Param("statuses") Collection<PayrollCreditStatus> statuses,
                                                            @Param("categoryCodes") Collection<String> categoryCodes);
 
@@ -83,7 +84,7 @@ public interface PayrollCreditStatutoryRepository extends JpaRepository<PayrollC
 
         BigDecimal getAmount();
 
-        /** The latest credit date this rate row was used on (picks the name to show). */
+        /** The latest credit (work) date this rate row was used on (picks the name to show). */
         LocalDate getLastCreditDate();
     }
 

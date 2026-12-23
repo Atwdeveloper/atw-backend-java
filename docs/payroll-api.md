@@ -11,8 +11,12 @@ Pay Structure has an active Overtime Pay, and Bonus and Earned Leave can no long
 (22 Dec 2026)** moves attendance approvals onto separate decisions (`docs/attendance-api.md` §2.2): what payroll
 pays for overtime, Piece Rate units and week-off work now follows them, and Payroll Settings has two new keys.
 **The follow-up to step 1h-2 (23 Dec 2026)** makes those two keys set one check-out closing time, and the vacancy
-pay quote now blocks overtime that could never be recorded. Read the "Changes in the follow-up to step 1h-2",
-"Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
+pay quote now blocks overtime that could never be recorded. **Step 1h-3 (23 Dec 2026)** credits each attendance
+day in the background as soon as it becomes final, and gives every credit a **payroll month** (`payrollMonth`, the
+month it is paid in) next to its work date (`creditDate`): a late credit for an already fully closed month is paid
+in the next month that isn't, and a month can be closed only once it has ended. Read the "Changes in step 1h-3",
+"Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking
+changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
@@ -22,6 +26,46 @@ pay quote now blocks overtime that could never be recorded. Read the "Changes in
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Changes in step 1h-3 (23 Dec 2026)
+>
+> Credits on events, the payroll month and the month close (plan `docs/payroll-redesign-plan.md` §18 AP-2 to AP-4,
+> AP-7; migration `V79`). One new response field (`payrollMonth`), one new query parameter and `sort` value on the
+> credit list, and one new `422` on the month close; no endpoint was added or removed.
+>
+> 1. **Every credit has a payroll month** (AP-2). `payrollMonth` (`yyyy-MM`) is the month a credit is paid in: its
+>    pay slip, salary sheet, ECR/ESIC file and month close. `creditDate` stays the day worked, which picks the
+>    rates, minimum wage and settings. They are the same month unless the company's work month was already
+>    **fully closed** when the credit was made (a day approved late) or released from `HELD` (a trial passed
+>    late): then it is paid in the first later month that isn't fully closed. A credit made while its month is
+>    only earnings-closed (from the 1st to billing day) still counts in that month and starts `EARNINGS_CLOSED`.
+>    It is on `PayrollCreditResponse` (the credit list, the detail and the pay slip's `lineItems`) and on every
+>    earning calendar row. (§4, §6.1)
+> 2. **The credit list filters and sorts by it** (AP-7): new query parameter `payrollMonth` (`yyyy-MM`,
+>    combinable with the `creditDateFrom` / `creditDateTo` work-date bounds) and new `sort` value
+>    `payrollMonth`. (§6.1)
+> 3. **Reports by payroll month, the calendar by work date** (AP-7). The pay slip, salary sheet and ECR/ESIC file
+>    take `month` as the payroll month (a late day of an earlier month is on the month it is paid in); the earning
+>    calendar takes `month` as the work month and shows each row's `payrollMonth`. Once a company fully closes a
+>    month, its salary sheet and ECR/ESIC file for it never change; a worker's pay slip spans every company the
+>    worker had credits under, so it can still change while another of them hasn't fully closed the month. A
+>    salary sheet's `creditDaysCount` can now exceed the days in the month. (§6.5)
+> 4. **Held credits are released into a month that is still open** (AP-2). A trial passed after its month was
+>    fully closed no longer leaves `OPEN` credits stranded in a closed month: each released credit moves into the
+>    first month, from its own payroll month on, that isn't fully closed, and its running totals (the PF wage
+>    ceiling) are added there. (§4)
+> 5. **A month can be closed only once it has ended** (AP-7). Both close actions answer
+>    `422 BUSINESS_RULE_VIOLATION` for a month that hasn't ended yet (India time): "December 2026 hasn't ended
+>    yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027." (`close-fully` gives the same
+>    message). The `500` for a month in the wrong state is unchanged. (§6.4)
+> 6. **Credits on events** (AP-4). Attendance days are credited in the background as soon as they become final
+>    (a check-out, an approval or a rejection, a self-approved entry or units), not by the sweep; the sweep
+>    (`POST /api/v1/admin/payroll/credits/sweep`) is the "retry now" behind that. On the attendance side a
+>    credited day is locked (`422 DAY_CREDITED`, AP-6). A `SALARY_DAY` paid day off for a rejected manual entry's
+>    `WEEK_OFF` row carries that row's `attendanceId` (AP-3, §5). (`docs/attendance-api.md` §2.4, §4.6)
+> 7. **Existing data (`V79`):** every existing credit got its work month as payroll month. An `OPEN` credit made
+>    in an already fully closed month before this change (plan §18 AI-24) stays in that month; re-seed to clear
+>    it. The AI-24 note in §6.4 is superseded.
 
 > ## Changes in the follow-up to step 1h-2 (23 Dec 2026)
 >
@@ -72,7 +116,8 @@ pay quote now blocks overtime that could never be recorded. Read the "Changes in
 > 3. **The sweep waits on every pending attendance decision.** A day with any decision still pending (manual
 >    entry, forgotten check-out, late arrival, normal day, overtime or week-off work) waits as `APPROVAL_PENDING`;
 >    a Piece Rate day whose units are not recorded yet or not decided yet waits as `UNITS_PENDING`. Each day is
->    still credited once, complete (plan §18 AO-1); crediting on events comes with step 1h-3. (`docs/attendance-api.md` §4.6)
+>    still credited once, complete (plan §18 AO-1); crediting on events came with step 1h-3, which superseded
+>    this item (see "Changes in step 1h-3" above). (`docs/attendance-api.md` §4.6)
 > 4. **The sweep walks a day only once its shift has ended** — the attendance close-out's boundary, one shared
 >    rule (plan §18 AO-19). Day shifts are walked up to yesterday as before; on a night shift (22:00–06:00) a run
 >    before 06:00 stops at the day before yesterday, so a Salary week-off yesterday is paid, and an assignment
@@ -290,27 +335,35 @@ below.
 
 | Status | Meaning | Entered from | Advanced by |
 |---|---|---|---|
-| **`HELD`** | Computed and saved with its real, final amount, but **not yet payable**. Only ever applies to a credit that belongs to an **unpaid** trial (`Vacancy.trialPeriodPaid == false`) the worker has not passed yet. | Set when the credit is saved, whenever `!trialPeriodPaid && !trialPassed` on that sweep — applied uniformly to every credit the day produces (`DAY`/`SALARY_DAY`/`WEEK_OFF_WORK`/`OVERTIME`), never to just one. The credit's `trial` flag is a separate label (the day is inside the trial window). | The sweep: `release()` → `OPEN` once the trial is passed, or `forfeit()` → `FORFEITED` when the assignment finishes first |
-| **`OPEN`** | Just computed (paid-trial or passed-trial credits start here directly), or just released from `HELD`. This credit's company+month is still open. | Construction default, or `release()` from `HELD` | `markEarningsClosed()` → `EARNINGS_CLOSED`, or `markFullyClosed()` → `PENDING_WALLET_CREDIT` directly |
-| **`EARNINGS_CLOSED`** | This credit's company+month reached the Sec 9.2 **first** close ("earnings close" — salary workers' approved pending earnings become withdrawable). Stamped with `payrollMonthCloseId`. | `markEarningsClosed()`, called in bulk by `POST .../month-close/.../close-earnings` for every then-`OPEN` credit in that company+month | `markFullyClosed()` → `PENDING_WALLET_CREDIT` |
-| **`PENDING_WALLET_CREDIT`** | This credit's company+month reached the Sec 9.2 **second** close ("full close" / billing). Named for what *should* happen next — no wallet module exists yet in this codebase to actually move money, so this is the credit's **final, stable state for now**. | `markFullyClosed()`, called in bulk by `POST .../month-close/.../close-fully` for every credit **not already** `PENDING_WALLET_CREDIT` (i.e. both still-`OPEN` and `EARNINGS_CLOSED`) | Terminal — nothing in this codebase advances it further |
+| **`HELD`** | Computed and saved with its real, final amount, but **not yet payable**. Only ever applies to a credit that belongs to an **unpaid** trial (`Vacancy.trialPeriodPaid == false`) the worker has not passed yet. | Set when the credit is saved, whenever `!trialPeriodPaid && !trialPassed` when it is made (by the background credit or the sweep) — applied uniformly to every credit the day produces (`DAY`/`SALARY_DAY`/`WEEK_OFF_WORK`/`OVERTIME`), never to just one. The credit's `trial` flag is a separate label (the day is inside the trial window). Its `payrollMonth` is provisional until it is released (since step 1h-3). | `release()` once the trial is passed (by the background credit of the day that passes it, or the sweep) → `OPEN`, or `EARNINGS_CLOSED` when the month it is released into has its earnings closed; since step 1h-3 that is the first month, from its own payroll month on, that isn't fully closed. Or `forfeit()` → `FORFEITED` when the assignment finishes first (the sweep) |
+| **`OPEN`** | Just computed (paid-trial or passed-trial credits start here directly), or just released from `HELD`. This credit's company and payroll month are still open. | Construction default (a credit made while its payroll month's earnings are closed starts `EARNINGS_CLOSED` instead, since step 1h-3), or `release()` from `HELD` | `markEarningsClosed()` → `EARNINGS_CLOSED`, or `markFullyClosed()` → `PENDING_WALLET_CREDIT` directly |
+| **`EARNINGS_CLOSED`** | This credit's company and payroll month reached the Sec 9.2 **first** close ("earnings close" — salary workers' approved pending earnings become withdrawable). Stamped with `payrollMonthCloseId`. | `markEarningsClosed()`, called in bulk by `POST .../month-close/.../close-earnings` for every then-`OPEN` credit of that company paid in that month; since step 1h-3 also at once, for a credit made or released while its payroll month's earnings are closed | `markFullyClosed()` → `PENDING_WALLET_CREDIT` |
+| **`PENDING_WALLET_CREDIT`** | This credit's company and payroll month reached the Sec 9.2 **second** close ("full close" / billing). Named for what *should* happen next — no wallet module exists yet in this codebase to actually move money, so this is the credit's **final, stable state for now**. | `markFullyClosed()`, called in bulk by `POST .../month-close/.../close-fully` for every credit **not already** `PENDING_WALLET_CREDIT` (i.e. both still-`OPEN` and `EARNINGS_CLOSED`) | Terminal — nothing in this codebase advances it further |
 | **`FORFEITED`** | This credit's unpaid trial **failed**: the assignment finished (it ended, or its vacancy's end date passed) before the trial was passed. The worker never receives this amount. Kept only for audit/traceability. | `forfeit()`, called by the sweep when it settles a finished assignment (`docs/attendance-api.md` §4.6) | Terminal |
 
 **Where this matters elsewhere in this document:**
 - `GET /payroll/credits` and `GET /payroll/credits/{id}` return every status unfiltered unless you pass the
   `statuses` query filter yourself — including `HELD` and `FORFEITED` rows.
-- **Running totals** (`payroll_running_total`: what a worker already paid this month on a statutory row with a
-  wage ceiling, Employee PF today, across all companies — it caps that row at ₹1,800 a month): a `HELD` credit
-  is worked out against the totals as they stand but is **not added** to them until it is released; a
-  `FORFEITED` credit is never added (plan §18 N, AI-14). Known limit: a release can push a month over the cap if
-  other credits used the headroom in the meantime (Phase 2 corrections can fix it).
+- **Running totals** (`payroll_running_total`: what a worker already paid in a month on a statutory row with a
+  wage ceiling, Employee PF today, across all companies — it caps that row at ₹1,800 a month): since step 1h-3
+  they belong to the credit's **payroll month** (the ceiling, rate and rounding still come from the work date's
+  rate row). A `HELD` credit is worked out against the totals plus the same trial's earlier `HELD` credits of
+  that month, but is **not added** to them until it is released, and then it is added in the month it is
+  released into, as saved; a `FORFEITED` credit is never added (plan §18 N, AI-14). Since step 1h-3 an `OPEN`
+  credit of an assignment whose unpaid trial still has `HELD` credits in its payroll month (the trial was
+  passed a moment ago, and their release follows) is worked out against those too, so the release still fits
+  under the cap (plan §18 AP-2). Known limit: a release can push a month over the cap if another assignment's
+  credits used the headroom in the meantime (Phase 2 corrections can fix it).
 - `POST .../close-earnings` only ever touches `OPEN` credits; `POST .../close-fully` only ever touches
-  `OPEN`+`EARNINGS_CLOSED` credits. **`HELD` credits are silently skipped by both** — a month can be fully
-  closed while credits for that same company+month are still sitting `HELD`, pending a trial outcome (see
-  Open Questions).
+  `OPEN`+`EARNINGS_CLOSED` credits — in both cases those whose **payroll month** is the closed month (since
+  step 1h-3). **`HELD` credits are silently skipped by both** — a month can be fully closed while credits for
+  that same company and month are still sitting `HELD`, pending a trial outcome. Since step 1h-3 that no longer
+  strands them: a credit released after its month was fully closed moves into the first later month that
+  isn't (Open Questions item 2).
 - **Reports (changed in step 1f):** payslip, salary sheet and ECR/ESIC sum **payable** credits only (`OPEN`,
   `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`) — `HELD` and `FORFEITED` are left out. The earning calendar
   still lists every credit, each with its `status`, so a screen can show "pending trial" and "forfeited" days.
+  Since step 1h-3 the three go by payroll month and the earning calendar by work date (§6.5).
 
 ---
 
@@ -322,7 +375,7 @@ below.
 | Value | Meaning | Produced today? |
 |---|---|---|
 | `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Since step 1h a part day is paid by its **share of the shift** (plan §18 AJ-8): the minutes present inside the shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion. A check-in within the grace counts from the shift start; time before the shift or after its end is never paid here (after the end only overtime pays). Daily = day rate × share; Hourly = rate × the shift's paid hours × share; Piece Rate = units × rate (only its minimum-wage floor shrinks by the share). Since step 1h-2 the Piece Rate units are the **approved** units: the count an approver allowed on the day's `UNITS` decision (perhaps fewer than recorded), or 0 when the units were rejected — the minimum-wage top-up still applies then when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (plan §18 AN-4). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch, present 13:00–18:00 → 300/540 × ₹800 = ₹444.44. A worked day with no minute inside the shift gets no day credit, only its overtime (counted from the check-in), except a Piece Rate day, whose approved units are still paid (with no minimum-wage floor). | Yes |
-| `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in). | Yes |
+| `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in) — except the paid day off of a `WEEK_OFF` row (a manual entry rejected on a week-off day, since step 1h-3, plan §18 AP-3), which carries that row's id. A week-off nobody worked is paid only by the payroll sweep, never by the background credit. | Yes |
 | `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). Overtime is recorded only at a check-out, and a day takes its check-out only until its closing time (the earlier of the shift end + the cut-off and the next date's check-in opening, `docs/attendance-api.md` §2.1); a forgotten check-out records none. Since the follow-up to step 1h-2, publish refuses a vacancy whose overtime could never be recorded before that time (§6.12). | Yes |
 | `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
 | `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
@@ -331,11 +384,14 @@ below.
 **Rules that hold for every credit type:**
 - **One day can make up to three credits:** the day's own (`DAY` or `SALARY_DAY`), `WEEK_OFF_WORK` on a worked
   week-off, and `OVERTIME`. An Extra Pay credit whose total comes to ₹0 is not saved.
-- **A worked day is credited once nothing on it waits for a decision** (step 1h-2): the sweep holds a day while
-  any of its attendance decisions is pending, a pending overtime or week-off decision included, and a Piece Rate
-  day until its units are decided — so a day's credits are made together, once — and it walks a day only once
-  the day's shift has ended (a night shift's day: the next morning, plan §18 AO-19). See
-  `docs/attendance-api.md` §2.2, §4.6.
+- **A worked day is credited as soon as it is final** (since step 1h-3, plan §18 AP-4): in the background,
+  moments after the check-out, approval, rejection, or self-approved entry or units that makes it final — once
+  nothing that holds the day is pending (a manual entry, forgotten check-out, late arrival or normal day
+  decision) and, on Piece Rate, its units are decided. A pending overtime or week-off decision holds only its
+  own credit: the `OVERTIME` / `WEEK_OFF_WORK` credit is added once that decision is approved (none when it is
+  rejected). The payroll sweep is the retry behind it, and walks a day only once the day's shift has ended (a
+  night shift's day: the next morning, plan §18 AO-19). In step 1h-2 the sweep held the whole day while any of
+  its decisions was pending. See `docs/attendance-api.md` §2.2, §2.4, §4.6.
 - **`trial` is a label, not a type.** `trial: true` means the day falls inside the vacancy's trial window.
   Whether the money is payable is the `status` (§4): `HELD` while an unpaid trial is not yet passed.
 - **Deductions only on the day credit of a worked day** — never on an Extra Pay credit and never on a Salary
@@ -349,7 +405,8 @@ below.
 
 `vacancyApplicationId` + `creditDate` + `creditType` together form this row's idempotency/uniqueness key (DB
 unique index `uq_payroll_credit_app_date_type`) — a day credit, its `WEEK_OFF_WORK` and its `OVERTIME` sibling
-for the same date are separate rows, each unique, so running the sweep again never pays a day twice.
+for the same date are separate rows, each unique, so neither running the sweep again nor a day reaching payroll
+from both the background credit and the sweep ever pays a day twice.
 
 ---
 
@@ -358,8 +415,10 @@ for the same date are separate rows, each unique, so running the sweep again nev
 ### 6.1 Credits (read-only) — `/api/v1/admin/payroll/credits`
 
 `AdminPayrollCreditController` is deliberately **read-only**: there is no create/update/delete endpoint
-here. A credit is only ever produced by the attendance module's sweep (a different controller,
-`AdminPayrollSweepController.sweep`) or advanced by the month-close endpoints in §6.4. This is the per-credit
+here. A credit is only ever produced by payroll's credit writer — in the background as each attendance day
+becomes final (since step 1h-3), and by the attendance module's sweep (a different controller,
+`AdminPayrollSweepController.sweep`) — and only advanced by the trial's release or forfeit and the month-close
+endpoints in §6.4. This is the per-credit
 audit trail behind every report in §6.5 — this table "grows without bound over time (one row per worked day
 per assignment)", per the service's own comment, so pagination here is a genuine scalability control.
 
@@ -381,16 +440,25 @@ Request — all query params optional except pagination:
 | `creditTypes` | `Set<CreditType>` | repeatable, multiselect (§5). `TRIAL` / `FESTIVAL` no longer exist → 400 `VALIDATION_ERROR` |
 | `statuses` | `Set<PayrollCreditStatus>` | repeatable, multiselect (§4) |
 | `trial` | boolean | **New in step 1f.** `true` = only credits inside a trial window, `false` = only the others, absent = both. (Replaces filtering on the old `TRIAL` type.) |
-| `creditDateFrom` | ISO-8601 date | first date to include |
-| `creditDateTo` | ISO-8601 date | last date to include |
-| `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `creditType`, `status`, `netAmount`, `createdAt`. Global ceiling: default page size 100, max 500. |
+| `creditDateFrom` | ISO-8601 date | first work date to include |
+| `creditDateTo` | ISO-8601 date | last work date to include |
+| `payrollMonth` | `yyyy-MM` | **New in step 1h-3.** Only the credits paid in that month (their `payrollMonth`), whatever their work date. Combinable with `creditDateFrom` / `creditDateTo`, which filter the work date |
+| `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `payrollMonth` (since step 1h-3), `creditType`, `status`, `netAmount`, `createdAt`. Global ceiling: default page size 100, max 500. |
 
 Every filter is independently optional and AND-combined — an absent filter is simply never applied (not
 "match nothing"); with every filter absent, the query is genuinely unfiltered.
 
 > **Date range (fixed in step 1f):** `creditDateFrom` and `creditDateTo` now work on their own too — only
 > `creditDateFrom` = from that date on, only `creditDateTo` = up to that date, both = between them (inclusive).
-> Before step 1f a lone date was silently ignored.
+> Before step 1f a lone date was silently ignored. They filter the work date (`creditDate`); to list what is paid
+> in a month, use `payrollMonth` (since step 1h-3).
+
+> **Two dates per credit (since step 1h-3, plan §18 AP-2):** `creditDate` is the day worked and `payrollMonth`
+> the month it is paid in (its pay slip, salary sheet, ECR/ESIC file and month close). They are the same month
+> unless the company's work month was already fully closed when the credit was made (e.g. a day approved late)
+> or released from `HELD` (a trial that passed late): then it is paid in the first later month that isn't fully
+> closed. A credit made while its month is only earnings-closed (from the 1st to billing day) still counts in
+> that month and starts `EARNINGS_CLOSED`.
 
 Response: `ApiResponse<PageResponse<PayrollCreditResponse>>`. Each row (`PayrollCreditResponse`, also used for
 the payslip's `lineItems`):
@@ -398,8 +466,9 @@ the payslip's `lineItems`):
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `vacancyApplicationId`, `workerId`, `companyId` | UUID | |
-| `attendanceId` | UUID, omitted when empty | the attendance row the credit came from; **left out for a Salary week-off** (nobody checked in) |
-| `creditDate` | date | |
+| `attendanceId` | UUID, omitted when empty | the attendance row the credit came from; **left out for a Salary week-off** (nobody checked in) — except the paid day off of a `WEEK_OFF` row (since step 1h-3, §5), which keeps that row's id |
+| `creditDate` | date | the day worked (the work date): it picks the rates, minimum wage and settings; the earning calendar lists the credit on this date |
+| `payrollMonth` | `yyyy-MM` | **New in step 1h-3.** The month the credit is paid in: its pay slip, salary sheet, ECR/ESIC file and month close. Normally the work month; a credit made, or released from `HELD`, after the company's work month was fully closed is paid in the first later month that isn't fully closed |
 | `creditType` | `CreditType` | §5 |
 | `trial` | boolean | the day is inside the vacancy's trial window (a label — payability is `status`) |
 | `status` | `PayrollCreditStatus` | §4 |
@@ -427,6 +496,7 @@ deduction. Empty fields are left out of the JSON (the API omits nulls everywhere
   "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
   "attendanceId": "b2222222-2222-4222-8222-222222222222",
   "creditDate": "2026-10-05",
+  "payrollMonth": "2026-10",
   "creditType": "DAY",
   "trial": false,
   "status": "OPEN",
@@ -448,7 +518,8 @@ statutory base), `"totalDeductionsApplied": 0.000000`, `"netAmount": 125.000000`
 
 Errors (beyond the cross-cutting set in §1): none beyond `VALIDATION_ERROR` (bad sort field, or a query
 param that fails type conversion — a malformed UUID, an unrecognized `CreditType`/`PayrollCreditStatus`
-token such as the removed `TRIAL`, a `trial` value that is not `true`/`false`, or a non-ISO-8601 date).
+token such as the removed `TRIAL`, a `trial` value that is not `true`/`false`, a non-ISO-8601 date, or a
+`payrollMonth` that isn't `yyyy-MM`).
 
 #### `GET /{id}`
 **Permission:** `payroll.view_credits` — the **identical** code as list; there is no separate, finer-grained
@@ -751,11 +822,21 @@ separate reporting concern (that is §6.5's `payroll.view_reports`).
 There is no list endpoint on this controller at all — every action reads or mutates exactly one
 `(companyId, yearMonth)` row, so the list-vs-get DTO question does not arise here.
 
-> **Late credits (unchanged in step 1f, plan §18 AI-24):** the sweep still creates a credit dated in an
-> already-closed month as `OPEN` (e.g. a day whose approval came after the close). If the month is only
-> earnings-closed, the later `close-fully` still moves it; if the month is already fully closed, it stays
-> `OPEN`. Proper late items ("corrections in the next month") are Phase 2. Watch for `OPEN` credits in a
-> closed month when reconciling.
+> **Late credits (since step 1h-3, plan §18 AP-2; supersedes the AI-24 note of step 1f):** a credit always keeps
+> its work date (`creditDate`) but is closed with its **payroll month** (`payrollMonth`, §6.1). A credit made
+> while its work month is only earnings-closed (e.g. a day approved after the earnings close) counts in that
+> month and starts `EARNINGS_CLOSED` with that month's `payrollMonthCloseId`, so the full close moves it. A
+> credit made, or released from `HELD`, after its work month was **fully** closed is paid in the first later
+> month that isn't fully closed, and closed with that month. So a month the company has fully closed never gets a
+> new credit of that company, and its salary sheet and ECR/ESIC file never change; a worker's pay slip spans
+> every company the worker had credits under, so it can still change while another of them hasn't fully closed
+> the month. (Before step 1h-3 such a credit was created `OPEN` inside the closed month and stayed
+> there; `V79` left those old rows where they were — re-seed development data to clear them.)
+>
+> **Only a month that has ended can be closed** (since step 1h-3, plan §18 AP-7): both close actions check it in
+> India time, right after the company check — `422 BUSINESS_RULE_VIOLATION` "December 2026 hasn't ended yet, so
+> it can't be closed. Its earnings can be closed from 1 Jan 2027." So a month can be closed from the 1st of the
+> next month. Disable both close buttons until then.
 
 #### `GET /{companyId}/{yearMonth}`
 **Permission:** `payroll.close_month`
@@ -792,18 +873,25 @@ Business rules:
 - Serialized via a Postgres transaction-scoped advisory lock keyed on `(companyId, yearMonth)`, acquired
   *before* the find-or-create, plus a pessimistic row lock afterward — specifically prevents two concurrent
   first-ever close attempts from both missing the lookup and both trying to insert.
-- Every then-`OPEN` credit for this company+month moves to `EARNINGS_CLOSED` (stamped with
+- **The month must have ended** (India time; since step 1h-3, plan §18 AP-7) — checked after the company and
+  before anything else; on the month's last day or earlier it is `422 BUSINESS_RULE_VIOLATION`, e.g.
+  "December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027."
+- Every then-`OPEN` credit of this company **paid in this month** (its `payrollMonth`, since step 1h-3: the
+  month's own days, and any earlier month's day paid in it) moves to `EARNINGS_CLOSED` (stamped with
   `payrollMonthCloseId`). `HELD`, `FORFEITED`, and already-`PENDING_WALLET_CREDIT` credits are simply
   excluded from the query — never a precondition failure, just silently skipped.
+- A day approved after the earnings close and before the full close (from the 1st to billing day) still counts
+  in this month: its credit is made `EARNINGS_CLOSED` at once, and the full close moves it.
 - **No anomaly check exists anywhere in this path** (confirmed by reading `PayrollMonthCloseService` in
   full — zero references to `PayrollAnomaly`).
 
-Errors: `RESOURCE_NOT_FOUND` (company doesn't exist). `INTERNAL_ERROR` (500) — **deliberately**, not a 422 —
-if this month is not currently `OPEN` (e.g. a repeat call after it's already `EARNINGS_CLOSED`): the entity
-throws a plain `IllegalStateException`, which has no dedicated handler in `GlobalExceptionHandler` and falls
-through to the generic catch-all. This is an explicit design choice ("close a month twice is an operator
-mistake, not an expected business outcome a typed 422 needs to describe to an end user" — the service's own
-documented reasoning), not an oversight.
+Errors, in this order: `RESOURCE_NOT_FOUND` (company doesn't exist). `BUSINESS_RULE_VIOLATION` (422, since step
+1h-3) — the month hasn't ended yet (India time), with the message above. `INTERNAL_ERROR` (500) —
+**deliberately**, not a 422 — if this month is not currently `OPEN` (e.g. a repeat call after it's already
+`EARNINGS_CLOSED`): the entity throws a plain `IllegalStateException`, which has no dedicated handler in
+`GlobalExceptionHandler` and falls through to the generic catch-all. This is an explicit design choice ("close a
+month twice is an operator mistake, not an expected business outcome a typed 422 needs to describe to an end user" —
+the service's own documented reasoning), not an oversight.
 
 #### `POST /{companyId}/{yearMonth}/close-fully`
 **Permission:** `payroll.close_month`
@@ -820,17 +908,28 @@ Business rules:
   protection as close-earnings.
 - Can only run from `EARNINGS_CLOSED` — **cannot** be called directly from `OPEN` (close-earnings must run
   first).
-- Every credit **not already** `PENDING_WALLET_CREDIT` (both still-`OPEN` and `EARNINGS_CLOSED`) moves to
-  `PENDING_WALLET_CREDIT`. `HELD`/`FORFEITED` are again excluded, not blocked.
+- The month must have ended (India time), as for close-earnings: `422 BUSINESS_RULE_VIOLATION` with the same
+  message (since step 1h-3).
+- Every credit **paid in this month** (its `payrollMonth`) and **not already** `PENDING_WALLET_CREDIT` (both
+  still-`OPEN` and `EARNINGS_CLOSED`) moves to `PENDING_WALLET_CREDIT`. `HELD`/`FORFEITED` are again excluded,
+  not blocked.
+- **After the full close nothing more of this company counts in this month** (since step 1h-3, plan §18 AP-2),
+  so its salary sheet and ECR/ESIC file never change (a worker's pay slip spans every company, so it can still
+  change while another of the worker's companies hasn't fully closed the month). A credit made later for one
+  of its days (a late approval, or an unpaid trial that passes later) keeps its work date (`creditDate`) but is
+  paid in the next month that isn't fully closed (its `payrollMonth`). A credit being written for this month
+  while the close runs either finishes first and is moved by the close, or waits for the close and then goes
+  to that next month.
 - `PENDING_WALLET_CREDIT` is each affected credit's actual final, stable state for now — no wallet module
   exists yet to move money further.
 - `FULLY_CLOSED` is **terminal** for this company+month — no code path anywhere reverts it. A later
   correction is designed to post as a brand-new `CORRECTION` credit in a later month, which is explicitly
   not wired this phase (see §5).
 
-Errors: `RESOURCE_NOT_FOUND` (company doesn't exist). `INTERNAL_ERROR` (500, same deliberate
-`IllegalStateException`-falls-through pattern) if this month is not currently `EARNINGS_CLOSED` (still
-`OPEN`, or already `FULLY_CLOSED`).
+Errors, in this order: `RESOURCE_NOT_FOUND` (company doesn't exist). `BUSINESS_RULE_VIOLATION` (422, since step
+1h-3) — the month hasn't ended yet (India time), with close-earnings' message. `INTERNAL_ERROR` (500, same
+deliberate `IllegalStateException`-falls-through pattern) if this month is not currently `EARNINGS_CLOSED`
+(still `OPEN`, or already `FULLY_CLOSED`).
 
 #### `POST /{companyId}/{yearMonth}/challan-details`
 **Permission:** `payroll.close_month`
@@ -866,9 +965,9 @@ Errors: `VALIDATION_ERROR` (all three body fields null, or `trrn`/`challanNumber
 
 | Value | Meaning |
 |---|---|
-| `OPEN` | Ordinary, ongoing — the attendance sweep keeps creating new credits for this company+month. |
-| `EARNINGS_CLOSED` | Reached by `close-earnings`. |
-| `FULLY_CLOSED` | Reached by `close-fully`. **Terminal** — no reopen operation exists anywhere in this codebase. |
+| `OPEN` | Ordinary, ongoing — new credits keep being paid in this company's month (made as attendance days become final, or by the sweep). |
+| `EARNINGS_CLOSED` | Reached by `close-earnings` (only once the month has ended). Still takes credits, e.g. a day approved before the full close: since step 1h-3 they start `EARNINGS_CLOSED`. |
+| `FULLY_CLOSED` | Reached by `close-fully`. **Terminal** — no reopen operation exists anywhere in this codebase. Since step 1h-3 it takes no new credit: a later credit for one of its days is paid in the next month that isn't fully closed. |
 
 ---
 
@@ -887,6 +986,14 @@ one company's one month of credits.
 > **Rounding:** month figures are CEILING-rounded to 2dp, each one on its own (§3), so a group list need not
 > add up to its total to the paisa; the earning calendar and `lineItems` keep the credits' 6dp values.
 
+> **By payroll month (since step 1h-3, plan §18 AP-7):** the pay slip, salary sheet and ECR/ESIC file take `month`
+> as the **payroll month** — the credits paid in that month (`payrollMonth`, §6.1): normally the days worked in
+> it, plus any day of an earlier month credited after that month was fully closed. Once a company fully closes a
+> month, its salary sheet and ECR/ESIC file never change; a worker's pay slip spans every company the worker had
+> credits under, so it can still change while another of them hasn't fully closed the month. The **earning
+> calendar** takes `month` as the **work month** — the days worked in it, whatever month they are paid in —
+> and shows each row's `payrollMonth`.
+
 > **Missing or malformed parameters, common to all four:** `workerId`/`month`/`companyId` are all
 > **required** query params with no `required = false`. Omitting one gives `VALIDATION_ERROR` (400)
 > `Missing parameter '{name}'` (`GlobalExceptionHandler` handles Spring's
@@ -897,13 +1004,14 @@ one company's one month of credits.
 #### `GET /payslip`
 **Permission:** `payroll.view_reports`
 
-Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required).
+Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required) — the **payroll month** (since step 1h-3):
+the credits paid in that month.
 
 Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 
 | Field | Shape | Notes |
 |---|---|---|
-| `workerId`, `workerCode`, `workerName`, `yearMonth` | | header |
+| `workerId`, `workerCode`, `workerName`, `yearMonth` | | header; `yearMonth` is the payroll month (since step 1h-3) |
 | `earnings[]` | `{payComponentId, name, kind, section, goesTo, amount}` | the month's earning lines summed per component and destination (`goesTo` = `WALLET` / `FUND`), sorted by section, then the component's place in the Pay Structure, then wallet before fund. `name` is the **payslip name** (the component's name when the payslip name is blank) and `kind` the component kind, both from the newest Pay Structure version the month's credits used. Overtime, night allowance and week-off work are lines here too (`section: EXTRA_PAY`) |
 | `workerStatutory[]` | `{statutoryComponentId, categoryCode, name, amount}` | the worker's statutory rows summed per row (e.g. Employee PF, Employee ESIC), sorted by category, then name |
 | `companyStatutory[]` | same shape | the company's statutory rows (Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity) — shown for information, never taken from the worker |
@@ -914,7 +1022,7 @@ Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 | `totalDeductions` | 2dp | |
 | `totalToFunds` | 2dp | **new**: the part of the gross paid into funds (e.g. Salary Bonus and EL), not to the wallet |
 | `totalNet` | 2dp | to the wallet |
-| `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest first, 6dp, unrounded |
+| `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest work date first, 6dp, unrounded; each keeps its work date (`creditDate`) and shows its `payrollMonth` |
 
 Removed in step 1f: `totalGrossEarning`, `totalBasic`, `totalHra`, `totalConveyance`, `totalBonus`, `totalEl`,
 `totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`,
@@ -971,6 +1079,10 @@ Business rules:
 - **One ATW slip per worker per month, aggregated across every company/assignment** that worker had a
   credit under that month — never scoped to one company.
 - Payable credits only (see the box above): a day still `HELD` in an unpaid trial appears once it is released.
+- **By payroll month** (since step 1h-3): a day of an earlier month credited after that month was fully closed
+  (approved late, or an unpaid trial released) is on this month's slip, with its own `creditDate`. Once a
+  company fully closes a month, its credits in it never change; the slip spans every company the worker had
+  credits under, so it can still change while another of them hasn't fully closed the month.
 - Every month figure is CEILING-rounded to 2dp on its own (§3); `lineItems` stays at full 6dp precision.
 - `workerId` existence **is** checked — an unknown or soft-deleted worker fails the whole request with a 404,
   rather than returning an empty payslip.
@@ -983,7 +1095,8 @@ missing `workerId`/`month`, see the note above).
 #### `GET /earning-calendar`
 **Permission:** `payroll.view_reports`
 
-Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required).
+Request: `workerId` (UUID, required), `month` (`yyyy-MM`, required) — the **work month** (the days worked;
+since step 1h-3 the other three reports take the payroll month).
 
 Response: `ApiResponse<List<EarningCalendarRowResponse>>` — one row per credit (**not** deduplicated per
 calendar date — a day with a `DAY` and an `OVERTIME` credit produces two rows for that date), **every status**,
@@ -992,7 +1105,8 @@ sorted by date, then credit type:
 | Field | Notes |
 |---|---|
 | `creditId` | **new**: the credit's id (open its detail with `GET /payroll/credits/{id}`) |
-| `creditDate` | name kept on purpose |
+| `creditDate` | the day worked; the calendar is by work date (name kept on purpose) |
+| `payrollMonth` | **new in step 1h-3**: the month the credit is paid in (`yyyy-MM`), so its pay slip, salary sheet and ECR/ESIC file. Normally the same month; a day credited after its month was fully closed is paid in the next month that isn't |
 | `companyId`, `companyName` | |
 | `jobType` | the credit's `creditType` (name kept on purpose) |
 | `trial` | **new** |
@@ -1011,6 +1125,7 @@ Example row (the overtime hour of the Example 1 day):
 {
   "creditId": "9e4d6ccb-eec7-559f-841e-dfefab25faa3",
   "creditDate": "2026-10-05",
+  "payrollMonth": "2026-10",
   "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
   "companyName": "Acme Builders Pvt Ltd",
   "jobType": "OVERTIME",
@@ -1043,7 +1158,8 @@ Errors: `VALIDATION_ERROR` (malformed or missing `workerId`/`month`, see the not
 #### `GET /salary-sheet`
 **Permission:** `payroll.view_reports`
 
-Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required).
+Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required) — the **payroll month** (since step
+1h-3): the credits paid in that month.
 
 Response: `ApiResponse<List<SalarySheetRowResponse>>` — one row per worker who had ≥1 payable credit at this
 company this month:
@@ -1051,7 +1167,7 @@ company this month:
 | Field | Notes |
 |---|---|
 | `workerId`, `workerCode`, `workerName` | |
-| `creditDaysCount` | **distinct dates** with a payable credit (changed in step 1f: a day with a `DAY` and an `OVERTIME` credit now counts once) |
+| `creditDaysCount` | **distinct work dates** among the month's payable credits (changed in step 1f: a day with a `DAY` and an `OVERTIME` credit now counts once). Since step 1h-3 the month is the payroll month, so a day of an earlier month paid this month counts too, and the count can exceed the days in the month |
 | `totalGross` | was `totalGrossEarning` |
 | `earnings[]` | **new**: `{payComponentId, name, kind, section, goesTo, amount}` — the earnings breakdown per component and destination (e.g. Bonus and EL, and whether they went to the wallet or a fund), in the payslip's order. Here `name` is the component's **name** (e.g. "Basic Pay"), not its payslip name |
 | `totalToFunds` | **new** |
@@ -1102,7 +1218,8 @@ missing params). Zero payable credits this month is `200` with an empty array, n
 #### `GET /ecr-esic-file`
 **Permission:** `payroll.view_reports`
 
-Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required).
+Request: `companyId` (UUID, required), `month` (`yyyy-MM`, required) — the **payroll month** (since step
+1h-3): the EPF/ESIC lines of the credits paid in that month; a fully closed month's file never changes.
 
 Response: `ApiResponse<List<EcrEsicRowResponse>>` — one row per worker with EPF or ESIC lines on this
 company's payable credits of the month:
@@ -1256,8 +1373,9 @@ check-in and the cut-off in force today, for the publish quote's overtime block,
 Rate minimum-wage top-up, the two Bonus/EL payout choices — "with each credit" or "into the fund" — the night
 shift window, Month days (saved in each credit's snapshot), **maximum total deductions** and the
 **minimum-wage wall**), and Pay Structures (legal limits, Try it assumptions). A missing value for a key a
-caller needs is an error, never a silent default: for the credit engine the day stops and the sweep reports
-`Payroll Settings are incomplete on {date}: set {labels}.` (`docs/attendance-api.md` §4.6).
+caller needs is an error, never a silent default: for the credit engine the day isn't credited and the sweep
+reports `Payroll Settings are incomplete on {date}: set {labels}.` (`docs/attendance-api.md` §4.6; since step 1h-3
+the background credit fails the same way and the day waits for the sweep, §2.4 there).
 
 ---
 
@@ -2300,10 +2418,11 @@ the status it already has succeeds (`200`) and says so.
 
 Payroll Settings, statutory versions and designation switches all **follow the date**: every lookup asks "what
 was in force on this date?". The vacancy module asks for **today** when publishing; the credit engine (§6.1)
-asks for the **`creditDate`** being computed, which can be in the past when the attendance sweep processes it
-late. Settings and switches can only be scheduled for a **future** date (statutory changes allow a past date
-only as a late government notice, §6.9). What a change can **never** do is reach back and change a result
-already computed and saved — a `PayrollCredit` row, once saved, is never recomputed by any code path.
+asks for the **`creditDate`** being computed (the work date), which can be in the past when a day is approved
+late or the attendance sweep retries it late — also when the credit is paid in a later payroll month (since
+step 1h-3, §6.4). Settings and switches can only be scheduled for a **future** date (statutory changes allow a
+past date only as a late government notice, §6.9). What a change can **never** do is reach back and change a
+result already computed and saved — a `PayrollCredit` row, once saved, is never recomputed by any code path.
 
 ---
 
@@ -2343,15 +2462,14 @@ because it may not be what the business actually wants.
    for every rate type. Payroll Settings (§6.6) give each key its own limits; the grace period keys allow 0 and
    check minimum ≤ default ≤ maximum instead.
 
-2. **A month can be fully closed while credits for that same company+month are still `HELD`.** Neither
-   `close-earnings` nor `close-fully` check for `HELD` credits — they simply exclude them from their own
-   queries rather than blocking. If a `HELD` credit later resolves to `OPEN` via the attendance sweep's
-   trial-outcome logic (which never checks `PayrollMonthCloseState`), it becomes a plain `OPEN` credit dated
-   inside an already-`FULLY_CLOSED` (terminal) month, with no further close action able to ever sweep it
-   forward. Nothing in the code says whether this is an accepted, low-probability edge case (trials assumed
-   to resolve well before full-close in practice) or a genuine gap. Step 1f keeps this behaviour and treats a
-   credit created late for a closed month the same way (created `OPEN`, plan §18 AI-24; late items become
-   Phase 2 corrections). (§4, §6.4)
+2. **Resolved in step 1h-3 (plan §18 AP-2): a credit released or made after its month was fully closed.** A
+   month can still be fully closed while credits of that company and month are `HELD` (the closes skip them),
+   but a credit released from `HELD` afterwards — or made late for one of the month's days, e.g. a late
+   approval — is now paid in the first later month that isn't fully closed (`payrollMonth`, §6.1), and that
+   month's closes move it. It no longer sits `OPEN` inside a terminal month. Worth knowing: a `HELD` credit's
+   `payrollMonth` is provisional until it is released (the release can move it to a later month), and the
+   `OPEN` credits made the old way before step 1h-3 (AI-24) stayed in their closed months — re-seed
+   development data to clear them. (§4, §6.4)
 
 3. **Resolved in step 1f: reports are no longer status-blind.** Payslip, salary sheet and ECR/ESIC sum only
    payable credits (`OPEN`, `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`); `HELD` and `FORFEITED` are left out. The
@@ -2424,12 +2542,12 @@ because it may not be what the business actually wants.
 
 15. **Product questions from step 1f, answered 22 Dec.** The step-1f build choices (plan §18 AI-1 to AI-32) and
     the PO's questions are in `docs/payroll-redesign-plan.md` §18 AI; the answers are in §18 AJ. Those that change
-    what these endpoints return: today a day waiting for approval holds back every later day's credits for that
-    assignment (still true after step 1h-2, where a day waits while any of its decisions is pending, a pending
-    overtime or week-off decision included, plan §18 AO-1); from step 1h-3 (credits on events) each day stands
-    alone (question 1, AJ-10); no gross pay cap per credit (question 2,
-    see 13 above); week-offs inside a run of absences are paid (no "sandwich" rule, question 6, confirmed); a
-    vacancy shorter than its unpaid trial forfeits all trial pay at the
-    end (question 7; since step 1g publish refuses a trial no worker could pass inside the vacancy's working days,
-    see `docs/vacancy-api.md`); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which
-    wage counts (question 8 stays with the CA). (§4, §5, §6.5)
+    what these endpoints return: since step 1h-3 (credits on events) each day stands alone — a day waiting for
+    approval no longer holds back the later days' credits of its assignment (question 1, AJ-10, plan §18 AP-4,
+    AP-8; through step 1h-2 it did), except a Salary week-off's paid day off, which still waits while an earlier
+    working day of the sweep's walk is open (a paid day off is never taken back); no gross pay cap per credit
+    (question 2, see 13 above); week-offs inside a run of absences are paid (no "sandwich" rule, question 6,
+    confirmed); a vacancy shorter than its unpaid trial forfeits all trial pay at the end (question 7; since
+    step 1g publish refuses a trial no worker could pass inside the vacancy's working days, see
+    `docs/vacancy-api.md`); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which wage
+    counts (question 8 stays with the CA). (§4, §5, §6.5)

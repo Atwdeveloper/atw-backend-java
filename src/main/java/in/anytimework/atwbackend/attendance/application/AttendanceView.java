@@ -16,6 +16,8 @@ import java.util.UUID;
  *
  * @param checkOutPrefilled the check-out was pre-filled at the shift end for a forgotten check-out (a permanent fact)
  * @param unitsCompleted    PIECE_RATE only: null until recorded - see {@code Attendance#recordUnitsCompleted}
+ * @param credited          the day is already credited to payroll, so its attendance is locked: no new entry, no new
+ *                          units, and only its overtime or week-off work can still be decided (plan §18 AP-6)
  * @param approvals         the day's current decisions (payroll redesign step 1h-2), oldest request first; empty when
  *                          the day needs none
  */
@@ -34,6 +36,7 @@ public record AttendanceView(
         Integer overtimeMinutes,
         boolean bulkEntry,
         BigDecimal unitsCompleted,
+        boolean credited,
         List<AttendanceApprovalView> approvals
 ) {
 }

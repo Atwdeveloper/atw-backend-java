@@ -13,6 +13,7 @@ import org.hibernate.type.SqlTypes;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -27,7 +28,14 @@ import java.util.UUID;
  * across modules. Amounts keep 6 decimals: spec §9.1 says daily figures are kept to the paisa and rounded once at month
  * end, per worker, upward (the reports do that).</p>
  *
- * <p>Written once; afterwards only the status (and the month close it belongs to) changes.</p>
+ * <p><b>Two dates</b> (plan §18 AJ-17, AL-9). {@code creditDate} is the day worked: it decides the rates, minimum wage,
+ * settings and terms, and is part of the "one credit per assignment, day and type" key. {@code payrollMonth} is the
+ * month the credit is paid in: the work month, or the first later month that isn't fully closed when the work month
+ * already was when the credit was made (or released from HELD). The pay slip, salary sheet, ECR/ESIC file, month close
+ * and the monthly running totals go by the payroll month. It is never before the work month.</p>
+ *
+ * <p>Written once; afterwards only the status, the month close and, on release from HELD, the payroll month
+ * change.</p>
  */
 @Getter
 @Entity
@@ -43,12 +51,22 @@ public class PayrollCredit extends BaseEntity {
     @Column(name = "company_id", nullable = false, updatable = false)
     private UUID companyId;
 
-    /** The attendance row the credit came from; empty for a Salary week-off (no attendance that day). */
+    /**
+     * The attendance row the credit came from; empty for a Salary week-off with no attendance row (the paid day off of
+     * an unworked {@code WEEK_OFF} row keeps that row's id, plan §18 AP-3).
+     */
     @Column(name = "attendance_id", updatable = false)
     private UUID attendanceId;
 
     @Column(name = "credit_date", nullable = false, updatable = false)
     private LocalDate creditDate;
+
+    /**
+     * The month the credit is paid in, as its 1st day (plan §18 AJ-17): the work month, or a later one when the work
+     * month was already fully closed. Only a release from HELD moves it. See {@link #getPayrollYearMonth()}.
+     */
+    @Column(name = "payroll_month", nullable = false)
+    private LocalDate payrollMonth;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "credit_type", nullable = false, updatable = false, length = 20)
@@ -128,6 +146,13 @@ public class PayrollCredit extends BaseEntity {
         this.companyId = Objects.requireNonNull(d.companyId(), "companyId");
         this.attendanceId = d.attendanceId();
         this.creditDate = Objects.requireNonNull(d.creditDate(), "creditDate");
+        YearMonth month = Objects.requireNonNull(d.payrollMonth(), "payrollMonth");
+        requireNotBeforeWorkMonth(creditDate, month);
+        if (d.held() && d.earningsCloseId() != null) {
+            throw new IllegalArgumentException("A HELD credit can't join a month's earnings close: it isn't payable"
+                    + " until its trial is released");
+        }
+        this.payrollMonth = month.atDay(1);
         this.creditType = Objects.requireNonNull(d.creditType(), "creditType");
         this.trial = d.trial();
         this.vacancyPayStructureId = Objects.requireNonNull(d.vacancyPayStructureId(), "vacancyPayStructureId");
@@ -143,7 +168,11 @@ public class PayrollCredit extends BaseEntity {
         this.minWageTopUp = money(d.minWageTopUp(), "minWageTopUp");
         this.belowMinimumWage = d.belowMinimumWage();
         this.overtimeMinutes = d.overtimeMinutes();
-        this.status = d.held() ? PayrollCreditStatus.HELD : PayrollCreditStatus.OPEN;
+        if (d.held()) {
+            this.status = PayrollCreditStatus.HELD;
+        } else {
+            payIn(d.earningsCloseId());
+        }
     }
 
     /** Money is kept to 6 decimals (the column scale), so the net worked out here is exactly what the CHECK sees. */
@@ -151,10 +180,41 @@ public class PayrollCredit extends BaseEntity {
         return Objects.requireNonNull(amount, name).setScale(6, RoundingMode.HALF_UP);
     }
 
-    /** HELD → OPEN: the unpaid trial this credit waited on has passed. */
-    public void release() {
+    /** A credit is never paid in a month before the one its day was worked in (the database CHECKs it too). */
+    private static void requireNotBeforeWorkMonth(LocalDate creditDate, YearMonth payrollMonth) {
+        if (payrollMonth.isBefore(YearMonth.from(creditDate))) {
+            throw new IllegalArgumentException("A credit can't count in a month before the day was worked: credit date "
+                    + creditDate + ", payroll month " + payrollMonth);
+        }
+    }
+
+    /**
+     * Payable in its payroll month: OPEN, or EARNINGS_CLOSED with that month's close when its earnings are already
+     * closed (a credit made between the 1st and the billing day still counts in the month, plan §18 AJ-17).
+     */
+    private void payIn(UUID earningsCloseId) {
+        this.status = earningsCloseId != null ? PayrollCreditStatus.EARNINGS_CLOSED : PayrollCreditStatus.OPEN;
+        this.payrollMonthCloseId = earningsCloseId;
+    }
+
+    /** The month the credit is paid in. */
+    public YearMonth getPayrollYearMonth() {
+        return YearMonth.from(payrollMonth);
+    }
+
+    /**
+     * HELD → payable: the unpaid trial this credit waited on has passed. It moves into {@code payrollMonth}, the first
+     * month from its own payroll month on that isn't fully closed (the credit writer picks it under the month lock),
+     * and becomes OPEN, or EARNINGS_CLOSED with {@code earningsCloseId} when that month's earnings are already closed.
+     *
+     * @param earningsCloseId the payroll month's close when its earnings are closed, else {@code null}
+     */
+    public void release(YearMonth payrollMonth, UUID earningsCloseId) {
         requireStatus(PayrollCreditStatus.HELD);
-        this.status = PayrollCreditStatus.OPEN;
+        Objects.requireNonNull(payrollMonth, "payrollMonth");
+        requireNotBeforeWorkMonth(creditDate, payrollMonth);
+        this.payrollMonth = payrollMonth.atDay(1);
+        payIn(earningsCloseId);
     }
 
     /** HELD → FORFEITED: the unpaid trial failed (the assignment ended before it passed). */
@@ -163,14 +223,26 @@ public class PayrollCredit extends BaseEntity {
         this.status = PayrollCreditStatus.FORFEITED;
     }
 
-    /** Spec §9.2 stage 1. {@code PayrollMonthCloseService} picks only OPEN credits of the company and month. */
+    /**
+     * Spec §9.2 stage 1. {@code PayrollMonthCloseService} picks only the OPEN credits of the company and payroll month.
+     *
+     * @throws IllegalStateException when the credit isn't OPEN
+     */
     public void markEarningsClosed(UUID payrollMonthCloseId) {
+        requireStatus(PayrollCreditStatus.OPEN);
         this.status = PayrollCreditStatus.EARNINGS_CLOSED;
         this.payrollMonthCloseId = payrollMonthCloseId;
     }
 
-    /** Spec §9.2 stage 2 (billing close). */
+    /**
+     * Spec §9.2 stage 2 (billing close): an OPEN or EARNINGS_CLOSED credit of the company and payroll month.
+     *
+     * @throws IllegalStateException when the credit is neither
+     */
     public void markFullyClosed(UUID payrollMonthCloseId) {
+        if (status != PayrollCreditStatus.OPEN && status != PayrollCreditStatus.EARNINGS_CLOSED) {
+            throw new IllegalStateException("Credit " + getId() + " is " + status + ", not OPEN or EARNINGS_CLOSED");
+        }
         this.status = PayrollCreditStatus.PENDING_WALLET_CREDIT;
         this.payrollMonthCloseId = payrollMonthCloseId;
     }
@@ -184,13 +256,18 @@ public class PayrollCredit extends BaseEntity {
     /**
      * Everything a new credit is made from. The net is worked out from the totals.
      *
-     * @param held whether to save it HELD (an unpaid trial whose outcome isn't known yet) instead of OPEN
+     * @param creditDate      the day worked
+     * @param payrollMonth    the month the credit is paid in: the work month or a later one (never earlier)
+     * @param held            whether to save it HELD (an unpaid trial whose outcome isn't known yet) instead of payable
+     * @param earningsCloseId the payroll month's close when its earnings are already closed: the credit then starts
+     *                        EARNINGS_CLOSED in it instead of OPEN. Always {@code null} for a HELD credit
      */
     public record Draft(UUID vacancyApplicationId, UUID workerId, UUID companyId, UUID attendanceId,
-                        LocalDate creditDate, CreditType creditType, boolean trial, UUID vacancyPayStructureId,
-                        UUID payStructureVersionId, UUID minimumWageRateId, String settingsSnapshot,
-                        BigDecimal grossAmount, BigDecimal workerStatutoryTotal, BigDecimal companyStatutoryTotal,
-                        BigDecimal fundTotal, BigDecimal totalDeductionsApplied, BigDecimal minWageTopUp,
-                        boolean belowMinimumWage, Integer overtimeMinutes, boolean held) {
+                        LocalDate creditDate, YearMonth payrollMonth, CreditType creditType, boolean trial,
+                        UUID vacancyPayStructureId, UUID payStructureVersionId, UUID minimumWageRateId,
+                        String settingsSnapshot, BigDecimal grossAmount, BigDecimal workerStatutoryTotal,
+                        BigDecimal companyStatutoryTotal, BigDecimal fundTotal, BigDecimal totalDeductionsApplied,
+                        BigDecimal minWageTopUp, boolean belowMinimumWage, Integer overtimeMinutes, boolean held,
+                        UUID earningsCloseId) {
     }
 }

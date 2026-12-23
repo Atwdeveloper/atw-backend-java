@@ -25,13 +25,15 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * Read-only admin access to payroll credits (design §5.6, §20.4). There is no create, update or delete here on purpose:
- * credits are only made by the payroll sweep ({@code POST /admin/payroll/credits/sweep}, in the attendance module) and
- * only advanced by the month close ({@code AdminPayrollMonthCloseController}).
+ * credits are only made by payroll's credit writer (as each attendance day becomes final, plan §18 AJ-10, AL-4, and by
+ * the payroll sweep, {@code POST /admin/payroll/credits/sweep} in the attendance module) and only advanced by the
+ * trial's release or forfeit and the month close ({@code AdminPayrollMonthCloseController}).
  *
  * <p>Shares the {@code /admin/payroll/credits} path with the attendance module's sweep endpoint: a different HTTP
  * method and a literal sub-path, so {@code GET /{id}} and {@code POST /sweep} never collide.</p>
@@ -52,8 +54,8 @@ public class AdminPayrollCreditController {
             **Permission:** `payroll.view_credits`.
 
             Paginated, filterable, sortable list of payroll credits (the header of each credit; open one for its \
-            lines). Default sort is `creditDate,desc`. Allowed `sort` values: `creditDate`, `creditType`, `status`, \
-            `netAmount`, `createdAt`.
+            lines). Default sort is `creditDate,desc`. Allowed `sort` values: `creditDate`, `payrollMonth`, \
+            `creditType`, `status`, `netAmount`, `createdAt`.
 
             `creditTypes` (multi-select): `DAY` (a worked day of a Daily, Hourly or Piece Rate vacancy), `SALARY_DAY` \
             (every employed day of a Salary month, worked days and week-offs alike), `OVERTIME`, `WEEK_OFF_WORK` (the \
@@ -62,11 +64,21 @@ public class AdminPayrollCreditController {
             and `FESTIVAL` types are gone - a trial day is now a normal credit with `trial = true`.
 
             `trial` = `true` lists only trial-window credits, `false` only the others; leave it out for both. \
-            `creditDateFrom` / `creditDateTo` may be given together or on their own (inclusive).
+            `creditDateFrom` / `creditDateTo` filter the work date and may be given together or on their own \
+            (inclusive). `payrollMonth` (`yyyy-MM`) lists the credits paid in that month, whatever their work date; \
+            it can be combined with the work-date bounds.
+
+            Each credit has two dates: `creditDate`, the day worked, and `payrollMonth`, the month it is paid in \
+            (its pay slip, salary sheet, ECR/ESIC file and month close). They are the same month unless the \
+            company's work month was already fully closed when the credit was made (e.g. a day approved late) or \
+            released from `HELD` (a trial that passed late): then it is paid in the first later month that isn't \
+            fully closed. A credit made while its month is only earnings-closed (from the 1st to billing day) \
+            still counts in that month and starts `EARNINGS_CLOSED`.
 
             Each row: `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal` (the part paid \
             into the funds, e.g. Salary Bonus and EL), `totalDeductionsApplied` and `netAmount` (to the wallet = \
             gross − worker statutory − fund total − deductions), all to 6 decimals.""")
+    @Parameter(name = "payrollMonth", description = "Payroll month, `yyyy-MM`: only the credits paid in that month.")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.view_credits')")
     public ApiResponse<PageResponse<PayrollCreditResponse>> list(
@@ -78,9 +90,10 @@ public class AdminPayrollCreditController {
             @RequestParam(required = false) Boolean trial,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateTo,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM") YearMonth payrollMonth,
             @PageableDefault(sort = "creditDate", direction = Sort.Direction.DESC) Pageable pageable) {
         PayrollCreditSearchCriteria criteria = new PayrollCreditSearchCriteria(companyId, workerId,
-                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo);
+                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth);
         PageResponse<PayrollCreditView> page = creditQueryService.list(criteria, pageable);
         return ApiResponse.ok(new PageResponse<>(page.content().stream().map(PayrollCreditResponse::from).toList(),
                 page.page(), page.size(), page.totalElements(), page.totalPages(), page.first(), page.last()));

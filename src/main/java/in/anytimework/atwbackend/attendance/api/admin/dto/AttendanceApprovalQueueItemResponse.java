@@ -20,7 +20,8 @@ public record AttendanceApprovalQueueItemResponse(
         String workerCode,
         String workerName,
         LocalDate attendanceDate,
-        @Schema(description = "The day's status now (a rejected manual entry is an absence).")
+        @Schema(description = "The day's status now (a rejected manual entry makes the day an absence, or WEEK_OFF "
+                + "on one of the assignment's week-off days).")
         AttendanceStatus attendanceStatus,
         EntryMethod entryMethod,
         @Schema(nullable = true) Instant checkInAt,

@@ -244,6 +244,10 @@ class VacancyAssignmentEndedFlowIntegrationTest {
         try {
             // The listener finishes with this test's event first, so it never works on rows being deleted.
             await().atMost(Duration.ofSeconds(10)).until(() -> publications(endedAssignmentId, false) == 0);
+            // And the day-credit listener with any day of this assignment made final (plan §18 AP-4). The flagged day
+            // waits for its decision, so it is never final here and nothing is credited, but a change that left a day
+            // final would be credited after the commit, asynchronously.
+            CreditPublications.awaitAttempted(jdbc, endedAssignmentId);
         } finally {
             // The day's decisions and edits go with it (ON DELETE CASCADE).
             jdbc.update("DELETE FROM attendance WHERE vacancy_application_id = ?", endedAssignmentId);

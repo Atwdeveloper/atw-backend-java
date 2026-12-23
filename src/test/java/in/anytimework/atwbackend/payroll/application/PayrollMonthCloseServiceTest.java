@@ -7,15 +7,19 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -25,14 +29,18 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Pure unit tests for {@link PayrollMonthCloseService} - the Sec 9.2 two-step month-close state machine:
- * {@code OPEN -> EARNINGS_CLOSED -> FULLY_CLOSED}, each transition's credit-advancing side effect, and the
- * illegal-transition guards.
+ * {@code OPEN -> EARNINGS_CLOSED -> FULLY_CLOSED}, each transition's credit-advancing side effect (the credits of the
+ * PAYROLL month, plan §18 AJ-17), the illegal-transition guards, the month lock, and the guard that only a month that
+ * has ended (by the IST clock) can be closed.
  *
  * <p>{@code save}/{@code findByIdForUpdate} are stubbed identity-agnostically (whatever was last saved is
  * what {@code findByIdForUpdate} returns, stamping an id the first time - Hibernate normally assigns this
@@ -41,6 +49,9 @@ import static org.mockito.Mockito.when;
  * different object reference than anything a test could pre-stub by instance equality.</p>
  */
 class PayrollMonthCloseServiceTest {
+
+    /** The application's clock zone (ClockConfig). */
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
     private final PayrollMonthCloseRepository monthCloses = mock(PayrollMonthCloseRepository.class);
     private final PayrollCreditRepository payrollCredits = mock(PayrollCreditRepository.class);
@@ -52,6 +63,11 @@ class PayrollMonthCloseServiceTest {
     private final YearMonth yearMonth = YearMonth.of(2026, 1);
 
     private PayrollMonthCloseService service() {
+        return service(clock);
+    }
+
+    /** The service on {@code at}: "today" decides which months have ended. */
+    private PayrollMonthCloseService service(Clock at) {
         when(monthCloses.save(any())).thenAnswer(inv -> {
             PayrollMonthClose m = inv.getArgument(0);
             if (m.getId() == null) {
@@ -61,7 +77,7 @@ class PayrollMonthCloseServiceTest {
             return m;
         });
         when(monthCloses.findByIdForUpdate(any())).thenAnswer(inv -> Optional.ofNullable(current.get()));
-        return new PayrollMonthCloseService(monthCloses, payrollCredits, companyLookup, clock);
+        return new PayrollMonthCloseService(monthCloses, payrollCredits, companyLookup, at);
     }
 
     private void stubCompanyExists() {
@@ -110,8 +126,8 @@ class PayrollMonthCloseServiceTest {
 
         PayrollCredit c1 = mock(PayrollCredit.class);
         PayrollCredit c2 = mock(PayrollCredit.class);
-        when(payrollCredits.findByCompanyIdAndCreditDateBetweenAndStatus(
-                companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth(), PayrollCreditStatus.OPEN))
+        when(payrollCredits.findByCompanyIdAndPayrollMonthAndStatus(
+                companyId, yearMonth.atDay(1), PayrollCreditStatus.OPEN))
                 .thenReturn(List.of(c1, c2));
 
         PayrollMonthCloseView view = service().closeEarnings(companyId, yearMonth);
@@ -130,6 +146,97 @@ class PayrollMonthCloseServiceTest {
         when(companyLookup.exists(companyId)).thenReturn(false);
 
         assertThatThrownBy(() -> service().closeEarnings(companyId, yearMonth)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void closeEarnings_takesTheMonthLock_beforeTheRow_andTheRowBeforeTheCredits() {
+        // Plan §18 AP-2: the month's exclusive lock waits for the credits being written into the month.
+        stubCompanyExists();
+        when(monthCloses.findByCompanyIdAndPeriodMonth(companyId, yearMonth.atDay(1))).thenReturn(Optional.empty());
+
+        service().closeEarnings(companyId, yearMonth);
+
+        InOrder order = inOrder(companyLookup, monthCloses, payrollCredits);
+        order.verify(companyLookup).exists(companyId);
+        order.verify(monthCloses).lockMonthForClose(companyId, yearMonth);
+        order.verify(monthCloses).findByCompanyIdAndPeriodMonth(companyId, yearMonth.atDay(1));
+        order.verify(monthCloses).findByIdForUpdate(any());
+        order.verify(payrollCredits).findByCompanyIdAndPayrollMonthAndStatus(companyId, yearMonth.atDay(1),
+                PayrollCreditStatus.OPEN);
+        verify(monthCloses, never()).lockMonthForCredit(any(), any());
+    }
+
+    // =================================================================================================
+    // Only a month that has ended can be closed (by the IST clock).
+    // =================================================================================================
+
+    @Test
+    void closeEarnings_onTheMonthsLastMinuteInIst_isRefusedWith422_beforeAnythingIsLocked() {
+        stubCompanyExists();
+        YearMonth december = YearMonth.of(2026, 12);
+        Clock lastMinute = Clock.fixed(Instant.parse("2026-12-31T18:29:59Z"), IST); // 31 Dec 2026, 23:59:59 IST
+
+        assertThatThrownBy(() -> service(lastMinute).closeEarnings(companyId, december))
+                .isInstanceOfSatisfying(BusinessRuleException.class, e -> assertThat(e.getStatus())
+                        .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT))
+                .hasMessage("December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from"
+                        + " 1 Jan 2027.");
+        verify(monthCloses, never()).lockMonthForClose(any(), any());
+        verify(monthCloses, never()).findByCompanyIdAndPeriodMonth(any(), any());
+        verifyNoInteractions(payrollCredits);
+    }
+
+    @Test
+    void closeEarnings_fromMidnightInIst_isAllowed_thoughItIsStillTheLastDayInUtc() {
+        stubCompanyExists();
+        YearMonth december = YearMonth.of(2026, 12);
+        Clock midnight = Clock.fixed(Instant.parse("2026-12-31T18:30:00Z"), IST); // 1 Jan 2027, 00:00 IST
+        when(monthCloses.findByCompanyIdAndPeriodMonth(companyId, december.atDay(1))).thenReturn(Optional.empty());
+        PayrollCredit open = mock(PayrollCredit.class);
+        when(payrollCredits.findByCompanyIdAndPayrollMonthAndStatus(companyId, december.atDay(1),
+                PayrollCreditStatus.OPEN)).thenReturn(List.of(open));
+
+        PayrollMonthCloseView view = service(midnight).closeEarnings(companyId, december);
+
+        assertThat(view.state()).isEqualTo(PayrollMonthCloseState.EARNINGS_CLOSED);
+        assertThat(view.creditsAdvanced()).isEqualTo(1);
+        verify(monthCloses).lockMonthForClose(companyId, december);
+    }
+
+    @Test
+    void closeFully_ofTheCurrentMonth_isRefused() {
+        stubCompanyExists();
+        Clock midJanuary = Clock.fixed(Instant.parse("2026-01-15T06:30:00Z"), IST);
+
+        assertThatThrownBy(() -> service(midJanuary).closeFully(companyId, yearMonth))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("January 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from"
+                        + " 1 Feb 2026.");
+        verify(monthCloses, never()).lockMonthForClose(any(), any());
+        verifyNoInteractions(payrollCredits);
+    }
+
+    @Test
+    void closeEarnings_ofAFutureMonth_isRefused() {
+        stubCompanyExists();
+        Clock midJanuary = Clock.fixed(Instant.parse("2026-01-15T06:30:00Z"), IST);
+
+        assertThatThrownBy(() -> service(midJanuary).closeEarnings(companyId, YearMonth.of(2026, 3)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("March 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from"
+                        + " 1 Apr 2026.");
+    }
+
+    @Test
+    void closeEarnings_unknownCompany_isStill404_evenForAMonthThatHasntEnded() {
+        when(companyLookup.exists(companyId)).thenReturn(false);
+        // One service: stubbing save() again would run the first stub's answer with a null argument.
+        PayrollMonthCloseService midJanuary = service(Clock.fixed(Instant.parse("2026-01-15T06:30:00Z"), IST));
+
+        assertThatThrownBy(() -> midJanuary.closeEarnings(companyId, yearMonth))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> midJanuary.closeFully(companyId, yearMonth))
+                .isInstanceOf(ResourceNotFoundException.class);
     }
 
     @Test
@@ -154,7 +261,7 @@ class PayrollMonthCloseServiceTest {
         existing(monthClose);
 
         PayrollCredit remaining = mock(PayrollCredit.class);
-        when(payrollCredits.findByCompanyIdAndCreditDateBetweenAndStatusIn(companyId, yearMonth.atDay(1), yearMonth.atEndOfMonth(),
+        when(payrollCredits.findByCompanyIdAndPayrollMonthAndStatusIn(companyId, yearMonth.atDay(1),
                 List.of(PayrollCreditStatus.OPEN, PayrollCreditStatus.EARNINGS_CLOSED)))
                 .thenReturn(List.of(remaining));
 

@@ -22,11 +22,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Runs the reports' own queries against the real {@code atw_test} schema (design §20.4): the database-side sums of the
- * salary sheet and the ECR / ESIC file, the pay slip's batched line reads, and the Pay Structure name reader (whose
- * query, unlike a repository's {@code @Query}, is not checked when the application starts). Random ids match nothing
- * on the shared database, so these prove the queries are valid SQL on PostgreSQL and map back, never any count; the
- * name reader is checked against the V69 seeded Pay Structures. Read-only, and {@code @Transactional} anyway. The
- * reports' figures on real swept credits are checked by
+ * salary sheet and the ECR / ESIC file and the pay slip's credits, all by payroll month ({@code payroll_month}, plan
+ * §18 AJ-17), the earning calendar's credits by work date, the pay slip's batched line reads, and the Pay Structure
+ * name reader (whose query, unlike a repository's {@code @Query}, is not checked when the application starts). Random
+ * ids match nothing on the shared database, so these prove the queries are valid SQL on PostgreSQL and map back, never
+ * any count; the name reader is checked against the V69 seeded Pay Structures. Read-only, and {@code @Transactional}
+ * anyway. The reports' figures on real swept credits are checked by
  * {@code in.anytimework.atwbackend.payroll.credit.PayrollReportsOnSweptCreditsIntegrationTest}.
  */
 @SpringBootTest
@@ -34,6 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Transactional
 class PayrollReportServiceIntegrationTest {
 
+    /** The pay slip, salary sheet and ECR read by payroll month, given as its 1st. */
+    private static final LocalDate OCTOBER = LocalDate.of(2026, 10, 1);
+    /** The earning calendar reads by work date. */
     private static final LocalDate FROM = LocalDate.of(2026, 10, 1);
     private static final LocalDate TO = LocalDate.of(2026, 10, 31);
 
@@ -53,14 +57,15 @@ class PayrollReportServiceIntegrationTest {
         UUID company = UUID.randomUUID();
         UUID worker = UUID.randomUUID();
 
-        assertThat(payrollCredits.findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(worker, FROM, TO,
+        assertThat(payrollCredits.findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(worker, OCTOBER,
                 PayrollReportService.PAYABLE)).isEmpty();
-        assertThat(payrollCredits.sumByWorker(company, FROM, TO, PayrollReportService.PAYABLE)).isEmpty();
-        assertThat(payrollCredits.findPayStructureVersionIds(company, FROM, TO, PayrollReportService.PAYABLE))
+        assertThat(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(worker, FROM, TO)).isEmpty();
+        assertThat(payrollCredits.sumByWorker(company, OCTOBER, PayrollReportService.PAYABLE)).isEmpty();
+        assertThat(payrollCredits.findPayStructureVersionIds(company, OCTOBER, PayrollReportService.PAYABLE))
                 .isEmpty();
-        assertThat(earningLines.sumByWorkerAndComponent(company, FROM, TO, PayrollReportService.PAYABLE)).isEmpty();
-        assertThat(statutoryLines.sumByWorkerAndRate(company, FROM, TO, PayrollReportService.PAYABLE)).isEmpty();
-        assertThat(statutoryLines.sumByWorkerAndReportField(company, FROM, TO, PayrollReportService.PAYABLE,
+        assertThat(earningLines.sumByWorkerAndComponent(company, OCTOBER, PayrollReportService.PAYABLE)).isEmpty();
+        assertThat(statutoryLines.sumByWorkerAndRate(company, OCTOBER, PayrollReportService.PAYABLE)).isEmpty();
+        assertThat(statutoryLines.sumByWorkerAndReportField(company, OCTOBER, PayrollReportService.PAYABLE,
                 PayrollReportService.ECR_CATEGORY_CODES)).isEmpty();
         assertThat(statutoryLines.findByPayrollCreditIdInAndPaidBy(List.of(UUID.randomUUID()), PaidBy.WORKER))
                 .isEmpty();

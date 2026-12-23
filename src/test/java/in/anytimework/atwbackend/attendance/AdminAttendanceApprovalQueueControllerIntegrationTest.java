@@ -10,9 +10,15 @@ import in.anytimework.atwbackend.attendance.api.admin.dto.BulkApproveAttendanceR
 import in.anytimework.atwbackend.attendance.api.admin.dto.ManualAttendanceResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.RecordManualAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.RejectAttendanceRequest;
+import in.anytimework.atwbackend.attendance.application.DayCreditedException;
+import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
+import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.Waiting;
+import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.application.SweepOutcome;
 import in.anytimework.atwbackend.attendance.application.lookup.AttendanceLookupService;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
+import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import in.anytimework.atwbackend.company.api.admin.AdminCompanyController;
@@ -37,6 +43,8 @@ import in.anytimework.atwbackend.masterdata.application.IndustryService;
 import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -47,18 +55,21 @@ import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.DirectAssignWorkerRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyApplicationResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.api.admin.dto.CreateWorkerRequest;
 import in.anytimework.atwbackend.worker.api.admin.dto.WorkerResponse;
 import in.anytimework.atwbackend.worker.application.WorkerService;
 import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -75,10 +86,14 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -110,6 +125,14 @@ import static org.awaitility.Awaitility.await;
  * fall on one of the worker's employed days, so the fixture moves the worker's start {@value #EMPLOYED_DAYS_AGO} days
  * back with plain SQL ({@link #backdateEmployment}). The shared test database holds other tests' requests, so every list
  * and count here is narrowed to the test's own assignment, vacancy or company.</p>
+ *
+ * <p><b>Credits (payroll redesign step 1h-3).</b> A day is credited as soon as it is final: an approval or a rejection
+ * that leaves a worked day final publishes it, and the day-credit listener credits it after the commit, asynchronously
+ * (plan §18 AP-4). A test that reads credits first waits for the listener ({@link CreditPublications}); a week-off
+ * nobody worked is paid only by the walk, which a test runs for its own assignment
+ * ({@code PayrollCreditSweepService#sweepOne}, AP-3). After each test the credits of its own assignments are deleted
+ * once the listener is done with them ({@link #deleteTheCreditsOfThisTestsAssignments}); the rest of the fixture
+ * stays.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -134,12 +157,29 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     /** How many days ago the fixture's worker started (see {@link #backdateEmployment}). */
     private static final int EMPLOYED_DAYS_AGO = 10;
 
+    /** Dates in attendance messages: "d MMM yyyy" in English, like {@code AttendanceService.DATE}. */
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
+    // Two refusals of a credited day (plan §18 AP-6: 422, code DAY_CREDITED; %s is the day), copied word for word from
+    // CreditedDayLock, which is package-private.
+    private static final String DECISION_LOCKED = "The shift of %s is already credited to payroll, so this request "
+            + "can't be decided any more: on a credited day only overtime and week-off work can still be approved or "
+            + "rejected. Any other change needs a payroll correction, which isn't available yet.";
+    private static final String PAID_DAY_OFF_LOCKED = "The week-off of %s is already credited to payroll as a paid day "
+            + "off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
+            + "available yet.";
+
     @Autowired
     private AdminAttendanceApprovalQueueController approvalQueueController;
     @Autowired
     private AdminAttendanceApprovalController attendanceController;
     @Autowired
     private AttendanceLookupService attendanceLookup;
+    @Autowired
+    private PayrollCreditSweepService sweepService;
+    @Autowired
+    private AttendancePayProgressRepository payProgress;
+    @Autowired
+    private PayrollSettingLookup payrollSettings;
     @Autowired
     private AdminVacancyApplicationController vacancyApplicationController;
     @Autowired
@@ -170,6 +210,9 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     private JdbcTemplate jdbc;
     @Autowired
     private Clock clock;
+
+    /** The assignments this test made ({@link #anAssignmentFixture}): their credits are deleted after it. */
+    private final List<AssignmentFixture> fixtures = new ArrayList<>();
 
     private static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -207,6 +250,11 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
 
     private LocalDate aPastWorkingDay() {
         return pastWorkingDays(1).getFirst();
+    }
+
+    /** The newest Sunday (the everyday fixture's week-off) two or more days back: its whole shift is over. */
+    private LocalDate aPastSunday() {
+        return LocalDate.now(clock).minusDays(2).with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY));
     }
 
     /**
@@ -271,17 +319,36 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
         return anAssignmentFixture(actor, SHIFT_START, SHIFT_END, DayOfWeek.SUNDAY, true);
     }
 
+    /**
+     * The everyday shift and week-off on a DAILY vacancy. 1200.00 a day clears the minimum wage (650.00 for 8 hours)
+     * after payroll carves the Benefits out of it, for the 9 paid hours (as in
+     * {@code AdminVacancyApplicationControllerIntegrationTest}).
+     */
+    private AssignmentFixture aDailyAssignmentFixture(UUID actor) {
+        return anAssignmentFixture(actor, VacancyType.DAILY, new BigDecimal("1200.00"), SHIFT_START, SHIFT_END,
+                DayOfWeek.SUNDAY, false);
+    }
+
     /** A fixture working {@code shift}'s hours, whose week-off is never the shift's own day. */
     private AssignmentFixture anAssignmentFixture(UUID actor, Shift shift) {
         return anAssignmentFixture(actor, shift.start(), shift.end(), shift.date().plusDays(3).getDayOfWeek(), false);
     }
 
+    /** A SALARY fixture, 20000.00 a month. */
+    private AssignmentFixture anAssignmentFixture(UUID actor, LocalTime shiftStart, LocalTime shiftEnd,
+                                                  DayOfWeek weekOff, boolean overtimeAllowed) {
+        return anAssignmentFixture(actor, VacancyType.SALARY, new BigDecimal("20000.00"), shiftStart, shiftEnd, weekOff,
+                overtimeAllowed);
+    }
+
     /**
-     * A published SALARY vacancy (a paid 30-minute lunch) with one ACTIVE worker directly assigned, employed since
-     * {@value #EMPLOYED_DAYS_AGO} days ago. Transport safety is confirmed because a shift placed around the time the
-     * suite runs may be a night shift, which publish refuses without it.
+     * A published vacancy of {@code type} (a paid 30-minute lunch) with one ACTIVE worker directly assigned, employed
+     * since {@value #EMPLOYED_DAYS_AGO} days ago. Transport safety is confirmed because a shift placed around the time
+     * the suite runs may be a night shift, which publish refuses without it. Kept in {@link #fixtures} for the clean-up
+     * after the test.
      */
-    private AssignmentFixture anAssignmentFixture(UUID actor, LocalTime shiftStart, LocalTime shiftEnd, DayOfWeek weekOff,
+    private AssignmentFixture anAssignmentFixture(UUID actor, VacancyType type, BigDecimal payRate,
+                                                  LocalTime shiftStart, LocalTime shiftEnd, DayOfWeek weekOff,
                                                   boolean overtimeAllowed) {
         AssignmentFixture fixture = actingAs(actor, () -> {
             UUID industryId = industryService.create(new CreateIndustryRequest("Queue IT Industry " + unique())).id();
@@ -304,7 +371,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
 
             LocalDate startDate = LocalDate.now(clock).plusDays(7);
             CreateVacancyRequest createRequest = new CreateVacancyRequest(company.id(), addressId, designationId,
-                    VacancyType.SALARY, 5, new BigDecimal("20000.00"), startDate, startDate.plusMonths(6),
+                    type, 5, payRate, startDate, startDate.plusMonths(6),
                     shiftStart, shiftEnd, 30, true, true, Set.of(weekOff), overtimeAllowed, List.of(), true, null, null,
                     false, true, null);
             VacancyResponse draft = vacancyController.create(createRequest).data();
@@ -322,6 +389,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
                     .directAssign(published.id(), new DirectAssignWorkerRequest(worker.id())).data();
             return new AssignmentFixture(published.id(), application.id(), worker.id(), company.id(), worker.workerCode());
         });
+        fixtures.add(fixture);
         backdateEmployment(fixture, LocalDate.now(clock).minusDays(EMPLOYED_DAYS_AGO));
         return fixture;
     }
@@ -379,6 +447,111 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     /** One assignment's requests in {@code status} ({@code null}: the endpoint's default, PENDING). */
     private List<AttendanceApprovalQueueItemResponse> queueOf(UUID admin, AssignmentFixture fixture, ApprovalStatus status) {
         return listQueue(admin, status, null, null, null, fixture.vacancyApplicationId(), null, null, null);
+    }
+
+    /** One payroll credit of the test's own assignment, as the day-credit listener or the walk saved it. */
+    private record Credit(String type, String status, LocalDate payrollMonth, UUID attendanceId,
+                          Integer overtimeMinutes) {
+    }
+
+    /** The assignment's credits for the work date {@code date}, by type. */
+    private List<Credit> creditsOn(AssignmentFixture fixture, LocalDate date) {
+        return jdbc.query("SELECT credit_type, status, payroll_month, attendance_id, overtime_minutes "
+                        + "FROM payroll_credit WHERE vacancy_application_id = ? AND credit_date = ? "
+                        + "ORDER BY credit_type",
+                (rs, rowNum) -> new Credit(rs.getString("credit_type"), rs.getString("status"),
+                        rs.getObject("payroll_month", LocalDate.class), rs.getObject("attendance_id", UUID.class),
+                        rs.getObject("overtime_minutes", Integer.class)),
+                fixture.vacancyApplicationId(), date);
+    }
+
+    /** The work dates of all the assignment's credits, oldest first (a date once for each credit on it). */
+    private List<LocalDate> creditDates(AssignmentFixture fixture) {
+        return jdbc.query("SELECT credit_date FROM payroll_credit WHERE vacancy_application_id = ? "
+                        + "ORDER BY credit_date, credit_type",
+                (rs, rowNum) -> rs.getObject("credit_date", LocalDate.class), fixture.vacancyApplicationId());
+    }
+
+    /**
+     * Waits until the day-credit listener has handled every day of {@code fixture} made final so far (it credits a day
+     * after the commit that made it final, asynchronously: plan §18 AP-4), and checks that none failed.
+     */
+    private void awaitTheCredits(AssignmentFixture fixture) {
+        CreditPublications.awaitAttempted(jdbc, fixture.vacancyApplicationId());
+        assertThat(CreditPublications.failed(jdbc, List.of(fixture.vacancyApplicationId())))
+                .as("credit publications that failed").isZero();
+    }
+
+    /** Checks a credited day's refusal (plan §18 AP-6): HTTP 422 with its own error code, DAY_CREDITED. */
+    private void refusedAsCredited(DayCreditedException refusal) {
+        assertThat(refusal.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
+        assertThat(refusal.getCode()).isEqualTo(DayCreditedException.DAY_CREDITED);
+    }
+
+    /**
+     * Deletes what payroll credited for this test's own assignments, once the day-credit listener is done with them:
+     * the credits with their lines, the workers' running totals, anomalies and statutory eligibility, and the
+     * assignments' credit publications. Everything else of the fixture stays, like every other integration test's.
+     */
+    @AfterEach
+    void deleteTheCreditsOfThisTestsAssignments() {
+        try {
+            CreditPublications.awaitAttempted(jdbc,
+                    fixtures.stream().map(AssignmentFixture::vacancyApplicationId).toList());
+        } finally {
+            fixtures.forEach(this::deleteCredits);
+        }
+    }
+
+    private void deleteCredits(AssignmentFixture fixture) {
+        UUID workerId = fixture.workerId();
+        String credits = "(SELECT id FROM payroll_credit WHERE worker_id = ?)";
+        jdbc.update("DELETE FROM payroll_credit_earning WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_credit_statutory WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_credit_deduction WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_anomaly WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM statutory_eligibility WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM event_publication WHERE listener_id = ? AND serialized_event LIKE ?",
+                CreditPublications.LISTENER_ID, "%" + fixture.vacancyApplicationId() + "%");
+    }
+
+    /**
+     * The company's week-off work waits for an approver (Manual) from {@code from} on. A setting saved through the API
+     * takes effect the next day only, so the test puts in the company's own row with a past start, as if it had been
+     * saved back then. Everything else is the platform default: a 30-minute grace, overtime Manual, the rest Auto.
+     */
+    private void weekOffWorkNeedsApprovalFrom(AssignmentFixture fixture, LocalDate from) {
+        jdbc.update("INSERT INTO attendance_setting (id, company_id, grace_minutes, late_arrival_approval_mode, "
+                        + "overtime_approval_mode, week_off_work_approval_mode, normal_day_approval_mode, "
+                        + "effective_from) VALUES (?, ?, 30, 'AUTO', 'MANUAL', 'MANUAL', 'AUTO', ?)",
+                UUID.randomUUID(), fixture.companyId(), from);
+    }
+
+    /** Why the assignment ended, or {@code null} while it is still active. */
+    private String endedReason(AssignmentFixture fixture) {
+        return jdbc.queryForObject("SELECT assignment_ended_reason FROM vacancy_application WHERE id = ?", String.class,
+                fixture.vacancyApplicationId());
+    }
+
+    /**
+     * Waits until the assignment's ending has been handled, then deletes the ending's event publication. The event is
+     * handled after the ending commits, asynchronously ({@code VacancyAssignmentEndedListener}, which flags the open
+     * days as forgotten check-outs; no day is open in these tests, so it flags nothing): waiting keeps it from running
+     * on into what follows, or into the next test.
+     */
+    private void awaitTheEndedEvent(AssignmentFixture fixture) {
+        String endedEvent = VacancyAssignmentEndedEvent.class.getName();
+        String ofThisAssignment = "%" + fixture.vacancyApplicationId() + "%";
+        try {
+            await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject("SELECT count(*) "
+                    + "FROM event_publication WHERE event_type = ? AND serialized_event LIKE ? "
+                    + "AND completion_date IS NULL", Integer.class, endedEvent, ofThisAssignment) == 0);
+        } finally {
+            jdbc.update("DELETE FROM event_publication WHERE event_type = ? AND serialized_event LIKE ?", endedEvent,
+                    ofThisAssignment);
+        }
     }
 
     // =================================================================================================
@@ -752,5 +925,320 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
                 new RejectAttendanceRequest("Not on site that day.")));
         assertThat(attendanceLookup.countDistinctWorkedDays(assignments)).as("a rejected entry is an absence").isEqualTo(1);
         assertThat(attendanceLookup.countDistinctWorkedDays(List.of())).isZero();
+    }
+
+    // =================================================================================================
+    // a day already credited to payroll (payroll redesign step 1h-3, plan §18 AP-4, AP-6)
+    // =================================================================================================
+
+    @Test
+    void approve_orReject_aRequestAboutTheDay_onADayAlreadyCredited_isRefusedWithDayCredited() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(maker);
+        LocalDate day = aPastWorkingDay();
+        ManualAttendanceResponse recorded = recordPlainDay(maker, fixture, day);
+        actingAs(approver, () -> approvalQueueController.approve(manualEntryId(recorded), null));
+        awaitTheCredits(fixture);
+        assertThat(creditsOn(fixture, day)).extracting(Credit::type).containsExactly("SALARY_DAY");
+        // A request about the day itself is never opened on a credited day, and a day is credited only once none waits,
+        // so one can only be found waiting there if it was left from before step 1h-3 (V79 cancels those). The refusal
+        // still guards it: put one in place with plain SQL.
+        UUID lateArrival = UUID.randomUUID();
+        jdbc.update("INSERT INTO attendance_approval (id, attendance_id, subject, status, requested_at) "
+                + "VALUES (?, ?, 'LATE_ARRIVAL', 'PENDING', now())", lateArrival, recorded.row().id());
+        String refusal = DECISION_LOCKED.formatted(DATE.format(day));
+        try {
+            assertThatThrownBy(() -> actingAs(approver, () -> approvalQueueController.approve(lateArrival, null)))
+                    .isInstanceOfSatisfying(DayCreditedException.class, this::refusedAsCredited)
+                    .hasMessage(refusal);
+            assertThatThrownBy(() -> actingAs(approver, () -> approvalQueueController.reject(lateArrival,
+                    new RejectAttendanceRequest("The worker came in late."))))
+                    .isInstanceOfSatisfying(DayCreditedException.class, this::refusedAsCredited)
+                    .hasMessage(refusal);
+            BulkActionResult bulk = actingAs(approver, () -> approvalQueueController.bulkApprove(
+                    new BulkApproveAttendanceRequest(List.of(lateArrival))).data());
+            assertThat(bulk.successCount()).isZero();
+            assertThat(bulk.failures()).extracting(BulkActionFailure::id, BulkActionFailure::reason)
+                    .containsExactly(tuple(lateArrival, refusal));
+            assertThat(jdbc.queryForObject("SELECT status FROM attendance_approval WHERE id = ?", String.class,
+                    lateArrival)).as("nothing was decided").isEqualTo("PENDING");
+        } finally {
+            jdbc.update("DELETE FROM attendance_approval WHERE id = ?", lateArrival);
+        }
+    }
+
+    @Test
+    void overtime_onADayAlreadyCredited_canStillBeApprovedWithFewerMinutes_orRejected() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anOvertimeAssignmentFixture(maker);
+        List<LocalDate> days = pastWorkingDays(2);
+        ManualAttendanceResponse first = recordOvertimeDay(maker, fixture, days.get(0));
+        ManualAttendanceResponse second = recordOvertimeDay(maker, fixture, days.get(1));
+        // Approving the entries makes both days final while their overtime still waits: a pending overtime holds back
+        // only its own credit, so each day is credited without it (plan §18 AP-4).
+        actingAs(approver, () -> approvalQueueController.approve(manualEntryId(first), null));
+        actingAs(approver, () -> approvalQueueController.approve(manualEntryId(second), null));
+        awaitTheCredits(fixture);
+        assertThat(creditsOn(fixture, days.get(0))).extracting(Credit::type).containsExactly("SALARY_DAY");
+        assertThat(creditsOn(fixture, days.get(1))).extracting(Credit::type).containsExactly("SALARY_DAY");
+
+        // AP-6: on a credited day the overtime is still decided - approved (here with fewer minutes) or rejected.
+        AttendanceApprovalQueueItemResponse approved = actingAs(approver, () -> approvalQueueController.approve(
+                currentDecision(first, ApprovalSubject.OVERTIME).id(),
+                new ApproveAttendanceRequest(120, null, null)).data());
+        AttendanceApprovalQueueItemResponse rejected = actingAs(approver, () -> approvalQueueController.reject(
+                currentDecision(second, ApprovalSubject.OVERTIME).id(),
+                new RejectAttendanceRequest("Nobody asked for the overtime.")).data());
+        awaitTheCredits(fixture);
+
+        assertThat(approved.approval().status()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(approved.approval().approvedMinutes()).isEqualTo(120);
+        assertThat(rejected.approval().status()).isEqualTo(ApprovalStatus.REJECTED);
+        // Payroll adds only the overtime credit, for the minutes allowed; the rejected overtime adds nothing.
+        assertThat(creditsOn(fixture, days.get(0))).extracting(Credit::type, Credit::overtimeMinutes)
+                .containsExactly(tuple("OVERTIME", 120), tuple("SALARY_DAY", null));
+        assertThat(creditsOn(fixture, days.get(1))).extracting(Credit::type).containsExactly("SALARY_DAY");
+    }
+
+    @Test
+    void weekOffWork_onADayAlreadyCredited_canStillBeApproved_orRejected() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(maker);
+        // Two past Sundays (the fixture's week-off) worked, both inside the employed days, while the company's week-off
+        // work waits for an approver.
+        LocalDate laterSunday = aPastSunday();
+        LocalDate earlierSunday = laterSunday.minusWeeks(1);
+        backdateEmployment(fixture, earlierSunday.minusDays(1));
+        weekOffWorkNeedsApprovalFrom(fixture, earlierSunday.minusDays(1));
+        ManualAttendanceResponse approvedDay = recordPlainDay(maker, fixture, laterSunday);
+        ManualAttendanceResponse rejectedDay = recordPlainDay(maker, fixture, earlierSunday);
+        assertThat(currentDecision(approvedDay, ApprovalSubject.WEEK_OFF_WORK).status())
+                .isEqualTo(ApprovalStatus.PENDING);
+        // Approving the entries makes both Sundays final while their week-off work still waits: each is credited as a
+        // Salary day, without its Week-off Work (plan §18 AP-4).
+        actingAs(approver, () -> approvalQueueController.approve(manualEntryId(approvedDay), null));
+        actingAs(approver, () -> approvalQueueController.approve(manualEntryId(rejectedDay), null));
+        awaitTheCredits(fixture);
+        assertThat(creditsOn(fixture, laterSunday)).extracting(Credit::type).containsExactly("SALARY_DAY");
+        assertThat(creditsOn(fixture, earlierSunday)).extracting(Credit::type).containsExactly("SALARY_DAY");
+
+        // AP-6: on a credited day the week-off work is still decided.
+        actingAs(approver, () -> approvalQueueController.approve(
+                currentDecision(approvedDay, ApprovalSubject.WEEK_OFF_WORK).id(), null));
+        actingAs(approver, () -> approvalQueueController.reject(
+                currentDecision(rejectedDay, ApprovalSubject.WEEK_OFF_WORK).id(),
+                new RejectAttendanceRequest("The week-off work wasn't agreed.")));
+        awaitTheCredits(fixture);
+
+        // Approved: payroll adds its Week-off Work credit. Rejected: the Salary week-off stays paid, nothing is added.
+        assertThat(creditsOn(fixture, laterSunday)).extracting(Credit::type)
+                .containsExactly("SALARY_DAY", "WEEK_OFF_WORK");
+        assertThat(creditsOn(fixture, earlierSunday)).extracting(Credit::type).containsExactly("SALARY_DAY");
+    }
+
+    // =================================================================================================
+    // a manual entry rejected on a week-off (payroll redesign step 1h-3, plan §18 AP-3)
+    // =================================================================================================
+
+    @Test
+    void reject_aManualEntryOnASalaryWeekOff_leavesAWeekOffRow_thatOnlyTheWalkPays_asOneSalaryDay() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(maker);
+        LocalDate sunday = aPastSunday();
+        LocalDate saturday = sunday.minusDays(1);
+        // Day 1 is the Saturday, entered and still waiting for its decision: the worker came, so the walk doesn't wait
+        // for day 1, and no working day before the Sunday lacks a row.
+        backdateEmployment(fixture, saturday);
+        UUID saturdayEntryId = manualEntryId(recordPlainDay(maker, fixture, saturday));
+        UUID entryId = manualEntryId(recordPlainDay(maker, fixture, sunday));
+
+        AttendanceApprovalQueueItemResponse rejected = actingAs(approver, () -> approvalQueueController.reject(entryId,
+                new RejectAttendanceRequest("The worker didn't come on the week-off.")).data());
+
+        // A week-off entry rejected is a week-off nobody worked, never an absence. Nothing is published for it (only a
+        // worked day is), so nothing is credited until the walk comes.
+        assertThat(rejected.attendanceStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(rejected.checkInAt()).isNull();
+        assertThat(rejected.checkOutAt()).isNull();
+        assertThat(CreditPublications.published(jdbc, List.of(fixture.vacancyApplicationId()))).isZero();
+        assertThat(creditsOn(fixture, sunday)).isEmpty();
+
+        SweepOutcome walked = sweepService.sweepOne(fixture.vacancyApplicationId());
+
+        // The walk reports the waiting Saturday and doesn't pay the week-off after it yet: rejected, the Saturday's
+        // entry would make the day an absence, which may end the assignment before the Sunday (plan §18 AP-8, review
+        // MONEY-1).
+        assertThat(walked.waiting()).isEqualTo(new Waiting(fixture.vacancyApplicationId(), saturday,
+                WaitingReason.APPROVAL_PENDING));
+        assertThat(creditsOn(fixture, sunday)).isEmpty();
+
+        // Once the Saturday is approved (its event credits it), the next walk pays the week-off.
+        actingAs(approver, () -> approvalQueueController.approve(saturdayEntryId, null));
+        awaitTheCredits(fixture);
+        sweepService.sweepOne(fixture.vacancyApplicationId());
+
+        // Paid like a Salary week-off with no row: one Salary day, which keeps the row's id.
+        assertThat(creditsOn(fixture, sunday))
+                .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
+                .containsExactly(tuple("SALARY_DAY", "OPEN", sunday.withDayOfMonth(1),
+                        rejected.approval().attendanceId()));
+        // AP-6: paid as a day off, the week-off is locked. It can't be entered as worked any more.
+        assertThatThrownBy(() -> recordPlainDay(maker, fixture, sunday))
+                .isInstanceOfSatisfying(DayCreditedException.class, this::refusedAsCredited)
+                .hasMessage(PAID_DAY_OFF_LOCKED.formatted(DATE.format(sunday)));
+    }
+
+    @Test
+    void reject_aManualEntryOnADailyWeekOff_leavesAWeekOffRow_thatNeverEarns() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = aDailyAssignmentFixture(maker);
+        LocalDate sunday = aPastSunday();
+        LocalDate saturday = sunday.minusDays(1);
+        // Day 1 is the Saturday, worked, approved and credited: with no working day before the Sunday missing or still
+        // open, nothing holds the Sunday back, so what the walk does with it is the week-off's own answer (review
+        // TEST-2).
+        backdateEmployment(fixture, saturday);
+        UUID saturdayEntryId = manualEntryId(recordPlainDay(maker, fixture, saturday));
+        actingAs(approver, () -> approvalQueueController.approve(saturdayEntryId, null));
+        awaitTheCredits(fixture);
+        assertThat(creditsOn(fixture, saturday)).extracting(Credit::type).containsExactly("DAY");
+        UUID entryId = manualEntryId(recordPlainDay(maker, fixture, sunday));
+
+        AttendanceApprovalQueueItemResponse rejected = actingAs(approver, () -> approvalQueueController.reject(entryId,
+                new RejectAttendanceRequest("The worker didn't come on the week-off.")).data());
+        SweepOutcome walked = sweepService.sweepOne(fixture.vacancyApplicationId());
+
+        // Only a Salary vacancy pays a week-off nobody worked: a Daily one never credits it. The walk passed it: the
+        // settled mark is on the Sunday, and the first day it waits for is the Monday, which has no attendance yet.
+        assertThat(rejected.attendanceStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(CreditPublications.published(jdbc, List.of(fixture.vacancyApplicationId())))
+                .as("the Saturday's only: nothing is published for the week-off").isEqualTo(1);
+        assertThat(creditsOn(fixture, sunday)).isEmpty();
+        assertThat(payProgress.findSettledThrough(fixture.vacancyApplicationId())).hasValue(sunday);
+        assertThat(walked.waiting()).isEqualTo(new Waiting(fixture.vacancyApplicationId(), sunday.plusDays(1),
+                WaitingReason.ATTENDANCE_MISSING));
+    }
+
+    @Test
+    void autoExit_neverCountsAWeekOffRow_andTheRowDoesntBreakTheRun() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(maker);
+        // A past Sunday with a working day after it two or more days back, and the working days just before it: one
+        // fewer than the run of unexcused absences that ends an assignment (AUTO_EXIT_ABSENCE_DAYS).
+        LocalDate sunday = LocalDate.now(clock).minusDays(3).with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY));
+        LocalDate monday = sunday.plusDays(1);
+        int run = payrollSettings.getNumber(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, monday).intValue();
+        List<LocalDate> before = new ArrayList<>();
+        for (LocalDate day = sunday.minusDays(1); before.size() < run - 1; day = day.minusDays(1)) {
+            if (day.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                before.add(day);
+            }
+        }
+        backdateEmployment(fixture, before.isEmpty() ? sunday : before.getLast());
+        String reason = "The worker wasn't on site.";
+        for (LocalDate day : before.reversed()) {
+            UUID entryId = manualEntryId(recordPlainDay(maker, fixture, day));
+            AttendanceApprovalQueueItemResponse absent = actingAs(approver,
+                    () -> approvalQueueController.reject(entryId, new RejectAttendanceRequest(reason)).data());
+            assertThat(absent.attendanceStatus()).as("a working day rejected is still an absence")
+                    .isEqualTo(AttendanceStatus.ABSENT_UNEXCUSED);
+        }
+        UUID sundayEntryId = manualEntryId(recordPlainDay(maker, fixture, sunday));
+
+        AttendanceApprovalQueueItemResponse weekOff = actingAs(approver, () -> approvalQueueController.reject(
+                sundayEntryId, new RejectAttendanceRequest(reason)).data());
+
+        // Had the rejected week-off been an absence, it would have completed the run and ended the assignment.
+        assertThat(weekOff.attendanceStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        assertThat(endedReason(fixture)).as("still active").isNull();
+
+        // The next working day's absence completes the run: the WEEK_OFF row inside it doesn't break it.
+        UUID mondayEntryId = manualEntryId(recordPlainDay(maker, fixture, monday));
+        actingAs(approver, () -> approvalQueueController.reject(mondayEntryId, new RejectAttendanceRequest(reason)));
+
+        assertThat(endedReason(fixture)).isEqualTo("AUTO_EXIT_ABSENCE");
+        awaitTheEndedEvent(fixture);
+    }
+
+    // =================================================================================================
+    // a Salary week-off after a working day still waiting (payroll redesign step 1h-3, plan §18 AP-8)
+    // =================================================================================================
+
+    /**
+     * Review MONEY-1 (plan §18 AP-8): the walk doesn't pay a Salary week-off while a working day before it is still
+     * open as a whole - here a Saturday whose manual entry waits for its decision. Rejected, that entry makes the
+     * Saturday an unexcused absence (AN-2), which can complete the run that auto-exits the assignment, and an auto-exit
+     * ends on the absence that triggered it (AI-4): the Sunday after it is then outside the employed days. Paid while
+     * the Saturday waited, it would have stayed paid, since a paid day off is never taken back.
+     */
+    @Test
+    void aSalaryWeekOffAfterAPendingEntry_isNotPaid_andNeverWhenRejectingTheEntryEndsTheAssignment() {
+        UUID maker = createSuperAdminActor();
+        UUID approver = createSuperAdminActor();
+        AssignmentFixture fixture = anAssignmentFixture(maker);
+        UUID assignmentId = fixture.vacancyApplicationId();
+        // A past Sunday (the week-off) with no row, the Saturday before it, and the working days just before that
+        // Saturday: one fewer than the run of unexcused absences that ends an assignment (AUTO_EXIT_ABSENCE_DAYS).
+        // Day 1 is the first of them, so no working day before the Sunday lacks a row: only the Saturday's entry can
+        // hold the Sunday back.
+        LocalDate sunday = aPastSunday();
+        LocalDate saturday = sunday.minusDays(1);
+        int run = payrollSettings.getNumber(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, saturday).intValue();
+        List<LocalDate> before = new ArrayList<>();
+        for (LocalDate day = saturday.minusDays(1); before.size() < run - 1; day = day.minusDays(1)) {
+            if (day.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                before.add(day);
+            }
+        }
+        LocalDate dayOne = before.isEmpty() ? saturday : before.getLast();
+        // A run of seven or more takes in the Sunday before: that one is paid, the worker was still employed then.
+        List<LocalDate> paidDaysOff = dayOne.datesUntil(saturday)
+                .filter(day -> day.getDayOfWeek() == DayOfWeek.SUNDAY).toList();
+        backdateEmployment(fixture, dayOne);
+        String reason = "The worker wasn't on site.";
+        for (LocalDate day : before.reversed()) {
+            UUID entryId = manualEntryId(recordPlainDay(maker, fixture, day));
+            actingAs(approver, () -> approvalQueueController.reject(entryId, new RejectAttendanceRequest(reason)));
+        }
+        assertThat(endedReason(fixture)).as("one absence short of the run: still active").isNull();
+        // The Saturday is entered as worked, the whole shift, and the entry waits for the approver.
+        ManualAttendanceResponse saturdayEntry = recordEntry(maker, fixture, saturday, at(saturday, SHIFT_START),
+                at(saturday, SHIFT_END));
+        assertThat(currentDecision(saturdayEntry, ApprovalSubject.MANUAL_ENTRY).status())
+                .isEqualTo(ApprovalStatus.PENDING);
+
+        SweepOutcome walked = sweepService.sweepOne(assignmentId);
+
+        // The walk reports the Saturday, still waiting for its decision, and doesn't pay the Sunday after it: the
+        // Saturday may yet become an absence that ends the assignment before the Sunday. The settled mark stops
+        // before the Saturday, on the last absence (no mark at all when the Saturday is day 1).
+        assertThat(walked.waiting()).isEqualTo(new Waiting(assignmentId, saturday, WaitingReason.APPROVAL_PENDING));
+        assertThat(creditsOn(fixture, sunday)).as("the Sunday, while the Saturday waits").isEmpty();
+        assertThat(payProgress.findSettledThrough(assignmentId))
+                .isEqualTo(before.isEmpty() ? Optional.empty() : Optional.of(saturday.minusDays(1)));
+
+        AttendanceApprovalQueueItemResponse absent = actingAs(approver, () -> approvalQueueController.reject(
+                manualEntryId(saturdayEntry), new RejectAttendanceRequest(reason)).data());
+
+        // Rejected, the entry makes the Saturday an unexcused absence (AN-2) that completes the run: the assignment is
+        // auto-exited, and it ends on the Saturday (AI-4).
+        assertThat(absent.attendanceStatus()).isEqualTo(AttendanceStatus.ABSENT_UNEXCUSED);
+        assertThat(endedReason(fixture)).isEqualTo("AUTO_EXIT_ABSENCE");
+        awaitTheEndedEvent(fixture);
+
+        SweepOutcome settled = sweepService.sweepOne(assignmentId);
+
+        // The Sunday is after the leaving day, so it is never paid: the walk now ends on the Saturday, finds every day
+        // settled and settles the assignment, which no walk visits again. Absences pay nothing.
+        assertThat(creditsOn(fixture, sunday)).as("the Sunday, after the leaving day").isEmpty();
+        assertThat(settled.waiting()).isNull();
+        assertThat(settled.settled()).isTrue();
+        assertThat(creditDates(fixture)).as("the credited days").isEqualTo(paidDaysOff);
     }
 }

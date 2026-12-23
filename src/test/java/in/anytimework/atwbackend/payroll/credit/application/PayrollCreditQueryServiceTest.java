@@ -38,6 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +63,8 @@ import static org.mockito.Mockito.when;
  * Pure unit tests (no Spring, no DB) for {@link PayrollCreditQueryService}: the credit detail (versions, named earning
  * lines, statutory lines with their rate rows, deductions, snapshot) and the list's filters (trial included) and sort
  * whitelist. The list's filters are checked by running the {@link Specification} the service built against mocked
- * criteria objects and looking at which conditions it asked for.
+ * criteria objects and looking at which conditions it asked for. A credit has a work date ({@code creditDate}) and the
+ * month it is paid in ({@code payrollMonth}, plan §18 AJ-17, AL-9); the list filters and sorts by either.
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
 class PayrollCreditQueryServiceTest {
@@ -88,11 +90,19 @@ class PayrollCreditQueryServiceTest {
 
     /** An unpaid-trial SALARY_DAY credit (HELD), topped up to the minimum wage. Net = 1000 - 120 - 80 - 50 = 750. */
     private PayrollCredit credit(String snapshot) {
+        return credit(snapshot, YearMonth.of(2026, 10));
+    }
+
+    /**
+     * The same credit for 5 Oct 2026, paid in {@code payrollMonth}: a later month when October was fully closed before
+     * the credit was made.
+     */
+    private PayrollCredit credit(String snapshot, YearMonth payrollMonth) {
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 10, 5), CreditType.SALARY_DAY, true,
-                vacancyPayStructureId, versionId, minimumWageRateId, snapshot, new BigDecimal("1000"),
+                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 10, 5), payrollMonth, CreditType.SALARY_DAY,
+                true, vacancyPayStructureId, versionId, minimumWageRateId, snapshot, new BigDecimal("1000"),
                 new BigDecimal("120"), new BigDecimal("130"), new BigDecimal("80"), new BigDecimal("50"),
-                new BigDecimal("12.5"), true, null, true));
+                new BigDecimal("12.5"), true, null, true, null));
         ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
         return credit;
     }
@@ -167,6 +177,8 @@ class PayrollCreditQueryServiceTest {
 
         PayrollCreditView header = detail.credit();
         assertThat(header.id()).isEqualTo(id);
+        assertThat(header.creditDate()).isEqualTo(LocalDate.of(2026, 10, 5));
+        assertThat(header.payrollMonth()).isEqualTo(YearMonth.of(2026, 10));
         assertThat(header.creditType()).isEqualTo(CreditType.SALARY_DAY);
         assertThat(header.trial()).isTrue();
         assertThat(header.status()).isEqualTo(PayrollCreditStatus.HELD);
@@ -224,6 +236,22 @@ class PayrollCreditQueryServiceTest {
         assertThat(detail.snapshot().get("settings").get("normalHours").asInt()).isEqualTo(8);
     }
 
+    /**
+     * Plan §18 AJ-17: a credit made after its work month's full close keeps its work date and shows the later month it
+     * is paid in.
+     */
+    @Test
+    void get_aCreditPaidInALaterMonth_showsItsWorkDateAndItsPayrollMonth() {
+        PayrollCredit credit = credit("{}", YearMonth.of(2026, 11));
+        when(credits.findById(credit.getId())).thenReturn(Optional.of(credit));
+        when(componentNames.read(List.of(versionId))).thenReturn(PayComponentNameReader.Names.NONE);
+
+        PayrollCreditView header = service().get(credit.getId()).credit();
+
+        assertThat(header.creditDate()).isEqualTo(LocalDate.of(2026, 10, 5));
+        assertThat(header.payrollMonth()).isEqualTo(YearMonth.of(2026, 11));
+    }
+
     @Test
     void get_aCreditWithoutLines_hasEmptyLists() {
         PayrollCredit credit = credit("{}");
@@ -264,7 +292,7 @@ class PayrollCreditQueryServiceTest {
     }
 
     private static PayrollCreditSearchCriteria noFilters() {
-        return new PayrollCreditSearchCriteria(null, null, null, null, null, null, null, null);
+        return new PayrollCreditSearchCriteria(null, null, null, null, null, null, null, null, null);
     }
 
     @Test
@@ -280,6 +308,8 @@ class PayrollCreditQueryServiceTest {
         assertThat(captor.getValue()).isNull();
         assertThat(page.content()).singleElement().satisfies(view -> {
             assertThat(view.id()).isEqualTo(credit.getId());
+            assertThat(view.creditDate()).isEqualTo(LocalDate.of(2026, 10, 5));
+            assertThat(view.payrollMonth()).isEqualTo(YearMonth.of(2026, 10));
             assertThat(view.trial()).isTrue();
             assertThat(view.fundTotal()).isEqualByComparingTo("80");
             assertThat(view.netAmount()).isEqualByComparingTo("750");
@@ -297,7 +327,7 @@ class PayrollCreditQueryServiceTest {
         LocalDate to = LocalDate.of(2026, 10, 31);
 
         Specification<PayrollCredit> spec = listAndCaptureSpec(new PayrollCreditSearchCriteria(companyId, workerId,
-                vacancyApplicationId, types, statuses, false, from, to), PageRequest.of(0, 20));
+                vacancyApplicationId, types, statuses, false, from, to, YearMonth.of(2026, 11)), PageRequest.of(0, 20));
         evaluate(spec);
 
         verify(cb).equal(paths.get("companyId"), companyId);
@@ -307,12 +337,24 @@ class PayrollCreditQueryServiceTest {
         verify(paths.get("status")).in(statuses);
         verify(cb).equal(paths.get("trial"), (Object) Boolean.FALSE);
         verify(cb).between(paths.get("creditDate"), from, to);
+        verify(cb).equal(paths.get("payrollMonth"), (Object) LocalDate.of(2026, 11, 1));
+    }
+
+    /** Plan §18 AJ-17: the credits paid in a month, whatever their work date; stored as the month's 1st. */
+    @Test
+    void list_payrollMonthAlone_filtersTheMonthTheCreditsArePaidIn() {
+        Specification<PayrollCredit> spec = listAndCaptureSpec(new PayrollCreditSearchCriteria(null, null, null, null,
+                null, null, null, null, YearMonth.of(2026, 12)), PageRequest.of(0, 20));
+        evaluate(spec);
+
+        verify(cb).equal(paths.get("payrollMonth"), (Object) LocalDate.of(2026, 12, 1));
+        assertThat(paths).as("not the work date").containsOnlyKeys("payrollMonth");
     }
 
     @Test
     void list_trialTrue_filtersTrialCreditsOnly() {
         Specification<PayrollCredit> spec = listAndCaptureSpec(new PayrollCreditSearchCriteria(null, null, null, null,
-                null, true, null, null), PageRequest.of(0, 20));
+                null, true, null, null, null), PageRequest.of(0, 20));
         evaluate(spec);
 
         verify(cb).equal(paths.get("trial"), (Object) Boolean.TRUE);
@@ -323,7 +365,7 @@ class PayrollCreditQueryServiceTest {
     void list_aSingleDateBound_filtersOnThatSideOnly() {
         LocalDate from = LocalDate.of(2026, 10, 1);
         Specification<PayrollCredit> fromOnly = listAndCaptureSpec(new PayrollCreditSearchCriteria(null, null, null,
-                null, null, null, from, null), PageRequest.of(0, 20));
+                null, null, null, from, null, null), PageRequest.of(0, 20));
         evaluate(fromOnly);
 
         verify(cb).greaterThanOrEqualTo(paths.get("creditDate"), from);
@@ -335,7 +377,7 @@ class PayrollCreditQueryServiceTest {
     void list_anUpperDateBoundOnly_filtersOnOrBefore() {
         LocalDate to = LocalDate.of(2026, 10, 31);
         Specification<PayrollCredit> toOnly = listAndCaptureSpec(new PayrollCreditSearchCriteria(null, null, null,
-                null, null, null, null, to), PageRequest.of(0, 20));
+                null, null, null, null, to, null), PageRequest.of(0, 20));
         evaluate(toOnly);
 
         verify(cb).lessThanOrEqualTo(paths.get("creditDate"), to);
@@ -345,7 +387,7 @@ class PayrollCreditQueryServiceTest {
     @Test
     void list_emptyTypeAndStatusSets_areNoFilter() {
         Specification<PayrollCredit> spec = listAndCaptureSpec(new PayrollCreditSearchCriteria(null, null, null,
-                Set.of(), Set.of(), null, null, null), PageRequest.of(0, 20));
+                Set.of(), Set.of(), null, null, null, null), PageRequest.of(0, 20));
 
         assertThat(spec).isNull();
     }
@@ -359,7 +401,8 @@ class PayrollCreditQueryServiceTest {
             assertThat(service().list(noFilters(), pageable).content()).isEmpty();
         }
         assertThat(PayrollCreditQueryService.ALLOWED_SORT)
-                .containsExactlyInAnyOrder("netAmount", "creditDate", "creditType", "status", "createdAt");
+                .containsExactlyInAnyOrder("netAmount", "creditDate", "payrollMonth", "creditType", "status",
+                        "createdAt");
     }
 
     @Test

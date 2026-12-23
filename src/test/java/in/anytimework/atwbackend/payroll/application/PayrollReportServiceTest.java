@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
 import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver;
 import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver.DeductionTotal;
+import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
@@ -59,6 +60,9 @@ import static org.mockito.Mockito.when;
  * credits each report reads, how the lines are grouped and named, and the spec §9.1 month-end rounding ("daily
  * figures are kept to the paisa and rounded once at month end, per worker, upward").
  *
+ * <p>The pay slip, salary sheet and ECR read by payroll month (the 1st of the month the credits are paid in); the
+ * earning calendar by work date (plan §18 AJ-17, AL-9).</p>
+ *
  * <p>Most money figures carry a tiny remainder past 2 decimals (a trailing {@code ...0001} at the 6th decimal), so
  * {@code CEILING} and {@code HALF_UP} disagree: a test asserting the {@code CEILING} value would not pass under the
  * wrong rounding mode by coincidence. Day figures (the calendar rows, the pay slip's line items) are never "month end"
@@ -81,6 +85,9 @@ class PayrollReportServiceTest {
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
     private final YearMonth yearMonth = YearMonth.of(2026, 1);
+    /** What the pay slip, salary sheet and ECR read by: the payroll month, as its 1st. */
+    private final LocalDate payrollMonth = LocalDate.of(2026, 1, 1);
+    /** What the earning calendar reads by: the work dates of the month. */
     private final LocalDate from = yearMonth.atDay(1);
     private final LocalDate to = yearMonth.atEndOfMonth();
 
@@ -108,13 +115,25 @@ class PayrollReportServiceTest {
     // Fixtures
     // =================================================================================================================
 
+    /** A credit paid in its work month (the usual case). */
     private PayrollCredit credit(LocalDate date, CreditType type, UUID versionId, boolean trial, boolean held,
                                  String gross, String workerStatutory, String companyStatutory, String fund,
                                  String deductions) {
+        return credit(date, YearMonth.from(date), type, versionId, trial, held, gross, workerStatutory,
+                companyStatutory, fund, deductions);
+    }
+
+    /**
+     * A credit paid in {@code paidIn}: a later month than its work date when it was made after its work month's full
+     * close (plan §18 AJ-17).
+     */
+    private PayrollCredit credit(LocalDate date, YearMonth paidIn, CreditType type, UUID versionId, boolean trial,
+                                 boolean held, String gross, String workerStatutory, String companyStatutory,
+                                 String fund, String deductions) {
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(), workerId, companyId, null,
-                date, type, trial, UUID.randomUUID(), versionId, UUID.randomUUID(), "{}", new BigDecimal(gross),
-                new BigDecimal(workerStatutory), new BigDecimal(companyStatutory), new BigDecimal(fund),
-                new BigDecimal(deductions), BigDecimal.ZERO, false, null, held));
+                date, paidIn, type, trial, UUID.randomUUID(), versionId, UUID.randomUUID(), "{}",
+                new BigDecimal(gross), new BigDecimal(workerStatutory), new BigDecimal(companyStatutory),
+                new BigDecimal(fund), new BigDecimal(deductions), BigDecimal.ZERO, false, null, held, null));
         // A credit read back from the database always has an id; the line lookups key off it.
         ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
         return credit;
@@ -164,7 +183,7 @@ class PayrollReportServiceTest {
     }
 
     private void stubPayableCredits(PayrollCredit... credits) {
-        when(payrollCredits.findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(workerId, from, to,
+        when(payrollCredits.findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(workerId, payrollMonth,
                 PAYABLE)).thenReturn(List.of(credits));
     }
 
@@ -314,7 +333,7 @@ class PayrollReportServiceTest {
 
         PayslipView view = service().payslip(workerId, yearMonth);
 
-        verify(payrollCredits).findByWorkerIdAndCreditDateBetweenAndStatusInOrderByCreditDateAsc(workerId, from, to,
+        verify(payrollCredits).findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(workerId, payrollMonth,
                 PAYABLE);
         verify(payrollCredits, never()).findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(any(), any(), any());
         verifyNoInteractions(earningLines, statutoryLines, componentNames, statutoryRates, deductionBreakdown);
@@ -325,6 +344,36 @@ class PayrollReportServiceTest {
         assertThat(view.lineItems()).isEmpty();
         assertThat(view.totalGross()).isEqualByComparingTo("0.00");
         assertThat(view.totalNet()).isEqualByComparingTo("0.00");
+    }
+
+    /**
+     * Plan §18 AJ-17, AL-9: the slip holds the credits paid in the month. A December day credited after December's full
+     * close is paid in January, so it is on January's slip, oldest work date first, keeping its own work date.
+     */
+    @Test
+    void payslip_readsThePayrollMonth_aLateDayKeepsItsWorkDateAndShowsTheMonthItIsPaidIn() {
+        stubWorker();
+        LocalDate december29 = LocalDate.of(2025, 12, 29);
+        LocalDate january5 = LocalDate.of(2026, 1, 5);
+        PayrollCredit lateDecemberDay = credit(december29, yearMonth, CreditType.DAY, version1, false, false, "800",
+                "0", "0", "0", "0");
+        PayrollCredit januaryDay = credit(january5, CreditType.DAY, version1, false, false, "1000", "0", "0", "0",
+                "0");
+        stubPayableCredits(lateDecemberDay, januaryDay);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(deductionBreakdown.totalsForCredits(List.of(lateDecemberDay.getId(), januaryDay.getId())))
+                .thenReturn(List.of());
+
+        PayslipView view = service().payslip(workerId, yearMonth);
+
+        assertThat(view.yearMonth()).isEqualTo(yearMonth);
+        assertThat(view.lineItems()).extracting(PayrollCreditView::creditDate, PayrollCreditView::payrollMonth)
+                .containsExactly(tuple(december29, yearMonth), tuple(january5, yearMonth));
+        assertThat(view.totalGross()).isEqualByComparingTo("1800.00");
+        verify(payrollCredits, never()).findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(any(), any(), any());
     }
 
     @Test
@@ -373,6 +422,7 @@ class PayrollReportServiceTest {
 
         EarningCalendarRowView day = rows.get(1);
         assertThat(day.creditDate()).isEqualTo(LocalDate.of(2026, 1, 4));
+        assertThat(day.payrollMonth()).as("paid in its work month").isEqualTo(yearMonth);
         assertThat(day.jobType()).isEqualTo(CreditType.SALARY_DAY);
         assertThat(day.status()).isEqualTo(PayrollCreditStatus.OPEN);
         assertThat(day.trial()).isFalse();
@@ -394,6 +444,35 @@ class PayrollReportServiceTest {
         assertThat(rows.get(2).jobType()).isEqualTo(CreditType.WEEK_OFF_WORK);
         assertThat(rows.get(2).workerStatutory()).extracting(StatutoryAmountView::amount)
                 .containsExactly(new BigDecimal("6.000001"));
+    }
+
+    /**
+     * Plan §18 AJ-17, AL-9: the calendar stays by work date. On 30 Jan the day was credited in January, and its
+     * overtime was approved after January's full close, so the OVERTIME credit is paid in February: both rows stay on
+     * January's calendar, on their work date, and each shows the month it is paid in.
+     */
+    @Test
+    void earningCalendar_staysByWorkDate_eachRowShowsTheMonthItIsPaidIn() {
+        LocalDate january30 = LocalDate.of(2026, 1, 30);
+        PayrollCredit overtimePaidInFebruary = credit(january30, YearMonth.of(2026, 2), CreditType.OVERTIME, version1,
+                false, false, "200", "0", "0", "0", "0");
+        PayrollCredit dayPaidInJanuary = credit(january30, CreditType.DAY, version1, false, false, "800", "0", "0",
+                "0", "0");
+        when(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(workerId, from, to))
+                .thenReturn(List.of(overtimePaidInFebruary, dayPaidInJanuary));
+        when(companyLookup.getExisting(any())).thenReturn(Map.of());
+        when(deductionBreakdown.resolveForCredits(any())).thenReturn(Map.of());
+        when(statutoryLines.findByPayrollCreditIdInAndPaidBy(any(), any())).thenReturn(List.of());
+
+        List<EarningCalendarRowView> rows = service().earningCalendar(workerId, yearMonth);
+
+        assertThat(rows).extracting(EarningCalendarRowView::creditDate, EarningCalendarRowView::jobType,
+                        EarningCalendarRowView::payrollMonth)
+                .containsExactly(
+                        tuple(january30, CreditType.DAY, yearMonth),
+                        tuple(january30, CreditType.OVERTIME, YearMonth.of(2026, 2)));
+        verify(payrollCredits, never()).findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(any(), any(),
+                any());
     }
 
     @Test
@@ -429,19 +508,19 @@ class PayrollReportServiceTest {
     void salarySheet_buildsOneRowPerWorker_fromTheAggregates_namedAndRoundedUp_orderedByWorkerCode() {
         UUID otherWorker = UUID.randomUUID();
         when(companyLookup.exists(companyId)).thenReturn(true);
-        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of(
+        when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 totals(workerId, 21L, "2100.001", "87.001", "252.001", "42.001", "20.501", "1740.498"),
                 totals(otherWorker, 3L, "300", "0", "0", "0", "0", "300")));
-        when(earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)).thenReturn(List.of(
+        when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 componentTotal(workerId, bonus, PaySection.BENEFITS, PayDestination.FUND, "87.001"),
                 componentTotal(workerId, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "1050.001"),
                 componentTotal(otherWorker, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "300")));
-        when(payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE))
+        when(payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE))
                 .thenReturn(List.of(version1, version2));
         when(componentNames.read(List.of(version1, version2))).thenReturn(names());
         // Employee PF was priced by two rate rows this month (a law change on the 16th): one statutory row, summed,
         // named by the rate row used last.
-        when(statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE)).thenReturn(List.of(
+        when(statutoryLines.sumByWorkerAndRate(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 rateTotal(workerId, employerEpf, employerEpfRate, PaidBy.COMPANY, "42.001", 31),
                 rateTotal(workerId, employeePf, employeePfNewRate, PaidBy.WORKER, "126.001", 31),
                 rateTotal(workerId, employeePf, employeePfRate, PaidBy.WORKER, "126", 15)));
@@ -496,12 +575,12 @@ class PayrollReportServiceTest {
     @Test
     void salarySheet_namesAMissingWorker_unknown() {
         when(companyLookup.exists(companyId)).thenReturn(true);
-        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of(
+        when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 totals(workerId, 1L, "10", "0", "0", "0", "0", "10")));
-        when(earningLines.sumByWorkerAndComponent(companyId, from, to, PAYABLE)).thenReturn(List.of());
-        when(payrollCredits.findPayStructureVersionIds(companyId, from, to, PAYABLE)).thenReturn(List.of(version1));
+        when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
+        when(payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(version1));
         when(componentNames.read(any())).thenReturn(names());
-        when(statutoryLines.sumByWorkerAndRate(companyId, from, to, PAYABLE)).thenReturn(List.of());
+        when(statutoryLines.sumByWorkerAndRate(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
         when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
         when(workerLookup.getAll(any())).thenReturn(Map.of());
 
@@ -511,10 +590,34 @@ class PayrollReportServiceTest {
         });
     }
 
+    /**
+     * Plan §18 AJ-17: the sheet sums the credits paid in the month, so January's sheet can count more credit days than
+     * January has: 31 January days plus 2 December days credited after December's full close.
+     */
+    @Test
+    void salarySheet_readsThePayrollMonth_soItsCreditDaysCanExceedTheDaysInTheMonth() {
+        when(companyLookup.exists(companyId)).thenReturn(true);
+        when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
+                totals(workerId, 33L, "33000", "0", "0", "0", "0", "33000")));
+        when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
+        when(payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(version1));
+        when(componentNames.read(any())).thenReturn(names());
+        when(statutoryLines.sumByWorkerAndRate(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(workerLookup.getAll(any())).thenReturn(Map.of(
+                workerId, new WorkerSummary(workerId, "W-001", "Test Worker", WorkerStatus.ACTIVE)));
+
+        assertThat(service().salarySheet(companyId, yearMonth)).singleElement().satisfies(row -> {
+            assertThat(row.creditDaysCount()).isEqualTo(33);
+            assertThat(row.totalGross()).isEqualByComparingTo("33000.00");
+        });
+        verify(payrollCredits).sumByWorker(companyId, LocalDate.of(2026, 1, 1), PAYABLE);
+    }
+
     @Test
     void salarySheet_emptyMonth_runsNoLineQueries() {
         when(companyLookup.exists(companyId)).thenReturn(true);
-        when(payrollCredits.sumByWorker(companyId, from, to, PAYABLE)).thenReturn(List.of());
+        when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
 
         assertThat(service().salarySheet(companyId, yearMonth)).isEmpty();
         verifyNoInteractions(earningLines, statutoryLines, componentNames, workerLookup);
@@ -537,7 +640,7 @@ class PayrollReportServiceTest {
     void ecrEsicFile_groupsReportFieldsPerWorker_withUanAndEsicNumbers_roundedUp_inFileOrder() {
         UUID otherWorker = UUID.randomUUID();
         when(companyLookup.exists(companyId)).thenReturn(true);
-        when(statutoryLines.sumByWorkerAndReportField(companyId, from, to, PAYABLE, List.of("EPF", "ESIC")))
+        when(statutoryLines.sumByWorkerAndReportField(companyId, payrollMonth, PAYABLE, List.of("EPF", "ESIC")))
                 .thenReturn(List.of(
                         fieldTotal(workerId, "ESIC", "ESIC file: employer share", PaidBy.COMPANY, "2100", "68.251"),
                         fieldTotal(workerId, "EPF", "ECR: employer EPF", PaidBy.COMPANY, "2100.001", "77.071"),
@@ -574,10 +677,12 @@ class PayrollReportServiceTest {
     @Test
     void ecrEsicFile_emptyMonth_runsNoWorkerLookups() {
         when(companyLookup.exists(companyId)).thenReturn(true);
-        when(statutoryLines.sumByWorkerAndReportField(companyId, from, to, PAYABLE, List.of("EPF", "ESIC")))
+        when(statutoryLines.sumByWorkerAndReportField(companyId, payrollMonth, PAYABLE, List.of("EPF", "ESIC")))
                 .thenReturn(List.of());
 
         assertThat(service().ecrEsicFile(companyId, yearMonth)).isEmpty();
+        verify(statutoryLines).sumByWorkerAndReportField(companyId, LocalDate.of(2026, 1, 1), PAYABLE,
+                List.of("EPF", "ESIC"));
         verifyNoInteractions(workerLookup);
     }
 

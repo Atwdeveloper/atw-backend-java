@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.attendance.application.AttendanceService;
 import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult;
 import in.anytimework.atwbackend.attendance.application.SweepOutcome;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Assignment;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.LineSums;
@@ -31,6 +32,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -63,6 +65,13 @@ import static org.assertj.core.api.Assertions.within;
  * <p><b>"Preview = payroll".</b> Some tests rebuild a credit with the engine directly
  * ({@link CreditTestFixture#preview}: the same locked terms, statutory law, minimum wage and settings the writer
  * reads) and check the saved credits say the same - so what an admin is quoted when publishing is what payroll pays.</p>
+ *
+ * <p><b>Since step 1h-3</b> a day is credited when it becomes final, by an event's listener in the background (plan §18
+ * AP-4; {@link PayrollCreditOnEventsIntegrationTest} covers that path), and this walk is the "retry now" behind it: it
+ * carries on past a day still waiting, reports the first one, and moves the assignment's settled mark over the
+ * unbroken run of settled days it began with (AP-8, AP-5). The attendance rows and decisions here are inserted with
+ * plain SQL, which publishes no event, so the walk is the only path that credits these days and its counts are exact.
+ * A credit is paid in its work month while the company hasn't fully closed it (AP-2): {@code payrollMonth}.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -74,6 +83,8 @@ class PayrollCreditSweepIntegrationTest {
     /** A Sunday: every test vacancy's week-off. */
     private static final LocalDate OCT_4 = LocalDate.of(2026, 10, 4);
     private static final LocalDate OCT_5 = LocalDate.of(2026, 10, 5);
+    private static final LocalDate OCT_6 = LocalDate.of(2026, 10, 6);
+    private static final LocalDate OCT_7 = LocalDate.of(2026, 10, 7);
     /** A Monday. */
     private static final LocalDate OCT_26 = LocalDate.of(2026, 10, 26);
     /** A Sunday. */
@@ -93,6 +104,8 @@ class PayrollCreditSweepIntegrationTest {
     private VacancyAssignmentEndingService assignmentEnding;
     @Autowired
     private AttendanceService attendanceService;
+    @Autowired
+    private PayrollCreditIngestionService ingestion;
     @Autowired
     private JdbcTemplate jdbc;
 
@@ -146,6 +159,8 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(credits).extracting(CreditRow::type).containsOnly("SALARY_DAY");
         assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
         assertThat(credits).extracting(CreditRow::trial).containsOnly(false);
+        assertThat(credits).extracting(CreditRow::payrollMonth)
+                .as("paid in the work month: the company hasn't closed October (plan §18 AP-2)").containsOnly(OCT_1);
         assertThat(credits).filteredOn(c -> c.date().getDayOfWeek() == DayOfWeek.SUNDAY)
                 .as("the four Sundays are paid days off").hasSize(4)
                 .allSatisfy(c -> assertThat(c.attendanceId()).isNull());
@@ -174,13 +189,14 @@ class PayrollCreditSweepIntegrationTest {
     // ========================================================================================== Daily days
 
     /**
-     * Scenario 2: a Daily worker's days become DAY credits; the Sunday he worked also earns WEEK_OFF_WORK; overtime
+     * Scenario 2: a Daily worker's days become DAY credits; the Sunday they worked also earns WEEK_OFF_WORK; overtime
      * earns an OVERTIME credit whose minutes are capped at the time between the shift end and the check-out (a stale
-     * recorded figure is never paid); an absence earns nothing; the walk stops at the first working day with no
-     * attendance yet. Each saved credit equals the engine's own figure for that day (preview = payroll).
+     * recorded figure is never paid); an absence earns nothing; the first working day with no attendance yet is
+     * reported and the walk carries on past it (plan §18 AP-8: no later day has a row here, so nothing more is
+     * credited). Each saved credit equals the engine's own figure for that day (preview = payroll).
      */
     @Test
-    void aDailyWeekGetsDayWeekOffWorkAndCappedOvertimeCreditsAndStopsAtTheFirstMissingDay() {
+    void aDailyWeekGetsDayWeekOffWorkAndCappedOvertimeCreditsAndReportsTheFirstMissingDay() {
         UUID worker = fx.newWorker();
         Assignment a = fx.assign(worker, fx.company(), VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1, OCT_31,
                 true, null, null, false);
@@ -236,9 +252,9 @@ class PayrollCreditSweepIntegrationTest {
     // ========================================================================================= Hourly days
 
     /**
-     * Scenario 3 (design 20.5, plan §18 AJ-8): an Hourly worker who leaves early is paid the share of the shift he was
-     * there for, the unpaid lunch taken off in proportion; time before and after the shift is never paid (only overtime
-     * pays after it), so a longer day is paid the shift's paid hours.
+     * Scenario 3 (design 20.5, plan §18 AJ-8): an Hourly worker who leaves early is paid the share of the shift they
+     * were there for, the unpaid lunch taken off in proportion; time before and after the shift is never paid (only
+     * overtime pays after it), so a longer day is paid the shift's paid hours.
      */
     @Test
     void anHourlyPartDayIsPaidItsShareOfTheShift_andTimeOutsideTheShiftIsNotPaid() {
@@ -292,7 +308,8 @@ class PayrollCreditSweepIntegrationTest {
     /**
      * Scenario 4 (spec Example 11, first half): while an unpaid trial is not passed, the day's credit is saved HELD and
      * adds nothing to the month's running totals; once enough time is worked, the next sweep releases it (OPEN) before
-     * crediting the new day, and the running total grows by both days.
+     * crediting the new day, and the running total grows by both days. While it is HELD its day is credited all the
+     * same (plan §18 AP-6, review TEST-1): payroll answers attendance's credited-day lock for a credit in any status.
      */
     @Test
     void anUnpaidTrialHoldsTheCreditsUntilItIsPassedAndTheNextSweepReleasesThem() {
@@ -312,6 +329,10 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(held.get(0).trial()).as("inside the trial window").isTrue();
         assertThat(fx.runningTotalAmount(worker, OCT_1)).as("a held credit adds nothing to the month")
                 .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(ingestion.hasCreditOn(a.applicationId(), OCT_1)).as("the HELD credit's day is credited").isTrue();
+        assertThat(ingestion.hasCreditOn(a.applicationId(), OCT_2)).as("a day with no credit is not").isFalse();
+        assertThat(ingestion.creditedDates(List.of(a.applicationId()), OCT_1, OCT_31)).as("October's credited days")
+                .isEqualTo(Map.of(a.applicationId(), Set.of(OCT_1)));
 
         fx.present(a, OCT_2, NINE_AM, SIX_PM, null);    // 11 hours worked in all: the trial is passed
 
@@ -331,9 +352,10 @@ class PayrollCreditSweepIntegrationTest {
     }
 
     /**
-     * Scenario 5 (spec Example 11, second half): the company removes the worker inside his unpaid trial (2 hours of 4
+     * Scenario 5 (spec Example 11, second half): the company removes the worker inside their unpaid trial (2 hours of 4
      * worked); the next sweep finds the assignment finished, forfeits the held credit (nothing is added anywhere) and
-     * marks the assignment settled for payroll.
+     * marks the assignment settled for payroll. The FORFEITED credit still makes its day credited (plan §18 AP-6,
+     * review TEST-1).
      */
     @Test
     void anAssignmentEndedInsideAnUnpaidTrialForfeitsTheHeldCreditsAndIsSettled() {
@@ -344,7 +366,7 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(sweep.sweepOne(a.applicationId()).creditsCreated()).as("1 Oct, held").isEqualTo(1);
 
         // A COMPANY_REMOVAL through the real removal (it records the reason and rating the database requires), moved
-        // to 2 Oct before he worked: his last employed day is 1 Oct.
+        // to 2 Oct before they worked: their last employed day is 1 Oct.
         vacancyApplications.removeWorker(a.vacancyId(), worker, WorkerRemovalReason.PERFORMANCE, 2, false,
                 fx.adminId());
         fx.backdateAssignmentEnd(a.applicationId(), OCT_2, LocalTime.of(10, 0));
@@ -359,6 +381,10 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(credits).hasSize(1);
         assertThat(credits.get(0).status()).isEqualTo("FORFEITED");
         assertThat(fx.runningTotalAmount(worker, OCT_1)).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(ingestion.hasCreditOn(a.applicationId(), OCT_1)).as("the FORFEITED credit's day is credited")
+                .isTrue();
+        assertThat(ingestion.creditedDates(List.of(a.applicationId()), OCT_1, OCT_31)).as("October's credited days")
+                .isEqualTo(Map.of(a.applicationId(), Set.of(OCT_1)));
     }
 
     // ===================================================================================== finished / reopened
@@ -396,11 +422,13 @@ class PayrollCreditSweepIntegrationTest {
         List<CreditRow> credits = fx.credits(a.applicationId());
         assertThat(credits).hasSize(7);
         assertThat(only(credits, NOV_1, "SALARY_DAY").attendanceId()).isNull();
+        assertThat(credits).as("each credit is paid in its own work month: neither is closed (plan §18 AP-2)")
+                .allSatisfy(c -> assertThat(c.payrollMonth()).isEqualTo(c.date().withDayOfMonth(1)));
         assertThat(fx.payrollSettledAt(a.applicationId())).isNull();
     }
 
     /**
-     * Scenario 7 (design 20.2, AI choice for PO review): a worker who never showed up on his first day and was ended
+     * Scenario 7 (design 20.2, AI choice for PO review): a worker who never showed up on their first day and was ended
      * DAY1_NO_SHOW gets no credit at all, and the assignment is settled.
      */
     @Test
@@ -559,8 +587,8 @@ class PayrollCreditSweepIntegrationTest {
      * Scenario 10 (step 1h-2, plan §18 AL-2, AJ-14, AN-3): a day's decisions are rows of their own, and only the
      * current ones count. Approved overtime pays the minutes approved (60 of the 120 recorded; an older decision for
      * all 120 was replaced); rejected overtime pays none; a rejected normal day is still paid; a worked Sunday whose
-     * week-off pay was rejected is paid its hours but earns no Week-off Work; and a decision still waiting stops the
-     * walk at its day until it is decided.
+     * week-off pay was rejected is paid its hours but earns no Week-off Work; and a decision still waiting holds its
+     * day (reported; the settled mark stops before it, plan §18 AP-5) until it is decided.
      */
     @Test
     void decisionsDecideWhatADayPays_andAWaitingOneHoldsTheDayUntilItIsDecided() {
@@ -593,6 +621,8 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(first.waiting()).isNotNull();
         assertThat(first.waiting().date()).isEqualTo(OCT_5);
         assertThat(first.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.APPROVAL_PENDING);
+        assertThat(settledThrough(a.applicationId())).as("the settled mark stops before the waiting day")
+                .isEqualTo(OCT_4);
 
         List<CreditRow> credits = fx.credits(a.applicationId());
         Map<LocalDate, List<String>> typesByDay = credits.stream().collect(Collectors.groupingBy(CreditRow::date,
@@ -622,9 +652,70 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(second.waiting()).isNotNull();
         assertThat(second.waiting().date()).isEqualTo(LocalDate.of(2026, 10, 6));
         assertThat(second.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.ATTENDANCE_MISSING);
+        assertThat(settledThrough(a.applicationId())).as("decided and credited: the mark moves on to it")
+                .isEqualTo(OCT_5);
+    }
+
+    // ================================================================================ retry now (step 1h-3)
+
+    /**
+     * Plan §18 AP-8 and AP-5: a day still waiting doesn't stop the walk. The final days after it are credited in the
+     * same sweep, a working day with no attendance further on is passed the same way, and the first waiting day is
+     * reported; the settled mark stops before it. Once both days are settled, the next sweep resumes on the day after
+     * the mark: it credits just those two, hands the two credited already to payroll again (which makes nothing), and
+     * moves the mark up to the day before the next missing day.
+     */
+    @Test
+    void aWaitingDayDoesNotStopTheWalk_theFinalDaysAfterItAreCredited_andTheMarkStopsBeforeIt() {
+        UUID worker = fx.newWorker();
+        Assignment a = fx.assign(worker, fx.company(), VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1, OCT_31,
+                false, null, null, false);
+        fx.present(a, OCT_1, NINE_AM, SIX_PM, null);
+        // 2 Oct: the normal day still waits for its decision.
+        UUID waitingDecision = fx.pendingDecision(fx.present(a, OCT_2, NINE_AM, SIX_PM, null), "NORMAL_DAY");
+        fx.present(a, OCT_3, NINE_AM, SIX_PM, null);
+        // 4 Oct is the Sunday week-off; 5 Oct, a working day, has no attendance row yet.
+        fx.present(a, OCT_6, NINE_AM, SIX_PM, null);
+
+        SweepOutcome first = sweep.sweepOne(a.applicationId());
+
+        assertThat(first.creditsCreated()).as("1, 3 and 6 Oct").isEqualTo(3);
+        assertThat(first.daysProcessed()).isEqualTo(3);
+        assertThat(first.settled()).isFalse();
+        assertThat(first.waiting()).isNotNull();
+        assertThat(first.waiting().date()).as("the first day still waiting").isEqualTo(OCT_2);
+        assertThat(first.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.APPROVAL_PENDING);
+        assertThat(fx.credits(a.applicationId())).extracting(CreditRow::date).containsExactly(OCT_1, OCT_3, OCT_6);
+        assertThat(settledThrough(a.applicationId())).as("the settled mark stops before the waiting day")
+                .isEqualTo(OCT_1);
+
+        fx.approve(waitingDecision);
+        fx.present(a, OCT_5, NINE_AM, SIX_PM, null);
+
+        SweepOutcome second = sweep.sweepOne(a.applicationId());
+
+        assertThat(second.creditsCreated()).as("2 and 5 Oct; 3 and 6 Oct have their credits").isEqualTo(2);
+        assertThat(second.daysProcessed()).as("2, 3, 5 and 6 Oct, from the day after the mark").isEqualTo(4);
+        assertThat(second.waiting()).isNotNull();
+        assertThat(second.waiting().date()).isEqualTo(OCT_7);
+        assertThat(second.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.ATTENDANCE_MISSING);
+        List<CreditRow> credits = fx.credits(a.applicationId());
+        assertThat(credits).extracting(CreditRow::date).containsExactly(OCT_1, OCT_2, OCT_3, OCT_5, OCT_6);
+        assertThat(credits).extracting(CreditRow::type).containsOnly("DAY");
+        assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
+        assertThat(settledThrough(a.applicationId())).as("every day before 7 Oct is settled").isEqualTo(OCT_6);
     }
 
     // ============================================================================================= helpers
+
+    /**
+     * The assignment's settled mark (plan §18 AP-5): the last day of the unbroken run of settled days the walk has
+     * passed; {@code null} while it has none.
+     */
+    private LocalDate settledThrough(UUID applicationId) {
+        return jdbc.queryForList("SELECT settled_through FROM attendance_pay_progress WHERE vacancy_application_id = ?",
+                LocalDate.class, applicationId).stream().findFirst().orElse(null);
+    }
 
     /** The one credit of {@code type} on {@code date}. */
     private static CreditRow only(List<CreditRow> credits, LocalDate date, String type) {

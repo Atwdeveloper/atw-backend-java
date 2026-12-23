@@ -9,14 +9,17 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * One spec §9.4 salary sheet / register row: one worker's totals over this company's payable credits of the month (see
- * {@link SalarySheetRowView}). The list entries are flat, API-safe records shared with the application layer.
+ * One spec §9.4 salary sheet / register row: one worker's totals over this company's payable credits paid in the month
+ * (its payroll month, see {@link SalarySheetRowView}). The list entries are flat, API-safe records shared with the
+ * application layer.
  */
 public record SalarySheetRowResponse(
         UUID workerId,
         String workerCode,
         String workerName,
-        @Schema(description = "The number of distinct days with a credit (a worked week-off's two credits are one day).")
+        @Schema(description = "The number of distinct work dates among the credits paid this month (a worked "
+                + "week-off's two credits are one day). Days of an earlier month paid this month (credited after that "
+                + "month's full close) count too, so it can exceed the days in the month.")
         int creditDaysCount,
         BigDecimal totalGross,
         @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used.")

@@ -33,6 +33,7 @@ import org.springframework.test.context.ActiveProfiles;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -134,8 +135,13 @@ class PayrollEngineAuthorizationIntegrationTest {
         return staff.id();
     }
 
+    /**
+     * Last month by the application's IST clock: a month that has ended, so a month close called with it can only fail
+     * on what each test checks (the permission, or the unknown company), never on the "only an ended month can be
+     * closed" rule (plan §18 AP-7).
+     */
     private static YearMonth aMonth() {
-        return YearMonth.now();
+        return YearMonth.now(ZoneId.of("Asia/Kolkata")).minusMonths(1);
     }
 
     // =================================================================================================
@@ -147,7 +153,7 @@ class PayrollEngineAuthorizationIntegrationTest {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> creditController.list(null, null, null, null, null, null, null, null, PageRequest.of(0, 20)))
+                () -> creditController.list(null, null, null, null, null, null, null, null, null, PageRequest.of(0, 20)))
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -159,7 +165,7 @@ class PayrollEngineAuthorizationIntegrationTest {
         var response = actingAs(withPerm, () -> creditController.list(UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), Set.of(CreditType.SALARY_DAY, CreditType.WEEK_OFF_WORK),
                 Set.of(PayrollCreditStatus.HELD, PayrollCreditStatus.OPEN), true, LocalDate.of(2026, 10, 1),
-                LocalDate.of(2026, 10, 31), PageRequest.of(0, 20)));
+                LocalDate.of(2026, 10, 31), YearMonth.of(2026, 10), PageRequest.of(0, 20)));
 
         assertThat(response.success()).isTrue();
         assertThat(response.data().content()).isEmpty();

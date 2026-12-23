@@ -65,6 +65,7 @@ import in.anytimework.atwbackend.worker.api.admin.dto.WorkerResponse;
 import in.anytimework.atwbackend.worker.application.WorkerService;
 import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -91,6 +92,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -127,6 +129,11 @@ import static org.awaitility.Awaitility.await;
  * <p>Since the AO follow-up to step 1h-2 a manual check-in may not be earlier than the worker's acceptance (plan §18
  * AO-Q4), and the real {@code directAssign} stamps the acceptance "now", so the fixture moves it an hour back: its
  * manual entries check in half an hour ago. Day 1 stays the fixture's shift date.</p>
+ *
+ * <p>Since step 1h-3 a day is credited to payroll as soon as it is final: an approval that leaves a worked day final
+ * publishes it, and the day-credit listener credits it after the commit, asynchronously (plan §18 AP-4). After each
+ * test whatever was credited for its own assignments is deleted once the listener is done with them
+ * ({@link #deleteTheCreditsOfThisTestsAssignments}); the rest of the fixture stays.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -183,6 +190,9 @@ class AdminAttendanceAuthorizationIntegrationTest {
     private Clock clock;
     @Autowired
     private JdbcTemplate jdbc;
+
+    /** The assignments this test made ({@link #anAssignmentFixture}): their credits are deleted after it. */
+    private final List<AssignmentFixture> fixtures = new ArrayList<>();
 
     private static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -268,7 +278,7 @@ class AdminAttendanceAuthorizationIntegrationTest {
         LocalDateTime shiftStartsAt = LocalDateTime.now(clock).plusHours(1).truncatedTo(ChronoUnit.MINUTES);
         LocalTime shiftStart = shiftStartsAt.toLocalTime();
         LocalDate startDate = LocalDate.now(clock);
-        return actingAs(setupActor, () -> {
+        AssignmentFixture fixture = actingAs(setupActor, () -> {
             UUID industryId = industryService.create(new CreateIndustryRequest("Attendance Authz Industry " + unique())).id();
             UUID skillCategoryId = skillCategoryService.create(new CreateSkillCategoryRequest("Attendance Authz Category " + unique())).id();
             UUID designationId = designationService.create(new CreateDesignationRequest("Attendance Authz Designation " + unique(),
@@ -311,6 +321,37 @@ class AdminAttendanceAuthorizationIntegrationTest {
                     application.id());
             return new AssignmentFixture(application.id(), worker.id(), company.id(), shiftStartsAt.toLocalDate(), shiftStart);
         });
+        fixtures.add(fixture);
+        return fixture;
+    }
+
+    /**
+     * Deletes what payroll credited for this test's own assignments, once the day-credit listener is done with them:
+     * the credits with their lines, the workers' running totals, anomalies and statutory eligibility, and the
+     * assignments' credit publications. Everything else of the fixture stays, like every other integration test's.
+     */
+    @AfterEach
+    void deleteTheCreditsOfThisTestsAssignments() {
+        try {
+            CreditPublications.awaitAttempted(jdbc,
+                    fixtures.stream().map(AssignmentFixture::vacancyApplicationId).toList());
+        } finally {
+            fixtures.forEach(this::deleteCredits);
+        }
+    }
+
+    private void deleteCredits(AssignmentFixture fixture) {
+        UUID workerId = fixture.workerId();
+        String credits = "(SELECT id FROM payroll_credit WHERE worker_id = ?)";
+        jdbc.update("DELETE FROM payroll_credit_earning WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_credit_statutory WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_credit_deduction WHERE payroll_credit_id IN " + credits, workerId);
+        jdbc.update("DELETE FROM payroll_anomaly WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM statutory_eligibility WHERE worker_id = ?", workerId);
+        jdbc.update("DELETE FROM event_publication WHERE listener_id = ? AND serialized_event LIKE ?",
+                CreditPublications.LISTENER_ID, "%" + fixture.vacancyApplicationId() + "%");
     }
 
     // ---- fixture: attendance days and the decisions they open -------------------------------------------

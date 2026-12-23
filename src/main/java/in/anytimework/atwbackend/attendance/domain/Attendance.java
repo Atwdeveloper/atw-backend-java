@@ -287,22 +287,25 @@ public class Attendance extends BaseEntity {
     }
 
     /**
-     * A rejected manual entry (plan §18 AN-2): the day doesn't count, so it becomes {@code absentStatus} (excused when
-     * leave covers it, else unexcused) and loses the entered times, its overtime and its units. The entered times stay
-     * on the rejected {@code MANUAL_ENTRY} decision. {@code entryMethod} stays {@code MANUAL} (where the row came from);
-     * an admin may enter a corrected manual entry for the day ({@link #reapplyManualEntry}). {@link #checkOutPrefilled}
-     * stays as it is: a day that had a forgotten check-out keeps that mark, so a corrected entry stays capped at the
-     * day's limit (plan §18 AO-5, AO-Q3). Never for a day whose check-out was face-verified: that punch proves the worker was
-     * there and would be lost (the service refuses such a rejection first, plan §18 AO-17).
+     * A rejected manual entry (plan §18 AN-2): the day doesn't count, so it becomes {@code outcome} and loses the entered
+     * times, its overtime and its units. {@code outcome} is an absence (excused when leave covers it, else unexcused), or
+     * {@link AttendanceStatus#WEEK_OFF} when the date is one of the assignment's week-off days: an unworked week-off,
+     * never an absence (plan §18 AP-3; the service picks the outcome). The entered times stay on the rejected
+     * {@code MANUAL_ENTRY} decision. {@code entryMethod} stays {@code MANUAL} (where the row came from); an admin may
+     * enter a corrected manual entry for the day ({@link #reapplyManualEntry}). {@link #checkOutPrefilled} stays as it is:
+     * a day that had a forgotten check-out keeps that mark, so a corrected entry stays capped at the day's limit (plan
+     * §18 AO-5, AO-Q3). Never for a day whose check-out was face-verified: that punch proves the worker was there and
+     * would be lost (the service refuses such a rejection first, plan §18 AO-17).
      */
-    public void rejectManualEntry(AttendanceStatus absentStatus) {
-        if (absentStatus != AttendanceStatus.ABSENT_EXCUSED && absentStatus != AttendanceStatus.ABSENT_UNEXCUSED) {
-            throw new IllegalArgumentException("A rejected manual entry becomes an absence, not " + absentStatus);
+    public void rejectManualEntry(AttendanceStatus outcome) {
+        if (outcome != AttendanceStatus.ABSENT_EXCUSED && outcome != AttendanceStatus.ABSENT_UNEXCUSED
+                && outcome != AttendanceStatus.WEEK_OFF) {
+            throw new IllegalArgumentException("A rejected manual entry becomes an absence or a week-off, not " + outcome);
         }
         if (Boolean.TRUE.equals(checkOutFaceVerified)) {
             throw new IllegalStateException("A day with a face-verified check-out can't lose it to a rejected manual entry");
         }
-        this.status = absentStatus;
+        this.status = outcome;
         this.checkInAt = null;
         this.checkOutAt = null;
         this.overtimeMinutes = null;

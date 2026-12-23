@@ -110,9 +110,18 @@ public class AdminAttendanceApprovalQueueController {
             in is the shift end, or the moment the assignment ended when that came earlier (an extension \
             clash keeps the shift end).
 
-            **Refused (422):** a request no longer pending (already decided, self-approved or replaced); \
-            your own request - a manual entry, units, or the overtime/week-off decision your manual entry \
-            opened needs a DIFFERENT admin (whoever flagged a forgotten check-out may approve it).""")
+            **Refused (422), in this order:** a request no longer pending (already decided, self-approved or \
+            replaced); on a day already credited to payroll, any request other than OVERTIME or \
+            WEEK_OFF_WORK (code `DAY_CREDITED`: the day's attendance is locked - only its overtime, for fewer \
+            minutes too, and its week-off work can still be decided; any other change needs a payroll \
+            correction, which isn't available yet); your own request - a manual entry, units, or the \
+            overtime/week-off decision your manual entry opened needs a DIFFERENT admin (whoever flagged a \
+            forgotten check-out may approve it).
+
+            **Payroll:** once nothing that holds the whole day waits for a decision (a manual entry, a forgotten \
+            check-out, a late arrival, a normal day, and on Piece Rate the units), payroll credits the day in the \
+            background moments later; from then on its attendance is locked. A pending `OVERTIME` or \
+            `WEEK_OFF_WORK` decision doesn't hold the day back: approving it adds its extra credit.""")
     @Parameter(name = "approvalId", description = "The decision id (approval.id in the queue).")
     @PostMapping("/{approvalId}/approve")
     @PreAuthorize("@authz.has('attendance.approve')")
@@ -128,13 +137,17 @@ public class AdminAttendanceApprovalQueueController {
 
             Always with a `reason` (1-500 characters once spaces at either end are removed). What it does \
             depends on the subject: MANUAL_ENTRY - \
-            the day becomes an absence (excused when leave covers it) and its times, overtime and units are \
+            the day becomes an absence (excused when leave covers it) - or, on one of the assignment's \
+            week-off days, an unworked `WEEK_OFF` (no absence, nothing toward the auto-exit run of absences, \
+            and a Salary assignment is paid the day off by the payroll sweep, like a week-off with no \
+            attendance) - and its times, overtime and units are \
             cleared (an admin may enter a corrected entry); LATE_ARRIVAL / NORMAL_DAY - the day stays paid \
             for the time worked, flagged; OVERTIME - no overtime paid; WEEK_OFF_WORK - the hours are paid \
             without the week-off extra; UNITS - 0 units paid. A FORGOTTEN_CHECKOUT can't be rejected \
             (approve it, moving the check-out earlier), and neither can a MANUAL_ENTRY whose day has a \
             face-verified check-out (the worker was there: enter the day again without a check-out to correct \
-            its check-in). Refused (422) like approve.""")
+            its check-in). Refused (422) like approve, `DAY_CREDITED` included: on a day already credited to \
+            payroll only OVERTIME and WEEK_OFF_WORK can be rejected.""")
     @Parameter(name = "approvalId", description = "The decision id (approval.id in the queue).")
     @PostMapping("/{approvalId}/reject")
     @PreAuthorize("@authz.has('attendance.approve')")
@@ -149,8 +162,9 @@ public class AdminAttendanceApprovalQueueController {
 
             Up to 200 requests, each approved as it stands (overtime and units in full, a forgotten \
             check-out at the time the flag filled in - see Approve) in its own transaction: partial success \
-            is expected - see the response's `failures` list (for example your own requests, or ones already \
-            decided).""")
+            is expected - see the response's `failures` list (for example your own requests, ones already \
+            decided, or a request other than overtime or week-off work on a day already credited to payroll, \
+            each with the message Approve gives).""")
     @PostMapping("/bulk-approve")
     @PreAuthorize("@authz.has('attendance.approve')")
     public ApiResponse<BulkActionResult> bulkApprove(@Valid @RequestBody BulkApproveAttendanceRequest request) {

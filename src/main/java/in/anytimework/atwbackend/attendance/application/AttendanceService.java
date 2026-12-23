@@ -4,11 +4,11 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
+import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
 import in.anytimework.atwbackend.faceauth.application.dto.FaceVerificationResult;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
@@ -20,6 +20,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -67,6 +68,12 @@ import java.util.UUID;
  * flagged. Each is decided on its own, so an approved late arrival never lets the day's overtime through (the 22 Dec
  * bug).</p>
  *
+ * <p><b>Pay</b> (payroll redesign step 1h-3, plan §18 AP-4, AP-5): this class never credits a day itself. A write that
+ * makes a day final for pay publishes {@link AttendanceDayFinalizedEvent} in its own transaction
+ * ({@link #publishIfFinal}), and {@link AttendanceDayCreditor} credits the day after that commits. The close-out resumes
+ * from the assignment's settled mark ({@code attendance_pay_progress}), which a manual entry on or before it moves back
+ * ({@link #reopenPayProgress}).</p>
+ *
  * <p><strong>What this class deliberately does NOT do</strong>: compute or store any wage amount at all - payroll
  * does, from the raw {@code check_in_at}/{@code check_out_at} facts this class persists, the vacancy's shift and the
  * {@link AttendanceSettingService}'s effective-dated grace value for that date. This class only persists
@@ -80,7 +87,11 @@ public class AttendanceService {
     /** How many present days the trial clock reads at a time; it stops at the page where the trial is passed. */
     private static final int TRIAL_CLOCK_PAGE_SIZE = 31;
 
-    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
+    /**
+     * The "d MMM yyyy" date of every attendance message (e.g. "3 Dec 2026"). Package-private, so {@link CreditedDayLock}
+     * and {@code ManualAttendanceService} share this one formatter instead of keeping copies.
+     */
+    static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter TIME_ON_DATE = DateTimeFormatter.ofPattern("HH:mm 'on' d MMM yyyy", Locale.ENGLISH);
 
     /** Why a check-in is refused on an assignment that isn't active: checked first, and again after the face. */
@@ -95,7 +106,9 @@ public class AttendanceService {
     private final LeaveLookup leaveLookup;
     private final PayrollSettingLookup payrollSettingLookup;
     private final VacancyPayTermsService vacancyPayTerms;
-    private final PayrollCreditIngestionService payroll;
+    private final AttendancePayProgressRepository payProgress;
+    private final CreditedDayLock creditedDayLock;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
@@ -104,7 +117,8 @@ public class AttendanceService {
                              VacancyAssignmentEndingService assignmentEnding, AttendanceSettingService settingService,
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
                              PayrollSettingLookup payrollSettingLookup, VacancyPayTermsService vacancyPayTerms,
-                             PayrollCreditIngestionService payroll, Clock clock,
+                             AttendancePayProgressRepository payProgress, CreditedDayLock creditedDayLock,
+                             ApplicationEventPublisher events, Clock clock,
                              PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -115,7 +129,9 @@ public class AttendanceService {
         this.leaveLookup = leaveLookup;
         this.payrollSettingLookup = payrollSettingLookup;
         this.vacancyPayTerms = vacancyPayTerms;
-        this.payroll = payroll;
+        this.payProgress = payProgress;
+        this.creditedDayLock = creditedDayLock;
+        this.events = events;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -228,7 +244,10 @@ public class AttendanceService {
      *
      * <p>Otherwise the face is verified like at check-in, and the grace-window paid-to rules decide the overtime (see
      * {@link #recordedOvertimeMinutes}). Recorded overtime opens an {@code OVERTIME} decision when the company's
-     * overtime mode is Manual (the default, AJ-11) - always, whatever else the day waits for.</p>
+     * overtime mode is Manual (the default, AJ-11) - always, whatever else the day waits for. A day that is then final for
+     * pay publishes {@link AttendanceDayFinalizedEvent} in the same transaction ({@link #publishIfFinal}, plan §18 AP-4),
+     * also while its overtime waits for that decision (a pending overtime decision holds only the overtime pay). A
+     * check-out that isn't taken publishes nothing.</p>
      */
     public AttendanceFactView checkOut(UUID vacancyApplicationId, byte[] imageBytes, String contentType, Double latitude,
                                        Double longitude, boolean mockLocation, String deviceId) {
@@ -300,6 +319,7 @@ public class AttendanceService {
         if (overtime != null && settings.overtimeApprovalMode() == ApprovalMode.MANUAL) {
             approvals.open(AttendanceApproval.overtime(target.getId(), overtime, null, now));
         }
+        publishIfFinal(target, assignment); // the row is still locked: credited after this transaction commits (AP-4)
         return CheckOutOutcome.recorded(toView(target));
     }
 
@@ -362,8 +382,9 @@ public class AttendanceService {
 
     /**
      * On-demand "close out missed days" - for every currently-active assignment, walks forward from the
-     * day after its latest payroll credit (or its first employed day, if it has none yet; step 1f review: NOT from the
-     * newest attendance row, so a day missed before a later check-in is filled too) through the last shift that has
+     * day after its settled mark (plan §18 AP-5: every employed day up to the mark is credited in full or pays nothing),
+     * or from its first employed day while it has none (step 1f review: NOT from the newest attendance row, so a day
+     * missed before a later check-in is filled too), through the last shift that has
      * ended (yesterday's, or the day before while a shift crossing midnight is still going on - step 1h-2: a shift
      * takes its check-in until it ends) or the vacancy's own end date, whichever is earlier, creating a
      * {@code SYSTEM_DERIVED} row for every non-week-off day with no punch. The walk never starts before the
@@ -416,8 +437,11 @@ public class AttendanceService {
 
     /**
      * {@link #closeOutMissedDays()} for one assignment, in its own {@code REQUIRES_NEW} transaction: records the
-     * absences of its missed working days from the day after payroll's latest credit up to the last ended shift (or the
-     * vacancy's end). Nothing for an assignment that is no longer active.
+     * absences of its missed working days from the day after its settled mark (plan §18 AP-5; day 1 while it has none)
+     * up to the last ended shift (or the vacancy's end). The transaction takes the assignment's day lock first
+     * ({@link CreditedDayLock#lockDays}, plan §18 AP-6: the first lock of the global lock order), so a manual entry or a
+     * row-less paid day off of the same assignment runs wholly before or wholly after it. Nothing for an assignment that
+     * is no longer active.
      *
      * @return how many new {@code SYSTEM_DERIVED} rows were created
      * @throws ResourceNotFoundException if the assignment doesn't exist
@@ -428,6 +452,7 @@ public class AttendanceService {
     }
 
     private int closeOutMissedDaysForAssignment(UUID vacancyApplicationId) {
+        creditedDayLock.lockDays(vacancyApplicationId); // first, before any row (plan §18 AP-6)
         VacancyAssignmentSummary assignment = scheduleLookup.get(vacancyApplicationId);
         if (!assignment.active()) {
             return 0;
@@ -437,19 +462,20 @@ public class AttendanceService {
         if (assignment.vacancyEndDate() != null && assignment.vacancyEndDate().isBefore(boundary)) {
             boundary = assignment.vacancyEndDate();
         }
-        // The scan starts where payroll stands - the day after its latest credit, or day 1 - and NOT
-        // after the newest attendance row: a working day missed before a later check-in must still get its absence,
-        // or the payroll walk would wait at it for ever (step 1f review). Nothing before the latest credit can be
-        // missing: the walk never passes a missing working day of an active assignment.
-        LocalDate resumeFrom = payroll.latestCreditDate(vacancyApplicationId).map(d -> d.plusDays(1))
+        // The scan starts at the settled mark (plan §18 AP-5) - the day after it, or day 1 - and NOT after the newest
+        // attendance row: a working day missed before a later check-in must still get its absence, or the payroll walk
+        // would wait at it for ever (step 1f review). Nothing up to the mark can be missing: the mark never passes a
+        // row-less working day of an active assignment, and a manual entry on or before it moves it back.
+        LocalDate resumeFrom = payProgress.findSettledThrough(vacancyApplicationId).map(d -> d.plusDays(1))
                 .filter(d -> d.isAfter(firstEmployedDay)).orElse(firstEmployedDay);
         if (resumeFrom.isAfter(boundary)) {
             return 0;
         }
         Set<LocalDate> recorded = new HashSet<>(
                 attendances.findAttendanceDatesBetween(vacancyApplicationId, resumeFrom, boundary));
-        // A day-1 no-show only while the worker has no row at all (today's check-in included): a later row proves the
-        // worker came, so a missed first day is then an ordinary absence. Auto-exit reads the newest rows, so filling
+        // A day-1 no-show only while the worker has no row at all (today's check-in included; an unworked WEEK_OFF row
+        // doesn't count, plan §18 AP-3): a later row proves the worker came, so a missed first day is then an ordinary
+        // absence. Auto-exit reads the newest rows, so filling
         // a day behind a later check-in never ends the assignment either. Null (no working day: every day is a
         // week-off) never matches, so such an assignment is never a day-1 no-show.
         boolean hadNoRowsAtAll = attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
@@ -502,8 +528,10 @@ public class AttendanceService {
     /**
      * The auto-exit rule (plan answer 5: a run of unexcused absences ends the assignment; how many is the
      * {@code AUTO_EXIT_ABSENCE_DAYS} setting on {@code date}): ends the still-active assignment when its newest rows
-     * are all unexcused absences. Run by the close-out after each absence it records, and after a manual entry is
-     * rejected (it becomes an absence, plan §18 AN-2).
+     * are all unexcused absences. {@code WEEK_OFF} rows are left out of those newest rows: an unworked week-off with a
+     * row is skipped exactly like a week-off with no row, so it neither breaks nor extends a run (plan §18 AP-3). Run by
+     * the close-out after each absence it records, and after a manual entry on a working day is rejected (it becomes an
+     * absence, plan §18 AN-2; one rejected on a week-off becomes {@code WEEK_OFF}, never an absence, AP-3).
      *
      * @return whether it ended the assignment
      */
@@ -512,8 +540,8 @@ public class AttendanceService {
             return false;
         }
         int threshold = payrollSettingLookup.getNumber(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, date).intValue();
-        List<Attendance> recent = attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(
-                assignment.vacancyApplicationId(), PageRequest.of(0, threshold));
+        List<Attendance> recent = attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(
+                assignment.vacancyApplicationId(), AttendanceStatus.WEEK_OFF, PageRequest.of(0, threshold));
         boolean allUnexcused = recent.size() == threshold
                 && recent.stream().allMatch(a -> a.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED);
         if (allUnexcused) {
@@ -605,7 +633,7 @@ public class AttendanceService {
     /**
      * A checked-out day's minutes present inside its shift (plan §18 AJ-8, {@link ShiftPresence}), with the company's
      * grace on that date: payroll pays the day by their share of the shift, and the trial clock counts the same time.
-     * Package-private: the payroll sweep hands it to payroll with each worked day.
+     * Package-private: {@link AttendanceDayCreditor} hands it to payroll with each worked day.
      */
     long minutesInShift(VacancyAssignmentSummary assignment, Attendance row) {
         int graceMinutes = settingService.getEffective(assignment.companyId(), row.getAttendanceDate()).graceMinutes();
@@ -614,21 +642,53 @@ public class AttendanceService {
     }
 
     /**
-     * Whether a day is final for pay and the trial clock (plan §18 AL-8, AJ-10): a {@code PRESENT} row, checked out,
-     * with no pending decision about the day itself (a manual entry, a forgotten check-out, a late arrival or a normal
-     * day in Manual mode), and for Piece Rate its units decided. A pending overtime or week-off decision doesn't hold
-     * the day: it gates only its own extra credit. Package-private: the payroll sweep reads the same rules.
+     * Whether a day is final for pay and the trial clock (plan §18 AL-8, AJ-10): {@link DayPayStatus#creditable()} - a
+     * {@code PRESENT} row, checked out, with no pending decision about the day itself (a manual entry, a forgotten
+     * check-out, a late arrival or a normal day in Manual mode), and for Piece Rate its units decided. A pending
+     * overtime or week-off decision doesn't hold the day: it holds only its own extra pay (AJ-16, AL-3). Since step 1h-3
+     * the trial clock, the day-final event, the payroll walk and the crediting routine all read this one rule through
+     * {@link DayPayStatus}, plan §18 AP-4 (an unworked {@code WEEK_OFF} row is never a worked day, whatever it pays).
      *
      * @param current the day's current decisions
      */
     static boolean isFinalWorkedDay(Attendance row, List<AttendanceApproval> current, boolean pieceRate) {
-        return row.getStatus() == AttendanceStatus.PRESENT
-                && row.getCheckOutAt() != null
-                && !AttendanceApprovals.dayHeld(current)
-                && (!pieceRate || AttendanceApprovals.unitsDecided(current));
+        return DayPayStatus.of(row, current, pieceRate, false).creditable();
     }
 
-    /** The vacancy's shift as payroll reads it (plan §18 AJ-7). Package-private: the payroll sweep sends it too. */
+    /**
+     * Publishes {@link AttendanceDayFinalizedEvent} for {@code day} when it is a worked day with a credit to make now
+     * (payroll redesign step 1h-3, plan §18 AP-4): {@link DayPayStatus#creditable()} with the day's current decisions -
+     * a worked day that nothing about the day itself still holds (a pending overtime or week-off decision holds only its
+     * own extra pay, so the day still publishes; the extra is credited when its decision publishes again). Nothing for a
+     * day still waiting, an absence or a paid leave day, or an unworked {@code WEEK_OFF} row (AP-3): a Salary one is a
+     * paid day off, which the payroll walk pays exactly like a week-off with no row, with the same waits (for day 1, and
+     * for an earlier working day that has no row yet).
+     *
+     * <p>Call it INSIDE the transaction that wrote the day, after the save and with the day's row still locked: the event
+     * registry stores the event with that write and hands it to {@link AttendanceDayFinalizedListener} only after the
+     * commit (nothing when it rolls back). Called by the check-out, manual entry, units and every decision - never by
+     * check-in, the forgotten check-out flags, the close-out or the walk (the walk credits through
+     * {@link AttendanceDayCreditor} itself). Package-private: the attendance services share it.</p>
+     */
+    void publishIfFinal(Attendance day, VacancyAssignmentSummary assignment) {
+        boolean pieceRate = assignment.vacancyType() == VacancyType.PIECE_RATE;
+        boolean salary = assignment.vacancyType() == VacancyType.SALARY;
+        if (DayPayStatus.of(day, approvals.current(day.getId()), pieceRate, salary).creditable()) {
+            events.publishEvent(AttendanceDayFinalizedEvent.of(day));
+        }
+    }
+
+    /**
+     * Moves the assignment's settled mark back to the day before {@code date}, so the walk and the close-out pass
+     * {@code date} again (plan §18 AP-5): a manual entry on or before the mark makes that day unsettled. Nothing when the
+     * mark is already before {@code date} or the assignment has none. Joins the caller's transaction. Package-private:
+     * manual entry calls it.
+     */
+    void reopenPayProgress(UUID vacancyApplicationId, LocalDate date) {
+        payProgress.moveBack(vacancyApplicationId, date.minusDays(1));
+    }
+
+    /** The vacancy's shift as payroll reads it (plan §18 AJ-7). Package-private: {@link AttendanceDayCreditor} sends it. */
     static PayrollIngestionRequest.Shift shiftOf(VacancyAssignmentSummary assignment) {
         return new PayrollIngestionRequest.Shift(assignment.shiftStartTime(), assignment.shiftEndTime(),
                 assignment.lunchDurationMinutes(), assignment.lunchPaid());
@@ -835,8 +895,9 @@ public class AttendanceService {
     /**
      * The fewest minutes past the scheduled shift end that earn overtime on {@code attendanceDate}: more than the
      * attendance grace, and at least Overtime Pay's "starts after" hours from the vacancy's locked pay terms. Empty when
-     * those terms have no "starts after" value (no overtime then). The one rule both check-out and the payroll sweep
-     * use: the sweep re-applies it to a check-out edited after the minutes were recorded (plan §18 AI-29).
+     * those terms have no "starts after" value (no overtime then). The one rule both check-out and the crediting routine
+     * ({@link AttendanceDayCreditor}) use: the routine re-applies it to a check-out edited after the minutes were
+     * recorded (plan §18 AI-29).
      */
     OptionalInt minimumOvertimeMinutes(VacancyAssignmentSummary assignment, LocalDate attendanceDate) {
         return minimumOvertimeMinutes(assignment, attendanceDate,
@@ -854,7 +915,8 @@ public class AttendanceService {
 
     /**
      * Where overtime starts counting: the scheduled shift end, or the check-in when the worker only came after it (time
-     * before the check-in was never worked). Package-private: the payroll sweep re-checks paid overtime from it.
+     * before the check-in was never worked). Package-private: {@link AttendanceDayCreditor} re-checks paid overtime from
+     * it.
      */
     static Instant overtimeCountsFrom(Instant checkInAt, LocalDate attendanceDate, VacancyAssignmentSummary assignment,
                                       ZoneId zone) {

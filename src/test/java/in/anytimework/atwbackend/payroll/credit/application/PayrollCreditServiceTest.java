@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequ
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
 import in.anytimework.atwbackend.payroll.credit.application.CreditRulesLoader.CreditRules;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditedDay;
 import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
@@ -18,6 +19,8 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollRunningTotalReposi
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
+import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
 import in.anytimework.atwbackend.payroll.engine.BenefitPayout;
 import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.EngineFixtures;
@@ -95,7 +98,9 @@ import static org.mockito.Mockito.when;
  * <p>How the test is wired: the repositories, the {@link CreditRulesLoader} and the {@link CreditDeductions} are
  * Mockito mocks; the {@link CreditRules} are real records built from small real values; {@link RunningTotals} is the
  * real class (wrapped in a Mockito spy, so the test can see whether it locked or only peeked) over a mocked
- * repository; and the engine ({@link PayCalculator#calculate}, a static method) is replaced per test with
+ * repository; {@link PayrollMonths} is the real class (a spy too) over a mocked {@link PayrollMonthCloseRepository},
+ * where a month with no stubbed close row is open, so the work month is the payroll month unless a test closes it
+ * ({@link #monthIs}); and the engine ({@link PayCalculator#calculate}, a static method) is replaced per test with
  * {@code Mockito.mockStatic}, so each credit kind gets a hand-made {@link PayResult} whose numbers are easy to add up.
  * The last test runs the real engine once, end to end, on the seeded Salary structure. No Spring, no database.</p>
  */
@@ -105,8 +110,10 @@ class PayrollCreditServiceTest {
     private static final LocalDate DATE = LocalDate.of(2026, 11, 10);
     private static final LocalDate FIRST_OF_NOVEMBER = LocalDate.of(2026, 11, 1);
     private static final LocalDate FIRST_OF_OCTOBER = LocalDate.of(2026, 10, 1);
+    private static final LocalDate FIRST_OF_DECEMBER = LocalDate.of(2026, 12, 1);
     private static final YearMonth NOVEMBER = YearMonth.of(2026, 11);
     private static final YearMonth OCTOBER = YearMonth.of(2026, 10);
+    private static final YearMonth DECEMBER = YearMonth.of(2026, 12);
     private static final Instant NOW = Instant.parse("2026-11-11T00:30:00Z");
     private static final ZoneOffset IST = ZoneOffset.ofHoursMinutes(5, 30);
 
@@ -161,12 +168,15 @@ class PayrollCreditServiceTest {
     private final CreditRulesLoader rulesLoader = mock(CreditRulesLoader.class);
     private final PayrollRunningTotalRepository totalsRepository = mock(PayrollRunningTotalRepository.class);
     private final RunningTotals runningTotals = spy(new RunningTotals(totalsRepository));
+    private final PayrollMonthCloseRepository monthCloses = mock(PayrollMonthCloseRepository.class);
+    private final PayrollMonths payrollMonths = spy(new PayrollMonths(monthCloses));
     private final CreditDeductions deductions = mock(CreditDeductions.class);
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
     private final StatutoryRateReader statutoryRates = mock(StatutoryRateReader.class);
     private final JsonMapper json = new JsonMapper();
     private final PayrollCreditService service = new PayrollCreditService(credits, earnings, statutoryLines,
-            rulesLoader, runningTotals, deductions, anomalies, statutoryRates, Clock.fixed(NOW, ZoneOffset.UTC));
+            rulesLoader, runningTotals, payrollMonths, deductions, anomalies, statutoryRates,
+            Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();
@@ -240,16 +250,23 @@ class PayrollCreditServiceTest {
         return request(PayStructureType.SALARY, PayrollIngestionRequest.Trial.NONE, day, true);
     }
 
-    /** A worked day on {@link #DATE}, 09:00-18:00 IST: the whole shift. */
+    /**
+     * A worked day on {@link #DATE}, 09:00-18:00 IST: the whole shift. A worked week-off's Week-off Work is payable
+     * (approved, or the week-off mode is Auto).
+     */
     private static PayrollIngestionRequest.Day worked(boolean weekOff, Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
-                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540, false);
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540,
+                weekOff);
     }
 
-    /** A worked week-off on {@link #DATE}, the whole shift, whose week-off extra pay an approver rejected (AL-3). */
-    private static PayrollIngestionRequest.Day weekOffPayRejected(Integer overtimeMinutes) {
+    /**
+     * A worked week-off on {@link #DATE}, the whole shift, whose Week-off Work isn't payable: an approver rejected it
+     * (AL-3), or its decision still waits (the day is sent again once it is decided).
+     */
+    private static PayrollIngestionRequest.Day weekOffWorkNotPayable(Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
-                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540, true);
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), overtimeMinutes, null, 540, false);
     }
 
     private static PayrollIngestionRequest.Day workedDay() {
@@ -270,6 +287,22 @@ class PayrollCreditServiceTest {
                 LAW, RATE_IDS);
         when(rulesLoader.load(request)).thenReturn(rules);
         return rules;
+    }
+
+    /** Gives the company's {@code month} a close row in {@code state}; a month without one is open. */
+    private void monthIs(YearMonth month, PayrollMonthCloseState state, UUID closeId) {
+        PayrollMonthCloseRepository.MonthCloseStatus status = new PayrollMonthCloseRepository.MonthCloseStatus() {
+            @Override
+            public UUID getId() {
+                return closeId;
+            }
+
+            @Override
+            public PayrollMonthCloseState getState() {
+                return state;
+            }
+        };
+        when(monthCloses.findStatusByCompanyIdAndPeriodMonth(COMPANY, month.atDay(1))).thenReturn(Optional.of(status));
     }
 
     /** The rules {@link CreditRulesLoader} would load: 8 paid hours (none on Salary), minimum wage ₹283 a day. */
@@ -315,12 +348,12 @@ class PayrollCreditServiceTest {
         return total;
     }
 
-    /** A saved HELD Daily credit of an unpaid trial. */
+    /** A saved HELD Daily credit of an unpaid trial, provisionally in its work month. */
     private static PayrollCredit heldCredit(LocalDate date) {
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(APPLICATION, WORKER, COMPANY, ATTENDANCE,
-                date, CreditType.DAY, true, VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION, MINIMUM_WAGE_RATE, "{}",
-                new BigDecimal("700"), new BigDecimal("84"), new BigDecimal("25.69"), BigDecimal.ZERO,
-                BigDecimal.ZERO, BigDecimal.ZERO, false, null, true));
+                date, YearMonth.from(date), CreditType.DAY, true, VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION,
+                MINIMUM_WAGE_RATE, "{}", new BigDecimal("700"), new BigDecimal("84"), new BigDecimal("25.69"),
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, null, true, null));
         ReflectionTestUtils.setField(credit, "id", id("held credit " + date));
         return credit;
     }
@@ -526,24 +559,30 @@ class PayrollCreditServiceTest {
         // Piece Rate is paid per approved unit, whenever they were made (plan §18 AM-3).
         PayrollIngestionRequest.Day units = new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, true, ATTENDANCE,
                 DATE.atTime(19, 0).toInstant(IST), DATE.atTime(22, 0).toInstant(IST), null, new BigDecimal("40"), 0,
-                false);
+                true);
 
         assertThat(PayrollCreditService.plan(request(PayStructureType.PIECE_RATE, PayrollIngestionRequest.Trial.NONE,
                 units, false))).containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK);
     }
 
-    /** In at 19:00 and out at 21:00 on {@link #DATE}, after the 18:00 shift end: no minute inside the shift. */
+    /**
+     * In at 19:00 and out at 21:00 on {@link #DATE}, after the 18:00 shift end: no minute inside the shift. A worked
+     * week-off's Week-off Work is payable, so only the missing minute keeps it out.
+     */
     private static PayrollIngestionRequest.Day afterTheShift(boolean weekOff, Integer overtimeMinutes) {
         return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
-                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(21, 0).toInstant(IST), overtimeMinutes, null, 0, false);
+                DATE.atTime(19, 0).toInstant(IST), DATE.atTime(21, 0).toInstant(IST), overtimeMinutes, null, 0,
+                weekOff);
     }
 
     @Test
     void plan_aWorkedWeekOffWhoseWeekOffPayWasRejected_paysTheDaysTimeButNoWeekOffWork() {
         // Plan §18 AJ-14, AL-3: a rejected week-off extra isn't paid, the hours are; the overtime has its own decision.
-        assertThat(PayrollCreditService.plan(daily(weekOffPayRejected(null)))).containsExactly(CreditType.DAY);
-        assertThat(PayrollCreditService.plan(salary(weekOffPayRejected(null)))).containsExactly(CreditType.SALARY_DAY);
-        assertThat(PayrollCreditService.plan(daily(weekOffPayRejected(60))))
+        // A week-off extra still waiting for its decision is sent the same way, and comes again once it is decided.
+        assertThat(PayrollCreditService.plan(daily(weekOffWorkNotPayable(null)))).containsExactly(CreditType.DAY);
+        assertThat(PayrollCreditService.plan(salary(weekOffWorkNotPayable(null))))
+                .containsExactly(CreditType.SALARY_DAY);
+        assertThat(PayrollCreditService.plan(daily(weekOffWorkNotPayable(60))))
                 .containsExactly(CreditType.DAY, CreditType.OVERTIME);
     }
 
@@ -561,7 +600,7 @@ class PayrollCreditServiceTest {
         assertThatThrownBy(() -> PayrollCreditService.plan(request)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Only a Salary vacancy pays a day off");
         assertThatThrownBy(() -> service.ingestDay(request)).isInstanceOf(IllegalArgumentException.class);
-        verifyNoInteractions(credits, rulesLoader);
+        verifyNoInteractions(credits, rulesLoader, monthCloses);
     }
 
     // =================================================================================================================
@@ -613,10 +652,68 @@ class PayrollCreditServiceTest {
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         verify(credits, never()).save(any());
-        verifyNoInteractions(rulesLoader, totalsRepository, deductions, earnings, statutoryLines, anomalies);
+        // Nothing left to make: not even the payroll month is locked.
+        verifyNoInteractions(rulesLoader, totalsRepository, deductions, earnings, statutoryLines, anomalies,
+                monthCloses);
         verify(runningTotals, never()).lock(any(), any(), any());
         verify(runningTotals, never()).peek(any(), any(), any());
         engine.verifyNoInteractions();
+    }
+
+    @Test
+    void ingestDay_takesItsLocksInTheGlobalOrder() {
+        // Plan §18 AP-6 (the global lock order): the assignment, then the payroll month (shared), then the rules (the eligibility rows),
+        // then the running totals, then the worker's deductions; never out of order.
+        PayrollIngestionRequest request = daily(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        InOrder order = inOrder(credits, monthCloses, rulesLoader, totalsRepository);
+        order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        order.verify(credits).findCreditTypes(APPLICATION, DATE);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, FIRST_OF_NOVEMBER);
+        order.verify(rulesLoader).load(request);
+        order.verify(totalsRepository).lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF));
+        order.verify(credits).lockAssignment(PayrollCreditService.workerLockKey(WORKER));
+        order.verify(credits).save(any(PayrollCredit.class));
+    }
+
+    @Test
+    void ingestDay_aDaySentAgainOnceItsOvertimeIsApproved_makesOnlyTheOvertimeCredit() {
+        // Spec §3.3: the day was credited at check-out while its overtime waited; the approval sends the day again and
+        // only the missing credit is made. The day credit is not worked out again, and no deduction is taken again.
+        PayrollIngestionRequest request = daily(worked(false, 60));
+        stubRules(request, everythingOnFile());
+        when(credits.findCreditTypes(APPLICATION, DATE)).thenReturn(List.of(CreditType.DAY));
+        engineReturns(Map.of(CreditKind.OVERTIME, overtime()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType).containsExactly(CreditType.OVERTIME);
+        assertThat(savedCredits.get(0).getOvertimeMinutes()).isEqualTo(60);
+        assertThat(engineInputs).extracting(input -> input.credit().kind()).containsExactly(CreditKind.OVERTIME);
+        verify(deductions, never()).take(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void ingestDay_aWeekOffSentWhileItsWeekOffWorkWaits_thenAgainOnceApproved_getsEachCreditOnce() {
+        PayrollIngestionRequest waiting = daily(weekOffWorkNotPayable(null));
+        PayrollIngestionRequest approved = daily(worked(true, null));
+        stubRules(waiting, everythingOnFile());
+        stubRules(approved, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay(), CreditKind.WEEK_OFF_WORK, weekOffWork()));
+
+        assertThat(service.ingestDay(waiting)).isEqualTo(1);
+        when(credits.findCreditTypes(APPLICATION, DATE)).thenReturn(List.of(CreditType.DAY));
+        assertThat(service.ingestDay(approved)).isEqualTo(1);
+
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType)
+                .containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK);
+        assertThat(engineInputs).extracting(input -> input.credit().kind())
+                .containsExactly(CreditKind.DAY, CreditKind.WEEK_OFF_WORK);
     }
 
     // =================================================================================================================
@@ -707,6 +804,147 @@ class PayrollCreditServiceTest {
     }
 
     // =================================================================================================================
+    // The payroll month (plan §18 AJ-17, AL-9)
+    // =================================================================================================================
+
+    @Test
+    void ingestDay_whenTheWorkMonthIsOpen_paysTheCreditInTheWorkMonth() {
+        PayrollIngestionRequest request = daily(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        verify(payrollMonths).lockOpenMonth(COMPANY, NOVEMBER);
+        verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(credit.getPayrollMonthCloseId()).isNull();
+    }
+
+    @Test
+    void ingestDay_whenTheWorkMonthIsFullyClosed_paysTheCreditInTheNextMonth_andCountsItThere() {
+        // A November day approved after November's full close keeps its work date (its rates and terms) but is paid in
+        // December: capped against what the worker already took in December, and added to December.
+        monthIs(NOVEMBER, PayrollMonthCloseState.FULLY_CLOSED, id("November's close"));
+        PayrollIngestionRequest request = daily(workedDay());
+        stubRules(request, everythingOnFile());
+        PayrollRunningTotal decemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_DECEMBER, "5000", "600");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_DECEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(decemberPf));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        InOrder order = inOrder(monthCloses, runningTotals);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, FIRST_OF_NOVEMBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, DECEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, FIRST_OF_DECEMBER);
+        order.verify(runningTotals).lock(WORKER, DECEMBER, List.of(EMPLOYEE_PF));
+        verify(totalsRepository, never()).lockAll(eq(WORKER), eq(FIRST_OF_NOVEMBER), any());
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getCreditDate()).isEqualTo(DATE);
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(DECEMBER);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(engineInputs.get(0).credit().alreadyThisMonth(EMPLOYEE_PF)).isEqualByComparingTo("600");
+        assertThat(decemberPf.getAmountUsed()).isEqualByComparingTo("684");
+    }
+
+    @Test
+    void ingestDay_whenTheWorkMonthsEarningsAreClosed_startsTheCreditEarningsClosedInThatMonth() {
+        // Approved between the 1st and the billing day: it still counts in November, already earnings-closed.
+        UUID close = id("November's close");
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, close);
+        PayrollIngestionRequest request = daily(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.EARNINGS_CLOSED);
+        assertThat(credit.getPayrollMonthCloseId()).isEqualTo(close);
+        verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
+    }
+
+    @Test
+    void ingestDay_aHeldCredit_inAMonthWhoseEarningsAreClosed_staysHeld_outsideTheClose() {
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
+        PayrollIngestionRequest request = request(PayStructureType.DAILY,
+                new PayrollIngestionRequest.Trial(true, false, false), workedDay(), false);
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.HELD);
+        assertThat(credit.getPayrollMonthCloseId()).isNull();
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+    }
+
+    @Test
+    void ingestDay_aHeldCredit_peeksAtItsPayrollMonth_plusTheTrialsHeldCreditsOfThatMonth() {
+        // November is fully closed, so the held day's provisional payroll month is December: it is worked out against
+        // December's PF plus what the trial's earlier held credits of December already took.
+        monthIs(NOVEMBER, PayrollMonthCloseState.FULLY_CLOSED, id("November's close"));
+        PayrollIngestionRequest request = request(PayStructureType.DAILY,
+                new PayrollIngestionRequest.Trial(true, false, false), workedDay(), false);
+        stubRules(request, everythingOnFile());
+        when(totalsRepository.findByWorkerIdAndPeriodMonthAndStatutoryComponentIdIn(WORKER, FIRST_OF_DECEMBER,
+                Set.of(EMPLOYEE_PF))).thenReturn(List.of(runningTotal(EMPLOYEE_PF, FIRST_OF_DECEMBER, "1000", "120")));
+        when(statutoryLines.sumHeldByComponent(APPLICATION, FIRST_OF_DECEMBER, List.of(EMPLOYEE_PF)))
+                .thenReturn(List.<Object[]>of(new Object[] {EMPLOYEE_PF, new BigDecimal("84")}));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        verify(runningTotals).peek(WORKER, DECEMBER, List.of(EMPLOYEE_PF));
+        verify(statutoryLines).sumHeldByComponent(APPLICATION, FIRST_OF_DECEMBER, List.of(EMPLOYEE_PF));
+        assertThat(engineInputs.get(0).credit().alreadyThisMonth(EMPLOYEE_PF)).isEqualByComparingTo("204");
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.HELD);
+        assertThat(savedCredits.get(0).getPayrollYearMonth()).isEqualTo(DECEMBER);
+    }
+
+    /**
+     * Review MONTH-1: an OPEN credit made once the unpaid trial is passed, while some of the trial's credits are still
+     * HELD in its payroll month (their release follows and adds them as saved), is capped against them too, so that
+     * release still fits under the ceiling (plan §18 AP-2, AI-14).
+     */
+    @Test
+    void ingestDay_anOpenCreditOfAPassedTrial_isCappedAgainstTheTrialsCreditsStillHeldInItsMonth() {
+        PayrollIngestionRequest request = request(PayStructureType.DAILY,
+                new PayrollIngestionRequest.Trial(true, false, true), workedDay(), false);
+        stubRules(request, everythingOnFile());
+        PayrollRunningTotal pf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "12000", "1440");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(pf));
+        when(statutoryLines.sumHeldByComponent(APPLICATION, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF)))
+                .thenReturn(List.<Object[]>of(new Object[] {EMPLOYEE_PF, new BigDecimal("300")}));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        verify(runningTotals).lock(WORKER, NOVEMBER, List.of(EMPLOYEE_PF));
+        assertThat(engineInputs.get(0).credit().alreadyThisMonth(EMPLOYEE_PF)).isEqualByComparingTo("1740");
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+    }
+
+    /** Without an unpaid trial nothing is ever held, so an OPEN credit never asks for held amounts. */
+    @Test
+    void ingestDay_withoutAnUnpaidTrial_neverReadsHeldAmounts() {
+        PayrollIngestionRequest request = daily(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        verify(statutoryLines, never()).sumHeldByComponent(any(), any(), any());
+    }
+
+    // =================================================================================================================
     // What is saved, and what stops the day
     // =================================================================================================================
 
@@ -726,7 +964,7 @@ class PayrollCreditServiceTest {
     void aWorkedWeekOffWhoseWeekOffPayWasRejected_savesOnlyItsDayCredit() {
         // Plan §18 AJ-14: the day's hours are paid; its Week-off Work is never worked out (the engine has no result for
         // it, so asking would fail the test).
-        PayrollIngestionRequest request = daily(weekOffPayRejected(null));
+        PayrollIngestionRequest request = daily(weekOffWorkNotPayable(null));
         stubRules(request, everythingOnFile());
         engineReturns(Map.of(CreditKind.DAY, dailyDay()));
 
@@ -1126,10 +1364,13 @@ class PayrollCreditServiceTest {
 
         service.releaseHeldCredits(APPLICATION);
 
-        InOrder order = inOrder(credits, runningTotals);
+        // Every payroll month is locked (oldest first) before any running total (plan §18 AP-6).
+        InOrder order = inOrder(credits, monthCloses, runningTotals);
         order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         order.verify(credits).findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION,
                 PayrollCreditStatus.HELD);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, OCTOBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
         order.verify(runningTotals).lock(WORKER, OCTOBER, List.of(EMPLOYEE_PF));
         order.verify(runningTotals).lock(WORKER, NOVEMBER, List.of(EMPLOYEE_PF));
         // The rows with a ceiling come from the rate rows the saved lines point at.
@@ -1142,6 +1383,9 @@ class PayrollCreditServiceTest {
         assertThat(novemberPf.getBaseUsed()).isEqualByComparingTo("500");
         assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getStatus)
                 .containsOnly(PayrollCreditStatus.OPEN);
+        // Both months are open, so each credit stays in its own.
+        assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getPayrollYearMonth)
+                .containsExactly(OCTOBER, OCTOBER, NOVEMBER);
     }
 
     @Test
@@ -1168,7 +1412,57 @@ class PayrollCreditServiceTest {
         service.releaseHeldCredits(APPLICATION);
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
-        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository);
+        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses);
+    }
+
+    @Test
+    void release_whenTheHeldMonthIsFullyClosed_movesTheCreditsIntoTheNextOpenMonth_andCountsThemThere() {
+        // The trial passed after October was fully closed: October's held day is paid in November (AJ-17) and added to
+        // November's PF as saved, together with November's own held day.
+        monthIs(OCTOBER, PayrollMonthCloseState.FULLY_CLOSED, id("October's close"));
+        PayrollCredit october31 = heldCredit(LocalDate.of(2026, 10, 31));
+        PayrollCredit november2 = heldCredit(LocalDate.of(2026, 11, 2));
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(october31, november2));
+        when(statutoryLines.findByPayrollCreditIdIn(any())).thenReturn(List.of(
+                statutoryLine(october31, EMPLOYEE_PF, PaidBy.WORKER, "600", "72"),
+                statutoryLine(november2, EMPLOYEE_PF, PaidBy.WORKER, "500", "60")));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of(EMPLOYEE_PF));
+        PayrollRunningTotal novemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "1000", "120");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(novemberPf));
+
+        service.releaseHeldCredits(APPLICATION);
+
+        InOrder order = inOrder(monthCloses, runningTotals);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, OCTOBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(runningTotals).lock(WORKER, NOVEMBER, List.of(EMPLOYEE_PF));
+        verify(runningTotals, times(1)).lock(any(), any(), any());
+        verify(totalsRepository, never()).lockAll(eq(WORKER), eq(FIRST_OF_OCTOBER), any());
+        // November: 120 + 72 + 60, on 1,000 + 600 + 500.
+        assertThat(novemberPf.getAmountUsed()).isEqualByComparingTo("252");
+        assertThat(novemberPf.getBaseUsed()).isEqualByComparingTo("2100");
+        assertThat(List.of(october31, november2)).extracting(PayrollCredit::getPayrollYearMonth)
+                .containsOnly(NOVEMBER);
+        assertThat(List.of(october31, november2)).extracting(PayrollCredit::getStatus)
+                .containsOnly(PayrollCreditStatus.OPEN);
+        assertThat(october31.getCreditDate()).isEqualTo(LocalDate.of(2026, 10, 31));
+    }
+
+    @Test
+    void release_intoAMonthWhoseEarningsAreClosed_startsTheCreditsEarningsClosedWithItsClose() {
+        UUID close = id("November's close");
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, close);
+        PayrollCredit held = heldCredit(DATE);
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(held));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of());
+
+        service.releaseHeldCredits(APPLICATION);
+
+        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.EARNINGS_CLOSED);
+        assertThat(held.getPayrollMonthCloseId()).isEqualTo(close);
+        assertThat(held.getPayrollYearMonth()).isEqualTo(NOVEMBER);
     }
 
     @Test
@@ -1186,17 +1480,53 @@ class PayrollCreditServiceTest {
                 PayrollCreditStatus.HELD);
         assertThat(first.getStatus()).isEqualTo(PayrollCreditStatus.FORFEITED);
         assertThat(second.getStatus()).isEqualTo(PayrollCreditStatus.FORFEITED);
-        // Nothing is counted in the running totals or given back (AI-15: one-time deductions stay used).
-        verifyNoInteractions(totalsRepository, statutoryLines, deductions);
+        // Nothing is counted in the running totals or given back (AI-15: one-time deductions stay used), and no month
+        // is locked: a forfeited credit is never paid in any month.
+        verifyNoInteractions(totalsRepository, statutoryLines, deductions, monthCloses);
     }
 
     @Test
-    void latestCreditDate_andHasHeldCredits_comeFromTheRepository() {
-        when(credits.findLatestCreditDate(APPLICATION)).thenReturn(Optional.of(DATE));
+    void hasHeldCredits_comesFromTheRepository() {
         when(credits.existsByVacancyApplicationIdAndStatus(APPLICATION, PayrollCreditStatus.HELD)).thenReturn(true);
 
-        assertThat(service.latestCreditDate(APPLICATION)).contains(DATE);
         assertThat(service.hasHeldCredits(APPLICATION)).isTrue();
+    }
+
+    // =================================================================================================================
+    // Credited days (the credited-day lock, plan §18 AJ-16)
+    // =================================================================================================================
+
+    @Test
+    void hasCreditOn_isWhetherTheAssignmentHasAnyCreditOnTheDate() {
+        when(credits.existsByVacancyApplicationIdAndCreditDate(APPLICATION, DATE)).thenReturn(true);
+
+        assertThat(service.hasCreditOn(APPLICATION, DATE)).isTrue();
+        assertThat(service.hasCreditOn(APPLICATION, DATE.plusDays(1))).isFalse();
+    }
+
+    @Test
+    void creditedDates_groupsTheCreditedDaysByAssignment_inOneQuery() {
+        UUID other = id("other vacancy application");
+        UUID uncredited = id("vacancy application with no credit");
+        List<UUID> ids = List.of(APPLICATION, other, uncredited);
+        LocalDate to = LocalDate.of(2026, 11, 30);
+        when(credits.findCreditedDays(ids, FIRST_OF_NOVEMBER, to)).thenReturn(List.of(
+                new CreditedDay(APPLICATION, DATE), new CreditedDay(APPLICATION, DATE.plusDays(1)),
+                new CreditedDay(other, DATE)));
+
+        Map<UUID, Set<LocalDate>> dates = service.creditedDates(ids, FIRST_OF_NOVEMBER, to);
+
+        assertThat(dates).containsOnlyKeys(APPLICATION, other);
+        assertThat(dates.get(APPLICATION)).containsExactlyInAnyOrder(DATE, DATE.plusDays(1));
+        assertThat(dates.get(other)).containsExactly(DATE);
+        verify(credits, times(1)).findCreditedDays(any(), any(), any());
+    }
+
+    @Test
+    void creditedDates_ofNoAssignment_isEmpty_withoutAQuery() {
+        assertThat(service.creditedDates(List.of(), FIRST_OF_NOVEMBER, DATE)).isEmpty();
+
+        verifyNoInteractions(credits);
     }
 
     // =================================================================================================================

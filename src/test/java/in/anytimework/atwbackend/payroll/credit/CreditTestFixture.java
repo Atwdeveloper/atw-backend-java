@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.credit;
 
+import in.anytimework.atwbackend.attendance.CreditPublications;
 import in.anytimework.atwbackend.company.application.CompanyAddressInput;
 import in.anytimework.atwbackend.company.application.CompanyService;
 import in.anytimework.atwbackend.company.application.CompanyView;
@@ -60,6 +61,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -132,7 +134,7 @@ final class CreditTestFixture {
             rs.getBigDecimal("worker_statutory_total"), rs.getBigDecimal("company_statutory_total"),
             rs.getBigDecimal("fund_total"), rs.getBigDecimal("total_deductions_applied"),
             rs.getBigDecimal("net_amount"), rs.getBigDecimal("min_wage_top_up"),
-            rs.getObject("overtime_minutes", Integer.class));
+            rs.getObject("overtime_minutes", Integer.class), rs.getObject("payroll_month", LocalDate.class));
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate readOnly;
@@ -202,10 +204,14 @@ final class CreditTestFixture {
         }
     }
 
-    /** One saved {@code payroll_credit} row, read back with plain SQL (6-decimal amounts, as stored). */
+    /**
+     * One saved {@code payroll_credit} row, read back with plain SQL (6-decimal amounts, as stored). {@code date} is
+     * the day worked; {@code payrollMonth} the 1st of the month it is paid in (plan §18 AJ-17).
+     */
     record CreditRow(UUID id, LocalDate date, String type, String status, boolean trial, UUID attendanceId,
                      BigDecimal gross, BigDecimal workerStatutory, BigDecimal companyStatutory, BigDecimal fund,
-                     BigDecimal deductions, BigDecimal net, BigDecimal minWageTopUp, Integer overtimeMinutes) {
+                     BigDecimal deductions, BigDecimal net, BigDecimal minWageTopUp, Integer overtimeMinutes,
+                     LocalDate payrollMonth) {
     }
 
     /**
@@ -493,8 +499,8 @@ final class CreditTestFixture {
     List<CreditRow> credits(UUID applicationId) {
         return jdbc.query("SELECT id, credit_date, credit_type, status, trial, attendance_id, gross_amount, "
                 + "worker_statutory_total, company_statutory_total, fund_total, total_deductions_applied, net_amount, "
-                + "min_wage_top_up, overtime_minutes FROM payroll_credit WHERE vacancy_application_id = ? "
-                + "ORDER BY credit_date, credit_type", CREDIT_ROW, applicationId);
+                + "min_wage_top_up, overtime_minutes, payroll_month FROM payroll_credit "
+                + "WHERE vacancy_application_id = ? ORDER BY credit_date, credit_type", CREDIT_ROW, applicationId);
     }
 
     /** The earning lines inside the pay rate (Pay Rate Breakup and Included Benefits) of all the assignment's credits. */
@@ -611,18 +617,50 @@ final class CreditTestFixture {
                         instant(date, checkIn), instant(date, checkOut), null, null, minutesInShift, false));
     }
 
+    /**
+     * Marks the company's month fully closed, as the two-step month close leaves it, so a credit made afterwards for one
+     * of its days is paid in the next month that isn't fully closed (plan §18 AJ-17). Plain SQL, so any month can be
+     * closed (the service only closes a month that has ended); the month must have no close row yet. {@link #cleanUp}
+     * deletes it.
+     *
+     * @return the close row's id
+     */
+    UUID closeMonth(UUID companyId, YearMonth month) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO payroll_month_close (id, company_id, period_month, state, earnings_closed_at, "
+                + "fully_closed_at, created_by, updated_by) VALUES (?, ?, ?, 'FULLY_CLOSED', now(), now(), 'test', "
+                + "'test')", id, companyId, month.atDay(1));
+        return id;
+    }
+
     // ================================================================================================ clean-up
 
     /**
-     * Deletes what the current test created, children first (design 20.6): the credits' earning / statutory /
-     * deduction lines, anomalies, credits, running totals and eligibility decisions of the test's workers; then the
-     * attendance rows (their attendance_approval decisions go with them: ON DELETE CASCADE) and leave rows,
-     * deductions, applications, pay-terms periods and vacancies; finally the workers.
+     * Deletes what the current test created, children first (design 20.6). First it waits until the day-credit
+     * listener has attempted every credit publication about the test's assignments (plan §18 AP-4: a day made final
+     * through the attendance services is credited in the background, after its transaction commits), so the listener
+     * never works on rows being deleted, and deletes those publications (a FAILED one would otherwise stay in the
+     * shared outbox). Then the credits' earning / statutory / deduction lines, anomalies, credits, running totals and
+     * eligibility decisions of the test's workers; the month closes of the class's companies (a month left closed would
+     * send the next test's credits to a later month); then the attendance rows (their attendance_approval decisions go
+     * with them: ON DELETE CASCADE) and leave rows, deductions, applications (their settled marks go with them, plan
+     * §18 AP-5), pay-terms periods and vacancies; finally the workers.
      * Payroll rows are deleted strictly (a failure fails the test: something was left behind). A worker that can't be
-     * deleted is only logged - it is inert master data.
+     * deleted is only logged - it is inert master data. When the wait times out nothing is deleted: the test fails
+     * there, and the listener may still be working on its rows.
      */
     void cleanUp() {
         try {
+            List<UUID> assignmentIds = new ArrayList<>();
+            for (UUID vacancyId : vacancyIds) {
+                assignmentIds.addAll(jdbc.queryForList("SELECT id FROM vacancy_application WHERE vacancy_id = ?",
+                        UUID.class, vacancyId));
+            }
+            CreditPublications.awaitAttempted(jdbc, assignmentIds);
+            for (UUID assignmentId : assignmentIds) {
+                jdbc.update("DELETE FROM event_publication WHERE listener_id = ? AND serialized_event LIKE ?",
+                        CreditPublications.LISTENER_ID, "%" + assignmentId + "%");
+            }
             for (UUID workerId : workerIds) {
                 String credits = "(SELECT id FROM payroll_credit WHERE worker_id = ?)";
                 jdbc.update("DELETE FROM payroll_credit_earning WHERE payroll_credit_id IN " + credits, workerId);
@@ -632,6 +670,9 @@ final class CreditTestFixture {
                 jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM statutory_eligibility WHERE worker_id = ?", workerId);
+            }
+            for (UUID companyId : companyIds) {
+                jdbc.update("DELETE FROM payroll_month_close WHERE company_id = ?", companyId);
             }
             for (UUID vacancyId : vacancyIds) {
                 String assignments = "(SELECT id FROM vacancy_application WHERE vacancy_id = ?)";

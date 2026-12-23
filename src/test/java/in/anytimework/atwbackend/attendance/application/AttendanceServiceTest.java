@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.faceauth.application.FaceAuthService;
@@ -27,7 +28,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -64,6 +67,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -84,7 +89,12 @@ import static org.mockito.Mockito.when;
  * check-in, {@code requireEmployedOn} and the close-out all start there. Plan §18 AO-Q3: an assignment that ends flags
  * its open day at its limit ({@code forgottenCheckoutLimit}: the shift end, or the moment of the ending when that came
  * earlier - always the shift end after an extension clash) and takes no more check-outs; a check-in asks once more
- * whether the assignment is active after the face check.
+ * whether the assignment is active after the face check. Plan §18 AP-3 (step 1h-3): the auto-exit run skips
+ * {@code WEEK_OFF} rows (a manual entry rejected on a week-off) like a week-off with no row, and the trial clock's
+ * "final day" is {@link DayPayStatus#creditable()}. Plan §18 AP-4, AP-5, AP-6 (step 1h-3): a check-out that makes the day
+ * final for pay publishes {@link AttendanceDayFinalizedEvent} inside its own transaction ({@code publishIfFinal}; the
+ * publisher is a mock), and the close-out takes the assignment's day lock first (the real {@link CreditedDayLock} over
+ * the mocked repository) and resumes from the settled mark (a mocked {@code AttendancePayProgressRepository}).
  * {@link AttendanceApprovals} is the real class over a mocked repository, so the tests check the decision rows actually
  * saved (a captor on {@code save}); a view's {@code approvals} list shows only what a test stubs the repository to
  * return. The two Payroll Settings the windows read are stubbed at their seeded values: 2 hours and 4 hours.</p>
@@ -107,7 +117,12 @@ class AttendanceServiceTest {
     private final LeaveLookup leaveLookup = mock(LeaveLookup.class);
     private final PayrollSettingLookup payrollSettingLookup = mock(PayrollSettingLookup.class);
     private final VacancyPayTermsService vacancyPayTerms = mock(VacancyPayTermsService.class);
+    /** Only behind {@link #creditedDayLock}: the attendance service itself no longer asks payroll anything. */
     private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
+    /** The real credited-day lock (plan §18 AP-6): its day lock is the mocked repository's advisory-lock call. */
+    private final CreditedDayLock creditedDayLock = new CreditedDayLock(payroll, attendances);
+    private final AttendancePayProgressRepository payProgress = mock(AttendancePayProgressRepository.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final TransactionStatus transactionStatus = mock(TransactionStatus.class);
 
@@ -132,8 +147,8 @@ class AttendanceServiceTest {
 
     private AttendanceService service(Clock clock) {
         return new AttendanceService(attendances, approvals, scheduleLookup, assignmentEnding, settingService,
-                faceAuthService, leaveLookup, payrollSettingLookup, vacancyPayTerms, payroll, clock,
-                transactionManager);
+                faceAuthService, leaveLookup, payrollSettingLookup, vacancyPayTerms, payProgress, creditedDayLock,
+                events, clock, transactionManager);
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -181,7 +196,7 @@ class AttendanceServiceTest {
                     assignmentStartedAt, vacancyType, shiftStart, shiftEnd, weekOffDays, new BigDecimal("100.00"),
                     overtimeAllowed, PayoutFrequency.DAILY,
                     trialPeriodDays, trialPeriodHours, false, false, vacancyEndDate, null, null,
-                    vacancyStartDate, assignmentEndedAt, assignmentEndedReason, 60, false);
+                    vacancyStartDate, assignmentEndedAt, assignmentEndedReason, 60, false, null);
         }
 
         void stub() {
@@ -1938,6 +1953,240 @@ class AttendanceServiceTest {
     }
 
     // =================================================================================================
+    // The day-final event (step 1h-3, plan §18 AP-4): publishIfFinal publishes only when DayPayStatus says the day has a
+    // credit to make now; the check-out calls it on its recorded branch only, and check-in never
+    // =================================================================================================
+
+    /** The day-final events published, in order: exactly {@code count}. */
+    private List<AttendanceDayFinalizedEvent> publishedEvents(int count) {
+        ArgumentCaptor<AttendanceDayFinalizedEvent> published = ArgumentCaptor.forClass(AttendanceDayFinalizedEvent.class);
+        verify(events, times(count)).publishEvent(published.capture());
+        return published.getAllValues();
+    }
+
+    /** The fixture's assignment, paid as {@code type}. */
+    private VacancyAssignmentSummary assignmentOfType(VacancyType type) {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.vacancyType = type;
+        return fixture.build();
+    }
+
+    /** A manual entry rejected on Sun 6 Dec, a week-off (plan §18 AP-3): an unworked {@code WEEK_OFF} row. */
+    private Attendance unworkedWeekOff() {
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        Attendance row = withId(new Attendance(vacancyApplicationId, sunday, ist(sunday, LocalTime.of(9, 0)),
+                ist(sunday, LocalTime.of(18, 0)), null, UUID.randomUUID(), false));
+        row.rejectManualEntry(AttendanceStatus.WEEK_OFF);
+        return row;
+    }
+
+    @Test
+    void publishIfFinal_aCheckedOutDayWithNothingPending_publishesTheEventForThatDay() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance day = finalDay(tuesday, LocalTime.of(9, 0), LocalTime.of(18, 0));
+
+        service(clockAt(tuesday, LocalTime.of(18, 0))).publishIfFinal(day, dayShiftAssignment().build());
+
+        AttendanceDayFinalizedEvent event = publishedEvents(1).get(0);
+        assertThat(event.attendanceId()).isEqualTo(day.getId());
+        assertThat(event.vacancyApplicationId()).isEqualTo(vacancyApplicationId);
+        assertThat(event.attendanceDate()).isEqualTo(tuesday);
+        assertThat(event.eventId()).isNotNull();
+        // Judged by the day's current decisions, read when it publishes.
+        verify(approvalRepository).findByAttendanceIdAndSupersededAtIsNull(day.getId());
+    }
+
+    /** A pending overtime or week-off decision holds only its own extra pay (AJ-16): the day still publishes. */
+    @Test
+    void publishIfFinal_aPendingOvertimeOrWeekOffWorkDecision_stillPublishes() {
+        LocalDate sunday = LocalDate.of(2026, 12, 6); // worked on the week-off, an hour past the shift end
+        Attendance day = finalDay(sunday, LocalTime.of(9, 0), LocalTime.of(19, 0));
+        Instant askedAt = ist(sunday, LocalTime.of(19, 0));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(
+                AttendanceApproval.request(day.getId(), ApprovalSubject.WEEK_OFF_WORK, null, askedAt),
+                AttendanceApproval.overtime(day.getId(), 60, null, askedAt)));
+
+        service(clockAt(askedAt)).publishIfFinal(day, dayShiftAssignment().build());
+
+        assertThat(publishedEvents(1).get(0).attendanceId()).isEqualTo(day.getId());
+    }
+
+    @Test
+    void publishIfFinal_aPendingDecisionAboutTheDayItself_publishesNothing() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance day = finalDay(tuesday, LocalTime.of(9, 35), LocalTime.of(18, 0)); // late: waiting for its decision
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(
+                AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null, day.getCheckInAt())));
+
+        service(clockAt(tuesday, LocalTime.of(18, 0))).publishIfFinal(day, dayShiftAssignment().build());
+
+        verifyNoInteractions(events);
+    }
+
+    /** An unworked week-off row (AP-3) is a paid day off for Salary only: every other type pays it nothing. */
+    @Test
+    void publishIfFinal_anUnworkedWeekOffRow_publishesNothing_evenOnASalaryAssignment() {
+        // Plan §18 AP-3: a Salary one is a paid day off, which the payroll walk pays like a week-off with no row, with
+        // the same waits (for day 1, and for an earlier working day with no row yet). The event never announces it.
+        Attendance weekOff = unworkedWeekOff();
+        AttendanceService service = service(clockAt(LocalDate.of(2026, 12, 7), LocalTime.of(10, 0)));
+
+        for (VacancyType type : VacancyType.values()) {
+            service.publishIfFinal(weekOff, assignmentOfType(type));
+        }
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void publishIfFinal_anOpenDay_anAbsence_orALeaveDay_publishesNothing() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        AttendanceService service = service(clockAt(tuesday, LocalTime.of(20, 0)));
+        VacancyAssignmentSummary salary = assignmentOfType(VacancyType.SALARY);
+
+        service.publishIfFinal(openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))), salary);
+        for (AttendanceStatus absence : List.of(AttendanceStatus.ABSENT_UNEXCUSED, AttendanceStatus.ABSENT_EXCUSED,
+                AttendanceStatus.ON_LEAVE_PAID)) {
+            service.publishIfFinal(withId(new Attendance(vacancyApplicationId, tuesday, absence)), salary);
+        }
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void publishIfFinal_pieceRate_publishesOnlyOnceTheDaysUnitsAreDecided() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance day = finalDay(tuesday, LocalTime.of(9, 0), LocalTime.of(18, 0));
+        AttendanceService service = service(clockAt(tuesday, LocalTime.of(20, 0)));
+        VacancyAssignmentSummary pieceRate = assignmentOfType(VacancyType.PIECE_RATE);
+
+        service.publishIfFinal(day, pieceRate); // no units recorded yet
+        AttendanceApproval units = AttendanceApproval.units(day.getId(), new BigDecimal("35"), UUID.randomUUID(),
+                ist(tuesday, LocalTime.of(18, 30)));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(units));
+        service.publishIfFinal(day, pieceRate); // recorded, waiting for the checker
+        verifyNoInteractions(events);
+
+        units.approve(UUID.randomUUID(), ist(tuesday, LocalTime.of(19, 0)), null, new BigDecimal("35"));
+        service.publishIfFinal(day, pieceRate);
+        assertThat(publishedEvents(1).get(0).attendanceId()).isEqualTo(day.getId());
+    }
+
+    /** A check-out that is taken publishes the day's event inside its own transaction, after the save. */
+    @Test
+    void checkOut_recorded_publishesTheDayFinalizedEvent_afterTheSave_insideItsTransaction() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        service(clockAt(tuesday, LocalTime.of(18, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        AttendanceDayFinalizedEvent event = publishedEvents(1).get(0);
+        assertThat(event.attendanceId()).isEqualTo(open.getId());
+        assertThat(event.vacancyApplicationId()).isEqualTo(vacancyApplicationId);
+        assertThat(event.attendanceDate()).isEqualTo(tuesday);
+        InOrder order = inOrder(transactionManager, attendances, events);
+        order.verify(transactionManager).getTransaction(any());
+        order.verify(attendances).findOpenCheckInsForUpdate(vacancyApplicationId); // the day's row lock
+        order.verify(attendances).save(open);
+        order.verify(events).publishEvent(any(AttendanceDayFinalizedEvent.class));
+        order.verify(transactionManager).commit(transactionStatus);
+    }
+
+    /** Overtime waiting for its decision (Manual mode) holds only the overtime pay: the check-out still publishes. */
+    @Test
+    void checkOut_withItsOvertimeWaitingForADecision_stillPublishes() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(19, 0));
+        // The day's current decisions as the database returns them once the check-out opened the overtime request.
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(open.getId()))
+                .thenReturn(List.of(AttendanceApproval.overtime(open.getId(), 60, null, now)));
+
+        service(clockAt(now)).checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.OVERTIME, now);
+        assertThat(publishedEvents(1).get(0).attendanceId()).isEqualTo(open.getId());
+    }
+
+    /** A late arrival still waiting for its decision holds the whole day: the check-out publishes nothing. */
+    @Test
+    void checkOut_whileALateArrivalWaitsForItsDecision_publishesNothing() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance day = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 35)));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(
+                AttendanceApproval.request(day.getId(), ApprovalSubject.LATE_ARRIVAL, null, day.getCheckInAt())));
+        stubOpenDays(day);
+        stubMatchedFace();
+        stubSettings(30, ApprovalMode.MANUAL, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        stubSaveEchoesArgument();
+
+        service(clockAt(tuesday, LocalTime.of(18, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        verify(attendances).save(day);
+        verifyNoInteractions(events);
+    }
+
+    /** At the cut-off the day is flagged as a forgotten check-out instead, which waits for its decision: no event. */
+    @Test
+    void checkOut_atTheCutOff_publishesNothing() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        stubOpenDays(openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))));
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(22, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(AttendanceTimeLimitException.class);
+
+        verifyNoInteractions(events);
+    }
+
+    /** After the assignment ended no check-out is taken (the open day is flagged at the ending): no event. */
+    @Test
+    void checkOut_afterTheAssignmentEnded_publishesNothing() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        endedAssignment(ist(tuesday, LocalTime.of(14, 0)), AssignmentEndedReason.COMPANY_REMOVAL).stub();
+        stubOpenDays(openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0))));
+        stubSaveEchoesArgument();
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(15, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(AttendanceTimeLimitException.class);
+
+        verifyNoInteractions(events);
+    }
+
+    /** A check-in never makes a day final for pay: it publishes nothing. */
+    @Test
+    void checkIn_publishesNothing() {
+        dayShiftAssignment().stub();
+        stubOpenDays();
+        stubMatchedFace();
+        stubAutoSettings(30);
+        stubSaveEchoesArgument();
+
+        service(clockAt(LocalDate.of(2026, 12, 1), LocalTime.of(9, 0)))
+                .checkIn(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null);
+
+        verify(attendances).save(any());
+        verifyNoInteractions(events);
+    }
+
+    // =================================================================================================
     // closeOutMissedDays
     // =================================================================================================
 
@@ -1945,9 +2194,9 @@ class AttendanceServiceTest {
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.empty());
     }
 
-    /** Payroll has credited the assignment through {@code date}: the close-out scan starts the day after. */
-    private void stubCreditedThrough(LocalDate date) {
-        when(payroll.latestCreditDate(vacancyApplicationId)).thenReturn(Optional.of(date));
+    /** The assignment's settled mark stands at {@code date} (plan §18 AP-5): the close-out scan starts the day after. */
+    private void stubSettledThrough(LocalDate date) {
+        when(payProgress.findSettledThrough(vacancyApplicationId)).thenReturn(Optional.of(date));
     }
 
     @Test
@@ -1971,12 +2220,13 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Already has a row for 2026-12-01 (day 1) - only 2026-12-02 is missing, and it is not a Sunday.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(mock(Attendance.class))); // only 1 row on file, not 3 -> no auto-exit
         stubSaveEchoesArgument();
 
@@ -2007,12 +2257,13 @@ class AttendanceServiceTest {
         fixture.assignmentStartedAt = Instant.parse("2026-11-01T00:00:00Z");
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(mock(Attendance.class)));
         stubSaveEchoesArgument();
 
@@ -2031,12 +2282,13 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(failingAssignmentId)).thenThrow(new IllegalStateException("setting missing"));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(dayShiftAssignment().build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(mock(Attendance.class)));
         stubSaveEchoesArgument();
 
@@ -2049,7 +2301,7 @@ class AttendanceServiceTest {
 
     /**
      * Step 1f review: a working day missed BEFORE a later check-in still gets its absence. The scan starts after
-     * payroll's latest credit (Mon 30 Nov), not after the newest row (Wed 2 Dec), so Tue 1 Dec is closed out - before
+     * the settled mark (Mon 30 Nov), not after the newest row (Wed 2 Dec), so Tue 1 Dec is closed out - before
      * the fix it was skipped for ever and the payroll walk waited at it. The later PRESENT row means no auto-exit.
      */
     @Test
@@ -2057,7 +2309,7 @@ class AttendanceServiceTest {
         AssignmentFixture fixture = dayShiftAssignment();
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
-        stubCreditedThrough(LocalDate.of(2026, 11, 30));
+        stubSettledThrough(LocalDate.of(2026, 11, 30));
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 2)));
         when(attendances.findAttendanceDatesBetween(vacancyApplicationId, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2)))
                 .thenReturn(List.of(LocalDate.of(2026, 12, 2)));
@@ -2068,7 +2320,8 @@ class AttendanceServiceTest {
         Attendance wednesday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.PRESENT);
         Attendance tuesday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED);
         Attendance monday = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), AttendanceStatus.PRESENT);
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(wednesday, tuesday, monday));
         stubSaveEchoesArgument();
 
@@ -2092,7 +2345,7 @@ class AttendanceServiceTest {
         fixture.vacancyStartDate = LocalDate.of(2026, 12, 1);
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
-        // Nothing credited yet; the worker's only row is Wed 2 Dec.
+        // No settled mark yet; the worker's only row is Wed 2 Dec.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 2)));
         when(attendances.findAttendanceDatesBetween(vacancyApplicationId, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2)))
                 .thenReturn(List.of(LocalDate.of(2026, 12, 2)));
@@ -2100,7 +2353,8 @@ class AttendanceServiceTest {
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 1))).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.PRESENT),
                         new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED)));
         stubSaveEchoesArgument();
@@ -2119,7 +2373,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(true);
@@ -2138,7 +2392,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Last row 2026-12-05 (Saturday); 2026-12-06 is a Sunday (week-off, skip); boundary = 2026-12-06.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 5)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 5));
+        stubSettledThrough(LocalDate.of(2026, 12, 5));
         stubSaveEchoesArgument();
 
         int created = service(clockAt(LocalDate.of(2026, 12, 7), LocalTime.of(0, 0))).closeOutMissedDays();
@@ -2205,7 +2459,8 @@ class AttendanceServiceTest {
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(eq(vacancyApplicationId), any())).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(mock(Attendance.class))); // not 3 rows -> no auto-exit
         stubSaveEchoesArgument();
 
@@ -2226,7 +2481,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         // Day 1 (2026-12-01) was already recorded present/absent previously - resume from 2026-12-02 only.
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
@@ -2237,7 +2492,8 @@ class AttendanceServiceTest {
         Attendance today = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.ABSENT_UNEXCUSED);
         Attendance day1 = new Attendance(vacancyApplicationId, LocalDate.of(2026, 11, 30), AttendanceStatus.ABSENT_UNEXCUSED);
         Attendance day2 = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 1), AttendanceStatus.ABSENT_UNEXCUSED);
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(today, day2, day1)); // newest-first; all 3 unexcused
         stubSaveEchoesArgument();
 
@@ -2252,7 +2508,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
@@ -2262,7 +2518,8 @@ class AttendanceServiceTest {
         // The newest row (2026-12-02, being derived right now) is ALSO unexcused - 2 consecutive
         // (12-02 + 12-01) - but 11-30 (present) breaks the streak before a 3rd is reached.
         Attendance today = new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 2), AttendanceStatus.ABSENT_UNEXCUSED);
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(today, day1, present)); // only 2 consecutive unexcused
         stubSaveEchoesArgument();
 
@@ -2272,8 +2529,64 @@ class AttendanceServiceTest {
     }
 
     /**
+     * The assignment's rows as PostgreSQL holds them, newest first. The auto-exit run's query answers as the database
+     * would: it leaves out the status the service names and returns at most a page of rows.
+     */
+    private void stubRowsOnFileForTheRun(Attendance... newestFirst) {
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId), any(),
+                any())).thenAnswer(inv -> {
+                    AttendanceStatus leftOut = inv.getArgument(1);
+                    Pageable page = inv.getArgument(2);
+                    return List.of(newestFirst).stream().filter(row -> row.getStatus() != leftOut)
+                            .limit(page.getPageSize()).toList();
+                });
+    }
+
+    /**
+     * Plan §18 AP-3: a {@code WEEK_OFF} row (a manual entry rejected on a week-off) is skipped exactly like a week-off
+     * with no row. Between the unexcused absences of Fri 4, Sat 5 and Mon 7 Dec, Sun 6 Dec's WEEK_OFF row doesn't break
+     * the run: three in a row, so the assignment ends. Read unfiltered, the newest three rows would hold the WEEK_OFF row
+     * and the run would look broken.
+     */
+    @Test
+    void endIfAbsenceStreak_aWeekOffRowBetweenUnexcusedAbsences_doesNotBreakTheRun() {
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        stubRowsOnFileForTheRun(
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 7), AttendanceStatus.ABSENT_UNEXCUSED),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 6), AttendanceStatus.WEEK_OFF),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 5), AttendanceStatus.ABSENT_UNEXCUSED),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 4), AttendanceStatus.ABSENT_UNEXCUSED),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 3), AttendanceStatus.PRESENT));
+
+        boolean ended = service(clockAt(LocalDate.of(2026, 12, 8), LocalTime.of(0, 0)))
+                .endIfAbsenceStreak(dayShiftAssignment().build(), LocalDate.of(2026, 12, 7));
+
+        assertThat(ended).isTrue();
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.AUTO_EXIT_ABSENCE);
+        verify(attendances).findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(vacancyApplicationId,
+                AttendanceStatus.WEEK_OFF, PageRequest.of(0, 3));
+    }
+
+    /** ... and it never counts as an absence either: the unexcused absences around it are still only two. */
+    @Test
+    void endIfAbsenceStreak_aWeekOffRowNeverCountsAsAnAbsence() {
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        stubRowsOnFileForTheRun(
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 7), AttendanceStatus.ABSENT_UNEXCUSED),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 6), AttendanceStatus.WEEK_OFF),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 5), AttendanceStatus.ABSENT_UNEXCUSED),
+                new Attendance(vacancyApplicationId, LocalDate.of(2026, 12, 4), AttendanceStatus.PRESENT));
+
+        boolean ended = service(clockAt(LocalDate.of(2026, 12, 8), LocalTime.of(0, 0)))
+                .endIfAbsenceStreak(dayShiftAssignment().build(), LocalDate.of(2026, 12, 7));
+
+        assertThat(ended).isFalse();
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+    }
+
+    /**
      * Step 1h-2 (AN-1): a shift takes its check-in until it ends, so Wed 2 Dec's 22:00-06:00 shift is not missed before
-     * 06:00 on Thu 3 Dec. Until then the close-out stops at Tue 1 Dec, which payroll has already credited.
+     * 06:00 on Thu 3 Dec. Until then the close-out stops at Tue 1 Dec, which is already settled.
      */
     @Test
     void closeOutMissedDays_nightShift_beforeYesterdaysShiftEnds_doesNotCloseOutYesterdayYet() {
@@ -2283,7 +2596,7 @@ class AttendanceServiceTest {
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         stubSaveEchoesArgument();
 
         int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(5, 59))).closeOutMissedDays();
@@ -2301,12 +2614,13 @@ class AttendanceServiceTest {
         when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
         when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
         when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 1)));
-        stubCreditedThrough(LocalDate.of(2026, 12, 1));
+        stubSettledThrough(LocalDate.of(2026, 12, 1));
         when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 12, 2)))
                 .thenReturn(Optional.empty());
         when(leaveLookup.hasApprovedOrPendingLeave(vacancyApplicationId, LocalDate.of(2026, 12, 2))).thenReturn(false);
         when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
-        when(attendances.findByVacancyApplicationIdOrderByAttendanceDateDesc(eq(vacancyApplicationId), any()))
+        when(attendances.findByVacancyApplicationIdAndStatusNotOrderByAttendanceDateDesc(eq(vacancyApplicationId),
+                eq(AttendanceStatus.WEEK_OFF), any()))
                 .thenReturn(List.of(mock(Attendance.class))); // not 3 rows -> no auto-exit
         stubSaveEchoesArgument();
 
@@ -2446,6 +2760,66 @@ class AttendanceServiceTest {
         // It finished normally: the run logs and skips an assignment that throws, which would also save nothing.
         verify(transactionManager).commit(transactionStatus);
         verify(transactionManager, never()).rollback(any());
+    }
+
+    /**
+     * Step 1h-3 (plan §18 AP-6): the close-out's own transaction takes the assignment's day lock before it reads anything,
+     * so a manual entry or a row-less paid day off of the same assignment runs wholly before or wholly after it.
+     */
+    @Test
+    void closeOutMissedDays_takesTheAssignmentsDayLockFirst_insideItsTransaction() {
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(dayShiftAssignment().build());
+        stubSettledThrough(LocalDate.of(2026, 12, 2)); // settled through Wed 2 Dec, the last ended shift: nothing to do
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(10, 0))).closeOutMissedDays();
+
+        assertThat(created).isZero();
+        InOrder order = inOrder(transactionManager, attendances, scheduleLookup, payProgress);
+        order.verify(transactionManager).getTransaction(argThat(definition -> definition != null
+                && definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        order.verify(attendances).lockAssignmentDays(CreditedDayLock.dayLockKey(vacancyApplicationId));
+        order.verify(scheduleLookup).get(vacancyApplicationId);
+        order.verify(payProgress).findSettledThrough(vacancyApplicationId);
+        order.verify(transactionManager).commit(transactionStatus);
+        verify(attendances, never()).save(any());
+    }
+
+    /**
+     * Step 1h-3 (plan §18 AP-5): the scan resumes the day after the settled mark (Mon 30 Nov), and payroll is never
+     * asked: its latest credit no longer says where the days stand.
+     */
+    @Test
+    void closeOutMissedDays_resumesTheDayAfterTheSettledMark_withoutAskingPayroll() {
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(dayShiftAssignment().build());
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 11, 30)));
+        stubSettledThrough(LocalDate.of(2026, 11, 30));
+        when(payrollSettingLookup.getNumber(eq(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS), any())).thenReturn(new BigDecimal("3"));
+        stubSaveEchoesArgument();
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(10, 0))).closeOutMissedDays();
+
+        // Tue 1 and Wed 2 Dec were both missed: two absences, short of the 3-day auto-exit.
+        assertThat(created).isEqualTo(2);
+        verify(attendances).findAttendanceDatesBetween(vacancyApplicationId, LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 2));
+        verify(attendances).save(argThat(f -> f.getAttendanceDate().equals(LocalDate.of(2026, 12, 1))
+                && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(attendances).save(argThat(f -> f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2))
+                && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verifyNoInteractions(payroll);
+    }
+
+    /** Step 1h-3 (plan §18 AP-5): a manual entry on or before the mark moves it back to the day before the entry. */
+    @Test
+    void reopenPayProgress_movesTheSettledMarkBackToTheDayBeforeTheDate() {
+        service(clockAt(LocalDate.of(2026, 12, 10), LocalTime.NOON))
+                .reopenPayProgress(vacancyApplicationId, LocalDate.of(2026, 12, 3));
+
+        verify(payProgress).moveBack(vacancyApplicationId, LocalDate.of(2026, 12, 2));
+        verifyNoMoreInteractions(payProgress);
+        verifyNoInteractions(events);
     }
 
     // =================================================================================================
@@ -2713,6 +3087,18 @@ class AttendanceServiceTest {
 
         assertThat(AttendanceService.isFinalWorkedDay(open, List.of(), false)).isFalse();
         assertThat(AttendanceService.isFinalWorkedDay(absent, List.of(), false)).isFalse();
+    }
+
+    /** Plan §18 AP-3: a manual entry rejected on a week-off is an unworked week-off: never a worked day. */
+    @Test
+    void isFinalWorkedDay_anUnworkedWeekOffRow_isNotFinal() {
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        Attendance weekOff = new Attendance(vacancyApplicationId, sunday, ist(sunday, LocalTime.of(9, 0)),
+                ist(sunday, LocalTime.of(18, 0)), null, UUID.randomUUID(), false);
+        weekOff.rejectManualEntry(AttendanceStatus.WEEK_OFF);
+
+        assertThat(AttendanceService.isFinalWorkedDay(weekOff, List.of(), false)).isFalse();
+        assertThat(AttendanceService.isFinalWorkedDay(weekOff, List.of(), true)).isFalse();
     }
 
     @Test

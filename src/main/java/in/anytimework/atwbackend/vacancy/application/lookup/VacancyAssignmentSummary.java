@@ -49,6 +49,10 @@ import java.util.UUID;
  * dated before the acceptance date: {@link #firstEmployedDay} and {@link #firstWorkingDay} give it, through the shared
  * {@link ShiftCalendar}, to the check-in, the close-out, manual entry, the payroll sweep and the vacancy's extension
  * check alike.</p>
+ *
+ * <p>Payroll redesign step 1h-3 APPENDED {@code payrollSettledAt} (last, so existing positional constructor calls only
+ * grow at the end): attendance refuses manual entries and units on an assignment whose pay is settled (plan §18 AP-1),
+ * reading it through this lookup. The vacancy module still never depends on attendance.</p>
  */
 public record VacancyAssignmentSummary(
         UUID vacancyApplicationId,
@@ -94,7 +98,14 @@ public record VacancyAssignmentSummary(
          * Whether that lunch break is paid. With {@code lunchDurationMinutes} it gives the shift's paid hours: the
          * scheduled shift minus the lunch when the lunch is unpaid.
          */
-        boolean lunchPaid
+        boolean lunchPaid,
+        /**
+         * When payroll settled this assignment (the application's {@code payroll_settled_at}, V75: every employed day
+         * credited, no held unpaid-trial credit left); null while it isn't settled. Attendance refuses manual entries and
+         * units for any day of a settled assignment (plan §18 AP-1) until Phase 2 brings payroll corrections. Extending
+         * the vacancy's end date clears it again for an assignment that hasn't ended, and the refusal lifts with it.
+         */
+        Instant payrollSettledAt
 ) {
 
     /**
