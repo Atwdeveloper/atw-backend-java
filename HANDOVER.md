@@ -89,8 +89,10 @@ changes are needed between local and Azure — only these variables differ.
 2026-11-17 — the automation below didn't exist when §4's manual example was first written, and that
 example is now misleading if followed for an ongoing deploy):** `.github/workflows/deploy-backend.yml`
 (push to `develop`, or manual dispatch) builds the jar, pushes the image to ACR, then
-`.github/actions/backend-tasks` (`operation: deploy`) rebuilds the **entire** env-var set on every
-run from two sources and pushes it with one `az containerapp update --set-env-vars`:
+`.github/actions/backend-tasks` (`operation: deploy`) collects the variables from two sources and
+pushes them, with the new image, in one `az containerapp update --set-env-vars`. That command **adds
+or updates** the variables it is given and leaves every other variable on the container as it is
+(verified live on 2026-11-23): it does not rebuild the whole set. The two sources:
 - **Plain (non-secret) values** → an **Azure App Configuration** key-value, key named
   `backend-<kebab-case>`, **label `dev`**, ordinary text content-type (no Key Vault references or
   feature flags allowed here — the action rejects those). `backend-face-auth-base-url` becomes the
@@ -102,9 +104,12 @@ run from two sources and pushes it with one `az containerapp update --set-env-va
 - A setting must live in **exactly one** of the two stores — the action errors out if the same
   derived name exists in both, or if an App Configuration entry isn't a plain value.
 - Practical effect: **every variable in the tables below needs a matching `backend-*` entry in App
-  Configuration or Key Vault (labeled/scoped to this dev environment) to survive the next deploy** —
-  anything set only via a one-off `az containerapp update --env-vars` (as in §4's bootstrap example)
-  gets overwritten the next time this pipeline runs.
+  Configuration or Key Vault (labeled/scoped to this dev environment)**, so that the store, not the
+  container, is the source of truth. A variable set only by hand with `az containerapp update
+  --env-vars` (as in §4's bootstrap example) is overwritten at the next deploy when a store entry with
+  the same name exists, and otherwise **survives unnoticed**. Deleting a store entry does **not**
+  remove the variable from the container: removing it there is a separate, deliberate step
+  (`az containerapp update --remove-env-vars NAME`).
 
 ### Required outside a developer's own machine
 
