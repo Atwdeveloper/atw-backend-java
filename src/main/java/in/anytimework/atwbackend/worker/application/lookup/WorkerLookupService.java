@@ -73,4 +73,13 @@ public interface WorkerLookupService {
      * is left out.
      */
     Map<UUID, WorkerStatutorySummary> statutoryDetails(Collection<UUID> workerIds);
+
+    /**
+     * {@code workerId}'s mobile number, email, and CURRENT/PERMANENT addresses (city/state resolved to
+     * names) - first consumer: the uniform module's order detail, so the admin dispatching an order can
+     * see where and how to reach the worker. Read live from the worker profile on every call, never a
+     * snapshot. Empty for an unknown or soft-deleted worker (same "not found reads as absent" convention
+     * as {@link #statutoryDetail}); never throws for that case.
+     */
+    Optional<WorkerContactSummary> contactDetail(UUID workerId);
 }

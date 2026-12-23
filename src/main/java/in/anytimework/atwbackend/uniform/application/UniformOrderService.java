@@ -27,6 +27,8 @@ import in.anytimework.atwbackend.uniform.domain.UniformSettingType;
 import in.anytimework.atwbackend.uniform.domain.WorkerUniformEntitlement;
 import in.anytimework.atwbackend.uniform.domain.WorkerUniformEntitlementRepository;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerAddressSummary;
+import in.anytimework.atwbackend.worker.application.lookup.WorkerContactSummary;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.springframework.data.domain.Page;
@@ -311,11 +313,21 @@ public class UniformOrderService {
                 .map(h -> new UniformOrderStatusHistoryView(h.getFromStatus(), h.getToStatus(), h.getReason(), h.getChangedByAdminEmail(), h.getCreatedAt()))
                 .toList();
         WorkerSummary worker = workerLookup.exists(order.getWorkerId()) ? workerLookup.get(order.getWorkerId()) : null;
+        WorkerContactSummary contact = workerLookup.contactDetail(order.getWorkerId()).orElse(null);
         return new UniformOrderDetailView(order.getId(), order.getWorkerId(), worker != null ? worker.workerCode() : null,
-                worker != null ? worker.fullName() : null, order.getStatus(), order.getTotalAmount(), order.getOrderedAt(),
+                worker != null ? worker.fullName() : null,
+                contact != null ? contact.mobileNumber() : null, contact != null ? contact.email() : null,
+                contact != null ? toAddressView(contact.currentAddress()) : null,
+                contact != null ? toAddressView(contact.permanentAddress()) : null,
+                order.getStatus(), order.getTotalAmount(), order.getOrderedAt(),
                 order.getPlacedByAdminId(), order.getApprovedByAdminId(), order.getApprovedAt(), order.getDispatchedByAdminId(),
                 order.getDispatchedAt(), order.getReceivedRecordedByAdminId(), order.getReceivedAt(), order.getCancelledByAdminId(),
                 order.getCancelledAt(), order.getCancellationReason(), items, history);
+    }
+
+    private static UniformOrderWorkerAddressView toAddressView(WorkerAddressSummary address) {
+        return address == null ? null
+                : new UniformOrderWorkerAddressView(address.line1(), address.line2(), address.city(), address.state(), address.pincode());
     }
 
     private WorkerUniformEntitlement getOrCreateEntitlementLocked(UUID workerId) {

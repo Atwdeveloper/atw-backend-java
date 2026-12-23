@@ -11,12 +11,14 @@ import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderLineRequest;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderResponse;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderStatusHistoryResponse;
 import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderSummaryResponse;
+import in.anytimework.atwbackend.uniform.api.admin.dto.UniformOrderWorkerAddressResponse;
 import in.anytimework.atwbackend.uniform.application.PlaceUniformOrderCommand;
 import in.anytimework.atwbackend.uniform.application.UniformEligibilityView;
 import in.anytimework.atwbackend.uniform.application.UniformOrderDetailView;
 import in.anytimework.atwbackend.uniform.application.UniformOrderSearchCriteria;
 import in.anytimework.atwbackend.uniform.application.UniformOrderService;
 import in.anytimework.atwbackend.uniform.application.UniformOrderSummaryView;
+import in.anytimework.atwbackend.uniform.application.UniformOrderWorkerAddressView;
 import in.anytimework.atwbackend.uniform.domain.UniformOrderStatus;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -97,8 +99,17 @@ public class AdminUniformOrderController {
 
     @GetMapping("/orders/{id}")
     @PreAuthorize("@authz.has('uniform_order.view')")
-    @Operation(summary = "Get a uniform order by id", description = "Permission: `uniform_order.view`. "
-            + "Includes full line items and status history, unlike the list endpoint.")
+    @Operation(summary = "Get a uniform order by id", description = """
+            Permission: `uniform_order.view`.
+
+            Includes full line items, status history, and the worker's contact details, unlike the list \
+            endpoint: `workerMobileNumber`, `workerEmail`, `workerCurrentAddress`, `workerPermanentAddress` \
+            (city/state as names). These are read **live** from the worker's profile on every call, not \
+            snapshotted when the order was placed - editing the worker's address changes what every one of \
+            their orders shows. Each address is `null` when none of that type is on file; `workerEmail` is \
+            `null` when the worker has none; all four are `null` if the worker has since been deleted. The \
+            same fields appear on every endpoint here that returns a single order (place, approve, \
+            dispatch, mark-received, cancel).""")
     public ApiResponse<UniformOrderResponse> get(@PathVariable UUID id) {
         return ApiResponse.ok(toResponse(uniformOrderService.get(id)));
     }
@@ -149,8 +160,15 @@ public class AdminUniformOrderController {
                 view.firstEligibleAt(), view.freeUnitsPerYear(), view.freeUnitsUsedThisYear(), view.freeUnitsRemainingThisYear());
     }
 
+    private static UniformOrderWorkerAddressResponse toResponse(UniformOrderWorkerAddressView view) {
+        return view == null ? null
+                : new UniformOrderWorkerAddressResponse(view.line1(), view.line2(), view.city(), view.state(), view.pincode());
+    }
+
     private static UniformOrderResponse toResponse(UniformOrderDetailView view) {
-        return new UniformOrderResponse(view.id(), view.workerId(), view.workerCode(), view.workerFullName(), view.status(),
+        return new UniformOrderResponse(view.id(), view.workerId(), view.workerCode(), view.workerFullName(),
+                view.workerMobileNumber(), view.workerEmail(), toResponse(view.workerCurrentAddress()),
+                toResponse(view.workerPermanentAddress()), view.status(),
                 view.totalAmount(), view.orderedAt(), view.placedByAdminId(), view.approvedByAdminId(), view.approvedAt(),
                 view.dispatchedByAdminId(), view.dispatchedAt(), view.receivedRecordedByAdminId(), view.receivedAt(),
                 view.cancelledByAdminId(), view.cancelledAt(), view.cancellationReason(),
