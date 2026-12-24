@@ -76,7 +76,7 @@ The admin API grows from 248 to 266 endpoints:
 
 ### 1.3 What "breaks at the deploy" means
 
-The deploy switches Azure dev from the old API to the new one in a single step. It also runs migrations V67 to V80 on Azure's data. From that moment, the current atw-admin (dev-test, analysed at commit 8a28662) will:
+The deploy switches Azure dev from the old API to the new one in a single step. It also runs migrations V66.1 and V67 to V80 on Azure's data. From that moment, the current atw-admin (dev-test, analysed at commit 8a28662) will:
 - get **404** on every removed endpoint;
 - get **400 or 422** wherever a request still sends a removed enum value or sort key, leaves out a new required field (such as `deductionTypeId`), or breaks a new rule (such as a trial in the wrong unit);
 - show **"N/A" or blanks** wherever it reads a removed response field;
@@ -1774,7 +1774,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 
 ## 12. Data after the deploy
 
-The user chose **keep and migrate**. The deploy is a normal one: migrations V67 to V80 run on Azure dev's existing data.
+The user chose **keep and migrate**. The deploy is a normal one: migrations V66.1 and V67 to V80 run on Azure dev's existing data. V66.1 was added on 24 Dec, after the first deploy attempt stopped in V70 on a tester's Employee PF rate (20% from 13-Dec-2026, against the Statutory screen's 12%): it puts the old payroll rates and the old payroll setting back to their seed rows. The user confirmed that Azure dev's data is test data.
 
 | What | After the deploy |
 |---|---|
@@ -1787,7 +1787,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V67 
 | Designations (V72) | A designation whose old PF, ESIC or Gratuity flag was off gets an Off switch for that category from 01-Jan-2026 (A-12). The old flags are dropped. |
 | Statutory (V68) | EPF, ESIC and GRATUITY, version 1 from 01-Jan-2026, with the rows in §6.5 |
 | Pay Structures (V69) | Salary, Daily, Hourly and Piece Rate, version 1 ACTIVE from 01-Jan-2026, "activated by" System. Piece Rate has no Overtime Pay. |
-| Payroll Settings (V70, V78) | The old rates and settings are copied (STANDARD_MONTH_DAYS becomes SALARY_MIN_WAGE_CHECK_DAYS), and the new keys are seeded (§6.5) |
+| Payroll Settings (V66.1, V70, V78) | V66.1 first deletes every rate and setting a tester added on the old Payroll Rates screen and switches the seed rows back on. V70 then copies those seed values (STANDARD_MONTH_DAYS becomes SALARY_MIN_WAGE_CHECK_DAYS), and the new keys are seeded (§6.5). So Azure dev starts with exactly the starting values: the same 26 rows as a fresh install |
 | Deduction types and deductions (V71) | Food, Accommodation, Travel and Custom are seeded. Existing deductions point to the matching type. |
 | **Payroll credits, credit deductions, anomalies, month-close rows (V74)** | **All deleted, by design.** Each deduction's "applied" mark is reset, so it is applied again to the new credits. |
 | Permissions (V67 to V76) | §10.1 |
