@@ -396,6 +396,19 @@ immutable `minimum_wage_rate` table plus the `designation.skill_category_id` lin
 784-district seed of the `city` table sourced from `igod.gov.in` data, replacing the deliberately
 empty V17 table (V21).
 
+**All pending migrations run in one transaction** (`spring.flyway.group=true`, added 24 Dec 2026). If any of them fails,
+PostgreSQL rolls all of them back, so the database stays at the version the running app expects and a failed deploy
+changes nothing. That is how the first payroll redesign deploy, stopped by V70's guard, left Azure dev at V66. So a
+migration must never hold a statement that can't run inside a transaction: `CREATE INDEX CONCURRENTLY`, `VACUUM`, or an
+`ALTER TYPE ... ADD VALUE` whose new value the same deploy uses.
+
+**A version between two existing ones** (such as `V66_1__reset_old_payroll_rates_and_settings_to_seeds.sql`, version
+66.1, added after V67 to V80 to clean Azure dev's test rates before them) runs in order on a database that hasn't
+reached it. A database that already ran a later version refuses to start with `Detected resolved migration not
+applied to database: 66.1`. Only local databases that ran the newer code are affected: drop and recreate them empty
+(for the test database: `DROP DATABASE atw_test; CREATE DATABASE atw_test OWNER atw;`, and the next test run
+migrates it). Never turn on Flyway's `outOfOrder` to get around it.
+
 ---
 
 ## 7. Validate the deployment (smoke test)
