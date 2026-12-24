@@ -32,9 +32,9 @@ import java.util.UUID;
 
 /**
  * The admin reads of payroll credits (design §5.6, §20.4): the paginated list and the single-credit detail. Credits are
- * written only by the credit writer ({@link PayrollCreditService}) and advanced only by the trial's release or forfeit
- * and the month close; this class never changes anything. Permissions are checked by the controller
- * ({@code payroll.view_credits}).
+ * written only by the credit writer ({@link PayrollCreditService}) and advanced only by the trial's release or forfeit,
+ * the month's release and the release at the worker's exit (plan §18 AJ-19 to AJ-21); this class never changes
+ * anything. Permissions are checked by the controller ({@code payroll.view_credits}).
  *
  * <p>Flow of the detail: {@code AdminPayrollCreditController.get} → {@link #get} → the credit row, then one query per
  * line table (earning, statutory, deduction lines), one for the component names of the credit's Pay Structure version

@@ -68,6 +68,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -134,7 +135,9 @@ final class CreditTestFixture {
             rs.getBigDecimal("worker_statutory_total"), rs.getBigDecimal("company_statutory_total"),
             rs.getBigDecimal("fund_total"), rs.getBigDecimal("total_deductions_applied"),
             rs.getBigDecimal("net_amount"), rs.getBigDecimal("min_wage_top_up"),
-            rs.getObject("overtime_minutes", Integer.class), rs.getObject("payroll_month", LocalDate.class));
+            rs.getObject("overtime_minutes", Integer.class), rs.getObject("payroll_month", LocalDate.class),
+            rs.getString("vacancy_type"), rs.getString("release_kind"),
+            rs.getObject("released_at", OffsetDateTime.class));
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate readOnly;
@@ -206,12 +209,22 @@ final class CreditTestFixture {
 
     /**
      * One saved {@code payroll_credit} row, read back with plain SQL (6-decimal amounts, as stored). {@code date} is
-     * the day worked; {@code payrollMonth} the 1st of the month it is paid in (plan §18 AJ-17).
+     * the day worked; {@code payrollMonth} the 1st of the month it is paid in (plan §18 AJ-17). {@code status} is the
+     * money state (HELD, PENDING, RELEASED, FORFEITED); {@code vacancyType} the type the credit was paid under;
+     * {@code releaseKind} (AT_ONCE, MONTH_RELEASE, EXIT) and {@code releasedAt} are set only on a RELEASED credit
+     * (step 1i).
      */
     record CreditRow(UUID id, LocalDate date, String type, String status, boolean trial, UUID attendanceId,
                      BigDecimal gross, BigDecimal workerStatutory, BigDecimal companyStatutory, BigDecimal fund,
                      BigDecimal deductions, BigDecimal net, BigDecimal minWageTopUp, Integer overtimeMinutes,
-                     LocalDate payrollMonth) {
+                     LocalDate payrollMonth, String vacancyType, String releaseKind, OffsetDateTime releasedAt) {
+    }
+
+    /**
+     * A Salary assignment's exit marker ({@code payroll_exit_release}), read back with plain SQL: {@code exitKind}
+     * ENDED (every day; {@code releasedThrough} empty) or VACANCY_END_DATE (days up to {@code releasedThrough}).
+     */
+    record ExitMarker(String exitKind, LocalDate releasedThrough) {
     }
 
     /**
@@ -499,8 +512,18 @@ final class CreditTestFixture {
     List<CreditRow> credits(UUID applicationId) {
         return jdbc.query("SELECT id, credit_date, credit_type, status, trial, attendance_id, gross_amount, "
                 + "worker_statutory_total, company_statutory_total, fund_total, total_deductions_applied, net_amount, "
-                + "min_wage_top_up, overtime_minutes, payroll_month FROM payroll_credit "
-                + "WHERE vacancy_application_id = ? ORDER BY credit_date, credit_type", CREDIT_ROW, applicationId);
+                + "min_wage_top_up, overtime_minutes, payroll_month, vacancy_type, release_kind, released_at "
+                + "FROM payroll_credit WHERE vacancy_application_id = ? ORDER BY credit_date, credit_type", CREDIT_ROW,
+                applicationId);
+    }
+
+    /** The assignment's exit marker; empty while its worker hasn't left (step 1i, plan §18 AJ-21). */
+    Optional<ExitMarker> exitMarker(UUID applicationId) {
+        return jdbc.query("SELECT exit_kind, released_through FROM payroll_exit_release "
+                        + "WHERE vacancy_application_id = ?",
+                (rs, rowNum) -> new ExitMarker(rs.getString("exit_kind"),
+                        rs.getObject("released_through", LocalDate.class)), applicationId)
+                .stream().findFirst();
     }
 
     /** The earning lines inside the pay rate (Pay Rate Breakup and Included Benefits) of all the assignment's credits. */
@@ -523,14 +546,14 @@ final class CreditTestFixture {
     }
 
     /**
-     * The statutory lines with a wage ceiling (Employee PF) on the worker's payable (OPEN) credits between the two
-     * dates, over every assignment - what the running total must equal.
+     * The statutory lines with a wage ceiling (Employee PF) on the worker's payable (PENDING or RELEASED) credits
+     * between the two dates, over every assignment - what the running total must equal.
      */
     BigDecimal cappedStatutoryTotal(UUID workerId, LocalDate from, LocalDate to) {
         return jdbc.queryForObject("SELECT COALESCE(SUM(s.amount), 0) FROM payroll_credit_statutory s "
                 + "JOIN payroll_credit c ON c.id = s.payroll_credit_id "
                 + "JOIN statutory_component_rate r ON r.id = s.statutory_component_rate_id "
-                + "WHERE c.worker_id = ? AND c.status = 'OPEN' AND r.wage_ceiling IS NOT NULL "
+                + "WHERE c.worker_id = ? AND c.status IN ('PENDING', 'RELEASED') AND r.wage_ceiling IS NOT NULL "
                 + "AND c.credit_date BETWEEN ? AND ?", BigDecimal.class, workerId, from, to);
     }
 
@@ -620,8 +643,9 @@ final class CreditTestFixture {
     /**
      * Marks the company's month fully closed, as the two-step month close leaves it, so a credit made afterwards for one
      * of its days is paid in the next month that isn't fully closed (plan §18 AJ-17). Plain SQL, so any month can be
-     * closed (the service only closes a month that has ended); the month must have no close row yet. {@link #cleanUp}
-     * deletes it.
+     * closed (the service only closes a month that has ended); the month must have no close row yet. It releases
+     * nothing: a PENDING credit already in the month stays PENDING, which the real full close never leaves (it needs
+     * the month released first). {@link #cleanUp} deletes it.
      *
      * @return the close row's id
      */
@@ -637,14 +661,15 @@ final class CreditTestFixture {
 
     /**
      * Deletes what the current test created, children first (design 20.6). First it waits until the day-credit
-     * listener has attempted every credit publication about the test's assignments (plan §18 AP-4: a day made final
-     * through the attendance services is credited in the background, after its transaction commits), so the listener
-     * never works on rows being deleted, and deletes those publications (a FAILED one would otherwise stay in the
-     * shared outbox). Then the credits' earning / statutory / deduction lines, anomalies, credits, running totals and
-     * eligibility decisions of the test's workers; the month closes of the class's companies (a month left closed would
-     * send the next test's credits to a later month); then the attendance rows (their attendance_approval decisions go
-     * with them: ON DELETE CASCADE) and leave rows, deductions, applications (their settled marks go with them, plan
-     * §18 AP-5), pay-terms periods and vacancies; finally the workers.
+     * listener and the exit listener have attempted every publication about the test's assignments (plan §18 AP-4: a
+     * day made final through the attendance services is credited in the background, after its transaction commits; an
+     * ended assignment's Salary pay is released the same way, step 1i), so no listener works on rows being deleted, and
+     * deletes those publications (a FAILED one would otherwise stay in the shared outbox). Then the credits' earning /
+     * statutory / deduction lines, anomalies, credits, running totals and eligibility decisions of the test's workers;
+     * the month closes of the class's companies (a month left closed would send the next test's credits to a later
+     * month); then the attendance rows (their attendance_approval decisions go with them: ON DELETE CASCADE) and leave
+     * rows, deductions, the assignments' exit markers, applications (their settled marks go with them, plan §18 AP-5),
+     * pay-terms periods and vacancies; finally the workers.
      * Payroll rows are deleted strictly (a failure fails the test: something was left behind). A worker that can't be
      * deleted is only logged - it is inert master data. When the wait times out nothing is deleted: the test fails
      * there, and the listener may still be working on its rows.
@@ -657,9 +682,13 @@ final class CreditTestFixture {
                         UUID.class, vacancyId));
             }
             CreditPublications.awaitAttempted(jdbc, assignmentIds);
+            // An assignment ended through the real service also publishes the exit release (Salary pay released in
+            // the background): wait for it too, so it never runs on into the deletes below.
+            CreditPublications.awaitExitReleasesAttempted(jdbc, assignmentIds);
             for (UUID assignmentId : assignmentIds) {
-                jdbc.update("DELETE FROM event_publication WHERE listener_id = ? AND serialized_event LIKE ?",
-                        CreditPublications.LISTENER_ID, "%" + assignmentId + "%");
+                jdbc.update("DELETE FROM event_publication WHERE listener_id IN (?, ?) AND serialized_event LIKE ?",
+                        CreditPublications.LISTENER_ID, CreditPublications.EXIT_RELEASE_LISTENER_ID,
+                        "%" + assignmentId + "%");
             }
             for (UUID workerId : workerIds) {
                 String credits = "(SELECT id FROM payroll_credit WHERE worker_id = ?)";
@@ -684,6 +713,8 @@ final class CreditTestFixture {
                 jdbc.update("DELETE FROM worker_el_balance WHERE worker_id = ?", workerId);
             }
             for (UUID vacancyId : vacancyIds) {
+                jdbc.update("DELETE FROM payroll_exit_release WHERE vacancy_application_id IN "
+                        + "(SELECT id FROM vacancy_application WHERE vacancy_id = ?)", vacancyId);
                 jdbc.update("DELETE FROM vacancy_application WHERE vacancy_id = ?", vacancyId);
                 jdbc.update("DELETE FROM vacancy_pay_component_value WHERE vacancy_pay_structure_id IN "
                         + "(SELECT id FROM vacancy_pay_structure WHERE vacancy_id = ?)", vacancyId);

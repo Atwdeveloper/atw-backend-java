@@ -5,10 +5,10 @@
 **Goal:** build every payroll and attendance screen so it looks and behaves like the two clickable mockups, while
 every number, label and message comes from the API.
 
-**Backend version:** Flyway V81 (payroll redesign Phase 1, steps 1a to 1h; V80 starts each backfilled pay terms
-period on the vacancy's first day, and V81 adds the background jobs of step 1h-4 and the Billing day setting). Azure
-dev runs this API: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day. So build against
-Azure dev; a local backend on V81 works too.
+**Backend version:** Flyway V82 (payroll redesign Phase 1, steps 1a to 1i; V80 starts each backfilled pay terms
+period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the Billing day setting, and V82 is
+step 1i: Salary money Pending and Released). Azure dev runs the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026,
+and step 1i (V82) from its deploy. So build against Azure dev; a local backend on V82 works too.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -16,7 +16,7 @@ guide is the UI part of it.
 | Document | What it gives you |
 |---|---|
 | [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) | Entry point: environments, login, order of work |
-| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7 |
+| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7 and step 1i (V82) in its §1.8 |
 | [`docs/frontend-atw-admin-changes.md`](frontend-atw-admin-changes.md) | File-by-file change list for the `atw-admin` code (dev-test branch) |
 | [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms |
 | [`docs/attendance-api.md`](attendance-api.md) | Attendance contract: approvals, manual entry, the credited lock, reports, the sweep |
@@ -129,8 +129,8 @@ Every mockup screen, and every element inside a screen that isn't built yet, car
 
 | Badge | Meaning | What you do |
 |---|---|---|
-| **Live on Azure dev** | Built in the backend (V81) and running on Azure dev: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day | Build it now |
-| **Coming later (1i)** | Salary money: Pending and Released amounts, "Release last month", automatic release | Don't build it |
+| **Live on Azure dev** | Built in the backend (V82) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) from its deploy | Build it now |
+| **Coming later (wallet)** | Paying Released pay into the worker's wallet (the wallet isn't built) | Don't build it |
 | **Coming later (Phase 2)** | Pay terms Move and Break a lock, statutory impact counts and notices, arrears, payslip rounding lines, festival calendar, corrections, Cancellation Compensation charges | Don't build it |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
 | **Coming later (company portal)**, **Coming later (worker app)** | Needs the company or worker login, which doesn't exist yet. This guide writes "(portal)" for both | Don't build it |
@@ -141,6 +141,9 @@ Every mockup screen, and every element inside a screen that isn't built yet, car
 - Step 1h-4 (the background jobs) is built, so the old "Coming later (1h-4)" badges are gone. What the jobs change
   on screen: the Billing day setting and the settings warnings (P4), `SYSTEM_APPROVED` requests (S1), forgotten
   check-outs flagged by themselves (S2), and "Retry now" no longer needed every day (S6).
+- Step 1i (Salary money Pending and Released) is built, so the mockups no longer mark any part of it "Coming
+  later". What it changes on screen: the credit statuses (2.6, S5), the month close screen (S7, rebuilt), the
+  Pending and Released totals of the reports (P7, S8) and the Billing day range, 2 to 7 (P4).
 
 ### 1.6 Mock-only: never copy these
 
@@ -167,8 +170,8 @@ that. Each one is replaced by a server call:
   `totals.total` or "(workerName, workerCode, yearMonth)");
 - the "Live on Azure dev" and "Coming later" badges (1.5);
 - the operations mockup's "Mockup …" controls (for example "Mockup only: preview the screen's states", "Mockup:
-  sample days", "Mockup: permissions of this admin") and its "API: endpoints, permissions and a sample answer"
-  panels;
+  sample days", "Mockup: permissions of this admin", and the month close screen's "pretend today is" chips) and its
+  "API: endpoints, permissions and a sample answer" panels;
 - demo names and codes (for example "Demo Company…", "Demo Worker", "DW-0001") and every demo number.
 
 **c) Local checks.** The mockups refuse some input in the browser (duplicate names, activation checks, publish
@@ -430,11 +433,11 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Attendance flags | `checkOutPrefilled` | warning | Pre-filled |
 | | `bulkEntry` | neutral | Bulk |
 | | `credited` | neutral, with a lock icon | Credited |
-| Credit status | `HELD` | warning | Pending trial |
-| | `OPEN` | info | Open |
-| | `EARNINGS_CLOSED` | info | Earnings closed |
-| | `PENDING_WALLET_CREDIT` | success | Pending wallet credit |
-| | `FORFEITED` | danger | Not paid (trial failed) |
+| Credit status (step 1i: the money state) | `HELD` | neutral | Held (trial) |
+| | `PENDING` | warning | Pending |
+| | `RELEASED` | success | Released |
+| | `FORFEITED` | danger | Forfeited |
+| Release kind (`releaseKind`, only on `RELEASED`) | `AT_ONCE`, `MONTH_RELEASE`, `EXIT` | - (small muted text under the status) | At once, With the month, At exit |
 | Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` | neutral | Day, Salary day, Overtime, Week-off work |
 | | `FESTIVAL_WORK`, `CORRECTION` | - | Nothing produces them yet (Phase 2) |
 | Credit flags | `trial` | neutral | Trial |
@@ -442,7 +445,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | | payroll month differs from the work date's month | warning | Paid later |
 | Waiting reason (sweep) | all five | warning | see S6 |
 | Sweep problem | - | danger | - |
-| Month close state | `OPEN` (or no record yet), `EARNINGS_CLOSED`, `FULLY_CLOSED` | neutral, info, success | Open (or "Open (nothing closed yet)"), Earnings closed, Fully closed |
+| Month close state | `OPEN` (also a month with no close record), `EARNINGS_CLOSED`, `FULLY_CLOSED` | neutral, info, success | Open, Released (earnings closed), Fully closed |
 | Pay Structure version | `DRAFT` | warning | DRAFT |
 | | `ACTIVE`, in force or upcoming | success | ACTIVE since / from {date} |
 | | `ACTIVE`, replaced (neither in force nor upcoming) | neutral | ACTIVE {date} (replaced) |
@@ -618,13 +621,13 @@ the API sends no `message` (each one is named in section 5).
 | 400 | `MALFORMED_REQUEST` | "Request body is missing or malformed": unreadable JSON, an unknown enum code in the body, or a plain `boolean` or `integer` field left out of the body (Swagger may not list it as required; for example the cost preview's `lunchPaid`) | A frontend bug: fix the request |
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
-| 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (month close, pay terms): see section 5 |
+| 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
 | 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide since the deploy of 24 Dec 2026 |
 | 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time | `message`, then reload (3.7) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
 | 500 | `PAYROLL_RATE_NOT_CONFIGURED` | A Payroll Setting has no value for a date the request needs | `message`: a configuration gap that a Super Admin must fix in Payroll Settings |
-| 500 | `INTERNAL_ERROR` | "An unexpected error occurred" | Show it with the `traceId` (small, muted) for support. Month close also uses it for a close in the wrong state (S7) |
+| 500 | `INTERNAL_ERROR` | "An unexpected error occurred" | Show it with the `traceId` (small, muted) for support. Since step 1i a month close in the wrong state is a 200 or a 422 (S7), never a 500 |
 
 **One problem or many.** With one problem, `message` is the problem itself. With several, `message` is a count
 sentence and `fieldErrors` holds one entry per problem:
@@ -703,7 +706,7 @@ Entries without a field all land on the key `undefined`, and only the last one s
 | Company attendance settings | `attendance.view` | Super Admin |
 | Payroll credits | `payroll.view_credits` | none (read-only) |
 | Retry now (the sweep) | - | `payroll.run_sweep` |
-| Month close | `payroll.close_month` (the read too) | `payroll.close_month` |
+| Month close | `payroll.close_month` (the overview and the read too) | `payroll.close_month` (release, Release all, close fully, challan) |
 | Payroll reports | `payroll.view_reports` | - |
 
 ### 3.7 Revisions and 409 conflicts (Pay Structure drafts)
@@ -801,7 +804,7 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | 24 | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | Attendance & vacancy | `NUMBER`, days, whole 1-31 | |
 | 25 | `TRIAL_MAX_HOURS_OTHER` | Trial max hours (others) | Attendance & vacancy | `NUMBER`, hours, 1-24 (need not be whole) | |
 | 26 | `GST_PERCENT` | GST | Billing | `NUMBER`, %, 0-100 | |
-| 27 | `BILLING_DAY` | Billing day | Billing | `NUMBER`, of the month, whole 2-28 | New in step 1h-4. Seeded 5, shown "5 of the month". On that day each month (at 01:00) the system approves the attendance requests still pending from earlier months (S1). Any future date, not only the 1st |
+| 27 | `BILLING_DAY` | Billing day | Billing | `NUMBER`, of the month, whole 2-7 (step 1i; it was 2-28) | New in step 1h-4. Seeded 5, shown "5 of the month". `usedFor`: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month's Salary pay if nobody did. A month can be fully closed from its billing day." (S1, S7). Any future date, not only the 1st |
 
 ### 4.3 Operations codes (labels are recommendations)
 
@@ -812,9 +815,11 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | Attendance status | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` (2.6) |
 | Entry method | `ONLINE_PUNCH` Punch, `MANUAL` Manual, `SYSTEM_DERIVED` System |
 | Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`; `FESTIVAL_WORK` and `CORRECTION` exist, but nothing produces them yet (2.6) |
-| Credit status | `HELD`, `OPEN`, `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`, `FORFEITED` (2.6) |
+| Credit status | `HELD` Held (trial), `PENDING` Pending, `RELEASED` Released, `FORFEITED` Forfeited (2.6; step 1i) |
+| Release kind | `AT_ONCE` At once, `MONTH_RELEASE` With the month, `EXIT` At exit (only on a `RELEASED` credit) |
+| Vacancy type on a credit | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` (`vacancyType`: only Salary pay waits as Pending) |
 | Waiting reason (sweep) | `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING`, `FIRST_DAY_PENDING` (S6) |
-| Month close state | `OPEN`, `EARNINGS_CLOSED`, `FULLY_CLOSED` |
+| Month close state | `OPEN` Open, `EARNINGS_CLOSED` Released (earnings closed), `FULLY_CLOSED` Fully closed |
 | Approval mode (company attendance settings) | `AUTO`, `MANUAL` |
 
 `engineMeta.js` still has old lists: approval statuses `NOT_REQUIRED` and `PENDING_APPROVAL`, attendance statuses
@@ -1233,10 +1238,12 @@ default.
    | Actions | "Schedule change" (Super Admin) on **every** row; "History" |
 
 3. **The Billing group** has two rows since step 1h-4: GST and **Billing day** (`BILLING_DAY`). Billing day shows
-   `current.displayValue` "5 of the month" as seeded; its editor is a whole number from 2 to 28; a change may start
-   on any future date (not only the 1st). On that day each month, at 01:00 (India time), the system approves the
-   attendance requests still pending from earlier months (S1). It needs no special code: it is one more `NUMBER` row
-   of `GET /`.
+   `current.displayValue` "5 of the month" as seeded; its editor is a whole number from 2 to 7 (since step 1i; it
+   was 2 to 28); a change may start on any future date (not only the 1st). On that day each month, at 01:00 (India
+   time), the system approves the attendance requests still pending from earlier months (S1) and releases last
+   month's Salary pay for every company that hasn't released it (S7); a month can be fully closed from its billing
+   day. A value outside the range is refused in the server's words: "Billing day must be between 2 and 7 of the
+   month." It needs no special code: it is one more `NUMBER` row of `GET /`.
 
 #### The Schedule dialog
 
@@ -1297,7 +1304,7 @@ window of zero reads "no check-out after the shift end" instead of "check-out ta
 - `Reason is required.`, `Pick a future date.`, `This setting can change only from the 1st of a month.`
 - Limits, for example: `Normal working-day hours must be between 1 and 24 hours.`, `GST must be between 0% and
   100%.`, `Bonus base ceiling must be above ₹0.`, `Earliest check-in must be between 0 and 12 hours.`,
-  `Forgotten check-out cut-off must be a whole number.`, `Billing day must be between 2 and 28 of the month.`
+  `Forgotten check-out cut-off must be a whole number.`, `Billing day must be between 2 and 7 of the month.`
 - Month days: `N must be between 20 and 31.`, `Pick Calendar (CALENDAR) or Fixed (FIXED).`
 - Choices: `Pick one of: ...`
 - Time window: `Enter the time as HH:mm (24-hour), for example 22:00.`, `The start and end can't be the same time.`
@@ -1514,7 +1521,10 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 3. **"Deductions"** (`.minihead`): `deductions[]` (`payslipName`, `reason` as `.formula`, `amount` shown as a
    negative), then `workerStatutory[]` (`name`, `amount` as a negative). Then "Total deductions" =
    `totalDeductions`, "Total worker statutory" = `totalWorkerStatutory`, "Into the Bonus and EL funds" =
-   `totalToFunds` (only when it isn't 0), and **"Net to wallet"** = `totalNet` (`tr.total`).
+   `totalToFunds` (only when it isn't 0), and **"Net to wallet"** = `totalNet` (`tr.total`). Under it, two small
+   rows (step 1i): "of which Pending" = `totalPendingNet` (Salary pay waiting for its month's release) and "of which
+   Released" = `totalReleasedNet`. Each is its own month figure rounded up to the paisa, so together they can differ
+   from `totalNet` by a paisa: show them as sent. "Released" moves no money yet (the wallet comes later).
 4. **"Paid by the company, for information"** (`.minihead`; decided 24 Dec: show it): `companyStatutory[]` (`name`,
    `amount`), Gratuity included, with the `.formula` note "accrued for the worker, paid only on exit after
    eligibility" on the Gratuity line (`categoryCode == GRATUITY`). Then "Total" = `totalCompanyStatutory`
@@ -1524,6 +1534,7 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 
 #### States
 
+- Payable credits are `PENDING` and `RELEASED` (step 1i); `HELD` and `FORFEITED` are left out.
 - No payable credits: 200 with every total `0` and empty lists. Show "No pay in this payroll month." instead of the
   empty payslip (the setup mockup's text) **(recommendation)**.
 - Unknown worker: 404. Missing inputs: 400 `Missing parameter 'workerId'` / `Missing parameter 'month'`.
@@ -1880,7 +1891,7 @@ Each credit is one paid fact: a day, a Salary day, overtime or week-off work.
 | Worker | `workerId` |
 | Assignment | `vacancyApplicationId` |
 | Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` (hide `FESTIVAL_WORK` and `CORRECTION`: nothing produces them yet) |
-| Status (multi-select) | `statuses`: `HELD`, `OPEN`, `EARNINGS_CLOSED`, `PENDING_WALLET_CREDIT`, `FORFEITED` |
+| Status (multi-select) | `statuses`: `HELD`, `PENDING`, `RELEASED`, `FORFEITED` (step 1i; any other value is a 400) |
 | Trial | `trial`: any, yes, no |
 | Work date | `creditDateFrom`, `creditDateTo` (each works on its own) |
 | Payroll month | `payrollMonth` (`yyyy-MM`) |
@@ -1896,6 +1907,8 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 | Type | `creditType` badge |
 | Trial | "Trial" badge when `trial` |
 | Status | `status` badge (2.6) |
+| Job type | `vacancyType` (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`; only Salary pay waits as Pending) |
+| Released | `releaseKind` label (At once, With the month, At exit) and `releasedAt`; "—" unless `RELEASED` |
 | Gross | `grossAmount` |
 | Worker statutory | `workerStatutoryTotal` |
 | Company statutory | `companyStatutoryTotal` |
@@ -1905,13 +1918,16 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 | Min-wage top-up | `minWageTopUp`, with the note "already inside the lines" |
 | Below minimum wage | "Below minimum wage" badge when `belowMinimumWage` |
 | OT minutes | `overtimeMinutes` |
-| Closed | a mark when `payrollMonthCloseId` is set |
 
 #### Detail (dialog or drawer on click)
 
 `GET /api/v1/admin/payroll/credits/{id}`:
 
-1. A `.kv` header: every list field, plus `attendanceId` (link to S2), `correctsCreditId`, `createdAt`.
+1. A `.kv` header: every list field (with `vacancyType`, `releaseKind` and `releasedAt`), plus `attendanceId` (link
+   to S2), `correctsCreditId`, `createdAt`. A `PENDING` credit gets a warning note: "Pending: Salary pay waits for
+   its month's release ("Release last month" on the Month close screen, from the 1st; if nobody does it, the
+   nightly job releases it on billing day). If the worker leaves first, it is released at exit. The pay slip, the
+   salary sheet and the ECR count it already." **(recommendation; the mockup's)**.
 2. "Versions used": `versions {vacancyPayStructureId, payStructureVersionId, payStructureVersionNo,
    minimumWageRateId}`.
 3. **Earnings:** a table grouped by `section` (`tr.sec`): `name`, `payslipName`, `kind`, `lineKind`, `amount`, with
@@ -1933,8 +1949,8 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 #### Differs from the mockup
 
 - The mockup's table is narrower: it puts the worker and the company in one cell, shows `overtimeMinutes` and the
-  trial badge inside the Type cell, and leaves out Company statutory, Min-wage top-up, Below minimum wage and
-  Closed. Follow the column table above.
+  trial badge inside the Type cell, the job type under the type and the release kind and time under the status
+  badge, and leaves out Company statutory, Min-wage top-up and Below minimum wage. Follow the column table above.
 
 #### Do not
 
@@ -1964,7 +1980,8 @@ that, and it credits up to **yesterday**. Since step 1h-4, the nightly job runs 
 
 Before the walk, the same nightly run turns every leave application nobody answered (leave date yesterday or
 earlier) into `SILENTLY_APPROVED`, and on Billing day approves the attendance requests still pending from earlier
-months (S1). It never closes a month.
+months (S1). After the walk (step 1i), once billing day has come, it releases last month's Salary pay for every
+company that hasn't released it, and any older month still holding Pending pay (S7). It never fully closes a month.
 
 So "Retry now" is no longer a daily duty. Keep the button visible to `payroll.run_sweep` holders as the way to run
 the walk sooner, for example right after fixing a missing Payroll Setting or minimum wage that a problem named. The
@@ -2027,59 +2044,127 @@ start or finish.
 
 ### S7. Month close (`close`)
 
-**Badge:** Live on Azure dev.
+**Badge:** Live on Azure dev (rebuilt in step 1i, V82).
 **Route:** the existing `/admin/payroll/month-close`.
-**Permission:** `payroll.close_month` (the read too).
+**Permission:** `payroll.close_month` (the overview and the read too).
 **Base path:** `/api/v1/admin/payroll/month-close`.
+
+Since step 1i a credit's status is its money state. Salary pay waits as **Pending** until its payroll month is
+released; Daily, Hourly and Piece Rate pay is **Released** the moment it is credited. "Release last month" closes a
+company's month earnings and makes its Pending pay Released. If nobody releases a month, the nightly job (01:00,
+India time) releases it on billing day (the `BILLING_DAY` Payroll Setting, 5 as seeded). From billing day a
+released month can be fully closed. "Released" moves no money yet: paying it into the wallet comes later.
 
 | Purpose | Call |
 |---|---|
-| Read | `GET /{companyId}/{yearMonth}` → `{id, companyId, yearMonth, state, earningsClosedAt, fullyClosedAt, trrn, challanNumber, challanFiledAt, creditsAdvanced}` |
-| Close earnings | `POST /{companyId}/{yearMonth}/close-earnings` |
-| Close fully | `POST /{companyId}/{yearMonth}/close-fully` |
-| Challan details | `POST /{companyId}/{yearMonth}/challan-details` `{trrn?, challanNumber?, challanFiledAt?}` (each up to 50 characters; the date as `yyyy-MM-dd`). At least one is required, and **every call replaces all three** |
+| Month overview (new) | `GET ?yearMonth=&state=&page=&size=` → a page of `{companyId, companyName, state, earningsClosedAt?, earningsClosedBy?, fullyClosedAt?, pendingNet, releasedNet, pendingCredits}` |
+| One company's month | `GET /{companyId}/{yearMonth}` → `{id?, companyId, yearMonth, state, earningsClosedAt?, earningsClosedBy?, fullyClosedAt?, fullyClosedBy?, trrn?, challanNumber?, challanFiledAt?, pendingNet, releasedNet, pendingCredits, changed, creditsReleased}`. Always 200 for a known company |
+| Release one company ("Release last month") | `POST /{companyId}/{yearMonth}/close-earnings` (no body) → the month view |
+| Release all (new) | `POST /all-companies/{yearMonth}/close-earnings` (no body) → `{yearMonth, companiesReleased, companiesAlreadyReleased, creditsReleased, failures[{id, reason}]}` (`id` is the company's id) |
+| Close fully | `POST /{companyId}/{yearMonth}/close-fully` (no body) → the month view |
+| Challan details | `POST /{companyId}/{yearMonth}/challan-details` `{trrn?, challanNumber?, challanFiledAt?}` (each up to 50 characters; the date as `yyyy-MM-dd`). At least one is required, and **every call replaces all three**. Answers the month view |
+
+- The state codes are unchanged: `OPEN`, `EARNINGS_CLOSED`, `FULLY_CLOSED`. Labels: Open, Released (earnings
+  closed), Fully closed (2.6). A month with no close record is `OPEN` (the read answers an Open view without `id`).
+- The overview lists every company with Pending or Released pay in the month. `state=OPEN` also matches a company
+  with no close record. The order is fixed: highest `pendingNet` first, then `companyId`. 100 a page by default.
+- `earningsClosedBy` and `fullyClosedBy` are `{id, name, userType}`. "System" (no `id`, `userType` `SYSTEM`) means
+  the nightly job released the month; a month released or closed before step 1i also shows System. A field with no
+  value is left out (for example `earningsClosedBy` on an Open month).
+- `pendingNet` and `releasedNet` are net (after worker statutory, funds and deductions): the sum over workers of each
+  worker's month total, rounded up to the paisa. `pendingCredits` counts the Pending credits.
+- `changed` is `true` when the call moved the state; `creditsReleased` counts the credits it made Released. On the
+  reads and on challan they are `false` and `0`.
 
 #### Layout
 
-1. A `.row`: Company picker and Month picker (`yyyy-MM`).
-2. A card "{company} · {month}" with a `.kv`: the state as a badge (2.6; "Open (nothing closed yet)" after the
-   read's 404), earnings closed at, fully closed at, TRRN, challan number, challan filed on.
-3. A card "Close the month" with the two stages in order, "1. Close earnings" and "2. Close fully", each with a
-   muted line on what it moves.
-4. Buttons: "Close earnings" (primary) and "Close fully" (danger). Confirm "Close fully": "Fully closing is final: no
-   reopen exists." **(recommendation)**.
-5. After a close: "{creditsAdvanced} credits moved." (`creditsAdvanced` is always 0 on the read and on challan).
-6. A challan form card: three inputs (TRRN, challan number, filed on) and Save. Send all three each time.
-7. Notes (`.box.b-note`): HELD (trial) credits are skipped by both closes; a day approved after the full close is
-   paid in the next open month (`payrollMonth`); closing checks no anomalies.
+1. A `.row`: the **Payroll month** picker (`yyyy-MM`; default last month **(recommendation)**), a **State** filter
+   (All, Open, Released (earnings closed), Fully closed) and **"Release all…"** (primary), enabled once the month
+   has ended in IST.
+2. **Overview table** (`GET ?yearMonth=`): Company (`companyName`), State (badge), Pending (`pendingNet`, with
+   "{pendingCredits} credits" under it), Released (`releasedNet`), Released by · at (`earningsClosedBy.name` and
+   `earningsClosedAt`; "—" while Open), Fully closed (`fullyClosedAt`), and **"Release…"** on each Open row
+   (enabled once the month has ended). A row click opens the company card. No sortable headers. A row whose
+   `companyName` is "Unknown company" (a deleted company) has no Release and no card: its own calls answer 404
+   `Company not found`, so point to "Release all…" instead (it includes deleted companies); its month can't be fully
+   closed.
+3. **Company card** "{company} · {month}" (`GET /{companyId}/{yearMonth}`): a `.kv` with State, Pending
+   (`pendingNet` · `pendingCredits`), Released (`releasedNet`), Released (earnings closed) at · by, Fully closed at
+   · by, TRRN, challan number, challan filed on. A company picker on the card opens a company that isn't in the
+   overview (no pay in that month).
+4. **"Release and close"** card: "1. Release last month" (primary "Release…") and "2. Close fully" (danger "Close
+   fully…"), each with a muted line on what it does (the mockup's texts).
+5. **PF challan details** card: TRRN, challan number, filed on, and Save. Send all three each time.
+6. "Paying Released pay into the wallet" is Coming later (wallet): build nothing for it.
+
+Confirm texts **(recommendation; the mockup's)**:
+
+- Release: "Release {Month yyyy} for {company}?"
+- Release all: "Release {Month yyyy} for every company that hasn't released it? Each company's Salary pay becomes
+  Released."
+- Close fully: "Fully closing is final: no reopen exists."
+
+After a call, show a short result and reload the overview and the card **(recommendation)**: Release → "Released.
+{n} Pending credits are now Released." (or "Released. No Pending pay to release."); a repeat → "Already released:
+nothing changed."; Close fully → "Fully closed."; Release all → for example "1 company released. 9 Pending credits
+are now Released. 2 companies had already released it." When `failures` isn't empty, add a table of the failed
+companies (resolve `id` to a name once) with each `reason` as sent; the other companies are released.
 
 #### Button rules
 
 | Button | Enabled when |
 |---|---|
-| Close earnings | No record yet (the read gave 404) or `state == OPEN`, **and** the month has ended in IST (from the 1st of the next month) |
-| Close fully | `state == EARNINGS_CLOSED`, and the month has ended in IST |
-| Challan Save | A record exists |
+| Release (row and card) | `state == OPEN` **and** the month has ended in IST (from the 1st of the next month), and the company isn't deleted ("Unknown company") |
+| Release all | The month has ended in IST |
+| Close fully | `state == EARNINGS_CLOSED`. Before the month's billing day the server refuses with a 422 that names the date: show it. Don't work out the billing day in the browser |
+| Challan Save | The month view has an `id` (a close record exists) |
 
-A close in the wrong state answers 500 `INTERNAL_ERROR` on purpose (an operator-mistake guard), not a 422. So make
-the buttons follow `state`, and reload the state after a 500 **(open question: backend follow-up to make it a
-422)**.
+Release is safe to repeat: a repeat answers 200 with `changed: false` and `creditsReleased: 0`, keeping the first
+release's time and actor (a released month never holds Pending pay: a late Salary day there starts Released). Close
+fully on a fully closed month answers 200 with `changed: false`. No call of this screen answers 500 for a wrong state
+any more.
 
 #### Server texts
 
-- Read 404: `No month-close record yet for this company and month - nothing has been closed.` Show it as the state
-  "Open (nothing closed yet)", not as an error.
-- 422 `December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027.`
-- 404 for an unknown company (close actions only; the read doesn't check the company).
-- Challan: 400 `At least one of trrn/challanNumber/challanFiledAt must be given.`; 404 when no record exists yet.
+- 404 `Company not found`: an unknown or deleted company, on the read too (new in step 1i).
+- 422 `December 2026 hasn't ended yet, so it can't be released or closed. It can be released from 1 Jan 2027.`
+  (release, Release all and close fully; the month and date change).
+- 422 `December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then companies can still approve its attendance, and on billing day the system approves what is left.`
+  (close fully; the billing day is the setting in force today).
+- 422 `December 2026 can't be fully closed yet: it hasn't been released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay.`
+  (close fully on an Open month).
+- 400 `The month overview has a fixed order (most Pending first) and can't be sorted.` (the overview with a `sort`).
+- Release all, `failures[].reason`: the server's message, or `Unexpected error; see the server log.`
+- Challan: 400 `At least one of trrn/challanNumber/challanFiledAt must be given.`; 404 `No month-close record yet for this company and month.`
+
+#### Notes
+
+- A release touches only Pending credits: Held (trial) and Forfeited credits never move. Close fully touches no
+  credit.
+- A day credited after its month was fully closed is paid in the next month that isn't fully closed
+  (`payrollMonth`). Salary pay is Pending there until that month's release; a late day in a released (not fully
+  closed) month starts Released (With the month).
+- A Salary worker who leaves (the assignment ends, or its vacancy reaches its end date) gets that assignment's Pending
+  pay released at exit (release kind At exit).
+- Known limit: fully closing a month on its billing day **before** that night's 01:00 run makes the requests the
+  night approves count in the next month (Pending there).
+- Known limit: "company suspended" ends no assignment today, so its workers' Pending pay waits for the monthly
+  release (Phase 2).
+- Azure dev: the first nightly run after the V82 deploy releases November 2026 (and any older month still holding
+  Pending pay) for every company with pay in it.
+- Closing checks no anomalies.
+
+#### Differs from the mockup
+
+- The mockup's "pretend today is" chips and its "Server answers" chips are mock-only (1.6).
 
 #### Do not
 
-- Call the read once per company to build a list: there is no list endpoint. Work one company at a time.
-- Compute what a close would move.
+- Work out Pending, Released or the billing day in the browser: every total and every refusal comes from the API.
+- Call the company read once per company to build a list: use the overview.
+- Show "Released" as paid out: it moves no money until the wallet exists.
 
-**Coming later (1i):** Salary Pending and Released amounts, "Release last month", and wallet movement after
-`PENDING_WALLET_CREDIT`.
+**Coming later (wallet):** paying Released pay into the worker's wallet.
 
 ---
 
@@ -2114,12 +2199,16 @@ OVERTIME credit gives two rows):
 - An unknown worker gives an empty list.
 - Empty: "No credits in this work month." **(recommendation)**.
 
+Payable credits (pay slip, salary sheet, ECR/ESIC) are `PENDING` and `RELEASED` since step 1i; `HELD` and
+`FORFEITED` are left out. The earning calendar lists every status.
+
 **Salary sheet** (one row per worker with a payable credit at the company that month, sorted by `workerCode`):
 
 - Columns: `workerCode`, `workerName`, `creditDaysCount` (distinct work dates; it can exceed the month's days),
   `totalGross`; then one column per distinct earning (`earnings[]` `name` plus `goesTo`); `totalToFunds`; then one
   column per distinct statutory line (`statutory[]` `name` plus `paidBy`); `totalWorkerStatutory`,
-  `totalCompanyStatutory`, `totalDeductions`, `totalNet`.
+  `totalCompanyStatutory`, `totalDeductions`, `totalNet`; then `pendingNet` and `releasedNet` (step 1i: the net split
+  by money state, each rounded up per worker on its own).
 - Build the column set from the union of the rows' entries (that is layout, not money). A row without an entry for a
   column shows "—".
 - The operations mockup splits these columns into three cards on the tab: "Salary sheet" (the totals per worker),
@@ -2226,7 +2315,7 @@ build").
 
 | Item | Where it would appear | Step |
 |---|---|---|
-| Salary Pending and Released amounts, "Release last month", automatic release, release at exit, wallet movement | S5, S7 | 1i |
+| Paying Released pay into the worker's wallet | S7 | wallet |
 | Pay terms "Move to a newer version…" and "Break a lock…" | P6 | Phase 2 |
 | Statutory impact counts and notices to companies; arrears for a late notice | P2 | Phase 2 |
 | Payslip month-end rounding lines and rupee rounding per row | P7 | Phase 2 |
@@ -2273,7 +2362,7 @@ Build the workaround until each one is decided.
 | 4 | Worker and company names on the credits list | Resolve each distinct id once per page (`useEntityNames`) |
 | 5 | `credited` and a face-verified check-out flag on the approvals queue item | Keep Approve and Reject; show the 422 text |
 | 6 | `vacancyType` on the attendance report row (for "Record units") | Read it from the assignment, or rely on the 422 text |
-| 7 | Month close in the wrong state answers 500, not 422 | Buttons follow `state`; reload after a 500 |
+| 7 | Month close in the wrong state answers 500, not 422 | **Resolved in step 1i:** a repeat release or close fully answers 200 with `changed: false`; close fully on an unreleased month answers a 422 with the server's text (S7) |
 | 8 | The grace range hint on Company attendance settings needs `payroll.setup_view` | Hide the hint without that code |
 | 9 | A per-company block and UAN on the payslip | Leave them out |
 | 10 | Should the cost preview carry the gross pay cap result? | Show the publish warning or 422 |

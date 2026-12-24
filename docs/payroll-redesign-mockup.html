@@ -98,7 +98,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example numbers only. Nothing here is live or saved. Refresh the page to start again. This dark bar belongs to the mockup: don’t copy it into the app.</span>
-  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.4 (24 Dec 2026: matches what is built up to step 1h-4) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.4</button></span>
+  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.4 (24 Dec 2026: matches what is built up to step 1i) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.4</button></span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
@@ -115,7 +115,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
     <h4>Payroll reports</h4>
     <a data-screen="slip">Payslip</a>
     <div class="navfoot small muted">SA = only Super Admin can change it.
-      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day.</div>
+      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
       <div style="margin-top:12px"><b>Companion mockup</b><br><a href="payroll-operations-mockup.html">Attendance and payroll operations →</a><br>Approvals, the attendance day, credits, Retry now, month close and reports.</div>
       <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v3.4</a></div>
@@ -129,7 +129,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <script>
 'use strict';
 /* =====================================================================================
-   ATW payroll redesign: clickable mockup (v3.4, 24 Dec 2026: matches what is built up to step 1h-4). Example numbers only.
+   ATW payroll redesign: clickable mockup (v3.4, 24 Dec 2026: matches what is built up to step 1i). Example numbers only.
    v3.4: every screen carries "Live on Azure dev", and every designed but not built element "Coming later (step)".
    Codes, setting keys, value shapes and messages are the server's. The engine below only makes the example numbers:
    in the app every figure comes from the API, and the browser never works out money (see docs/payroll-ui-guide.md).
@@ -161,8 +161,8 @@ const plusDays = (iso, n) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCD
 const TOMORROW = plusDays(TODAY, 1);
 let seq = 1;
 const nid = p => (p || 'id') + (seq++);
-/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) since
-   24 Dec 2026 and step 1h-4 (V81) since the same day.
+/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) and
+   step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.
    "Coming later (step)" = designed, not built: there is no API for it, so the app shows no button for it. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
@@ -292,7 +292,7 @@ const SETTINGS_SEED = [
   {key: 'TRIAL_MAX_DAYS_SALARY', group: 'Attendance & vacancy', label: 'Trial max days (Salary)', type: 'NUMBER', unit: 'days', limits: lim(1, 31, {wholeNumber: true}), value: 2, usedFor: 'Vacancy trial limit'},
   {key: 'TRIAL_MAX_HOURS_OTHER', group: 'Attendance & vacancy', label: 'Trial max hours (others)', type: 'NUMBER', unit: 'hours', limits: lim(1, 24), value: 4, usedFor: 'Vacancy trial limit'},
   {key: 'GST_PERCENT', group: 'Billing', label: 'GST', type: 'NUMBER', unit: '%', limits: lim(0, 100), value: 18, usedFor: 'Cost preview, later invoices'},
-  {key: 'BILLING_DAY', group: 'Billing', label: 'Billing day', type: 'NUMBER', unit: 'of the month', limits: lim(2, 28, {wholeNumber: true}), value: 5, usedFor: 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months'}
+  {key: 'BILLING_DAY', group: 'Billing', label: 'Billing day', type: 'NUMBER', unit: 'of the month', limits: lim(2, 7, {wholeNumber: true}), value: 5, usedFor: 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month\'s Salary pay if nobody did. A month can be fully closed from its billing day.'}
 ];
 const GRACE_KEYS = ['GRACE_PERIOD_MIN_MINUTES', 'GRACE_PERIOD_DEFAULT_MINUTES', 'GRACE_PERIOD_MAX_MINUTES'];
 
@@ -2211,7 +2211,7 @@ function openBreak() {
    SCREEN: Payslip
    ===================================================================================== */
 /* GET /payroll/reports/payslip?workerId=&month=yyyy-MM (payroll.view_reports), as this mockup answers it. month is the
-   PAYROLL month: the payable credits (OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT) paid in it, across every company.
+   PAYROLL month: the payable credits (PENDING and RELEASED, step 1i) paid in it, across every company.
    Every month figure is its own exact sum rounded up to the paisa (3 decimals half-up, then up to 2 decimals);
    lineItems keep 6 decimals. The browser never adds lines up. */
 const roundUpPaisa = x => Math.ceil(rnd(x, 3) * 100 - 1e-7) / 100;
@@ -2254,7 +2254,9 @@ function payslipData() {
     deductions: [{payslipName: 'Food', reason: 'Company canteen, ₹50 a day (recurring)', amount: roundUpPaisa(ded)}],
     totalGross: roundUpPaisa(gross), totalWorkerStatutory: roundUpPaisa(wst), totalCompanyStatutory: roundUpPaisa(cst), totalDeductions: roundUpPaisa(ded),
     totalToFunds: roundUpPaisa(fund), totalNet: roundUpPaisa(gross - wst - fund - ded),
-    lineItems: credits.map(x => ({creditDate: x.date, payrollMonth: '2026-11', company: x.company, creditType: x.type, status: 'OPEN', grossAmount: x.r.total,
+    // Step 1i: Daily credits are released at once, so nothing of this month is Pending.
+    totalPendingNet: 0, totalReleasedNet: roundUpPaisa(gross - wst - fund - ded),
+    lineItems: credits.map(x => ({creditDate: x.date, payrollMonth: '2026-11', company: x.company, creditType: x.type, status: 'RELEASED', grossAmount: x.r.total,
       netAmount: x.r.total - (x.r.workerStat || 0) - (x.r.fundTotal || 0) - x.deduction}))};
 }
 function renderSlip() {
@@ -2278,7 +2280,10 @@ function renderSlip() {
   p.workerStatutory.forEach(s => { h += '<tr><td>' + esc(s.name) + '</td><td class="money">' + money(-s.amount) + '</td></tr>'; });
   h += '<tr><td>Total deductions <span class="small muted">totalDeductions</span></td><td class="money">' + money(-p.totalDeductions) + '</td></tr><tr><td>Total worker statutory <span class="small muted">totalWorkerStatutory</span></td><td class="money">' + money(-p.totalWorkerStatutory) + '</td></tr>';
   if (p.totalToFunds) h += '<tr><td>Into the Bonus and EL funds <span class="small muted">totalToFunds</span></td><td class="money">' + money(-p.totalToFunds) + '</td></tr>';
-  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + money(p.totalNet) + '</td></tr></tbody></table>';
+  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + money(p.totalNet) + '</td></tr>';
+  h += '<tr><td class="small">of which Pending <span class="small muted">totalPendingNet (Salary pay waiting for its month\'s release)</span></td><td class="money" id="slip_pending">' + money(p.totalPendingNet) + '</td></tr>' +
+    '<tr><td class="small">of which Released <span class="small muted">totalReleasedNet</span></td><td class="money" id="slip_released">' + money(p.totalReleasedNet) + '</td></tr></tbody></table>';
+  h += '<div class="small muted">Step 1i: each of the two is its own month figure rounded up to the paisa, so together they can differ from <code>totalNet</code> by a paisa. Show them as sent. Released moves no money yet: the wallet comes later.</div>';
   h += '<div class="minihead">Paid by the company, for information</div><table><tbody>' + p.companyStatutory.map(s => '<tr><td>' + esc(s.name) + (s.categoryCode === 'GRATUITY' ? '<div class="formula">Gratuity (वफ़ादारी बोनस): accrued for the worker, paid only on exit after eligibility (§3.4, §11)</div>' : '') + '</td><td class="money">' + money(s.amount) + '</td></tr>').join('') +
     '<tr class="total"><td>Total <span class="small muted">totalCompanyStatutory</span></td><td class="money">' + money(p.totalCompanyStatutory) + '</td></tr></tbody></table><div class="small muted"><code>companyStatutory</code> is billed to the company and never taken from the worker. The admin payslip shows this block for information (decided 24 Dec): it never changes the worker’s totals.</div>';
   h += '<div class="small muted" style="margin-top:6px">Bonus and EL: a Daily worker gets them with each credit (“advance bonus” and EL, Payroll Settings → Bonus/EL payout); a line goes to a fund only when that setting says “Into the fund”.</div>';
@@ -2301,8 +2306,9 @@ function openWhatsNew() {
     ['Vacancy form', 'Company, address and designation; the payout per type, read-only (from the type rules); shift times and lunch instead of “shift hours”; week-off days for every type; the trial in days (Salary) or paid hours; the overtime switch only when the Pay Structure offers overtime (<code>overtimeOffered</code>); no Festival Pay field: its default is used until the festival calendar (decided 23 Dec); the cost box is the API’s quote (fee and GST in the total, blocks, warnings, paid-per-event notes); Publish follows the server’s checks.'],
     ['Vacancy pay terms', 'Read-only: the Published periods, the saved quote, and an example backfilled by V73 that starts on the vacancy’s first day (V80). Move and lock breaks come in Phase 2.'],
     ['Payslip', 'An admin screen per payroll month: the API’s month figures (each rounded up to the paisa), one “Net to wallet” line, the company’s statutory for information and the credits list. Rupee rounding comes in Phase 2.'],
-    ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.']];
-  openModal('<h3>What changed in v3.4 (23–24 Dec 2026)</h3><p class="desc">v3.3 showed the design. v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, and step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec.</p><table id="m_whatsnew"><tbody>' +
+    ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.'],
+    ['Step 1i (24 Dec)', 'Billing day is now a whole number from 2 to 7 (was 2 to 28), and its usedFor says that day also releases last month’s Salary pay and that a month can be fully closed from it. The payslip’s credits have the new statuses (<code>PENDING</code>, <code>RELEASED</code>) and two new totals, <code>totalPendingNet</code> and <code>totalReleasedNet</code>. Releasing a month (month close) is in the companion mockup.']];
+  openModal('<h3>What changed in v3.4 (23–24 Dec 2026)</h3><p class="desc">v3.3 showed the design. v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec, and step 1i (Billing day 2 to 7, the payslip’s Pending and Released) the same day.</p><table id="m_whatsnew"><tbody>' +
     items.map(x => '<tr><td style="white-space:nowrap;vertical-align:top"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>').join('') + '</tbody></table><div class="foot"><button class="btn primary" data-act="mclose">Close</button></div>');
 }
 
@@ -3489,9 +3495,9 @@ function selftest() {
   });
   flow('Flow (v3.4): the dark bar and the nav say v3.4; the nav links the companion mockup (payroll-operations-mockup.html); “What changed in v3.4” opens from the bar and from the nav', () => {
     const link = $('#nav a[href="payroll-operations-mockup.html"]');
-    const version = /Mockup v3\.4 \(24 Dec 2026: matches what is built up to step 1h-4\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.4/.test($('#nav .brand').textContent);
+    const version = /Mockup v3\.4 \(24 Dec 2026: matches what is built up to step 1i\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.4/.test($('#nav .brand').textContent);
     $('.banner [data-act="whatsnew"]').click();
-    const fromBar = modalOpen() && /What changed in v3\.4/.test($('#modal').textContent) && $$('#m_whatsnew tr').length === 10;
+    const fromBar = modalOpen() && /What changed in v3\.4/.test($('#modal').textContent) && $$('#m_whatsnew tr').length === 11;
     closeModal();
     $('#nav [data-act="whatsnew"]').click();
     const fromNav = modalOpen() && !!$('#m_whatsnew');
@@ -3576,6 +3582,20 @@ function selftest() {
     const t = $('#main').textContent, card = $('#slip_card').textContent;
     return /ATW pay slip · Payroll month November 2026/.test(t) && $('#slip_net').textContent === '₹22,212.88' && /\(26 lineItems\)/.test(t) && !/Days at each company/.test(card) &&
       !/Net paid to wallet|Net before rounding/.test(card) && /Rupee rounding at month end Coming later \(Phase 2\)/.test(t) ? true : t.slice(0, 400);
+  });
+  flow('Flow (step 1i): the payslip shows “of which Pending” (₹0.00: Daily pay is released at once) and “of which Released” (₹22,212.88), and every credit says RELEASED', () => {
+    state.screen = 'slip'; render();
+    const p = payslipData();
+    return $('#slip_pending').textContent === '₹0.00' && $('#slip_released').textContent === '₹22,212.88' && p.lineItems.every(x => x.status === 'RELEASED') ? true :
+      $('#slip_pending').textContent + ' / ' + $('#slip_released').textContent;
+  });
+  flow('Flow (step 1i): Billing day takes a whole number from 2 to 7 (8 is refused in the server’s words) and its usedFor names the Salary release and Close fully', () => {
+    const s = settingObj('BILLING_DAY');
+    const used = 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month\'s Salary pay if nobody did. A month can be fully closed from its billing day.';
+    state.screen = 'set'; render();
+    const row = $('#main tr[data-key="BILLING_DAY"]').textContent;
+    const p8 = valueProblems(s, 8).join(' '), p7 = valueProblems(s, 7).join(' '), p1 = valueProblems(s, 1).join(' ');
+    return s.usedFor === used && row.indexOf(used) >= 0 && p8 === 'Billing day must be between 2 and 7 of the month.' && p7 === '' && p1 === p8 ? true : JSON.stringify({p8: p8, p7: p7, p1: p1, used: s.usedFor});
   });
   flow('Flow (v3.4): two changes can be scheduled for one category (the second starts from the first); cancelling the earlier one warns about the later one in the server’s words', () => {
     state.screen = 'stat'; state.statTab = 'EPF'; render();

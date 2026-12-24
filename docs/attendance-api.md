@@ -401,7 +401,7 @@ sent (that waits for the company portal, AL-6).
 
 **Billing day** (since step 1h-4, plan §18 AJ-15, AJ-20, AL-7). Once a month the nightly job (01:00, India time,
 §2.5) approves what nobody decided in time. It runs on the first night on or after **Billing day**, the Payroll
-Setting `BILLING_DAY` (a day of the month from 2 to 28, seeded 5; `docs/payroll-api.md` §6.6), and approves every
+Setting `BILLING_DAY` (a day of the month from 2 to 7 since step 1i, it was 2 to 28; seeded 5; `docs/payroll-api.md` §6.6), and approves every
 request still `PENDING` whose **day is before the 1st of that month**, whatever its subject, as it stands:
 
 | Subject | Approved as |

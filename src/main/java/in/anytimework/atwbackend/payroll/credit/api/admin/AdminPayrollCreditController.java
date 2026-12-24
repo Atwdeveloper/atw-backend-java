@@ -33,7 +33,8 @@ import java.util.UUID;
  * Read-only admin access to payroll credits (design §5.6, §20.4). There is no create, update or delete here on purpose:
  * credits are only made by payroll's credit writer (as each attendance day becomes final, plan §18 AJ-10, AL-4, and by
  * the payroll sweep, {@code POST /admin/payroll/credits/sweep} in the attendance module) and only advanced by the
- * trial's release or forfeit and the month close ({@code AdminPayrollMonthCloseController}).
+ * trial's release or forfeit, the month's release ({@code AdminPayrollMonthCloseController}, or the nightly job on
+ * billing day) and the release at the worker's exit (plan §18 AJ-19 to AJ-21).
  *
  * <p>Shares the {@code /admin/payroll/credits} path with the attendance module's sweep endpoint: a different HTTP
  * method and a literal sub-path, so {@code GET /{id}} and {@code POST /sweep} never collide.</p>
@@ -63,6 +64,12 @@ public class AdminPayrollCreditController {
             the festival calendar exists) and `CORRECTION` (Phase 2). **Breaking change in step 1f:** the old `TRIAL` \
             and `FESTIVAL` types are gone - a trial day is now a normal credit with `trial = true`.
 
+            `statuses` (multi-select) filters the money state: `HELD` (an unpaid trial's pay, not payable until the \
+            trial is passed), `PENDING` (Salary pay waiting for its month's release or the worker's exit), \
+            `RELEASED` (officially credited; the future wallet reads these) and `FORFEITED` (the unpaid trial \
+            failed). **Breaking change in step 1i:** `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are \
+            gone and now answer 400.
+
             `trial` = `true` lists only trial-window credits, `false` only the others; leave it out for both. \
             `creditDateFrom` / `creditDateTo` filter the work date and may be given together or on their own \
             (inclusive). `payrollMonth` (`yyyy-MM`) lists the credits paid in that month, whatever their work date; \
@@ -72,12 +79,19 @@ public class AdminPayrollCreditController {
             (its pay slip, salary sheet, ECR/ESIC file and month close). They are the same month unless the \
             company's work month was already fully closed when the credit was made (e.g. a day approved late) or \
             released from `HELD` (a trial that passed late): then it is paid in the first later month that isn't \
-            fully closed. A credit made while its month is only earnings-closed (from the 1st to billing day) \
-            still counts in that month and starts `EARNINGS_CLOSED`.
+            fully closed. A late approval in a month that was already released (Release last month) but not fully \
+            closed still counts in that month and starts `RELEASED` (release kind `MONTH_RELEASE`).
 
-            Each row: `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal` (the part paid \
-            into the funds, e.g. Salary Bonus and EL), `totalDeductionsApplied` and `netAmount` (to the wallet = \
-            gross − worker statutory − fund total − deductions), all to 6 decimals.""")
+            Each row: `vacancyType` (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`: only Salary pay waits), `status`, \
+            and once it is `RELEASED` its `releaseKind` (`AT_ONCE` for Daily, Hourly and Piece Rate pay; \
+            `MONTH_RELEASE` for Salary pay released with its month; `EXIT` for Salary pay released at the worker's \
+            exit) and `releasedAt`; then `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, \
+            `fundTotal` (the part paid into the funds, e.g. Salary Bonus and EL), `totalDeductionsApplied` and \
+            `netAmount` (to the wallet = gross − worker statutory − fund total − deductions), all to 6 decimals. \
+            **Breaking change in step 1i:** `payrollMonthCloseId` is gone (the company and `payrollMonth` name the \
+            month's close).""")
+    @Parameter(name = "statuses", description = "Money states to list (any of): `HELD`, `PENDING`, `RELEASED`, "
+            + "`FORFEITED`. Any other value is a 400.")
     @Parameter(name = "payrollMonth", description = "Payroll month, `yyyy-MM`: only the credits paid in that month.")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.view_credits')")

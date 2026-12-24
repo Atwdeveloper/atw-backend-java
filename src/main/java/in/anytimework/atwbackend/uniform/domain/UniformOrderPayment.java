@@ -13,8 +13,8 @@ import java.util.UUID;
 
 /**
  * <strong>EXPLICITLY TEMPORARY WALLET STUB</strong> - there is no real Wallet module anywhere in this
- * codebase yet (confirmed directly: {@code payroll.credit.domain.PayrollCreditStatus} already has a dangling
- * {@code PENDING_WALLET_CREDIT} waiting on one). This row records what SHOULD debit/refund a real wallet
+ * codebase yet (confirmed directly: payroll credits wait in RELEASED for the future wallet, see
+ * {@code payroll.credit.domain.PayrollCreditStatus}). This row records what SHOULD debit/refund a real wallet
  * once one exists (requirement #9's "linked to a real wallet transaction with its own labeled transaction
  * type 'Uniform'") but moves NO real money and enforces NO balance-sufficiency check; admin approval is
  * the only control point on a paid order this phase. A future Wallet module's own migration/backfill is

@@ -10,12 +10,16 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.CompanyMonth;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollExitRelease;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollExitReleaseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
+import in.anytimework.atwbackend.payroll.domain.ReadCommittedGuard;
 import in.anytimework.atwbackend.payroll.engine.PayCalculator;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
@@ -24,11 +28,14 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -40,6 +47,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -62,33 +70,48 @@ import java.util.UUID;
  *
  * <p><b>Payroll month</b> (plan §18 AJ-17, AL-9): every credit keeps its work date, which decides the rates, settings
  * and terms, and counts in a payroll month picked by {@link PayrollMonths} when it is written: the work month, or the
- * first later month that isn't fully closed. A credit made while its payroll month's earnings are closed starts
- * EARNINGS_CLOSED. The running totals (the PF wage ceiling) are the payroll month's.</p>
+ * first later month that isn't fully closed. The running totals (the PF wage ceiling) are the payroll month's.</p>
+ *
+ * <p><b>Money state</b> (plan §18 AJ-19 to AJ-21, AR-1 to AR-3): every credit keeps the vacancy type it was paid under
+ * and starts by ONE rule, worked out under the locks the writer already holds: an unpaid trial's credit is HELD; a
+ * Daily, Hourly or Piece Rate credit is RELEASED at once (AT_ONCE); a Salary credit is RELEASED when its payroll month
+ * is already released (MONTH_RELEASE, which wins) or when the assignment's exit marker covers its day (EXIT), and
+ * otherwise PENDING until its month's release or the worker's exit ({@link #releaseAtExit}). A release from HELD
+ * applies the same rule. So a PENDING credit only ever sits in a month that hasn't been released.</p>
  *
  * <p><b>Trial</b>: a credit of an unpaid trial that hasn't passed is saved HELD in a provisional payroll month. It is
  * worked out against that month's running totals plus the same trial's earlier held days of that month, but doesn't
  * add to the totals; release moves it into the first month from there on that isn't fully closed and adds it there,
- * as saved (AI-14). Forfeit ends it. An OPEN credit of an assignment whose unpaid trial still has HELD credits in its
- * payroll month (the trial was passed a moment ago; their release follows) is worked out against them too, so that
- * release still fits under the ceiling (plan §18 AP-2).</p>
+ * as saved (AI-14). Forfeit ends it. A payable credit of an assignment whose unpaid trial still has HELD credits in
+ * its payroll month (the trial was passed a moment ago; their release follows) is worked out against them too, so
+ * that release still fits under the ceiling (plan §18 AP-2).</p>
  *
  * <p><b>Concurrency</b>: the ONE global lock order (plan §18 AP-6; attendance's {@code CreditedDayLock} holds the
  * same text): the assignment's day lock (attendance) -> the attendance row (FOR UPDATE) -> its attendance_approval
- * rows -> payroll's assignment advisory lock -> the payroll month shared lock(s), ascending -> the worker's statutory
- * eligibility rows -> the worker's running-total rows for the payroll month -> the worker's deduction lock. Release
- * and forfeit: the assignment lock -> the month locks -> the running totals. A month close: its month's exclusive lock
- * -> its payroll_month_close row -> that month's credits. A path may skip a lock, never take one out of order, and
- * never takes the day lock while holding a row lock or a payroll lock; so two writers never wait for each other in a
- * circle. Payroll itself never locks attendance. The assignment lock means a check-out, an approval and a retry can't
- * both credit a day; the deduction lock that a recurring deduction is charged once a date even when two assignments
- * are credited at once (one-time deductions are also claimed atomically). Each day is its own transaction, so a
- * failing day keeps the days before it.</p>
+ * rows -> payroll's assignment advisory lock -> the assignment's exit marker ({@code payroll_exit_release}, read or
+ * written only under that lock) -> the payroll month shared lock(s), ascending -> the worker's statutory eligibility
+ * rows -> the worker's running-total rows for the payroll month -> the worker's deduction lock. Release and forfeit of
+ * HELD credits: the assignment lock -> the marker -> the month locks -> the running totals. An exit release: the
+ * assignment lock -> the marker -> the month shared locks, ascending -> one bulk UPDATE. A month's release or full
+ * close: its month's exclusive lock -> its payroll_month_close row -> (a release) one bulk UPDATE of that month's
+ * PENDING credits. A path may skip a lock, never take one out of order, and never takes the day lock while holding a
+ * row lock or a payroll lock; so two writers never wait for each other in a circle. Payroll itself never locks
+ * attendance. The assignment lock means a check-out, an approval and a retry can't both credit a day, and that a credit
+ * and an exit release of the same assignment can't miss each other (the credit reads the marker the release wrote, or
+ * the release finds the PENDING credit the writer committed); the month lock that a credit and its month's release
+ * can't either; the deduction lock that a recurring deduction is charged once a date even when two assignments are
+ * credited at once (one-time deductions are also claimed atomically). Each day is its own transaction, so a failing day
+ * keeps the days before it.</p>
  */
 @Service
 public class PayrollCreditService implements PayrollCreditIngestionService {
 
+    private static final Logger log = LoggerFactory.getLogger(PayrollCreditService.class);
+
     private static final String EPF = "EPF";
     private static final String ESIC = "ESIC";
+    /** The audit name of a change no person made (the convention of {@code shared.persistence.SecurityAuditorAware}). */
+    private static final String SYSTEM_AUDITOR = "system";
     /** Keeps a worker's lock key apart from an assignment's (both are folded UUIDs). */
     private static final long WORKER_LOCK_SALT = 0x5741474553L;
 
@@ -98,6 +121,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private final CreditRulesLoader rulesLoader;
     private final RunningTotals runningTotals;
     private final PayrollMonths payrollMonths;
+    private final PayrollExitReleaseRepository exitReleases;
     private final CreditDeductions deductions;
     private final PayrollAnomalyRepository anomalies;
     private final StatutoryRateReader statutoryRates;
@@ -105,7 +129,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
 
     PayrollCreditService(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
                          PayrollCreditStatutoryRepository statutoryLines, CreditRulesLoader rulesLoader,
-                         RunningTotals runningTotals, PayrollMonths payrollMonths, CreditDeductions deductions,
+                         RunningTotals runningTotals, PayrollMonths payrollMonths,
+                         PayrollExitReleaseRepository exitReleases, CreditDeductions deductions,
                          PayrollAnomalyRepository anomalies, StatutoryRateReader statutoryRates, Clock clock) {
         this.credits = credits;
         this.earnings = earnings;
@@ -113,6 +138,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.rulesLoader = rulesLoader;
         this.runningTotals = runningTotals;
         this.payrollMonths = payrollMonths;
+        this.exitReleases = exitReleases;
         this.deductions = deductions;
         this.anomalies = anomalies;
         this.statutoryRates = statutoryRates;
@@ -150,8 +176,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     /**
      * Works out and saves the day's credits that don't exist yet: a credit the day already has is skipped and never
      * worked out again, so a repeat is safe, and a day sent again once its overtime or week-off work is decided gets
-     * only that extra credit (spec §3.3). The credits count in the payroll month picked for the work date (see the
-     * class Javadoc); a day with nothing left to make takes no month lock.
+     * only that extra credit (spec §3.3). The credits count in the payroll month picked for the work date and start in
+     * the money state of the start rule (see the class Javadoc); a day with nothing left to make takes no month lock
+     * and reads no exit marker.
      *
      * @return how many credits were saved
      * @throws BusinessRuleException    when a rule the day needs is missing, or the engine can't work the day out
@@ -172,6 +199,12 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             return 0;
         }
 
+        // Whether the worker's exit already released this day (plan §18 AJ-21): only Salary pay waits for an exit. Read
+        // under the assignment lock, the only lock the marker is ever written under, and before the month locks (the
+        // lock order), so this credit and an exit release of the assignment can't miss each other.
+        boolean exitReleased = request.vacancyType() == PayStructureType.SALARY
+                && exitReleases.findByVacancyApplicationId(assignmentId).map(m -> m.coversDay(date)).orElse(false);
+
         // The month the day's credits are paid in (AJ-17): locked before the rules and the totals (the lock order).
         PayrollMonths.OpenMonth payrollMonth = payrollMonths.lockOpenMonth(request.companyId(), YearMonth.from(date));
         CreditRules rules = rulesLoader.load(request);
@@ -183,12 +216,14 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
 
         // A HELD credit isn't added to the totals until its release, which adds it as saved (AI-14), so the unpaid
         // trial's HELD credits of the payroll month count for each credit worked out here: a HELD one (else every held
-        // day of the month would see the same headroom) and an OPEN one, made once the trial is passed while some are
+        // day of the month would see the same headroom) and a payable one, made once the trial is passed while some are
         // still held (the passing day's own credit, or one racing it): their release must still fit under the ceiling
         // (plan §18 AP-2). Without an unpaid trial nothing is ever held.
         Map<UUID, BigDecimal> heldSoFar = request.trial().paid() ? Map.of()
                 : heldInPayrollMonth(assignmentId, month, rules.cappedRowIds());
 
+        // One moment for all the day's credits: a credit that starts RELEASED is released at it.
+        Instant writtenAt = clock.instant();
         int created = 0;
         boolean anyEpf = false;
         boolean anyEsic = false;
@@ -224,8 +259,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                     rules.snapshotJson(type.engineKind(), already), lineTotals.gross(), lineTotals.workerStatutory(),
                     lineTotals.companyStatutory(), lineTotals.fund(), applied.applied(),
                     result.minWageTopUp() == null ? BigDecimal.ZERO : result.minWageTopUp(), result.lowDay(),
-                    type == CreditType.OVERTIME ? request.day().overtimeMinutes() : null, hold,
-                    hold ? null : payrollMonth.earningsCloseId())));
+                    type == CreditType.OVERTIME ? request.day().overtimeMinutes() : null, request.vacancyType(), hold,
+                    payrollMonth.earningsClosed(), exitReleased, writtenAt)));
             Set<String> savedCategories = saveLines(credit.getId(), result, rules);
             deductions.save(credit.getId(), applied);
             if (hold) {
@@ -249,7 +284,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
      * payroll month on that isn't fully closed (AJ-17): every such month is locked first, oldest first, before any
      * running total. Then, target month by target month (oldest first), that month's capped running totals are locked
      * and the held credits' capped statutory lines added as saved (no recompute), and each credit is released into the
-     * month: OPEN, or EARNINGS_CLOSED with the month's close when its earnings are closed.
+     * month by the start rule (see the class Javadoc): RELEASED at once for Daily, Hourly and Piece Rate; for Salary,
+     * RELEASED with its month when that month is already released, else RELEASED at the exit when the assignment's
+     * exit marker (read once, under the assignment lock) covers the credit's own day, else PENDING.
      */
     @Override
     @Transactional
@@ -260,6 +297,10 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         if (held.isEmpty()) {
             return;
         }
+        // The exit marker, under the assignment lock and before the month locks (the lock order); only Salary pay waits
+        // for an exit, so a Daily, Hourly or Piece Rate trial never reads it.
+        Optional<PayrollExitRelease> exit = held.stream().anyMatch(c -> c.getVacancyType() == PayStructureType.SALARY)
+                ? exitReleases.findByVacancyApplicationId(vacancyApplicationId) : Optional.empty();
         Map<UUID, List<PayrollCreditStatutory>> linesByCredit = new LinkedHashMap<>();
         statutoryLines.findByPayrollCreditIdIn(held.stream().map(PayrollCredit::getId).toList())
                 .forEach(l -> linesByCredit.computeIfAbsent(l.getPayrollCreditId(), k -> new ArrayList<>()).add(l));
@@ -282,6 +323,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             byTarget.computeIfAbsent(targetOf.get(credit.getPayrollYearMonth()), k -> new ArrayList<>()).add(credit);
         }
         UUID workerId = held.get(0).getWorkerId();
+        Instant releasedAt = clock.instant();
         for (Map.Entry<PayrollMonths.OpenMonth, List<PayrollCredit>> entry : byTarget.entrySet()) {
             PayrollMonths.OpenMonth target = entry.getKey();
             if (!cappedRowIds.isEmpty()) {
@@ -292,8 +334,61 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                         .toList();
                 runningTotals.lock(workerId, target.month(), cappedRowIds).add(lines);
             }
-            entry.getValue().forEach(c -> c.release(target.month(), target.earningsCloseId()));
+            entry.getValue().forEach(c -> c.release(target.month(), target.earningsClosed(),
+                    exit.map(m -> m.coversDay(c.getCreditDate())).orElse(false), releasedAt));
         }
+    }
+
+    /**
+     * Releases the assignment's Salary pay still PENDING at the worker's exit (plan §18 AJ-21, AR-10, AR-11): every
+     * day when the assignment ended ({@code releasedThrough} {@code null}), or the days up to its vacancy's end date
+     * once that date has passed. The exit is recorded first, in the assignment's exit marker, so a credit written later
+     * for a covered day (a forgotten check-out approved after the exit, say) starts RELEASED instead of PENDING.
+     *
+     * <p>In the lock order (see the class Javadoc): the assignment lock; then the marker - when it already covers the
+     * request nothing more happens and 0 is returned (a repeat, an outbox retry, or the exit listener and the walk
+     * racing each other); else it is written, or widened (never narrowed: an ENDED marker stays ENDED, a date only moves
+     * later); then the distinct months the covered PENDING credits are paid in, locked in shared mode oldest first, so
+     * a month's release running at the same moment either finishes first or waits; then ONE bulk UPDATE moves those
+     * credits to RELEASED, release kind EXIT, stamped now by the system. They stay in their payroll months.</p>
+     *
+     * @param releasedThrough {@code null} when the assignment ended (every credit it has or gets is released), else the
+     *                        vacancy's end date that has passed (credits for days up to it)
+     * @return how many credits were released: 0 for a repeat, or when nothing covered was Pending
+     * @throws IllegalStateException when called inside a REPEATABLE READ or SERIALIZABLE transaction, before any lock
+     */
+    @Override
+    @Transactional
+    public int releaseAtExit(UUID vacancyApplicationId, LocalDate releasedThrough) {
+        ReadCommittedGuard.requireAtMostReadCommitted("The exit release");
+        credits.lockAssignment(lockKey(vacancyApplicationId));
+        Optional<PayrollExitRelease> existing = exitReleases.findByVacancyApplicationId(vacancyApplicationId);
+        if (existing.isPresent() && existing.get().covers(releasedThrough)) {
+            return 0;
+        }
+        PayrollExitRelease marker;
+        if (existing.isPresent()) {
+            marker = existing.get();
+            marker.widenTo(releasedThrough);
+        } else {
+            marker = PayrollExitRelease.of(vacancyApplicationId, releasedThrough);
+        }
+        exitReleases.save(marker);
+
+        // One assignment pays into one company; its Pending credits can't change meanwhile (every writer of them holds
+        // the assignment lock), and a month release only turns PENDING into RELEASED, which the UPDATE re-checks.
+        List<CompanyMonth> months = credits.findPendingMonthsOfAssignment(vacancyApplicationId, releasedThrough);
+        if (months.isEmpty()) {
+            return 0;
+        }
+        payrollMonths.lockShared(months.get(0).getCompanyId(),
+                months.stream().map(m -> YearMonth.from(m.getPayrollMonth())).toList());
+        int released = credits.releasePendingOfAssignment(vacancyApplicationId, releasedThrough, clock.instant(),
+                SYSTEM_AUDITOR);
+        log.info("Released {} Pending credit(s) of assignment {} at the worker's exit ({})", released,
+                vacancyApplicationId, releasedThrough == null ? "the assignment ended"
+                        : "the vacancy ended on " + releasedThrough);
+        return released;
     }
 
     /** Ends an assignment's HELD credits: its unpaid trial was not passed when it finished. Nothing is added anywhere. */

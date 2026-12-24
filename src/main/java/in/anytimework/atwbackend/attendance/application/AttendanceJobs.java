@@ -2,7 +2,9 @@ package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.SalaryReleaseRun;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
@@ -14,9 +16,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * The attendance background jobs (payroll redesign step 1h-4; plan §18 AJ-13, AJ-15, AJ-18, AL-7): what each job
@@ -30,12 +36,15 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li><b>Nightly</b> ({@link #runNightly}), in this order: the leave applications nobody answered become silently
  *       approved (spec §7.6); on billing day, the attendance requests still pending from earlier months are approved
  *       by the system (AL-7); then the payroll walk ({@link PayrollCreditSweepService#runSweep}): the close-out
- *       (absences, day-1 no-show, auto-exit), Salary week-offs, trial release and forfeit, crediting what the events
- *       left behind, settling. That is everything "retry now" did by hand.</li>
+ *       (absences, day-1 no-show, auto-exit), Salary week-offs, trial release and forfeit, the release of a departed
+ *       Salary worker's pay, crediting what the events left behind, settling. That is everything "retry now" did by
+ *       hand. Last, the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
+ *       {@link PayrollSalaryReleaseService#releaseDue}): from billing day on, last month is released for every
+ *       company whose month nobody has released yet, and any older month still holding Pending pay too.</li>
  * </ul>
  *
- * <p>The nightly job never closes a month: the system's release on billing day (AJ-20) is step 1i, and a full close
- * can't be undone.</p>
+ * <p>The nightly job never fully closes a month: a full close can't be undone, so it stays an admin action. It
+ * releases last month on billing day when nobody did (plan §18 AR-8).</p>
  */
 @Service
 public class AttendanceJobs {
@@ -58,24 +67,32 @@ public class AttendanceJobs {
     /** How long the billing-day approvals' lease lasts when the copy running them is killed. */
     static final Duration BILLING_DAY_APPROVALS_LEASE = Duration.ofHours(2);
 
+    /** The longest step failure message kept in the night's summary; the log has all of it. */
+    static final int MAX_FAILURE_MESSAGE = 300;
+
+    /** A month as the summaries name it, for example {@code November 2026}. */
+    private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
+
     private final AttendanceRepository attendances;
     private final AttendanceService attendanceService;
     private final LeaveApplicationService leaveService;
     private final AttendanceApprovalService approvalService;
     private final PayrollCreditSweepService sweepService;
+    private final PayrollSalaryReleaseService salaryReleaseService;
     private final PayrollSettingLookup payrollSettingLookup;
     private final ScheduledJobRunner runner;
     private final Clock clock;
 
     public AttendanceJobs(AttendanceRepository attendances, AttendanceService attendanceService,
                           LeaveApplicationService leaveService, AttendanceApprovalService approvalService,
-                          PayrollCreditSweepService sweepService, PayrollSettingLookup payrollSettingLookup,
-                          ScheduledJobRunner runner, Clock clock) {
+                          PayrollCreditSweepService sweepService, PayrollSalaryReleaseService salaryReleaseService,
+                          PayrollSettingLookup payrollSettingLookup, ScheduledJobRunner runner, Clock clock) {
         this.attendances = attendances;
         this.attendanceService = attendanceService;
         this.leaveService = leaveService;
         this.approvalService = approvalService;
         this.sweepService = sweepService;
+        this.salaryReleaseService = salaryReleaseService;
         this.payrollSettingLookup = payrollSettingLookup;
         this.runner = runner;
         this.clock = clock;
@@ -109,22 +126,88 @@ public class AttendanceJobs {
     }
 
     /**
-     * The nightly job: silent leave approvals for the days that have passed, the billing-day approvals when they are
-     * due, then the payroll walk. Each step is safe to repeat, so a run that fails is simply run again by the next
-     * timer.
+     * The nightly job, four steps in this order: silent leave approvals for the days that have passed, the billing-day
+     * approvals when they are due, the payroll walk, and the Salary release (see the class Javadoc). It never fully
+     * closes a month; it releases last month on billing day when nobody did (plan §18 AR-8).
      *
-     * @return the summary line saved on the job's row
+     * <p>The steps are isolated (plan §18 AR-9): a step that throws is logged at ERROR and shown in the summary as
+     * {@code <step>: failed (<message>)}, and the steps after it still run, so a broken walk never stops the Salary
+     * release. When any step threw, the night throws at the end (an {@link IllegalStateException} carrying the summary,
+     * with each step's exception attached as suppressed): the runner saves the run as FAILED and the next timer runs
+     * the whole night again. Every step is safe to repeat.</p>
+     *
+     * @return the summary line saved on the job's row, for example
+     *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Salary release: ...}
+     * @throws IllegalStateException when a step failed; the other steps have run
      */
     public String runNightly() {
         LocalDate today = LocalDate.now(clock);
-        int leaves = leaveService.resolveSilentApprovals(today.minusDays(1));
-        String billing = billingDayApprovals(today);
-        PayrollSweepResult sweep = sweepService.runSweep();
-        return "Leave: " + leaves + " silently approved. Billing day: " + billing + " Walk: "
-                + sweep.absencesRecorded() + " absence(s) recorded, " + sweep.assignmentsVisited()
+        List<RuntimeException> failures = new ArrayList<>();
+        String leave = runStep("Leave", failures,
+                () -> leaveService.resolveSilentApprovals(today.minusDays(1)) + " silently approved.");
+        String billing = runStep("Billing day", failures, () -> billingDayApprovals(today));
+        String walk = runStep("Walk", failures, () -> walkSummary(sweepService.runSweep()));
+        String release = runStep("Salary release", failures, () -> salaryRelease(today));
+        String summary = leave + " " + billing + " " + walk + " " + release;
+        if (!failures.isEmpty()) {
+            IllegalStateException failure = new IllegalStateException(summary);
+            failures.forEach(failure::addSuppressed);
+            throw failure;
+        }
+        return summary;
+    }
+
+    /**
+     * Runs one step of the night: {@code "<name>: <its text>"}, or, when it throws, {@code "<name>: failed (<message>)"}
+     * with the exception logged at ERROR and added to {@code failures}. The message is cut at
+     * {@value #MAX_FAILURE_MESSAGE} characters, so the night's summary stays within the job row's
+     * {@code last_summary} and {@code last_error} (2,000 characters) even when every step fails.
+     */
+    private static String runStep(String name, List<RuntimeException> failures, Supplier<String> step) {
+        try {
+            return name + ": " + step.get();
+        } catch (RuntimeException e) {
+            log.error("Nightly step {} failed; the other steps still run", name, e);
+            failures.add(e);
+            return name + ": failed (" + failureMessage(e) + ")";
+        }
+    }
+
+    private static String failureMessage(RuntimeException e) {
+        String message = e.getMessage();
+        String text = message == null || message.isBlank() ? e.getClass().getSimpleName() : message.strip();
+        return text.length() <= MAX_FAILURE_MESSAGE ? text : text.substring(0, MAX_FAILURE_MESSAGE - 1) + "…";
+    }
+
+    private static String walkSummary(PayrollSweepResult sweep) {
+        return sweep.absencesRecorded() + " absence(s) recorded, " + sweep.assignmentsVisited()
                 + " assignment(s) visited, " + sweep.creditsCreated() + " credit(s) created, "
                 + sweep.assignmentsSettled() + " settled, " + sweep.problemCount() + " with a problem, "
                 + sweep.waitingCount() + " waiting.";
+    }
+
+    /**
+     * The Salary release step (payroll redesign step 1i, plan §18 AJ-20, AR-8): every company-month that is due on
+     * {@code today} is released by the System ({@link PayrollSalaryReleaseService#releaseDue}), each in its own
+     * transaction. The step's text, after its {@code "Salary release: "} label: {@code skipped, no Billing day setting
+     * in force.}, {@code nothing to release (months up to November 2026 are released).}, or
+     * {@code released 3 company-month(s) up to November 2026 (42 credit(s)), 0 failed.} - ending
+     * {@code 1 failed, see the log; retried at the next run.} when a company-month failed. A failed company-month
+     * doesn't fail the night: it is still due, so the next night releases it. The step has no job row of its own; it
+     * works out what is due from the data every night.
+     */
+    String salaryRelease(LocalDate today) {
+        SalaryReleaseRun run = salaryReleaseService.releaseDue(today);
+        if (run.skipped()) {
+            return "skipped, no Billing day setting in force.";
+        }
+        String through = run.releasedThrough().format(MONTH_NAME);
+        if (run.monthsReleased() == 0 && run.failed() == 0) {
+            return "nothing to release (months up to " + through + " are released).";
+        }
+        String released = "released " + run.monthsReleased() + " company-month(s) up to " + through + " ("
+                + run.creditsReleased() + " credit(s)), " + run.failed() + " failed";
+        return run.failed() > 0 ? released + ", see the log; retried at the next run." : released + ".";
     }
 
     /**

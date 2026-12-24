@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.payroll.application.CreateDeductionCommand;
 import in.anytimework.atwbackend.payroll.application.DeductionService;
 import in.anytimework.atwbackend.payroll.application.PayrollAnomalyService;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
+import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseView;
 import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeService;
 import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeView;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
@@ -29,8 +30,8 @@ import java.util.stream.Collectors;
 /**
  * Dev-seed phase 5: company deductions (created before any sweep and back-dated to each worker's first day, so the
  * credits really take them), the two payroll sweep passes (called by {@code DevDataSeeder} around the endings and
- * Ajay's remaining attendance - see that class's Javadoc for why), two companies' month-close history, and resolving
- * exactly one auto-raised anomaly (leaving the rest open as a live worklist).
+ * Ajay's remaining attendance - see that class's Javadoc for why), two companies' released and fully closed months,
+ * and resolving exactly one auto-raised anomaly (leaving the rest open as a live worklist).
  *
  * <p>Credits are made only by the real sweep ({@link PayrollCreditSweepService}), which hands each finished day to
  * payroll's credit writer; this class never creates, releases or forfeits a credit itself.</p>
@@ -183,19 +184,30 @@ public class DevSeedPayroll {
         }
     }
 
-    /** Step 7: Shree Ram closes September to November 2026, BlueOak November; Apex and Metro stay open. */
+    /**
+     * Step 7 (payroll redesign step 1i): Shree Ram's September to November 2026 are released and fully closed, and
+     * BlueOak's November is released only, so the screens show a released month still waiting for its full close.
+     * Apex and Metro stay open, so their Salary pay shows Pending. The System does each step (no admin), as the nightly
+     * job's release on billing day does.
+     */
     public void seedMonthClose(SeedContext ctx) {
-        closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 9));
-        closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 10));
-        closeMonth(ctx.companies.get("shreeram"), YearMonth.of(2026, 11));
-        closeMonth(ctx.companies.get("blueoak"), YearMonth.of(2026, 11));
-        // Apex and Metro deliberately left fully OPEN/un-closed - not every company closes books promptly.
+        releaseAndCloseFully(ctx.companies.get("shreeram"), YearMonth.of(2026, 9));
+        releaseAndCloseFully(ctx.companies.get("shreeram"), YearMonth.of(2026, 10));
+        releaseAndCloseFully(ctx.companies.get("shreeram"), YearMonth.of(2026, 11));
+        release(ctx.companies.get("blueoak"), YearMonth.of(2026, 11));
+        // Apex and Metro are deliberately left open: not every company releases its month promptly.
     }
 
-    private void closeMonth(UUID companyId, YearMonth yearMonth) {
-        monthCloseService.closeEarnings(companyId, yearMonth);
-        monthCloseService.closeFully(companyId, yearMonth);
-        log.info("[dev-seed] Closed {} for company {}", yearMonth, companyId);
+    /** Releases the month (closes its earnings; its Pending Salary pay becomes Released). */
+    private void release(UUID companyId, YearMonth month) {
+        PayrollMonthCloseView released = monthCloseService.closeEarnings(companyId, month, null);
+        log.info("[dev-seed] Released {} for company {}: {} credit(s)", month, companyId, released.creditsReleased());
+    }
+
+    private void releaseAndCloseFully(UUID companyId, YearMonth month) {
+        release(companyId, month);
+        monthCloseService.closeFully(companyId, month, null);
+        log.info("[dev-seed] Fully closed {} for company {}", month, companyId);
     }
 
     /** Step 8: resolves exactly one auto-raised anomaly so the UI shows both a resolved example and a non-empty open worklist. */

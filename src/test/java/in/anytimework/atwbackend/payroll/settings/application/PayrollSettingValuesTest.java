@@ -71,6 +71,26 @@ class PayrollSettingValuesTest {
                 .containsExactly("Piece Rate one-day wage (for cancellation) can't be below ₹0.");
     }
 
+    /**
+     * Owner, 24 Dec 2026 (step 1i): Billing day ends the Salary release window, so it is limited to the 2nd..7th
+     * (the Code on Wages wants monthly wages paid by the 7th) until the lawyer answers; the seeded 5 stays valid.
+     */
+    @Test
+    void theBillingDay_isAWholeDayFromTheSecondToTheSeventh_andSaysWhatItDrives() {
+        for (String day : new String[]{"2", "5", "7"}) {
+            assertThat(parse(PayrollSettingKey.BILLING_DAY, day).ok()).as(day).isTrue();
+        }
+        for (String day : new String[]{"1", "8", "28"}) {
+            assertThat(messages(parse(PayrollSettingKey.BILLING_DAY, day))).as(day)
+                    .containsExactly("Billing day must be between 2 and 7 of the month.");
+        }
+        assertThat(messages(parse(PayrollSettingKey.BILLING_DAY, "5.5")))
+                .containsExactly("Billing day must be a whole number.");
+        assertThat(PayrollSettingKey.BILLING_DAY.usedFor()).isEqualTo("On this day of each month (at 01:00) the "
+                + "system approves the attendance requests still pending from earlier months and releases last "
+                + "month's Salary pay if nobody did. A month can be fully closed from its billing day.");
+    }
+
     @Test
     void aWholeNumberSetting_refusesDecimals() {
         assertThat(messages(parse(PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS, "2.5")))

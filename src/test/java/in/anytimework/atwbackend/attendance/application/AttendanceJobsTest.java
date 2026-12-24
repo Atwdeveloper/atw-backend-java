@@ -2,11 +2,14 @@ package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.SalaryReleaseRun;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner.Outcome;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
@@ -15,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
@@ -33,10 +37,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link AttendanceJobs} with its collaborators mocked (payroll redesign step 1h-4; plan §18 AJ-13, AJ-15, AL-7): the
- * hourly job checks every assignment with an open day and goes on past a failure; the nightly job resolves the leave,
- * then the billing-day approvals when due, then the payroll walk; the billing-day approvals run once per month, from
- * the Billing day setting on, for the requests of the earlier months.
+ * {@link AttendanceJobs} with its collaborators mocked (payroll redesign steps 1h-4 and 1i; plan §18 AJ-13, AJ-15,
+ * AJ-20, AL-7, AR-8, AR-9): the hourly job checks every assignment with an open day and goes on past a failure; the
+ * nightly job resolves the leave, then the billing-day approvals when due, then the payroll walk, then the Salary
+ * release, each step isolated (a step that throws is summarised as failed, the steps after it still run, and the night
+ * fails at the end); the billing-day approvals run once per month, from the Billing day setting on, for the requests of
+ * the earlier months; the Salary release step's text says what the release run did.
  */
 class AttendanceJobsTest {
 
@@ -47,8 +53,16 @@ class AttendanceJobsTest {
     private final LeaveApplicationService leaveService = mock(LeaveApplicationService.class);
     private final AttendanceApprovalService approvalService = mock(AttendanceApprovalService.class);
     private final PayrollCreditSweepService sweepService = mock(PayrollCreditSweepService.class);
+    private final PayrollSalaryReleaseService salaryRelease = mock(PayrollSalaryReleaseService.class);
     private final PayrollSettingLookup settings = mock(PayrollSettingLookup.class);
     private final ScheduledJobRunner runner = mock(ScheduledJobRunner.class);
+
+    /** The walk and the Salary release answer something unless a test says otherwise (a mock's null would fail them). */
+    @BeforeEach
+    void eachStepAnswers() {
+        when(sweepService.runSweep()).thenReturn(sweep());
+        when(salaryRelease.releaseDue(any())).thenReturn(nothingToReleaseThrough(YearMonth.of(2026, 10)));
+    }
 
     // ========================================================================================================= hourly
 
@@ -85,46 +99,51 @@ class AttendanceJobsTest {
 
     /**
      * Before billing day: the leave applications dated up to yesterday are resolved, the billing-day approvals don't
-     * run, and the payroll walk does; the summary says each.
+     * run, the payroll walk does, and then the Salary release; the summary says each, in that order.
      */
     @Test
-    void nightly_beforeBillingDay_resolvesTheLeave_andWalks_withoutTheBillingDayApprovals() {
+    void nightly_beforeBillingDay_resolvesTheLeave_walks_andReleases_withoutTheBillingDayApprovals() {
         when(leaveService.resolveSilentApprovals(LocalDate.of(2026, 12, 3))).thenReturn(2);
         billingDayIs(5);
-        when(sweepService.runSweep()).thenReturn(sweep());
 
         String summary = jobsAt("2026-12-04T01:00").runNightly();
 
         assertThat(summary).isEqualTo("Leave: 2 silently approved. Billing day: not yet (day 5). Walk: 3 absence(s) "
-                + "recorded, 40 assignment(s) visited, 12 credit(s) created, 1 settled, 0 with a problem, 2 waiting.");
+                + "recorded, 40 assignment(s) visited, 12 credit(s) created, 1 settled, 0 with a problem, 2 waiting. "
+                + "Salary release: nothing to release (months up to October 2026 are released).");
         verifyNoInteractions(runner, approvalService);
-        InOrder order = inOrder(leaveService, sweepService);
+        InOrder order = inOrder(leaveService, sweepService, salaryRelease);
         order.verify(leaveService).resolveSilentApprovals(LocalDate.of(2026, 12, 3));
         order.verify(sweepService).runSweep();
+        order.verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
     }
 
     /**
      * On billing day: the approvals run once for the month (the period), before the walk, for the requests on days
-     * before the 1st of this month; their counts are in the summary.
+     * before the 1st of this month; the Salary release runs last, after the walk. Their counts are in the summary.
      */
     @Test
-    void nightly_onBillingDay_approvesWhatIsPendingFromEarlierMonths_onceForTheMonth_beforeTheWalk() {
+    void nightly_onBillingDay_approvesWhatIsPendingFromEarlierMonths_beforeTheWalk_thenReleasesLastMonth() {
         billingDayIs(5);
-        when(sweepService.runSweep()).thenReturn(sweep());
         runnerRunsTheTask();
         when(approvalService.systemApprovePending(LocalDate.of(2026, 12, 1)))
                 .thenReturn(new AttendanceApprovalService.SystemApprovals(5, 4, 1, 0));
+        when(salaryRelease.releaseDue(LocalDate.of(2026, 12, 5)))
+                .thenReturn(new SalaryReleaseRun(false, YearMonth.of(2026, 11), 3, 42, 0));
 
         String summary = jobsAt("2026-12-05T01:00").runNightly();
 
-        assertThat(summary).contains("Billing day: approved 4 of 5 request(s) pending before 2026-12-01 "
-                + "(1 skipped).");
-        InOrder order = inOrder(leaveService, runner, approvalService, sweepService);
+        assertThat(summary).isEqualTo("Leave: 0 silently approved. Billing day: approved 4 of 5 request(s) pending "
+                + "before 2026-12-01 (1 skipped). Walk: 3 absence(s) recorded, 40 assignment(s) visited, 12 credit(s) "
+                + "created, 1 settled, 0 with a problem, 2 waiting. Salary release: released 3 company-month(s) up to "
+                + "November 2026 (42 credit(s)), 0 failed.");
+        InOrder order = inOrder(leaveService, runner, approvalService, sweepService, salaryRelease);
         order.verify(leaveService).resolveSilentApprovals(LocalDate.of(2026, 12, 4));
         order.verify(runner).runOnce(eq(AttendanceJobs.BILLING_DAY_APPROVALS_JOB), eq("2026-12"),
                 eq(AttendanceJobs.BILLING_DAY_APPROVALS_LEASE), any());
         order.verify(approvalService).systemApprovePending(LocalDate.of(2026, 12, 1));
         order.verify(sweepService).runSweep();
+        order.verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 5));
     }
 
     /** A night after billing day catches the approvals up when they haven't run this month; else they are done. */
@@ -190,23 +209,148 @@ class AttendanceJobsTest {
     void billingDayApprovals_withoutABillingDayValue_areSkipped_andTheNightGoesOn() {
         when(settings.getNumber(eq(PayrollSettingKey.BILLING_DAY), any(LocalDate.class)))
                 .thenThrow(new PayrollRateNotConfiguredException("No Billing day then."));
-        when(sweepService.runSweep()).thenReturn(sweep());
+        when(salaryRelease.releaseDue(LocalDate.of(2026, 12, 5))).thenReturn(new SalaryReleaseRun(true, null, 0, 0, 0));
 
         String summary = jobsAt("2026-12-05T01:00").runNightly();
 
-        assertThat(summary).contains("Billing day: skipped, no Billing day setting in force.");
+        assertThat(summary).contains("Billing day: skipped, no Billing day setting in force.")
+                .endsWith("Salary release: skipped, no Billing day setting in force.");
         verifyNoInteractions(runner, approvalService);
+        verify(sweepService).runSweep();
+        verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 5));
+    }
+
+    // ================================================================================================ Salary release
+
+    /** The step's text after its label, for each kind of run (plan §18 AR-8; the job row's summary quotes it). */
+    @Test
+    void salaryRelease_saysWhatTheRunDid() {
+        AttendanceJobs jobs = jobsAt("2026-12-05T01:00");
+        LocalDate night = LocalDate.of(2026, 12, 5);
+        YearMonth november = YearMonth.of(2026, 11);
+
+        when(salaryRelease.releaseDue(night)).thenReturn(new SalaryReleaseRun(true, null, 0, 0, 0));
+        assertThat(jobs.salaryRelease(night)).isEqualTo("skipped, no Billing day setting in force.");
+
+        when(salaryRelease.releaseDue(night)).thenReturn(new SalaryReleaseRun(false, november, 0, 0, 0));
+        assertThat(jobs.salaryRelease(night)).isEqualTo("nothing to release (months up to November 2026 are released).");
+
+        when(salaryRelease.releaseDue(night)).thenReturn(new SalaryReleaseRun(false, november, 3, 42, 0));
+        assertThat(jobs.salaryRelease(night))
+                .isEqualTo("released 3 company-month(s) up to November 2026 (42 credit(s)), 0 failed.");
+
+        when(salaryRelease.releaseDue(night)).thenReturn(new SalaryReleaseRun(false, november, 2, 40, 1));
+        assertThat(jobs.salaryRelease(night)).isEqualTo("released 2 company-month(s) up to November 2026 "
+                + "(40 credit(s)), 1 failed, see the log; retried at the next run.");
+
+        when(salaryRelease.releaseDue(night)).thenReturn(new SalaryReleaseRun(false, november, 0, 0, 1));
+        assertThat(jobs.salaryRelease(night)).isEqualTo("released 0 company-month(s) up to November 2026 "
+                + "(0 credit(s)), 1 failed, see the log; retried at the next run.");
+    }
+
+    /**
+     * A company-month that failed is still due, so the next night releases it: it doesn't fail the night (the 02:00 to
+     * 06:00 catch-up runs would otherwise walk every assignment again).
+     */
+    @Test
+    void nightly_aCompanyMonthThatFailedToRelease_doesntFailTheNight() {
+        billingDayIs(5);
+        runnerRunsTheTask();
+        when(approvalService.systemApprovePending(any()))
+                .thenReturn(new AttendanceApprovalService.SystemApprovals(0, 0, 0, 0));
+        when(salaryRelease.releaseDue(LocalDate.of(2026, 12, 6)))
+                .thenReturn(new SalaryReleaseRun(false, YearMonth.of(2026, 11), 2, 40, 1));
+
+        String summary = jobsAt("2026-12-06T01:00").runNightly();
+
+        assertThat(summary).endsWith("Salary release: released 2 company-month(s) up to November 2026 (40 credit(s)), "
+                + "1 failed, see the log; retried at the next run.");
+    }
+
+    // ============================================================================================== step isolation
+
+    /**
+     * A walk that throws doesn't stop the Salary release (plan §18 AR-9): the walk is summarised as failed with its
+     * message, the release still runs, and the night then fails with the summary as its message and the walk's
+     * exception attached, so the runner saves the run as FAILED and the next timer runs the night again.
+     */
+    @Test
+    void nightly_aWalkThatThrows_doesntStopTheSalaryRelease_andTheNightFailsAtTheEnd() {
+        billingDayIs(5);
+        IllegalStateException walkFailure = new IllegalStateException("database down");
+        when(sweepService.runSweep()).thenThrow(walkFailure);
+        when(salaryRelease.releaseDue(LocalDate.of(2026, 12, 4)))
+                .thenReturn(new SalaryReleaseRun(false, YearMonth.of(2026, 10), 1, 7, 0));
+
+        assertThatThrownBy(() -> jobsAt("2026-12-04T01:00").runNightly())
+                .isInstanceOfSatisfying(IllegalStateException.class, night -> {
+                    assertThat(night).isNotSameAs(walkFailure);
+                    assertThat(night.getMessage()).isEqualTo("Leave: 0 silently approved. Billing day: not yet (day 5). "
+                            + "Walk: failed (database down) Salary release: released 1 company-month(s) up to "
+                            + "October 2026 (7 credit(s)), 0 failed.");
+                    assertThat(night.getSuppressed()).containsExactly(walkFailure);
+                });
+        verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
+    }
+
+    /** A billing-day step that throws unexpectedly is isolated the same way: the walk and the release still run. */
+    @Test
+    void nightly_anUnexpectedBillingDayError_isIsolated_theWalkAndTheReleaseStillRun_andTheNightFails() {
+        BusinessRuleException billingFailure = new BusinessRuleException("Something else.");
+        when(settings.getNumber(eq(PayrollSettingKey.BILLING_DAY), any(LocalDate.class))).thenThrow(billingFailure);
+
+        assertThatThrownBy(() -> jobsAt("2026-12-05T01:00").runNightly())
+                .isInstanceOfSatisfying(IllegalStateException.class, night -> {
+                    assertThat(night.getMessage()).contains("Billing day: failed (Something else.) Walk: 3 absence(s)")
+                            .contains("Salary release: nothing to release");
+                    assertThat(night.getSuppressed()).containsExactly(billingFailure);
+                });
+        verify(sweepService).runSweep();
+        verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 5));
+    }
+
+    /** Each step that throws is attached, in step order; a message-less exception is named by its type. */
+    @Test
+    void nightly_severalStepsThatThrow_areEachSummarised_andAllAttached() {
+        billingDayIs(5);
+        IllegalStateException leaveFailure = new IllegalStateException();
+        IllegalStateException releaseFailure = new IllegalStateException("release query timed out");
+        when(leaveService.resolveSilentApprovals(any())).thenThrow(leaveFailure);
+        when(salaryRelease.releaseDue(any())).thenThrow(releaseFailure);
+
+        assertThatThrownBy(() -> jobsAt("2026-12-04T01:00").runNightly())
+                .isInstanceOfSatisfying(IllegalStateException.class, night -> {
+                    assertThat(night.getMessage()).startsWith("Leave: failed (IllegalStateException) Billing day: "
+                                    + "not yet (day 5). Walk: 3 absence(s)")
+                            .endsWith("Salary release: failed (release query timed out)");
+                    assertThat(night.getSuppressed()).containsExactly(leaveFailure, releaseFailure);
+                });
         verify(sweepService).runSweep();
     }
 
+    /**
+     * Even when every step fails with a very long message, the night's summary stays within the job row's 2,000
+     * characters (with the runner's {@code IllegalStateException: } prefix too): each step's message is cut at
+     * {@value AttendanceJobs#MAX_FAILURE_MESSAGE} characters, ending in an ellipsis.
+     */
     @Test
-    void anUnexpectedBillingDayError_isNotCaughtHere_soTheNightlyRunFails_andIsRetried() {
+    void nightly_everyStepFailingWithAHugeMessage_keepsTheSummaryWithinTheJobRowsLimit() {
+        String huge = "x".repeat(5000);
+        when(leaveService.resolveSilentApprovals(any())).thenThrow(new IllegalStateException(huge));
         when(settings.getNumber(eq(PayrollSettingKey.BILLING_DAY), any(LocalDate.class)))
-                .thenThrow(new BusinessRuleException("Something else."));
+                .thenThrow(new IllegalStateException(huge));
+        when(sweepService.runSweep()).thenThrow(new IllegalStateException(huge));
+        when(salaryRelease.releaseDue(any())).thenThrow(new IllegalStateException(huge));
 
         assertThatThrownBy(() -> jobsAt("2026-12-05T01:00").runNightly())
-                .isInstanceOf(BusinessRuleException.class);
-        verify(sweepService, never()).runSweep();
+                .isInstanceOfSatisfying(IllegalStateException.class, night -> {
+                    String saved = "IllegalStateException: " + night.getMessage();
+                    assertThat(saved.length()).isLessThanOrEqualTo(2000);
+                    String cut = "x".repeat(AttendanceJobs.MAX_FAILURE_MESSAGE - 1) + "…";
+                    assertThat(night.getMessage()).isEqualTo("Leave: failed (" + cut + ") Billing day: failed (" + cut
+                            + ") Walk: failed (" + cut + ") Salary release: failed (" + cut + ")");
+                    assertThat(night.getSuppressed()).hasSize(4);
+                });
     }
 
     // ======================================================================================================= helpers
@@ -215,7 +359,7 @@ class AttendanceJobsTest {
     private AttendanceJobs jobsAt(String time) {
         Clock clock = Clock.fixed(LocalDateTime.parse(time).atZone(IST).toInstant(), IST);
         return new AttendanceJobs(attendances, attendanceService, leaveService, approvalService, sweepService,
-                settings, runner, clock);
+                salaryRelease, settings, runner, clock);
     }
 
     private void billingDayIs(int day) {
@@ -234,5 +378,10 @@ class AttendanceJobsTest {
 
     private static PayrollSweepResult sweep() {
         return new PayrollSweepResult(3, 40, 90, 12, 1, 0, List.of(), 2, List.of());
+    }
+
+    /** A release run that found every month up to {@code releasedThrough} released already. */
+    private static SalaryReleaseRun nothingToReleaseThrough(YearMonth releasedThrough) {
+        return new SalaryReleaseRun(false, releasedThrough, 0, 0, 0);
     }
 }

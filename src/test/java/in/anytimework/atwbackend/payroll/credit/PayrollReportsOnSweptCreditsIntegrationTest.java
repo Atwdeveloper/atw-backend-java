@@ -10,6 +10,7 @@ import in.anytimework.atwbackend.payroll.application.SalarySheetRowView;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Assignment;
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.ReleaseKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
@@ -39,6 +40,7 @@ import java.util.stream.Stream;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.OCT_1;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.OCT_31;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * The month reports (pay slip, salary sheet, ECR / ESIC file, earning calendar) read real credits made by the real
@@ -54,7 +56,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>The month is the payroll month (plan §18 AP-7): the pay slip, salary sheet and ECR / ESIC file add up the credits
  * paid in October, and so do this test's own sums; the earning calendar lists them by the day worked. Every credit here
- * is paid in its work month, October, which the company hasn't closed (AP-2), and says so in {@code payrollMonth}.</p>
+ * is paid in its work month, October, and says so in {@code payrollMonth}. The company hasn't released October, but
+ * the Salary vacancy ended on 31 October, before today, so the sweep released the worker's pay at exit before crediting
+ * a day (plan §18 AJ-21): every Salary day starts RELEASED with kind EXIT, and every Daily day RELEASED at once
+ * (AT_ONCE). Nothing is Pending, so the pay slip and the salary sheet put the whole net into Released (step 1i, plan
+ * §18 AR-1); each worker's split is still checked against the stored rows. {@link SalaryReleaseIntegrationTest} covers
+ * a month whose Salary pay is Pending.</p>
  *
  * <p>The attendance rows are inserted with plain SQL, which publishes no day-final event (plan §18 AP-4), so the sweep
  * is the only path that credits them and its counts are exact.</p>
@@ -74,7 +81,7 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
     private static final LocalTime ELEVEN_AM = LocalTime.of(11, 0);
     private static final LocalTime SIX_PM = LocalTime.of(18, 0);
     /** The statuses the month reports pay (everything except HELD and FORFEITED), as SQL. */
-    private static final String PAYABLE_SQL = "('OPEN', 'EARNINGS_CLOSED', 'PENDING_WALLET_CREDIT')";
+    private static final String PAYABLE_SQL = "('PENDING', 'RELEASED')";
 
     @Autowired
     private ApplicationContext context;
@@ -128,6 +135,8 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         assertThat(sweep.sweepOne(trial.applicationId()).creditsCreated()).isEqualTo(1);
         assertThat(fx.credits(trial.applicationId())).extracting(CreditTestFixture.CreditRow::status)
                 .containsExactly("HELD");
+        assertThat(fx.exitMarker(salary.applicationId())).as("the sweep recorded the Salary worker's exit first")
+                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", OCT_31));
 
         // ---- Salary sheet: one row per paid worker (the HELD-only worker has none), sorted by worker code.
         List<SalarySheetRowView> sheet = reports.salarySheet(fx.company().id(), OCTOBER);
@@ -146,12 +155,19 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
             assertThat(row.totalDeductions())
                     .isEqualByComparingTo(monthFigure(creditSum(worker, "total_deductions_applied")));
             assertThat(row.totalNet()).isEqualByComparingTo(monthFigure(creditSum(worker, "net_amount")));
+            assertThat(row.pendingNet()).isEqualByComparingTo(monthFigure(netIn(worker, "PENDING")));
+            assertThat(row.releasedNet()).isEqualByComparingTo(monthFigure(netIn(worker, "RELEASED")));
             assertSameEarnings(row.earnings(), earningSums(worker));
             assertThat(row.statutory()).as("every statutory row of the worker's lines")
                     .hasSize(statutoryRowCount(worker));
         }
         SalarySheetRowView dailyRow = rowOf(sheet, dailyWorker);
         assertThat(dailyRow.totalDeductions()).as("₹50 on each of the 3 days").isEqualByComparingTo("150.00");
+        assertThat(dailyRow.pendingNet()).as("Daily pay is released at once").isEqualByComparingTo("0.00");
+        assertThat(dailyRow.releasedNet()).isEqualByComparingTo(dailyRow.totalNet());
+        assertThat(rowOf(sheet, salaryWorker).pendingNet()).as("the Salary pay was released at exit")
+                .isEqualByComparingTo("0.00");
+        assertThat(rowOf(sheet, salaryWorker).releasedNet()).isEqualByComparingTo(rowOf(sheet, salaryWorker).totalNet());
 
         // ---- Pay slip: the same month totals as the sheet, and the exact split of the ₹15,000 Salary.
         PayslipView slip = reports.payslip(salaryWorker, OCTOBER);
@@ -164,6 +180,11 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         assertThat(slip.totalToFunds()).isEqualByComparingTo(salaryRow.totalToFunds());
         assertThat(slip.totalWorkerStatutory()).isEqualByComparingTo(salaryRow.totalWorkerStatutory());
         assertThat(slip.totalCompanyStatutory()).isEqualByComparingTo(salaryRow.totalCompanyStatutory());
+        assertThat(slip.totalReleasedNet()).as("every Salary day was released at exit")
+                .isEqualByComparingTo(salaryRow.releasedNet()).isEqualByComparingTo(slip.totalNet());
+        assertThat(slip.totalPendingNet()).isEqualByComparingTo("0.00");
+        assertThat(slip.lineItems()).extracting(PayrollCreditView::status, PayrollCreditView::releaseKind)
+                .containsOnly(tuple(PayrollCreditStatus.RELEASED, ReleaseKind.EXIT));
         assertSameEarnings(slip.earnings(), earningSums(salaryWorker));
         // Inside the pay rate the month is exactly the salary. Here Basic takes the ₹300 minimum-wage floor (300 x 31 =
         // 9,300), HRA is 50% of it (4,650) and Conveyance the balance: 33.870968 a day, 1050.000008 over the month,
@@ -178,17 +199,24 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
         assertThat(dailySlip.deductions()).hasSize(1);
         assertThat(dailySlip.deductions().get(0).amount()).isEqualByComparingTo("150.00");
         assertThat(dailySlip.totalDeductions()).isEqualByComparingTo("150.00");
+        assertThat(dailySlip.totalReleasedNet()).isEqualByComparingTo(dailySlip.totalNet());
+        assertThat(dailySlip.totalPendingNet()).isEqualByComparingTo("0.00");
+        assertThat(dailySlip.lineItems()).extracting(PayrollCreditView::status, PayrollCreditView::releaseKind)
+                .containsOnly(tuple(PayrollCreditStatus.RELEASED, ReleaseKind.AT_ONCE));
 
         PayslipView trialSlip = reports.payslip(trialWorker, OCTOBER);
         assertThat(trialSlip.lineItems()).as("a HELD credit is not paid yet").isEmpty();
         assertThat(trialSlip.totalGross()).isEqualByComparingTo("0.00");
         assertThat(trialSlip.totalNet()).isEqualByComparingTo("0.00");
+        assertThat(trialSlip.totalPendingNet()).isEqualByComparingTo("0.00");
+        assertThat(trialSlip.totalReleasedNet()).isEqualByComparingTo("0.00");
 
         // ---- Earning calendar: every credit of any status, day figures unrounded.
         List<EarningCalendarRowView> calendar = reports.earningCalendar(salaryWorker, OCTOBER);
         assertThat(calendar).hasSize(31);
         assertThat(calendar).extracting(EarningCalendarRowView::creditDate).isSorted();
-        assertThat(calendar).extracting(EarningCalendarRowView::status).containsOnly(PayrollCreditStatus.OPEN);
+        assertThat(calendar).extracting(EarningCalendarRowView::status).as("the Salary pay was released at exit")
+                .containsOnly(PayrollCreditStatus.RELEASED);
         assertThat(calendar).extracting(EarningCalendarRowView::payrollMonth)
                 .as("each row shows the month it is paid in: its work month").containsOnly(OCTOBER);
         assertThat(calendar.stream().map(EarningCalendarRowView::gross).reduce(BigDecimal.ZERO, BigDecimal::add))
@@ -256,6 +284,12 @@ class PayrollReportsOnSweptCreditsIntegrationTest {
     private BigDecimal creditSum(UUID workerId, String column) {
         return jdbc.queryForObject("SELECT COALESCE(SUM(" + column + "), 0) FROM payroll_credit WHERE worker_id = ? "
                 + "AND payroll_month = ? AND status IN " + PAYABLE_SQL, BigDecimal.class, workerId, OCT_1);
+    }
+
+    /** The net of the worker's credits paid in October in one money state, 6 decimals. */
+    private BigDecimal netIn(UUID workerId, String status) {
+        return jdbc.queryForObject("SELECT COALESCE(SUM(net_amount), 0) FROM payroll_credit WHERE worker_id = ? "
+                + "AND payroll_month = ? AND status = ?", BigDecimal.class, workerId, OCT_1, status);
     }
 
     /** The worker's payable earning lines paid in October summed per "component id|destination". */

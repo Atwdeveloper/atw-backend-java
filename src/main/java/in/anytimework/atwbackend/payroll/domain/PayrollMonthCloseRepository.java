@@ -15,9 +15,10 @@ import java.util.UUID;
  * The company months' close rows, and the one (company, month) lock that a month close and the credits paid in that
  * month share (plan §18 AJ-17): a close takes it exclusively ({@link #lockMonthForClose}), each credit shared
  * ({@link #lockMonthForCredit}). So a credit never lands in a month while it is being closed: it waits for the close
- * and then sees the month's new state, and a close waits for the credits already being written into its month (and
- * then moves them with the rest). Postgres queues new shared requests behind a waiting exclusive one, so a busy month
- * can't starve its close.
+ * and then sees the month's new state, and a close waits for the credits already being written into its month (a
+ * release then releases the ones still Pending with the rest). An exit release (plan §18 AJ-21) takes the same shared
+ * lock of each month its Pending credits are in. Postgres queues new shared requests behind a waiting exclusive one, so
+ * a busy month can't starve its close.
  */
 public interface PayrollMonthCloseRepository extends JpaRepository<PayrollMonthClose, UUID> {
 
@@ -33,7 +34,7 @@ public interface PayrollMonthCloseRepository extends JpaRepository<PayrollMonthC
     Optional<MonthCloseStatus> findStatusByCompanyIdAndPeriodMonth(@Param("companyId") UUID companyId,
                                                                    @Param("periodMonth") LocalDate periodMonth);
 
-    /** Locked read-then-write for {@code PayrollMonthCloseService.closeEarnings/closeFully} - serializes two concurrent close attempts for the same company+month, same reasoning as every other {@code findByIdForUpdate} in this codebase. */
+    /** Locked read-then-write for a month's release and full close - serializes two concurrent close attempts for the same company+month, same reasoning as every other {@code findByIdForUpdate} in this codebase. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from PayrollMonthClose m where m.id = :id")
     Optional<PayrollMonthClose> findByIdForUpdate(@Param("id") UUID id);
@@ -42,7 +43,7 @@ public interface PayrollMonthCloseRepository extends JpaRepository<PayrollMonthC
      * Acquires a Postgres transaction-scoped advisory lock ({@code pg_advisory_xact_lock}) keyed on
      * {@code key}, exclusively - serializes two concurrent FIRST-ever {@code lockedFindOrCreate} calls for the SAME
      * (company, month) so they cannot both miss the initial {@link #findByCompanyIdAndPeriodMonth} lookup
-     * and both attempt to insert (see {@code PayrollMonthCloseService.lockedFindOrCreate}'s own Javadoc), and waits
+     * and both attempt to insert (see {@code MonthReleaser.lockedFindOrCreate}'s own Javadoc), and waits
      * for every credit being written into the month ({@link #acquireMonthCloseLockShared}). Blocks until free;
      * released automatically at COMMIT or ROLLBACK, never needs or allows an explicit unlock. Use
      * {@link #lockMonthForClose}.
@@ -51,9 +52,9 @@ public interface PayrollMonthCloseRepository extends JpaRepository<PayrollMonthC
     void acquireMonthCloseLock(@Param("key") long key);
 
     /**
-     * The same advisory lock in shared mode ({@code pg_advisory_xact_lock_shared}): any number of credits hold it at
-     * once, a close waits for all of them, and they wait for a close. Released at COMMIT or ROLLBACK; taking it again
-     * in the same transaction is fine. Use {@link #lockMonthForCredit}.
+     * The same advisory lock in shared mode ({@code pg_advisory_xact_lock_shared}): any number of credits (and exit
+     * releases) hold it at once, a close waits for all of them, and they wait for a close. Released at COMMIT or
+     * ROLLBACK; taking it again in the same transaction is fine. Use {@link #lockMonthForCredit}.
      */
     @Query(value = "SELECT pg_advisory_xact_lock_shared(:key)", nativeQuery = true)
     void acquireMonthCloseLockShared(@Param("key") long key);
@@ -63,10 +64,22 @@ public interface PayrollMonthCloseRepository extends JpaRepository<PayrollMonthC
         acquireMonthCloseLock(monthLockKey(companyId, month));
     }
 
-    /** Locks the company's month for a credit counted in it (shared), until the transaction ends. */
+    /**
+     * Locks the company's month for a credit counted in it (shared), until the transaction ends. The exit release takes
+     * it too, for each month whose Pending credits it releases, so a month's release and an exit release never touch
+     * the same credits at once.
+     */
     default void lockMonthForCredit(UUID companyId, YearMonth month) {
         acquireMonthCloseLockShared(monthLockKey(companyId, month));
     }
+
+    /**
+     * How many companies' months of {@code periodMonth} (its 1st day) are released: EARNINGS_CLOSED or FULLY_CLOSED,
+     * whoever released them (the overview's "released" count).
+     */
+    @Query("select count(m) from PayrollMonthClose m where m.periodMonth = :periodMonth "
+            + "and m.state <> in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState.OPEN")
+    long countReleasedInMonth(@Param("periodMonth") LocalDate periodMonth);
 
     /**
      * Combines the company's UUID with the calendar month into one lock key - bitwise-complemented to keep it apart

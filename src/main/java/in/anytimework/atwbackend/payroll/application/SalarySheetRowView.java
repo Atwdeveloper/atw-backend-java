@@ -24,6 +24,10 @@ import java.util.UUID;
  * @param totalToFunds    the part of the gross paid into the funds (e.g. Salary Bonus and EL)
  * @param statutory       one per (statutory row, payer), worker and company rows together
  * @param totalNet        to the wallet: gross − worker statutory − to funds − deductions
+ * @param pendingNet      the part of the net still Pending (Salary pay waiting for its month's release or the
+ *                        worker's exit), rounded up on its own
+ * @param releasedNet     the part of the net Released, rounded up on its own (with {@code pendingNet} it can differ
+ *                        from {@code totalNet} by a paisa)
  */
 public record SalarySheetRowView(
         UUID workerId,
@@ -37,7 +41,9 @@ public record SalarySheetRowView(
         BigDecimal totalCompanyStatutory,
         List<Statutory> statutory,
         BigDecimal totalDeductions,
-        BigDecimal totalNet
+        BigDecimal totalNet,
+        BigDecimal pendingNet,
+        BigDecimal releasedNet
 ) {
 
     /**

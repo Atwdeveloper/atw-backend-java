@@ -7,15 +7,20 @@ import in.anytimework.atwbackend.payroll.credit.application.CreditRulesLoader.Cr
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditedDay;
 import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
+import in.anytimework.atwbackend.payroll.credit.domain.ExitKind;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.CompanyMonth;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollExitRelease;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollExitReleaseRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollRunningTotal;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollRunningTotalRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.ReleaseKind;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
@@ -53,12 +58,14 @@ import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.springframework.beans.BeanUtils;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -93,14 +100,16 @@ import static org.mockito.Mockito.when;
 
 /**
  * {@link PayrollCreditService}: writes a worked day's (or a Salary paid day off's) credits from the new payroll engine
- * (plan §9; design §20; AI choices AI-9 to AI-32), and releases or forfeits a trial's HELD credits.
+ * (plan §9; design §20; AI choices AI-9 to AI-32) in the money state of the start rule (plan §18 AJ-19 to AJ-21),
+ * releases or forfeits a trial's HELD credits, and releases a Salary assignment's PENDING pay at the worker's exit.
  *
  * <p>How the test is wired: the repositories, the {@link CreditRulesLoader} and the {@link CreditDeductions} are
  * Mockito mocks; the {@link CreditRules} are real records built from small real values; {@link RunningTotals} is the
  * real class (wrapped in a Mockito spy, so the test can see whether it locked or only peeked) over a mocked
  * repository; {@link PayrollMonths} is the real class (a spy too) over a mocked {@link PayrollMonthCloseRepository},
  * where a month with no stubbed close row is open, so the work month is the payroll month unless a test closes it
- * ({@link #monthIs}); and the engine ({@link PayCalculator#calculate}, a static method) is replaced per test with
+ * ({@link #monthIs}); the assignment's exit marker repository is a mock with no marker unless a test gives one
+ * ({@link #exitMarker}); and the engine ({@link PayCalculator#calculate}, a static method) is replaced per test with
  * {@code Mockito.mockStatic}, so each credit kind gets a hand-made {@link PayResult} whose numbers are easy to add up.
  * The last test runs the real engine once, end to end, on the seeded Salary structure. No Spring, no database.</p>
  */
@@ -170,12 +179,13 @@ class PayrollCreditServiceTest {
     private final RunningTotals runningTotals = spy(new RunningTotals(totalsRepository));
     private final PayrollMonthCloseRepository monthCloses = mock(PayrollMonthCloseRepository.class);
     private final PayrollMonths payrollMonths = spy(new PayrollMonths(monthCloses));
+    private final PayrollExitReleaseRepository exitReleases = mock(PayrollExitReleaseRepository.class);
     private final CreditDeductions deductions = mock(CreditDeductions.class);
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
     private final StatutoryRateReader statutoryRates = mock(StatutoryRateReader.class);
     private final JsonMapper json = new JsonMapper();
     private final PayrollCreditService service = new PayrollCreditService(credits, earnings, statutoryLines,
-            rulesLoader, runningTotals, payrollMonths, deductions, anomalies, statutoryRates,
+            rulesLoader, runningTotals, payrollMonths, exitReleases, deductions, anomalies, statutoryRates,
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** What the service saved, in order. */
@@ -212,6 +222,7 @@ class PayrollCreditServiceTest {
         if (engine != null) {
             engine.close();
         }
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(null);
     }
 
     // =================================================================================================================
@@ -350,12 +361,44 @@ class PayrollCreditServiceTest {
 
     /** A saved HELD Daily credit of an unpaid trial, provisionally in its work month. */
     private static PayrollCredit heldCredit(LocalDate date) {
+        return held(date, CreditType.DAY, PayStructureType.DAILY);
+    }
+
+    /** A saved HELD Salary credit of an unpaid trial, provisionally in its work month. */
+    private static PayrollCredit heldSalaryCredit(LocalDate date) {
+        return held(date, CreditType.SALARY_DAY, PayStructureType.SALARY);
+    }
+
+    private static PayrollCredit held(LocalDate date, CreditType creditType, PayStructureType vacancyType) {
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(APPLICATION, WORKER, COMPANY, ATTENDANCE,
-                date, YearMonth.from(date), CreditType.DAY, true, VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION,
+                date, YearMonth.from(date), creditType, true, VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION,
                 MINIMUM_WAGE_RATE, "{}", new BigDecimal("700"), new BigDecimal("84"), new BigDecimal("25.69"),
-                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, null, true, null));
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, null, vacancyType, true, false, false,
+                NOW.minusSeconds(86_400)));
         ReflectionTestUtils.setField(credit, "id", id("held credit " + date));
         return credit;
+    }
+
+    /** Gives the assignment an exit marker: {@code null} = it ended (every day), else days up to the vacancy's end. */
+    private PayrollExitRelease exitMarker(LocalDate releasedThrough) {
+        PayrollExitRelease marker = PayrollExitRelease.of(APPLICATION, releasedThrough);
+        when(exitReleases.findByVacancyApplicationId(APPLICATION)).thenReturn(Optional.of(marker));
+        return marker;
+    }
+
+    /** One row of {@link PayrollCreditRepository#findPendingMonthsOfAssignment}: the company and a payroll month. */
+    private static CompanyMonth companyMonth(YearMonth month) {
+        return new CompanyMonth() {
+            @Override
+            public UUID getCompanyId() {
+                return COMPANY;
+            }
+
+            @Override
+            public LocalDate getPayrollMonth() {
+                return month.atDay(1);
+            }
+        };
     }
 
     private static PayrollCreditStatutory statutoryLine(PayrollCredit credit, UUID componentId, PaidBy paidBy,
@@ -652,9 +695,9 @@ class PayrollCreditServiceTest {
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         verify(credits, never()).save(any());
-        // Nothing left to make: not even the payroll month is locked.
+        // Nothing left to make: not even the payroll month is locked, nor the exit marker read.
         verifyNoInteractions(rulesLoader, totalsRepository, deductions, earnings, statutoryLines, anomalies,
-                monthCloses);
+                monthCloses, exitReleases);
         verify(runningTotals, never()).lock(any(), any(), any());
         verify(runningTotals, never()).peek(any(), any(), any());
         engine.verifyNoInteractions();
@@ -679,6 +722,40 @@ class PayrollCreditServiceTest {
         order.verify(totalsRepository).lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF));
         order.verify(credits).lockAssignment(PayrollCreditService.workerLockKey(WORKER));
         order.verify(credits).save(any(PayrollCredit.class));
+        // Only Salary pay waits for an exit: a Daily day never reads the exit marker.
+        verifyNoInteractions(exitReleases);
+    }
+
+    @Test
+    void ingestDay_ofASalaryDay_readsTheExitMarker_underTheAssignmentLock_beforeTheMonthLock() {
+        // Step 1i lock order: the assignment lock -> the exit marker -> the payroll month (shared) -> the rules -> the
+        // running totals -> the worker's deductions. The marker is only ever written under the assignment lock, so this
+        // credit and an exit release of the assignment can't miss each other.
+        PayrollIngestionRequest request = salary(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        InOrder order = inOrder(credits, exitReleases, monthCloses, rulesLoader, totalsRepository);
+        order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        order.verify(credits).findCreditTypes(APPLICATION, DATE);
+        order.verify(exitReleases).findByVacancyApplicationId(APPLICATION);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, FIRST_OF_NOVEMBER);
+        order.verify(rulesLoader).load(request);
+        order.verify(credits).save(any(PayrollCredit.class));
+        verify(exitReleases, never()).save(any());
+    }
+
+    @Test
+    void ingestDay_ofASalaryDayWithNothingLeftToMake_readsNoExitMarker() {
+        PayrollIngestionRequest request = salary(workedDay());
+        when(credits.findCreditTypes(APPLICATION, DATE)).thenReturn(List.of(CreditType.SALARY_DAY));
+
+        assertThat(service.ingestDay(request)).isZero();
+
+        verifyNoInteractions(exitReleases, monthCloses, rulesLoader);
     }
 
     @Test
@@ -746,7 +823,7 @@ class PayrollCreditServiceTest {
     }
 
     @Test
-    void anOpenCredit_locksTheRunningTotals_andAddsItsCappedRows() {
+    void aPayableCredit_locksTheRunningTotals_andAddsItsCappedRows() {
         PayrollIngestionRequest request = daily(workedDay());
         stubRules(request, everythingOnFile());
         PayrollRunningTotal pf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "12000", "1440");
@@ -763,7 +840,7 @@ class PayrollCreditServiceTest {
         // Only Employee PF has a ceiling, so only its row grows: 1,440 + 84, on 12,000 + 700.
         assertThat(pf.getAmountUsed()).isEqualByComparingTo("1524");
         assertThat(pf.getBaseUsed()).isEqualByComparingTo("12700");
-        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
         assertThat(savedCredits.get(0).isTrial()).isFalse();
     }
 
@@ -788,7 +865,7 @@ class PayrollCreditServiceTest {
     }
 
     @Test
-    void aPaidTrialDay_isMarkedTrial_butIsOpenAndCounted() {
+    void aPaidTrialDay_isMarkedTrial_butIsPayableAndCounted() {
         PayrollIngestionRequest request = request(PayStructureType.DAILY,
                 new PayrollIngestionRequest.Trial(true, true, false), workedDay(), false);
         stubRules(request, everythingOnFile());
@@ -799,7 +876,8 @@ class PayrollCreditServiceTest {
         service.ingestDay(request);
 
         assertThat(savedCredits.get(0).isTrial()).isTrue();
-        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(savedCredits.get(0).getReleaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
         assertThat(pf.getAmountUsed()).isEqualByComparingTo("84");
     }
 
@@ -820,8 +898,10 @@ class PayrollCreditServiceTest {
         verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
         PayrollCredit credit = savedCredits.get(0);
         assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
-        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
-        assertThat(credit.getPayrollMonthCloseId()).isNull();
+        assertThat(credit.getVacancyType()).isEqualTo(PayStructureType.DAILY);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(credit.getReleaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
+        assertThat(credit.getReleasedAt()).isEqualTo(NOW);
     }
 
     @Test
@@ -847,42 +927,126 @@ class PayrollCreditServiceTest {
         PayrollCredit credit = savedCredits.get(0);
         assertThat(credit.getCreditDate()).isEqualTo(DATE);
         assertThat(credit.getPayrollYearMonth()).isEqualTo(DECEMBER);
-        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
         assertThat(engineInputs.get(0).credit().alreadyThisMonth(EMPLOYEE_PF)).isEqualByComparingTo("600");
         assertThat(decemberPf.getAmountUsed()).isEqualByComparingTo("684");
     }
 
+    // =================================================================================================================
+    // The money state (plan §18 AJ-19 to AJ-21, AR-1 to AR-3)
+    // =================================================================================================================
+
     @Test
-    void ingestDay_whenTheWorkMonthsEarningsAreClosed_startsTheCreditEarningsClosedInThatMonth() {
-        // Approved between the 1st and the billing day: it still counts in November, already earnings-closed.
-        UUID close = id("November's close");
-        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, close);
+    void ingestDay_aSalaryDay_inAnOpenMonth_withNoExit_startsPending() {
+        PayrollIngestionRequest request = salary(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getVacancyType()).isEqualTo(PayStructureType.SALARY);
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(credit.getReleaseKind()).isNull();
+        assertThat(credit.getReleasedAt()).isNull();
+    }
+
+    @Test
+    void ingestDay_aSalaryDay_inAReleasedMonth_startsReleasedWithItsMonth() {
+        // Approved after November's release, before its full close: it still counts in November, and since November's
+        // Salary pay was already released it starts RELEASED too, never Pending in a released month (AR-3).
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
+        PayrollIngestionRequest request = salary(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        PayrollCredit credit = savedCredits.get(0);
+        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(credit.getReleaseKind()).isEqualTo(ReleaseKind.MONTH_RELEASE);
+        assertThat(credit.getReleasedAt()).isEqualTo(NOW);
+        verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
+    }
+
+    @Test
+    void ingestDay_aDailyDay_inAReleasedMonth_isStillReleasedAtOnce() {
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
         PayrollIngestionRequest request = daily(workedDay());
         stubRules(request, everythingOnFile());
         engineReturns(Map.of(CreditKind.DAY, dailyDay()));
 
         assertThat(service.ingestDay(request)).isEqualTo(1);
 
-        PayrollCredit credit = savedCredits.get(0);
-        assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
-        assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.EARNINGS_CLOSED);
-        assertThat(credit.getPayrollMonthCloseId()).isEqualTo(close);
-        verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(savedCredits.get(0).getReleaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
     }
 
     @Test
-    void ingestDay_aHeldCredit_inAMonthWhoseEarningsAreClosed_staysHeld_outsideTheClose() {
+    void ingestDay_aSalaryDay_afterTheAssignmentEnded_startsReleasedAtTheExit() {
+        // A forgotten check-out approved after the worker left: the exit already released everything the assignment
+        // earns, so this day isn't left Pending until the month's release.
+        exitMarker(null);
+        PayrollIngestionRequest request = salary(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(savedCredits.get(0).getReleaseKind()).isEqualTo(ReleaseKind.EXIT);
+        assertThat(savedCredits.get(0).getReleasedAt()).isEqualTo(NOW);
+        verify(exitReleases, never()).save(any());
+    }
+
+    @Test
+    void ingestDay_aSalaryDay_onOrBeforeAPassedVacancyEndDate_startsReleasedAtTheExit_afterItPending() {
+        PayrollIngestionRequest onTheEndDate = salary(workedDay());
+        stubRules(onTheEndDate, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        exitMarker(DATE);
+        assertThat(service.ingestDay(onTheEndDate)).isEqualTo(1);
+        exitMarker(DATE.minusDays(1));
+        assertThat(service.ingestDay(onTheEndDate)).isEqualTo(1);
+
+        assertThat(savedCredits).extracting(PayrollCredit::getStatus)
+                .containsExactly(PayrollCreditStatus.RELEASED, PayrollCreditStatus.PENDING);
+        assertThat(savedCredits).extracting(PayrollCredit::getReleaseKind).containsExactly(ReleaseKind.EXIT, null);
+    }
+
+    @Test
+    void ingestDay_aSalaryDay_inAReleasedMonth_afterTheExit_isReleasedWithItsMonth() {
+        // Both releases cover the day: the month's release wins (AR-3), so the month's reports count it with the month.
         monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
-        PayrollIngestionRequest request = request(PayStructureType.DAILY,
+        exitMarker(null);
+        PayrollIngestionRequest request = salary(workedDay());
+        stubRules(request, everythingOnFile());
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(savedCredits.get(0).getReleaseKind()).isEqualTo(ReleaseKind.MONTH_RELEASE);
+    }
+
+    @Test
+    void ingestDay_aHeldCredit_inAReleasedMonth_orAfterTheExit_staysHeld() {
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
+        exitMarker(null);
+        PayrollIngestionRequest request = request(PayStructureType.SALARY,
                 new PayrollIngestionRequest.Trial(true, false, false), workedDay(), false);
         stubRules(request, everythingOnFile());
-        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+        engineReturns(Map.of(CreditKind.SALARY_DAY, salary9000Day()));
 
         assertThat(service.ingestDay(request)).isEqualTo(1);
 
         PayrollCredit credit = savedCredits.get(0);
         assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.HELD);
-        assertThat(credit.getPayrollMonthCloseId()).isNull();
+        assertThat(credit.getReleaseKind()).isNull();
+        assertThat(credit.getReleasedAt()).isNull();
         assertThat(credit.getPayrollYearMonth()).isEqualTo(NOVEMBER);
     }
 
@@ -910,12 +1074,12 @@ class PayrollCreditServiceTest {
     }
 
     /**
-     * Review MONTH-1: an OPEN credit made once the unpaid trial is passed, while some of the trial's credits are still
+     * Review MONTH-1: a payable credit made once the unpaid trial is passed, while some of the trial's credits are still
      * HELD in its payroll month (their release follows and adds them as saved), is capped against them too, so that
      * release still fits under the ceiling (plan §18 AP-2, AI-14).
      */
     @Test
-    void ingestDay_anOpenCreditOfAPassedTrial_isCappedAgainstTheTrialsCreditsStillHeldInItsMonth() {
+    void ingestDay_aPayableCreditOfAPassedTrial_isCappedAgainstTheTrialsCreditsStillHeldInItsMonth() {
         PayrollIngestionRequest request = request(PayStructureType.DAILY,
                 new PayrollIngestionRequest.Trial(true, false, true), workedDay(), false);
         stubRules(request, everythingOnFile());
@@ -929,10 +1093,10 @@ class PayrollCreditServiceTest {
 
         verify(runningTotals).lock(WORKER, NOVEMBER, List.of(EMPLOYEE_PF));
         assertThat(engineInputs.get(0).credit().alreadyThisMonth(EMPLOYEE_PF)).isEqualByComparingTo("1740");
-        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(savedCredits.get(0).getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
     }
 
-    /** Without an unpaid trial nothing is ever held, so an OPEN credit never asks for held amounts. */
+    /** Without an unpaid trial nothing is ever held, so a payable credit never asks for held amounts. */
     @Test
     void ingestDay_withoutAnUnpaidTrial_neverReadsHeldAmounts() {
         PayrollIngestionRequest request = daily(workedDay());
@@ -1381,8 +1545,15 @@ class PayrollCreditServiceTest {
         assertThat(octoberPf.getBaseUsed()).isEqualByComparingTo("11200");
         assertThat(novemberPf.getAmountUsed()).isEqualByComparingTo("60");
         assertThat(novemberPf.getBaseUsed()).isEqualByComparingTo("500");
+        // Daily pay: released at once, at one moment.
         assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getStatus)
-                .containsOnly(PayrollCreditStatus.OPEN);
+                .containsOnly(PayrollCreditStatus.RELEASED);
+        assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getReleaseKind)
+                .containsOnly(ReleaseKind.AT_ONCE);
+        assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getReleasedAt)
+                .containsOnly(NOW);
+        // A Daily trial never reads the exit marker.
+        verifyNoInteractions(exitReleases);
         // Both months are open, so each credit stays in its own.
         assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getPayrollYearMonth)
                 .containsExactly(OCTOBER, OCTOBER, NOVEMBER);
@@ -1399,7 +1570,7 @@ class PayrollCreditServiceTest {
 
         service.releaseHeldCredits(APPLICATION);
 
-        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
         verify(runningTotals, never()).lock(any(), any(), any());
         verifyNoInteractions(totalsRepository);
     }
@@ -1412,7 +1583,7 @@ class PayrollCreditServiceTest {
         service.releaseHeldCredits(APPLICATION);
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
-        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses);
+        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses, exitReleases);
     }
 
     @Test
@@ -1445,24 +1616,66 @@ class PayrollCreditServiceTest {
         assertThat(List.of(october31, november2)).extracting(PayrollCredit::getPayrollYearMonth)
                 .containsOnly(NOVEMBER);
         assertThat(List.of(october31, november2)).extracting(PayrollCredit::getStatus)
-                .containsOnly(PayrollCreditStatus.OPEN);
+                .containsOnly(PayrollCreditStatus.RELEASED);
         assertThat(october31.getCreditDate()).isEqualTo(LocalDate.of(2026, 10, 31));
     }
 
     @Test
-    void release_intoAMonthWhoseEarningsAreClosed_startsTheCreditsEarningsClosedWithItsClose() {
-        UUID close = id("November's close");
-        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, close);
-        PayrollCredit held = heldCredit(DATE);
+    void release_ofSalaryCredits_intoAnOpenMonth_withNoExit_makesThemPending() {
+        PayrollCredit held = heldSalaryCredit(DATE);
         when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
                 .thenReturn(List.of(held));
         when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of());
 
         service.releaseHeldCredits(APPLICATION);
 
-        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.EARNINGS_CLOSED);
-        assertThat(held.getPayrollMonthCloseId()).isEqualTo(close);
+        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(held.getReleaseKind()).isNull();
+        assertThat(held.getReleasedAt()).isNull();
         assertThat(held.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+    }
+
+    @Test
+    void release_ofSalaryCredits_intoAReleasedMonth_releasesThemWithTheirMonth() {
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED, id("November's close"));
+        PayrollCredit held = heldSalaryCredit(DATE);
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(held));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of());
+
+        service.releaseHeldCredits(APPLICATION);
+
+        assertThat(held.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(held.getReleaseKind()).isEqualTo(ReleaseKind.MONTH_RELEASE);
+        assertThat(held.getReleasedAt()).isEqualTo(NOW);
+        assertThat(held.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+    }
+
+    @Test
+    void release_ofSalaryCredits_appliesTheExitMarkerToEachCreditsOwnDay_readUnderTheAssignmentLock() {
+        // The vacancy ended on 9 November and that date has passed: the day up to it is released at the exit, the day
+        // after it (worked on an extension not yet ended) waits for its month's release.
+        exitMarker(LocalDate.of(2026, 11, 9));
+        PayrollCredit november9 = heldSalaryCredit(LocalDate.of(2026, 11, 9));
+        PayrollCredit november10 = heldSalaryCredit(DATE);
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(november9, november10));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of());
+
+        service.releaseHeldCredits(APPLICATION);
+
+        InOrder order = inOrder(credits, exitReleases, monthCloses);
+        order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        order.verify(credits).findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION,
+                PayrollCreditStatus.HELD);
+        order.verify(exitReleases).findByVacancyApplicationId(APPLICATION);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        verify(exitReleases, times(1)).findByVacancyApplicationId(any());
+        verify(exitReleases, never()).save(any());
+        assertThat(november9.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(november9.getReleaseKind()).isEqualTo(ReleaseKind.EXIT);
+        assertThat(november10.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(november10.getReleaseKind()).isNull();
     }
 
     @Test
@@ -1483,6 +1696,128 @@ class PayrollCreditServiceTest {
         // Nothing is counted in the running totals or given back (AI-15: one-time deductions stay used), and no month
         // is locked: a forfeited credit is never paid in any month.
         verifyNoInteractions(totalsRepository, statutoryLines, deductions, monthCloses);
+    }
+
+    // =================================================================================================================
+    // The release at the worker's exit (plan §18 AJ-21, AR-10, AR-11)
+    // =================================================================================================================
+
+    @Test
+    void releaseAtExit_whenTheAssignmentEnded_recordsTheExit_locksItsPendingMonthsOldestFirst_thenReleasesInOneUpdate() {
+        when(credits.findPendingMonthsOfAssignment(APPLICATION, null))
+                .thenReturn(List.of(companyMonth(OCTOBER), companyMonth(NOVEMBER)));
+        when(credits.releasePendingOfAssignment(APPLICATION, null, NOW, "system")).thenReturn(3);
+
+        assertThat(service.releaseAtExit(APPLICATION, null)).isEqualTo(3);
+
+        ArgumentCaptor<PayrollExitRelease> saved = ArgumentCaptor.forClass(PayrollExitRelease.class);
+        InOrder order = inOrder(credits, exitReleases, monthCloses);
+        order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        order.verify(exitReleases).findByVacancyApplicationId(APPLICATION);
+        order.verify(exitReleases).save(saved.capture());
+        order.verify(credits).findPendingMonthsOfAssignment(APPLICATION, null);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, OCTOBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(credits).releasePendingOfAssignment(APPLICATION, null, NOW, "system");
+        assertThat(saved.getValue().getVacancyApplicationId()).isEqualTo(APPLICATION);
+        assertThat(saved.getValue().getExitKind()).isEqualTo(ExitKind.ENDED);
+        assertThat(saved.getValue().getReleasedThrough()).isNull();
+        // The month's own state is never read or changed, and no month is locked exclusively.
+        verify(monthCloses, never()).findStatusByCompanyIdAndPeriodMonth(any(), any());
+        verify(monthCloses, never()).lockMonthForClose(any(), any());
+        verifyNoInteractions(totalsRepository, statutoryLines, deductions, rulesLoader);
+    }
+
+    @Test
+    void releaseAtExit_whenAVacancyEndDatePassed_recordsThatDate_andReleasesTheDaysUpToIt() {
+        LocalDate endDate = LocalDate.of(2026, 11, 9);
+        when(credits.findPendingMonthsOfAssignment(APPLICATION, endDate)).thenReturn(List.of(companyMonth(NOVEMBER)));
+        when(credits.releasePendingOfAssignment(APPLICATION, endDate, NOW, "system")).thenReturn(2);
+
+        assertThat(service.releaseAtExit(APPLICATION, endDate)).isEqualTo(2);
+
+        ArgumentCaptor<PayrollExitRelease> saved = ArgumentCaptor.forClass(PayrollExitRelease.class);
+        verify(exitReleases).save(saved.capture());
+        assertThat(saved.getValue().getExitKind()).isEqualTo(ExitKind.VACANCY_END_DATE);
+        assertThat(saved.getValue().getReleasedThrough()).isEqualTo(endDate);
+        verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+    }
+
+    @Test
+    void releaseAtExit_whenTheExitIsAlreadyRecorded_changesNothing_andReturnsZero() {
+        // A repeat, an outbox retry, or the exit listener and the walk racing each other.
+        exitMarker(null);
+
+        assertThat(service.releaseAtExit(APPLICATION, null)).isZero();
+        assertThat(service.releaseAtExit(APPLICATION, LocalDate.of(2026, 11, 30))).isZero();
+
+        verify(credits, times(2)).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        verify(exitReleases, never()).save(any());
+        verify(credits, never()).findPendingMonthsOfAssignment(any(), any());
+        verify(credits, never()).releasePendingOfAssignment(any(), any(), any(), any());
+        verifyNoInteractions(monthCloses);
+    }
+
+    @Test
+    void releaseAtExit_neverNarrowsARecordedEndDate() {
+        LocalDate november30 = LocalDate.of(2026, 11, 30);
+        PayrollExitRelease marker = exitMarker(november30);
+
+        assertThat(service.releaseAtExit(APPLICATION, LocalDate.of(2026, 11, 15))).isZero();
+
+        assertThat(marker.getExitKind()).isEqualTo(ExitKind.VACANCY_END_DATE);
+        assertThat(marker.getReleasedThrough()).isEqualTo(november30);
+        verify(exitReleases, never()).save(any());
+        verify(credits, never()).releasePendingOfAssignment(any(), any(), any(), any());
+        verifyNoInteractions(monthCloses);
+    }
+
+    @Test
+    void releaseAtExit_aLaterEndDate_widensTheRecordedOne_andReleasesUpToTheNewDate() {
+        // The vacancy was extended past its first end date, and the new date has now passed too.
+        LocalDate november30 = LocalDate.of(2026, 11, 30);
+        PayrollExitRelease marker = exitMarker(LocalDate.of(2026, 10, 31));
+        when(credits.findPendingMonthsOfAssignment(APPLICATION, november30)).thenReturn(List.of(companyMonth(NOVEMBER)));
+        when(credits.releasePendingOfAssignment(APPLICATION, november30, NOW, "system")).thenReturn(20);
+
+        assertThat(service.releaseAtExit(APPLICATION, november30)).isEqualTo(20);
+
+        assertThat(marker.getExitKind()).isEqualTo(ExitKind.VACANCY_END_DATE);
+        assertThat(marker.getReleasedThrough()).isEqualTo(november30);
+        verify(exitReleases).save(marker);
+    }
+
+    @Test
+    void releaseAtExit_whenTheAssignmentEndsAfterAnEndDateRelease_widensTheMarkerToEnded() {
+        PayrollExitRelease marker = exitMarker(LocalDate.of(2026, 10, 31));
+        when(credits.findPendingMonthsOfAssignment(APPLICATION, null)).thenReturn(List.of(companyMonth(NOVEMBER)));
+        when(credits.releasePendingOfAssignment(APPLICATION, null, NOW, "system")).thenReturn(1);
+
+        assertThat(service.releaseAtExit(APPLICATION, null)).isEqualTo(1);
+
+        assertThat(marker.getExitKind()).isEqualTo(ExitKind.ENDED);
+        assertThat(marker.getReleasedThrough()).isNull();
+        verify(exitReleases).save(marker);
+    }
+
+    @Test
+    void releaseAtExit_withNothingPending_stillRecordsTheExit_butLocksNoMonth_andUpdatesNothing() {
+        // A credit written after this commits (a late approval) reads the marker and starts RELEASED.
+        assertThat(service.releaseAtExit(APPLICATION, null)).isZero();
+
+        verify(exitReleases).save(any(PayrollExitRelease.class));
+        verify(credits, never()).releasePendingOfAssignment(any(), any(), any(), any());
+        verifyNoInteractions(monthCloses);
+    }
+
+    @Test
+    void releaseAtExit_insideARepeatableReadTransaction_isRefused_beforeAnyLock() {
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ);
+
+        assertThatThrownBy(() -> service.releaseAtExit(APPLICATION, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("READ COMMITTED");
+        verifyNoInteractions(credits, exitReleases, monthCloses);
     }
 
     @Test

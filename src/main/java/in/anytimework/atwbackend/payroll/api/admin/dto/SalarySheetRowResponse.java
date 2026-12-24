@@ -32,11 +32,18 @@ public record SalarySheetRowResponse(
         List<SalarySheetRowView.Statutory> statutory,
         BigDecimal totalDeductions,
         @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
-        BigDecimal totalNet
+        BigDecimal totalNet,
+        @Schema(description = "The part of the net still Pending: Salary pay waiting for its month's release or the "
+                + "worker's exit. Rounded up to the paisa on its own, so with releasedNet it can differ from totalNet "
+                + "by a paisa.")
+        BigDecimal pendingNet,
+        @Schema(description = "The part of the net Released (officially credited). Rounded up to the paisa on its "
+                + "own.")
+        BigDecimal releasedNet
 ) {
     public static SalarySheetRowResponse from(SalarySheetRowView v) {
         return new SalarySheetRowResponse(v.workerId(), v.workerCode(), v.workerName(), v.creditDaysCount(),
                 v.totalGross(), v.earnings(), v.totalToFunds(), v.totalWorkerStatutory(), v.totalCompanyStatutory(),
-                v.statutory(), v.totalDeductions(), v.totalNet());
+                v.statutory(), v.totalDeductions(), v.totalNet(), v.pendingNet(), v.releasedNet());
     }
 }

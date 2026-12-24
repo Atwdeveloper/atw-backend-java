@@ -9,9 +9,8 @@ import java.util.UUID;
 
 /**
  * Spec §9.4 pay slip, built from the credit lines (design §20.4): one ATW slip per worker per month, across every
- * company the worker had credits at that month (not one per company). Only payable credits count (OPEN,
- * EARNINGS_CLOSED, PENDING_WALLET_CREDIT): a HELD credit (unpaid trial not decided yet) and a FORFEITED one are left
- * out (plan §18 AI-18).
+ * company the worker had credits at that month (not one per company). Only payable credits count (PENDING and
+ * RELEASED): a HELD credit (unpaid trial not decided yet) and a FORFEITED one are left out (plan §18 AI-18).
  *
  * <p>The month is the payroll month: the slip holds the credits paid in it. Normally those are the days worked in it;
  * a day of an earlier month credited, or released from HELD, after that month was fully closed is paid here too, and a
@@ -31,6 +30,10 @@ import java.util.UUID;
  * @param deductions       one per worker deduction applied this month, with its payslip name and reason
  * @param totalToFunds     the part of the gross paid into the funds instead of the wallet
  * @param totalNet         to the wallet: gross − worker statutory − to funds − deductions
+ * @param totalPendingNet  the part of the net still Pending (Salary pay waiting for its month's release or the
+ *                         worker's exit), a month total rounded up on its own
+ * @param totalReleasedNet the part of the net Released, a month total rounded up on its own; with
+ *                         {@code totalPendingNet} it can differ from {@code totalNet} by a paisa
  * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals)
  */
 public record PayslipView(
@@ -48,6 +51,8 @@ public record PayslipView(
         BigDecimal totalDeductions,
         BigDecimal totalToFunds,
         BigDecimal totalNet,
+        BigDecimal totalPendingNet,
+        BigDecimal totalReleasedNet,
         List<PayrollCreditView> lineItems
 ) {
 

@@ -41,8 +41,8 @@ those.
 >   overtime), never more than the time from the scheduled shift end (or the check-in, when later) to the
 >   check-out (and nothing when that time is within the grace or below the "starts after" hours).
 > - **Trial:** a trial day is a normal credit with `trial = true` (the `TRIAL` credit type is gone). An unpaid
->   trial keeps its credits `HELD`; **passed → released** (`OPEN`), **not passed when the assignment
->   finishes → forfeited**.
+>   trial keeps its credits `HELD`; **passed → released** (`OPEN`; since step 1i `PENDING` or `RELEASED`, §4.10),
+>   **not passed when the assignment finishes → forfeited**.
 > - **Settle:** the sweep runs the attendance close-out first, credits up to **yesterday**, reports failures
 >   and waiting days, and keeps visiting an assignment until it is **settled** (finished, every day credited,
 >   no `HELD` credit left).
@@ -183,10 +183,37 @@ those.
 >   (not a week-off) that the worker didn't work, with a whole EL day left; otherwise the leave is approved unpaid (§3.4). These
 >   rules aren't in the spec and wait for your confirmation (§6).
 > - **No job closes a month:** both closes stay admin actions (§4.10); AJ-20's release on billing day is step 1i.
+>   *(Since step 1i the nightly job releases last month on billing day when nobody did; it still never fully
+>   closes a month.)*
 >
 > §1, §3.2–§3.5, §3.7, §4.2, §4.4, §4.8, §4.10, §4.11, §5 and §6 below are updated. Operations (the optional
 > settings, reading `scheduled_job`, the dead letters): `HANDOVER.md`, "Background jobs". The decisions:
 > `docs/payroll-redesign-plan.md` §18.
+
+> **Payroll redesign step 1i (24 Dec 2026) — Salary money: Pending and Released** (plan §18 AJ-19 to AJ-22 and
+> AR; migration `V82`). What changed, in short:
+> - **A credit's `status` is its money state:** `HELD` (an unpaid trial's pay, not payable yet), `PENDING` (Salary
+>   pay waiting), `RELEASED` (officially credited; the future wallet reads these) or `FORFEITED`. `OPEN`,
+>   `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are gone, and so is the credit's `payroll_month_close_id`; new
+>   columns `vacancy_type`, `released_at` and `release_kind` (`AT_ONCE`, `MONTH_RELEASE`, `EXIT`) (§4.8, §4.11).
+> - **Daily, Hourly and Piece Rate pay is Released at once; Salary pay waits** (every credit of a Salary
+>   assignment, its overtime and week-off work too) until its month is released or the worker leaves (§4.10).
+> - **"Release last month"** is the existing close-earnings action, now safe to press twice (`200`,
+>   `changed: false`), for one company or, new, for all companies at once; a new month overview lists one month's
+>   companies with their Pending and Released pay (§4.10).
+> - **The nightly job gets a fourth step, the Salary release:** on billing day at 01:00, last month is released for
+>   every company nobody released. Each nightly step now runs even when an earlier one fails (§1).
+> - **Release at exit:** when a Salary assignment ends, or its vacancy's end date passes, its Pending pay is
+>   released at once, by a new listener (`attendance.release-pay-at-exit`) and by the nightly walk; only that
+>   assignment's pay (§4.10).
+> - **Close fully** needs a released month and its billing day, and moves no credit; a month in the wrong state now
+>   gets a clear `422` instead of a `500` (§4.10).
+> - **Billing day** takes 2 to 7 (it was 2 to 28) until the lawyer answers on the payment deadlines (§4.2).
+> - **"Released" is not "paid out":** no wallet exists yet, so no money moves.
+>
+> §1, §4.2, §4.8, §4.10, §4.11, §5 and §6 below are updated. API: `docs/payroll-api.md` ("Breaking changes in step
+> 1i"). Operations: `HANDOVER.md`, "Background jobs". The decisions, your six answers and the known limits:
+> `docs/payroll-redesign-plan.md` §18 AR.
 
 ---
 
@@ -250,7 +277,7 @@ outbox timer is `OutboxMaintenanceJob` → `OutboxMaintenance` (in `shared/outbo
 | When (India time) | Job (its `scheduled_job` name) | What it does |
 |---|---|---|
 | Every hour, at 5 past | Forgotten check-outs (`attendance.forgotten-checkouts`) | Flags as a forgotten check-out every open day (checked in, never checked out) whose check-out has closed, pre-filled for an approver, and every open day of an ended assignment (§3.3). A 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| Every night, at 01:00 | Nightly (`attendance.nightly`) | In this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, trial release and forfeit, crediting what the events left behind, settling (§4.4). |
+| Every night, at 01:00 | Nightly (`attendance.nightly`) | Four steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all four again. |
 | Every 15 minutes | Outbox (`outbox.maintenance`) | Retries the after-commit events whose listener failed (a day's credit, an ending's forgotten check-outs, an email, a KYC result) with a back-off, moves the hopeless ones to `event_publication_dead_letter`, and deletes finished ones after 7 days (§4.4). |
 
 **One app copy at a time.** Azure can run several copies of the app, and every copy's timer fires.
@@ -1218,7 +1245,7 @@ step 1h-4). The ones this guide's flows read:
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
 | `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
 | `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
-| `BILLING_DAY` | the 5th ("5 of the month"; whole number, 2–28; `V81`, step 1h-4) | the billing-day approvals: on the first night on or after this day (01:00) the system approves the attendance requests still pending from earlier months (§1, §3.3). Plan §18 AJ-20 chose the 5th (the spec says the 3rd); step 1i will read it for the salary release too |
+| `BILLING_DAY` | the 5th ("5 of the month"; whole number, 2–7 since step 1i (2–28 before, plan §18 AR-24, until the lawyer answers on the Code on Wages deadlines); `V81`, step 1h-4) | the billing-day approvals: on the first night on or after this day (01:00) the system approves the attendance requests still pending from earlier months (§1, §3.3); since step 1i the same night releases last month's Salary pay for every company nobody released, and a month can be fully closed only from this day (§4.10). Its "used for" text: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month's Salary pay if nobody did. A month can be fully closed from its billing day." Plan §18 AJ-20 chose the 5th (the spec says the 3rd) |
 
 **The overtime warning (since step 1h-4, plan §18 AO-Q2's reverse case).** Lowering
 `FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, or raising `EARLIEST_CHECK_IN_HOURS`, shrinks the check-out window, so a
@@ -1364,6 +1391,10 @@ One run does this (full API: `docs/attendance-api.md` §4.6):
    * **The settled mark** (since step 1h-3, AP-5) moves forward over the unbroken run of settled days the walk
      began with and stops before the first day that isn't; it is moved also when a day fails, before the failure
      is reported.
+   * **Release at exit** (since step 1i, §4.10): a Salary assignment that ended, or whose vacancy's end date has
+     passed, first gets its exit marker and its covered `PENDING` credits released (`EXIT`), before the trial
+     release and before settling, so a settled Salary assignment always has its marker. A failure here counts as
+     the assignment's problem for the run, and it isn't settled that run.
    * **Trial** (§4.8): an unpaid trial that has been passed gets its `HELD` credits released before the walk, and
      (since step 1h-3) again after a walk that made credits.
    * **Settle:** once every day of the window was walked — its last day only after that day's shift has ended,
@@ -1537,11 +1568,13 @@ since step 1h-4) and, since step 1h-3, by each day-final event (release only): o
 pay context (a trial already passed has its `HELD` credits released before the day is credited) and again after
 the day is credited:
 
-* **Passed** → every `HELD` credit for that assignment flips to `OPEN` (now payable), oldest month first, and
+* **Passed** → every `HELD` credit for that assignment is released (now payable), oldest month first, and
   their capped statutory lines are added to the running totals then. Since step 1h-3 (plan §18 AP-2) a `HELD`
   credit's `payroll_month` is provisional: on release each moves into the first month, from its own payroll
-  month on, that isn't fully closed, its running totals are added in that month, and it becomes
-  `EARNINGS_CLOSED` at once when that month's earnings are already closed.
+  month on, that isn't fully closed, and its running totals are added in that month. Since step 1i its new
+  money state follows the start rule (§4.10): Daily, Hourly or Piece Rate pay becomes `RELEASED` (`AT_ONCE`);
+  Salary pay becomes `RELEASED` (`MONTH_RELEASE`) when that month is already released, `RELEASED` (`EXIT`) when
+  the worker's exit covers the day, and `PENDING` otherwise.
 * **Not passed when the assignment finishes** (it ended, or the vacancy's end date passed) → every `HELD` credit
   is `FORFEITED` — the worker loses that pay permanently (**a deliberate business rule you confirmed**, not a
   default I chose). One-time deductions taken by those credits stay used up.
@@ -1579,54 +1612,102 @@ day's own credit still pays the hours (plan §18 AJ-14, AL-3).
 A worker-level anomaly is raised **once while unresolved**; a unique partial index makes this safe even when two
 sweeps run at the same time.
 
-### 4.10 Month close — the two-step close
+### 4.10 Month close — the release and the full close
 
-`payroll_month_close`, one row per (company, calendar month), per Sec 9.2:
+`payroll_month_close`, one row per (company, calendar month), per Sec 9.2. Since step 1i (plan §18 AR) its first
+step is the **release** ("Release last month"), and the full close moves no credit:
 
 ```
-OPEN  ──closeEarnings()──→  EARNINGS_CLOSED  ──closeFully()──→  FULLY_CLOSED (terminal)
-"1st, 10:00: no new            "3rd, billing: remaining items
- attendance for the month"      system-approved; salary sheets,
-                                 ECR, ESIC file, invoice generated"
+OPEN  ──release (closeEarnings)──→  EARNINGS_CLOSED, shown "Released"  ──closeFully()──→  FULLY_CLOSED (terminal)
+Salary pay PENDING                   Salary pay RELEASED                                   nothing more counts
+                                     from the 1st (an admin), or at 01:00                  from billing day (an admin)
+                                     on billing day (the nightly job)
 ```
 
-Both steps are explicit admin-triggered actions (no scheduler decides *when* the 1st/3rd has "arrived" —
-that's an operational decision, not something this code assumes), but since step 1h-3 only a month that has ended
-(India time) can be closed: an earlier call is `422 BUSINESS_RULE_VIOLATION` "December 2026 hasn't ended yet, so
-it can't be closed. Its earnings can be closed from 1 Jan 2027." (plan §18 AP-7; `PayrollMonthCloseService`,
-checked after the company and before the state). `closeEarnings` moves every still-`OPEN` credit **paid in the
-month** (its `payroll_month`, since step 1h-3) to `EARNINGS_CLOSED`; `closeFully` moves everything paid in the
-month not already `PENDING_WALLET_CREDIT` (i.e. `OPEN` *or* `EARNINGS_CLOSED`) to `PENDING_WALLET_CREDIT` — named
-for what *should* happen next (an actual wallet credit), since no Wallet module exists yet to actually move
-money. TRRN/challan filing details (government portal reconciliation) are recorded manually afterward — never
-computed, since this codebase can't see a government portal.
+**The money states (since step 1i, plan §18 AR-1 to AR-3).** Every credit's `status` is its money state, decided
+when the credit is written, under the locks the writer already takes:
 
-**Billing day since step 1h-4.** The diagram's "remaining items system-approved" now happens by itself, apart
-from the closes: on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the
-5th; the spec's §9.4 says the 3rd, plan §18 AJ-20), the nightly job approves every attendance request still
-pending about an earlier month as `SYSTEM_APPROVED` (§3.3). It closes nothing: both closes stay the admin
-actions above, and a day it makes final is credited like any other late day (the payroll month, below). AJ-20's
-salary release on billing day is step 1i.
+* `HELD`: an unpaid trial's pay, not decided yet (§4.8);
+* Daily, Hourly or Piece Rate pay: `RELEASED` at once (`release_kind = AT_ONCE`);
+* Salary pay (every credit of a Salary assignment: `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`): `RELEASED`
+  (`MONTH_RELEASE`) when its payroll month is already released; else `RELEASED` (`EXIT`) when the worker's exit
+  marker covers the day; else `PENDING`;
+* `FORFEITED`: the unpaid trial failed (§4.8).
+
+The key is the credit's own `vacancy_type`, copied from the vacancy when the credit is written. `released_at` and
+`release_kind` are filled exactly when a credit is `RELEASED`. A `PENDING` credit only ever sits in a payroll
+month that is still `OPEN` (or has no close row yet). Pending and Released amounts are **net** pay (after PF, ESIC,
+the funds and deductions); the month view, the overview, the payslip and the salary sheet add each worker's month
+total rounded up to the paisa. **"Released" means officially credited, not paid out:** no Wallet module exists
+yet to move money (the future wallet reads the `RELEASED` credits).
+
+**The release ("Release last month"; `PayrollMonthCloseService.closeEarnings` → `MonthReleaser`).** An admin can
+release a month from 00:00 India time on the 1st of the next month (an earlier call is `422
+BUSINESS_RULE_VIOLATION` "December 2026 hasn't ended yet, so it can't be released or closed. It can be released
+from 1 Jan 2027."), for one company, or for all companies at once (`closeEarningsForAllCompanies`: each company in
+its own transaction; failures are listed, not fatal). It takes the month's exclusive lock, finds or creates the
+close row, moves it to `EARNINGS_CLOSED` (recording who: `earnings_closed_by_admin_id`, empty for the System), and
+turns every `PENDING` credit of the company **paid in the month** (its `payroll_month`) into `RELEASED`
+(`MONTH_RELEASE`) with **one bulk UPDATE**. Pressing it again is harmless (`200`, `changed: false`). If nobody
+releases a month by billing day, the nightly job does, at 01:00 that day (its Salary release step, §1), with the
+System as the actor. *Example:* with billing day 5, nothing happens for December on 4 Jan; at 01:00 on 5 Jan
+December is released for every company nobody released. A release always runs its bulk UPDATE, even on a month
+already released, and logs a WARN if it finds Pending credits there (it never should).
+
+**The full close (`closeFully`).** Allowed only once the month is released, and only from its billing day (the
+`BILLING_DAY` in force today, in the month after):
+
+* before billing day: `422` "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then
+  companies can still approve its attendance, and on billing day the system approves what is left.";
+* not released yet: `422` "December 2026 can't be fully closed yet: it hasn't been released. Release it first
+  ("Release last month"): that closes its earnings and releases its Salary pay.";
+* already fully closed: `200` with `changed: false` (checked before the billing-day rule).
+
+It moves **no** credit (none is Pending after the release, and later credits of a released month start
+Released) and records `fully_closed_by_admin_id`. It is always an admin action; the nightly job never does it.
+TRRN/challan filing details (government portal reconciliation) are recorded manually afterward — never computed,
+since this codebase can't see a government portal.
+
+**Release at exit (since step 1i, plan §18 AR-10, AR-11, AR-22).** When a Salary worker leaves, that assignment's
+Pending pay is released at once (`RELEASED`, `EXIT`). `payroll_exit_release` holds one marker per assignment:
+`ENDED` (every day) when the assignment ends, or `VACANCY_END_DATE` (through the vacancy's end date) when that
+date passes. Two triggers: the listener `ReleasePayAtExitListener` (id `attendance.release-pay-at-exit`, in the
+Attendance module because payroll can't listen to vacancy events) on `VacancyAssignmentEndedEvent`, Salary
+assignments only; and the nightly walk, before the trial release and settling. The marker is only ever widened,
+under payroll's assignment lock, and credits written later for covered days start `RELEASED` (`EXIT`). A vacancy
+extension makes the days after the marker's date `PENDING` again, until the new end date passes or the assignment
+ends. Only that assignment's pay is released, not the worker's other assignments'. Suspending a company ends no
+assignment, so its workers' Pending waits for the monthly release until Phase 2 (plan §18 AR-25).
+
+**Billing day since step 1h-4.** The diagram's "remaining items system-approved" happens by itself: on the first
+night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th; the spec's §9.4 says the
+3rd, plan §18 AJ-20), the nightly job approves every attendance request still pending about an earlier month as
+`SYSTEM_APPROVED` (§3.3), and a day it makes final is credited like any other late day (in a released month it
+starts Released). Since step 1i the same night then releases last month (above).
 
 Once `FULLY_CLOSED`, a month can never be reopened — any correction becomes a **new** credit in a **later**
 month (the `CORRECTION` credit type is seeded for this but not yet wired up).
 
 **Late credits and the payroll month** (since step 1h-3, plan §18 AP-2; it replaces step 1f's AI-24 rule, which
-created a late credit `OPEN` inside the closed month for good). Every credit keeps its work date (`credit_date`,
-which picks the rates and settings) and gets a **payroll month** (`payroll_month`), picked by `PayrollMonths` when
-it is written: the work month, unless the company has already fully closed it — then the first later month that
-isn't. A credit made while its month's earnings are closed (after the earnings close, before the full close)
-still counts in that month and starts `EARNINGS_CLOSED` with that month's close, so the full close moves it. So a
-month the company has fully closed never gets a new credit of that company, and its salary sheet and ECR/ESIC
-file never change; a worker's pay slip spans every company the worker had credits under, so it can still change
-while another of them hasn't fully closed the month. The closes, those three reports and the PF running totals go
-by `payroll_month`; the earning calendar stays by work date.
+created a late credit inside the closed month for good). Every credit keeps its work date (`credit_date`, which
+picks the rates and settings) and gets a **payroll month** (`payroll_month`), picked by `PayrollMonths` when it is
+written: the work month, unless the company has already fully closed it — then the first later month that isn't.
+A credit made while its month is released (after the release, before the full close) still counts in that month
+and, since step 1i, starts `RELEASED`. A Salary credit paid in a later month because its own month was fully
+closed is `PENDING` there until that month's release (plan §18 AR-20). So a month the company has fully closed
+never gets a new credit of that company, and its salary sheet and ECR/ESIC file never change; a worker's pay slip
+spans every company the worker had credits under, so it can still change while another of them hasn't fully
+closed the month. The closes, those three reports and the PF running totals go by `payroll_month`; the earning
+calendar stays by work date.
 
 **Locking.** `PayrollMonths` locks each month it looks at in **shared** mode (`lockMonthForCredit`, a
-transaction-level advisory lock, `pg_advisory_xact_lock_shared`) before reading its state, and a close takes the
-same lock **exclusively**: a credit and the close of its month never overlap. A credit that waited for a close
-reads the state the close committed (so it must run in READ COMMITTED — `PayrollMonths` refuses an older
-snapshot), and a close that waited for the credits being written moves them too.
+transaction-level advisory lock, `pg_advisory_xact_lock_shared`) before reading its state, and a release or full
+close takes the same lock **exclusively**: a credit and the release of its month never overlap, so a credit either
+commits `PENDING` before the release (which then releases it) or sees the released month and starts `RELEASED`. A
+credit that waited for a close reads the state the close committed (so it must run in READ COMMITTED —
+`PayrollMonths` refuses an older snapshot, and so does the release). The release at exit takes payroll's
+assignment lock, then the months' locks in shared mode, oldest first (the global order: the day lock → the
+attendance row → its requests → payroll's assignment lock → the payroll month locks).
 
 ### 4.11 Database tables — Payroll module
 
@@ -1687,6 +1768,7 @@ on the new engine).
 | `credit_date` | DATE | the day worked (the work date): it picks the rates, minimum wage and settings |
 | `payroll_month` | DATE NOT NULL | **`V79`, step 1h-3:** the 1st of the month the credit is paid in (its pay slip, salary sheet, ECR/ESIC file and month close): the work month, or the first later month that wasn't fully closed when the credit was made or released (§4.10). CHECKs `chk_payroll_credit_payroll_month_is_month_start` and `chk_payroll_credit_payroll_month_not_before_work_month`; `V79` set every existing row to its work month |
 | `credit_type` | VARCHAR(20) | `DAY`/`SALARY_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`FESTIVAL_WORK`(not produced yet)/`CORRECTION`(Phase 2) — `TRIAL` and `FESTIVAL` are gone |
+| `vacancy_type` | VARCHAR(20) NOT NULL | **`V82`, step 1i:** the vacancy type the credit was paid under (`SALARY`/`DAILY`/`HOURLY`/`PIECE_RATE`), copied from the vacancy when the credit is written and never changed. The key of the money state (§4.10). CHECKs: `SALARY_DAY` only on `SALARY`, `DAY` only on the other types; `PENDING` only on `SALARY`; `AT_ONCE` only on the other types |
 | `trial` | BOOLEAN NOT NULL | the day is inside the vacancy's trial window (a label; payability is `status`) |
 | `vacancy_pay_structure_id` + `pay_structure_version_id` | UUID NOT NULL | the vacancy lock period and its Pay Structure version (one composite FK → `vacancy_pay_structure`, `RESTRICT`) |
 | `minimum_wage_rate_id` | UUID NOT NULL | FK → `minimum_wage_rate`, `RESTRICT` — the minimum wage in force |
@@ -1699,8 +1781,8 @@ on the new engine).
 | `overtime_minutes` | INT nullable | set (> 0) on every `OVERTIME` credit and on no other (CHECK) |
 | `settings_snapshot` | JSONB NOT NULL | the settings and facts the engine used (for "explain this credit later") |
 | `corrects_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` — Phase 2 corrections |
-| `status` | VARCHAR(20) default `OPEN` | `HELD`/`OPEN`/`EARNINGS_CLOSED`/`PENDING_WALLET_CREDIT`/`FORFEITED` |
-| `payroll_month_close_id` | UUID nullable | FK → `payroll_month_close`, `SET NULL` |
+| `status` | VARCHAR(20) NOT NULL, no default | **the money state since `V82` (step 1i):** `HELD`/`PENDING`/`RELEASED`/`FORFEITED` (§4.10). The old `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` were mapped by `V82` (plan §18 AR-18) and the `'OPEN'` default dropped |
+| `released_at` / `release_kind` | TIMESTAMPTZ / VARCHAR(20), nullable | **`V82`, step 1i:** when and why the credit was released: `AT_ONCE` (Daily, Hourly, Piece Rate), `MONTH_RELEASE` (Salary, with its month) or `EXIT` (Salary, at the worker's exit). Set exactly when `status = RELEASED` (CHECK) |
 | UNIQUE (`vacancy_application_id`, `credit_date`, `credit_type`) | | the crediting's idempotency key (events and the sweep alike) — never double-credits the same day; since step 1h-3 it also answers the credited-day lock's "does this assignment have a credit on this date?" |
 | audit columns | | |
 
@@ -1711,10 +1793,20 @@ Added by `V79` (step 1h-3): the indexes `idx_payroll_credit_worker_payroll_month
 `credit_date`: a pay slip, oldest work date first) and `idx_payroll_credit_company_payroll_month` (`company_id`,
 `payroll_month`: the month close, salary sheet and ECR/ESIC file).
 
+Changed by `V82` (step 1i, plan §18 AR-16): `payroll_month_close_id` and its foreign key are dropped (a credit's
+company and payroll month already name its month's close row). `idx_payroll_credit_company_payroll_month` is
+replaced by `idx_payroll_credit_payroll_month_company` (`payroll_month`, `company_id`: every company-and-month
+lookup, and one month's companies for the overview and the releases), and the partial index
+`idx_payroll_credit_pending` (`payroll_month`, `company_id`) `WHERE status = 'PENDING'` finds the months still
+holding Pending pay. The exit release uses the unique (assignment, date, type) key.
+
 **Example row** for the Daily ₹1,000 example in §4.5 (a worked day, outside the trial, ₹50 Food deduction):
 `credit_type=DAY`, `trial=false`, `gross_amount=1000.000000`, `worker_statutory_total=63.750000`,
 `company_statutory_total=105.300000`, `fund_total=0.000000`, `total_deductions_applied=50.000000`,
-`net_amount=886.250000`, `min_wage_top_up=0.000000`, `below_minimum_wage=false`, `status=OPEN`.
+`net_amount=886.250000`, `min_wage_top_up=0.000000`, `below_minimum_wage=false`, `vacancy_type=DAILY`,
+`status=RELEASED`, `release_kind=AT_ONCE`, `released_at` = when it was credited. (The same day on a Salary
+vacancy: `credit_type=SALARY_DAY`, `vacancy_type=SALARY`, `status=PENDING`, no release time or kind, until its
+month is released or the worker leaves.)
 
 #### `payroll_credit_earning` — one earning line per component (`V74`)
 
@@ -1751,7 +1843,8 @@ One row per (worker, month, statutory row with a wage ceiling — Employee PF to
 (NUMERIC(14,6)). Created on first use and locked (`SELECT … FOR UPDATE`) by every credit that reads it, so two
 credits of one worker can't both use the same headroom. `HELD` credits are added only when released. Since step
 1h-3 its `period_month` is the credit's **payroll month** (no DDL change), and a released credit is added in the
-month it is released into, as saved (no new cap). An `OPEN` credit of an unpaid trial whose `HELD` credits are
+month it is released into, as saved (no new cap). The money state doesn't change it: a `PENDING` credit counts as
+soon as it is saved, like a `RELEASED` one (step 1i). A payable credit of an unpaid trial whose `HELD` credits are
 still in its payroll month (the trial was passed a moment ago, and their release follows) is therefore worked
 out against them too, so the release can't pass the cap (plan §18 AP-2).
 
@@ -1788,11 +1881,28 @@ credit, never worked out again; the payslip and the earning calendar read it.
 | `id` | UUID PK | |
 | `company_id` | UUID NOT NULL | FK → `company`, `RESTRICT` |
 | `period_month` | DATE | always the 1st of the month |
-| `state` | VARCHAR(20) default `OPEN` | `OPEN`/`EARNINGS_CLOSED`/`FULLY_CLOSED` |
+| `state` | VARCHAR(20) default `OPEN` | `OPEN`/`EARNINGS_CLOSED`/`FULLY_CLOSED`; the screens show `EARNINGS_CLOSED` as "Released" (since step 1i) |
 | `earnings_closed_at` / `fully_closed_at` | TIMESTAMPTZ nullable | match `state` exactly |
+| `earnings_closed_by_admin_id` / `fully_closed_by_admin_id` | UUID nullable | **`V82`, step 1i:** who released / fully closed the month, FK → `admin_user`, `SET NULL`. Empty on a step that happened = the System (the nightly job's release on billing day); months closed before `V82` show System (plan §18 AR-7) |
 | `trrn` / `challan_number` / `challan_filed_at` | nullable | manually admin-entered, never computed |
 | UNIQUE (`company_id`, `period_month`) | | |
 | audit columns | | |
+
+#### `payroll_exit_release` — the release-at-exit marker (`V82`, step 1i)
+
+One row per Salary assignment whose worker has left (plan §18 AR-10, AR-11). Read and written only under payroll's
+assignment lock; only ever widened (a later date, or `ENDED`), never narrowed.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `vacancy_application_id` | UUID NOT NULL | FK → `vacancy_application`, `RESTRICT`; UNIQUE (one marker per assignment, also the lookup index) |
+| `exit_kind` | VARCHAR(20) NOT NULL | `ENDED` (the assignment ended: every day is released) or `VACANCY_END_DATE` (the vacancy's end date passed: the days up to `released_through`) |
+| `released_through` | DATE nullable | the last day released for `VACANCY_END_DATE`; empty exactly when `ENDED` (CHECK) |
+| audit columns | | |
+
+`V82` wrote a marker for every Salary assignment whose worker had already left (ended, or the vacancy's end date
+before the migration day) and released their covered Pending credits.
 
 #### `worker_deduction`
 
@@ -1885,7 +1995,9 @@ payroll_credit:
   worker_statutory_total = the Employee PF + Employee ESIC lines
   fund_total = 0               ← Daily: Bonus and EL are paid with each credit (to the wallet)
   net_amount = gross − worker statutory − fund − deductions (exactly)
-  status = OPEN                ← paid trial, nothing held
+  vacancy_type = DAILY         ← since step 1i: the money state's key
+  status = RELEASED            ← Daily pay is released at once (paid trial, nothing held)
+  release_kind = AT_ONCE, released_at = the moment it was credited
 payroll_credit_earning (one line each): Basic Pay, HRA, Conveyance, Advance bonus, EL
 payroll_credit_statutory (one line each): Employee PF, Employee ESIC (worker);
   Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity (company)
@@ -1903,23 +2015,27 @@ and moves the settled mark to 5 January. Before step 1h-3 this sweep was what ma
 **5. If the trial had been unpaid instead**: credits inside the trial window are saved `status = HELD` while the
 trial isn't passed yet. After each day credited by an event (since step 1h-3) and on each sweep run (every night
 since step 1h-4), `isTrialPassed` is checked again for `app-0001`: once Ramesh's worked time exceeds 4 hours,
-every `HELD` credit flips to `OPEN` in one step, into the first month that isn't fully closed. (In this story
-Ramesh worked almost 9 hours on 5 January, so by the time payroll credits that day the trial is already passed
-and the credit is `OPEN` straight away.) Had the assignment finished before Ramesh passed, the `HELD` credits
+every `HELD` credit is released in one step, into the first month that isn't fully closed, and becomes `RELEASED`
+(Daily pay; a Salary worker's would become `PENDING` until the month is released, §4.10). (In this story Ramesh
+worked almost 9 hours on 5 January, so by the time payroll credits that day the trial is already passed and the
+credit is `RELEASED` straight away.) Had the assignment finished before Ramesh passed, the `HELD` credits
 would have been `FORFEITED` when a nightly sweep settled it.
 
 **6. End of month (Payroll module)**
 
-On 1 February (January has ended; since step 1h-3 an earlier call is refused with `422`) an admin calls
-`closeEarnings` for BlueOak, January 2026 → every `OPEN` credit of that company paid in January
-(`payroll_month = 2026-01-01`, including `credit-0001`) moves to `EARNINGS_CLOSED`. On the 3rd, `closeFully`
-moves everything to `PENDING_WALLET_CREDIT` — waiting for a Wallet module that doesn't exist yet to actually pay
-it out. A January day approved on 2 February still counts in January (its credit starts `EARNINGS_CLOSED`); one
-approved after the full close keeps `credit_date` in January but gets `payroll_month = 2026-02-01`. Since step
-1h-4, at 01:00 on 5 February (Billing day, default the 5th) the nightly job approves, as `SYSTEM_APPROVED`, every
-attendance request still pending about January or earlier (§3.3). BlueOak fully closed January on the 3rd, so
-the credits that follow keep `credit_date` in January but get `payroll_month = 2026-02-01` too. No job closed the
-month: both closes were the admin's actions.
+On 1 February (January has ended; an earlier call is refused with `422`) an admin presses "Release last month"
+(`closeEarnings`) for BlueOak, January 2026 → January becomes `EARNINGS_CLOSED` ("Released"), and every `PENDING`
+credit of that company paid in January (`payroll_month = 2026-01-01`) becomes `RELEASED` (`MONTH_RELEASE`): the pay
+of BlueOak's Salary workers. Ramesh is a Daily worker, so `credit-0001` has been `RELEASED` since his check-out and
+the release doesn't touch it. "Released" means officially credited: no Wallet module exists yet to actually pay it
+out. A January day approved on 2 February still counts in January (its credit starts `RELEASED`). Had nobody
+pressed the button, the nightly job would have released January at 01:00 on 5 February (Billing day, default the
+5th; since step 1i). At 01:00 on 5 February the nightly job also approves, as `SYSTEM_APPROVED`, every attendance
+request still pending about January or earlier (§3.3); those days still count in January and start `RELEASED`.
+From 5 February (billing day; before it the full close is refused) the admin can `closeFully` January, which moves
+no credit. A January day approved after that keeps `credit_date` in January but gets `payroll_month = 2026-02-01`
+(a Salary worker's credit is `PENDING` there until February is released). No job fully closes a month: that is
+always the admin's action.
 
 **7. If Ramesh later quits or is removed** (Vacancy module, `removeWorker`): `app-0001.assignment_ended_at`
 gets set, `vacancy.headcount_filled` drops back to 0, and — since `vac-0001.auto_refill_enabled = true` and
@@ -1931,7 +2047,11 @@ final day is still credited by its event, and the nightly sweeps credit whatever
 leaving day (the removal day if Ramesh has an attendance row that day, else the day before), then stamp
 `app-0001.payroll_settled_at` and stop visiting it; from then on a manual entry for any of its days is refused
 (step 1h-3). The same happens at the
-vacancy's end date (30 June) if Ramesh stays to the end.
+vacancy's end date (30 June) if Ramesh stays to the end. Had Ramesh been a Salary worker, his `PENDING` pay of
+`app-0001` would be released at once when the removal commits (the `attendance.release-pay-at-exit` listener;
+`release_kind = EXIT`), the nightly walk does the same if that was missed, and the days credited after it start
+`RELEASED` too; at the vacancy's end date the walk releases the pay up to that date (since step 1i, §4.10). As a
+Daily worker his pay was already `RELEASED`.
 
 This is the whole loop: **Vacancy decides the deal → Attendance records the facts → Payroll turns facts into
 money**, and endings/removals in either Vacancy or Attendance always flow back through the same
@@ -1975,7 +2095,9 @@ confirmation — collected here in one place since you asked to be told about an
    extra service for them; their optional settings (turning the timers off, changing their times, the outbox
    limits) are in `HANDOVER.md`, "Background jobs". Still on demand only: **month close**, both stages (§4.10):
    a full close can't be undone, and when to close is an operational decision. AJ-20's salary release on billing
-   day is step 1i. `POST /api/v1/admin/payroll/credits/sweep` stays as an optional "Retry now".
+   day is step 1i. `POST /api/v1/admin/payroll/credits/sweep` stays as an optional "Retry now". *(Since step 1i
+   the nightly job also releases last month on billing day when nobody did, and each nightly step runs even when
+   an earlier one fails; the full close stays an admin action, allowed from billing day.)*
 6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
    placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
    the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
@@ -1984,9 +2106,10 @@ confirmation — collected here in one place since you asked to be told about an
    month-close is a new credit in a later month"** are named in the schema/enum but have no wired caller yet
    (festival work waits for the company festival calendar; corrections, the Fixed month-days adjustment and
    EL-leave payouts from the EL fund are Phase 2).
-8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** `PENDING_WALLET_CREDIT`
-   is payroll's current terminal state — correct money is computed and ready, but nothing yet moves it into
-   a worker's wallet or bills the company.
+8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** Since step 1i `RELEASED`
+   is payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`): correct money is computed, released
+   and ready, but nothing yet moves it into a worker's wallet or bills the company. The future wallet must post
+   each `RELEASED` credit exactly once, keyed by the credit's id (not by `released_at` alone).
 9. **A small step 1h-2 question** (also in `docs/attendance-api.md` §7): the approvals queue has no "current
    only" filter (a decided status also lists decisions that are no longer current). Two others are settled: a
    rejected manual entry is excused by any leave application that isn't rejected, pending ones included — the
@@ -2022,7 +2145,9 @@ confirmation — collected here in one place since you asked to be told about an
       either setting.
     * Earned Leave on a leave approval (§3.4): the three conditions (one of the assignment's working days, not a
       week-off; the worker not present that day; a whole EL day left) aren't in the spec and wait for your confirmation; and an
-      EL day drawn by an approval made in advance stays drawn even if the worker then works that day.
+      EL day drawn by an approval made in advance stays drawn even if the worker then works that day. *Your
+      answer, 24 Dec:* that is right; it stays taken unless the leave is cancelled. No leave cancellation exists
+      yet, so it always stays for now; a future cancel action should give the EL day back.
     * An app copy killed during the nightly run holds its lease for up to 2 hours; the 02:00–06:00 timers then
       catch the night up.
     * A due failed event waits behind others only when more than 1,000 failed events are waiting at once: each
@@ -2031,3 +2156,30 @@ confirmation — collected here in one place since you asked to be told about an
     * Database pool sizing and extra `event_publication` indexes for very large volumes are deferred.
     * A future worker "reliability score" must not count the forgotten check-outs the system flags at an
       assignment's ending: they are the system's, not the worker's.
+    * Publishing checks overtime only against the settings in force on the day of publishing, so a vacancy
+      published after a cut-off or earliest check-in change is scheduled, but before it applies, isn't checked
+      against it. You confirmed on 24 Dec that this stays a known limit (open).
+13. **Step 1i's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AR, with your six answers of
+    24 Dec):
+    * A Salary day credited after its month was fully closed goes into the next month that isn't fully closed and
+      is Pending there until that month's release (your answer to question 1).
+    * An admin who fully closes a month on billing day before that night's 01:00 run makes the requests the night
+      approves count in the next month (Pending there).
+    * Suspending a company ends no assignment, so its workers get no release at exit; their Pending waits for the
+      monthly release until Phase 2's orderly worker release (your answer to question 6).
+    * A leaver's last days still waiting for approval are released when approved, which can be later than the Code
+      on Wages' two working days; this is on the lawyer's list with the payment deadlines (your answer to question
+      3). Billing day is limited to 2 to 7 until the lawyer answers (question 4).
+    * After an outage of more than a month, a company-month with only Daily, Hourly or Piece Rate credits can stay
+      `OPEN` (its money is already released); close fully then needs a manual Release first.
+    * Deploying `V82` breaks the V81 app version still serving during the switch (its credit and month-close
+      calls fail until the new version takes the traffic; failed day credits are retried); rolling back past `V82`
+      needs a database restore or a re-seed (`HANDOVER.md`, "Background jobs"). On Azure dev the first nightly run
+      after the deploy releases November 2026 and any older month still holding Pending pay.
+    * For credits released from `HELD` before `V82`, `released_at` is approximate (the credit's creation time);
+      months closed before `V82` show the System as who released and fully closed them.
+    * Phase 2's corrections must follow the same start rule (before the release a correction changes the Pending;
+      after it, the correction goes into the next month).
+    * Month totals add per-worker amounts rounded up to the paisa, so they can differ by paise from the unrounded
+      sum of the credits.
+    * "Released" moves no money until the wallet exists: the screens must not show it as paid out.

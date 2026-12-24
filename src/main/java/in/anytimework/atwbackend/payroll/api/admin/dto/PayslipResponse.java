@@ -41,13 +41,21 @@ public record PayslipResponse(
         BigDecimal totalToFunds,
         @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
         BigDecimal totalNet,
-        @Schema(description = "The payable credits of the month, oldest first, unrounded (6 decimals).")
+        @Schema(description = "The part of the net still Pending: Salary pay waiting for its month's release or the "
+                + "worker's exit. A month total rounded up to the paisa on its own, so with totalReleasedNet it can "
+                + "differ from totalNet by a paisa.")
+        BigDecimal totalPendingNet,
+        @Schema(description = "The part of the net Released (officially credited): Daily, Hourly and Piece Rate pay "
+                + "at once, Salary pay with its month's release or at the worker's exit. Rounded up on its own.")
+        BigDecimal totalReleasedNet,
+        @Schema(description = "The payable credits of the month (PENDING and RELEASED), oldest first, unrounded "
+                + "(6 decimals).")
         List<PayrollCreditResponse> lineItems
 ) {
     public static PayslipResponse from(PayslipView v) {
         return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.earnings(),
                 v.workerStatutory(), v.companyStatutory(), v.deductions(), v.totalGross(), v.totalWorkerStatutory(),
-                v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(),
-                v.lineItems().stream().map(PayrollCreditResponse::from).toList());
+                v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(), v.totalPendingNet(),
+                v.totalReleasedNet(), v.lineItems().stream().map(PayrollCreditResponse::from).toList());
     }
 }

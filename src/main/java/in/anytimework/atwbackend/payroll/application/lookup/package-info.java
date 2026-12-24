@@ -4,9 +4,13 @@
  * {@code payroll.settings.application.PayrollSettingService}), which stay internal:
  * <ul>
  *   <li><b>Credit ingestion</b> ({@link PayrollCreditIngestionService}, {@link PayrollIngestionRequest}): the
- *       attendance module's payroll sweep hands payroll one employed day at a time, and releases or forfeits an
- *       assignment's held trial credits (plan §8.2 flow 3). Payroll never reads vacancy or attendance itself: they
- *       depend on payroll, not the reverse.</li>
+ *       attendance module's payroll sweep hands payroll one employed day at a time, releases or forfeits an
+ *       assignment's held trial credits (plan §8.2 flow 3), and releases a departed Salary worker's Pending pay at
+ *       their exit (step 1i, plan §18 AJ-21). Payroll never reads vacancy or attendance itself: they depend on
+ *       payroll, not the reverse.</li>
+ *   <li><b>Salary release</b> ({@link PayrollSalaryReleaseService}, {@link SalaryReleaseRun}): the nightly job
+ *       releases last month's Salary pay on billing day for every company whose month nobody released, and catches
+ *       up older months still holding Pending pay (step 1i, plan §18 AJ-20, AR-8).</li>
  *   <li><b>Deductions</b> ({@link DeductionLookupService}, {@link DeductionAmount}): the worker deductions that apply
  *       to one day's credit, and the atomic claim that takes a one-time deduction only once.</li>
  *   <li><b>Settings</b> ({@link PayrollSettingLookup}, {@link NightShiftWindow},

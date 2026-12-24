@@ -42,7 +42,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * <ul>
  *   <li>{@code payroll_credit.payroll_month} (plan §18 AP-2): a required date, always the 1st of a month and never
  *       before the month the day was worked in (two CHECKs), with the two indexes the pay slip and the month close /
- *       salary sheet / ECR read by; the work-date indexes and the one-credit-per-day-and-type index stay.</li>
+ *       salary sheet / ECR read by (V82 reversed the second to (payroll_month, company_id), see
+ *       {@code SalaryMoneyMigrationIntegrationTest}); the work-date indexes and the one-credit-per-day-and-type index
+ *       stay.</li>
  *   <li>{@code attendance_pay_progress} (plan §18 AP-5, the settled mark): one row per assignment (a unique
  *       constraint, which the mark's upsert relies on), going with its assignment ({@code ON DELETE CASCADE}: derived
  *       progress, not financial history).</li>
@@ -148,16 +150,19 @@ class CreditsOnEventsMigrationIntegrationTest {
 
     /**
      * The pay slip reads one worker's payroll month, oldest work date first; the month close, salary sheet and ECR /
-     * ESIC file read one company's payroll month. The earning calendar (worker, work date), the admin credit list
-     * (company, work date) and the one-credit-per-assignment-day-and-type index V79 keeps are still there.
+     * ESIC file read one company's payroll month, by the index V82 (step 1i) put in place of V79's
+     * {@code idx_payroll_credit_company_payroll_month}: the same two columns the other way round, so one month's
+     * companies are read by it too. The earning calendar (worker, work date), the admin credit list (company, work
+     * date) and the one-credit-per-assignment-day-and-type index V79 keeps are still there.
      */
     @Test
     void thePayrollMonthIndexesExist_andTheWorkDateIndexesAreKept() {
         assertThat(indexDefinition("idx_payroll_credit_worker_payroll_month")).singleElement().asString()
                 .startsWith("CREATE INDEX ")
                 .endsWith("payroll_credit USING btree (worker_id, payroll_month, credit_date)");
-        assertThat(indexDefinition("idx_payroll_credit_company_payroll_month")).singleElement().asString()
-                .startsWith("CREATE INDEX ").endsWith("payroll_credit USING btree (company_id, payroll_month)");
+        assertThat(indexDefinition("idx_payroll_credit_payroll_month_company")).singleElement().asString()
+                .startsWith("CREATE INDEX ").endsWith("payroll_credit USING btree (payroll_month, company_id)");
+        assertThat(indexDefinition("idx_payroll_credit_company_payroll_month")).as("replaced by V82").isEmpty();
 
         assertThat(indexDefinition("idx_payroll_credit_worker_date")).singleElement().asString()
                 .endsWith("(worker_id, credit_date)");
@@ -228,7 +233,7 @@ class CreditsOnEventsMigrationIntegrationTest {
                 false, null, null, false);
     }
 
-    /** A worked 1 Oct credited by the real credit writer: one OPEN DAY credit paid in October. */
+    /** A worked 1 Oct credited by the real credit writer: one DAY credit paid in October (released at once). */
     private CreditRow aCreditOnOctober1() {
         Assignment a = anAssignment();
         UUID attendanceId = fx.present(a, OCT_1, SHIFT_START, SHIFT_END, null);

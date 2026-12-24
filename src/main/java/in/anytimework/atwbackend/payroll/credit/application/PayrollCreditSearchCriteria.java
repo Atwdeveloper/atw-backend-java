@@ -11,6 +11,7 @@ import java.util.UUID;
 /**
  * The filters of the admin credit list. Every filter is optional; {@code null} (or an empty set) means "don't filter".
  *
+ * @param statuses       the money states to list: HELD, PENDING, RELEASED, FORFEITED (any of them)
  * @param trial          {@code true} = only trial-window credits, {@code false} = only the others
  * @param creditDateFrom the first credit date (work date) to include (on its own: from this date on)
  * @param creditDateTo   the last credit date (work date) to include (on its own: up to this date)

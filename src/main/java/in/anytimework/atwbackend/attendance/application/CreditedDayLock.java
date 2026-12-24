@@ -59,14 +59,17 @@ import java.util.UUID;
  *   <li>the attendance row ({@code FOR UPDATE});</li>
  *   <li>its {@code attendance_approval} rows;</li>
  *   <li>payroll's assignment advisory lock;</li>
+ *   <li>the assignment's exit marker ({@code payroll_exit_release}, read or written only under that lock);</li>
  *   <li>the payroll month shared lock(s), ascending;</li>
  *   <li>statutory eligibility rows;</li>
  *   <li>running-total rows;</li>
  *   <li>the worker deduction lock.</li>
  * </ol>
- * <p>Release and forfeit: the assignment lock, then the month locks, then the totals. Month close: the month's
- * exclusive lock, then its {@code payroll_month_close} row, then that month's credits. Payroll never locks attendance.
- * Never take the day lock while holding a row lock or a payroll lock.</p>
+ * <p>Release and forfeit of held trial credits: the assignment lock, then the month locks, then the totals. A Salary
+ * release at exit (payroll redesign step 1i): the assignment lock, then the exit marker, then the month shared locks
+ * oldest first, then its Pending credits. A month's release and its full close: the month's exclusive lock, then its
+ * {@code payroll_month_close} row, then that month's credits. Payroll never locks attendance. Never take the day lock
+ * while holding a row lock or a payroll lock.</p>
  *
  * <p><b>The contract every crediting path honours</b> (the day-final event's routine, the nightly retry and the hidden
  * "retry now" walk):</p>

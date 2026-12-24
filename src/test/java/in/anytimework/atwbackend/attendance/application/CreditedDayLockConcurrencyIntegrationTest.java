@@ -302,7 +302,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
         assertThat(creditsOn(assignment, sunday)).singleElement().satisfies(credit -> {
             assertThat(credit.type()).isEqualTo("SALARY_DAY");
             assertThat(credit.attendanceId()).as("a row-less paid day off").isNull();
-            assertThat(credit.status()).isEqualTo("OPEN");
+            assertThat(credit.status()).as("Salary pay waits Pending (step 1i)").isEqualTo("PENDING");
             assertThat(credit.payrollMonth()).isEqualTo(OCT_1);
         });
     }
@@ -420,7 +420,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
             assertThat(creditsOn(assignment, day)).as("%s: one credit", day).singleElement().satisfies(credit -> {
                 assertThat(credit.type()).isEqualTo("SALARY_DAY");
                 assertThat(credit.attendanceId()).isEqualTo(rowId);
-                assertThat(credit.status()).isEqualTo("OPEN");
+                assertThat(credit.status()).as("Salary pay waits Pending (step 1i)").isEqualTo("PENDING");
             });
         }
     }

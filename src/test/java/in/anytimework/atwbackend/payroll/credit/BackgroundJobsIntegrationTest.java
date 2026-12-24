@@ -62,10 +62,11 @@ import static org.assertj.core.api.Assertions.tuple;
  * {@link CreditTestFixture} (a fully past October 2026), and each test deletes its own rows.
  *
  * <p>The jobs' whole runs ({@code AttendanceJobs#runNightly}, {@code #flagClosedCheckOuts}) are unit-tested instead:
- * they act on every row of the shared database. Two building blocks here take a date rather than ids (the billing-day
- * approval and the silent leave approval). They are called with an October 2026 date, and each test first asserts that
- * only its own rows are pending up to that date: should another test class ever leave a pending row there, the test
- * fails instead of deciding that row.</p>
+ * they act on every row of the shared database (the nightly Salary release step, payroll redesign step 1i, is driven
+ * with a fixed clock and its other steps mocked in attendance's {@code NightlySalaryReleaseIntegrationTest}). Two
+ * building blocks here take a date rather than ids (the billing-day approval and the silent leave approval). They are
+ * called with an October 2026 date, and each test first asserts that only its own rows are pending up to that date:
+ * should another test class ever leave a pending row there, the test fails instead of deciding that row.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -173,9 +174,9 @@ class BackgroundJobsIntegrationTest {
         assertThat(decided.get("decided_at")).isNotNull();
         assertThat(approvalRepository.findPendingIdsOnDaysBefore(OCT_6)).doesNotContain(entryId);
         CreditPublications.awaitAttempted(jdbc, a.applicationId());
-        assertThat(fx.credits(a.applicationId()))
-                .extracting(CreditRow::date, CreditRow::type, CreditRow::status)
-                .containsExactly(tuple(OCT_5, "DAY", "OPEN"));
+        assertThat(fx.credits(a.applicationId())).as("Daily pay is Released as soon as it is credited (step 1i)")
+                .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::releaseKind)
+                .containsExactly(tuple(OCT_5, "DAY", "RELEASED", "AT_ONCE"));
     }
 
     // =========================================================================== the hourly job (plan §18 AJ-13)

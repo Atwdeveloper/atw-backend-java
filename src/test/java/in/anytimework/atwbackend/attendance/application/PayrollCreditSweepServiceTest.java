@@ -1554,6 +1554,139 @@ class PayrollCreditSweepServiceTest {
     }
 
     // =================================================================================================
+    // Release at exit (payroll redesign step 1i, plan §18 AJ-21): a Salary worker who has left
+    // =================================================================================================
+
+    /**
+     * An ended Salary assignment has all its Pending pay released at exit (no end date) before anything else: before
+     * the held trial credits are released, so they start Released too, and before any day is credited.
+     */
+    @Test
+    void anEndedSalaryAssignment_releasesItsPayAtExit_beforeTheHeldReleaseAndBeforeAnyDayIsCredited() {
+        // Hired yesterday (day 1) with a 2-day unpaid trial, removed this morning before the shift: yesterday was the
+        // last employed day.
+        Fixture fixture = endedBy(AssignmentEndedReason.COMPANY_REMOVAL, ist(TODAY, LocalTime.of(8, 0)));
+        fixture.type = VacancyType.SALARY;
+        fixture.trialDays = 2;
+        fixture.vacancyStart = YESTERDAY;
+        fixture.assignedAt = ist(YESTERDAY, LocalTime.of(8, 0));
+        fixture.stub();
+        when(attendances.findLatestAttendanceDateOnOrBefore(id, TODAY)).thenReturn(Optional.of(YESTERDAY));
+        when(attendanceService.isTrialPassed(id)).thenReturn(true);
+        when(payroll.hasHeldCredits(id)).thenReturn(true, false);
+        recorded(worked(YESTERDAY));
+
+        service().sweepOne(id);
+
+        InOrder order = inOrder(payroll);
+        order.verify(payroll).releaseAtExit(id, null);
+        order.verify(payroll).releaseHeldCredits(id);
+        order.verify(payroll).ingestDay(any());
+        verify(payroll).releaseAtExit(id, null);
+        verify(payroll, never()).releaseAtExit(eq(id), any(LocalDate.class));
+    }
+
+    /**
+     * A Salary assignment that hasn't ended but whose vacancy's end date has passed has its pay released up to that
+     * date, before the walk credits the days left: the days the walk credits then start Released.
+     */
+    @Test
+    void aRunningSalaryAssignmentWhoseVacancyEndDatePassed_releasesThePayUpToThatDate_beforeTheWalk() {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.vacancyEnd = oct(10); // a Saturday, before today
+        fixture.stub();
+        recordedEveryWorkingDay(oct(5), oct(10));
+
+        SweepOutcome outcome = service().sweepOne(id);
+
+        InOrder order = inOrder(payroll);
+        order.verify(payroll).releaseAtExit(id, oct(10));
+        order.verify(payroll, times(6)).ingestDay(any());
+        verify(payroll).releaseAtExit(id, oct(10));
+        verify(payroll, never()).releaseAtExit(id, null);
+        assertThat(outcome.settled()).isTrue();
+    }
+
+    /** The end date is still today or later: the worker hasn't left, so nothing is released yet. */
+    @ParameterizedTest
+    @ValueSource(ints = {15, 16, 31})
+    void aRunningSalaryAssignmentWhoseVacancyEndsTodayOrLater_releasesNothing(int endDay) {
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        fixture.vacancyEnd = oct(endDay);
+        fixture.stub();
+        markSettledThrough(oct(13));
+        recorded(worked(YESTERDAY));
+
+        service().sweepOne(id);
+
+        verify(payroll, never()).releaseAtExit(any(), any());
+        verify(payroll).ingestDay(any()); // the walk still credits yesterday
+    }
+
+    /**
+     * Daily, Hourly and Piece Rate pay is Released as soon as it is credited: neither an ended assignment of those
+     * types nor one whose vacancy's end date has passed asks payroll for a release at exit.
+     */
+    @ParameterizedTest
+    @EnumSource(value = VacancyType.class, names = "SALARY", mode = EnumSource.Mode.EXCLUDE)
+    void otherTypes_neverReleaseAtExit_endedOrPastTheirEndDate(VacancyType type) {
+        Fixture ended = endedBy(AssignmentEndedReason.COMPANY_REMOVAL, ist(TODAY, LocalTime.of(8, 0)));
+        ended.type = type;
+        ended.stub();
+        when(attendances.findLatestAttendanceDateOnOrBefore(id, TODAY)).thenReturn(Optional.of(YESTERDAY));
+        markSettledThrough(YESTERDAY);
+        Fixture finished = new Fixture();
+        finished.applicationId = UUID.randomUUID();
+        finished.type = type;
+        finished.vacancyEnd = oct(10);
+        finished.stub();
+        markSettledThrough(finished.applicationId, oct(10));
+
+        service().sweepOne(id);
+        service().sweepOne(finished.applicationId);
+
+        verify(payroll, never()).releaseAtExit(any(), any());
+    }
+
+    /**
+     * A release at exit that fails fails the assignment's walk like a failing day: nothing is credited, the held
+     * credits aren't touched, the assignment isn't settled (it would be settled without its exit release), and a
+     * run reports it as a problem and goes on.
+     */
+    @Test
+    void aFailingReleaseAtExit_failsTheWalk_beforeAnythingElse_andTheAssignmentIsNotSettled() {
+        Fixture fixture = endedBy(AssignmentEndedReason.COMPANY_REMOVAL, ist(TODAY, LocalTime.of(8, 0)));
+        fixture.type = VacancyType.SALARY;
+        fixture.stub();
+        when(attendances.findLatestAttendanceDateOnOrBefore(id, TODAY)).thenReturn(Optional.of(YESTERDAY));
+        markSettledThrough(oct(13));
+        recorded(worked(YESTERDAY));
+        String refusal = "Payroll refused the release at exit.";
+        BusinessRuleException failure = new BusinessRuleException(refusal);
+        doThrow(failure).when(payroll).releaseAtExit(id, null);
+
+        assertThatThrownBy(() -> service().sweepOne(id)).isSameAs(failure);
+
+        verify(payroll, never()).ingestDay(any());
+        verify(payroll, never()).releaseHeldCredits(any());
+        verify(payroll, never()).forfeitHeldCredits(any());
+        verify(assignmentEnding, never()).markPayrollSettled(any(), any());
+        assertThat(marks.get(id)).as("the mark doesn't move").isEqualTo(oct(13));
+
+        when(assignmentLookup.findAssignmentIdsToSweep()).thenReturn(List.of(id));
+
+        PayrollSweepResult result = service().runSweep();
+
+        assertThat(result.problems()).containsExactly(new Problem(id, refusal));
+        assertThat(result.problemCount()).isEqualTo(1);
+        assertThat(result.assignmentsSettled()).isZero();
+        assertThat(result.creditsCreated()).isZero();
+        verify(assignmentEnding, never()).markPayrollSettled(any(), any());
+    }
+
+    // =================================================================================================
     // Trial: release before the walk and after it, re-check and forfeit at the finish
     // =================================================================================================
 
