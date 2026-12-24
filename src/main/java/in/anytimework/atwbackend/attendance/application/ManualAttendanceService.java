@@ -60,8 +60,8 @@ import java.util.UUID;
  *
  * <p><strong>Forgotten check-out.</strong> {@link #markForgottenCheckout} is the admin's "flag as forgotten" button.
  * The same flag is raised by the system when the worker checks out, or checks in for a later shift, once the day's
- * check-out has closed ({@link AttendanceService#checkOutClosesAt}), when the assignment ends (plan §18 AO-Q3), and from
- * step 1h-4 by an hourly job. It pre-fills the check-out with the shift end, or the moment the assignment ended when
+ * check-out has closed ({@link AttendanceService#checkOutClosesAt}), when the assignment ends (plan §18 AO-Q3), and by
+ * the hourly job (step 1h-4). It pre-fills the check-out with the shift end, or the moment the assignment ended when
  * that came earlier ({@link AttendanceService#forgottenCheckoutLimit}; never an observed time); the approver may only
  * move it earlier. The governing spec
  * wants the COMPANY OWNER to approve a forgotten check-out; no company-facing login exists yet, so until then any

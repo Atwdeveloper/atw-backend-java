@@ -1,5 +1,8 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.attendance.domain.Attendance;
+import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplication;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplicationRepository;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus;
@@ -11,11 +14,13 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -43,10 +48,14 @@ class LeaveApplicationServiceTest {
 
     private final LeaveApplicationRepository leaveApplications = mock(LeaveApplicationRepository.class);
     private final WorkerElBalanceRepository elBalances = mock(WorkerElBalanceRepository.class);
+    /** Unstubbed: no attendance record on any date (Mockito answers an empty Optional). */
+    private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final VacancyAssignmentLookupService vacancyApplicationLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T06:00:00Z"), ZoneOffset.UTC);
+    /** A mock: each REQUIRES_NEW transaction just runs its callback (commit and rollback do nothing). */
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private final UUID vacancyApplicationId = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();
@@ -55,13 +64,21 @@ class LeaveApplicationServiceTest {
     private final UUID decidedByAdminId = UUID.randomUUID();
 
     private LeaveApplicationService service() {
-        return new LeaveApplicationService(leaveApplications, elBalances, vacancyApplicationLookup, workerLookup, adminActorLookup, clock);
+        return new LeaveApplicationService(leaveApplications, elBalances, attendances, vacancyApplicationLookup, workerLookup,
+                adminActorLookup, clock, transactionManager);
     }
 
     private VacancyAssignmentSummary summary(VacancyType vacancyType) {
         return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH,
                 vacancyType, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
                 false, null, null, null, false, false, null, null, null, null, null, null, 0, false, null);
+    }
+
+    /** A Salary assignment that ended at {@code endedAt} for {@code reason} (no longer active). */
+    private VacancyAssignmentSummary endedSalarySummary(Instant endedAt, AssignmentEndedReason reason) {
+        return new VacancyAssignmentSummary(vacancyApplicationId, vacancyId, workerId, companyId, false, Instant.EPOCH,
+                VacancyType.SALARY, LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(), new BigDecimal("100.00"),
+                false, null, null, null, false, false, null, null, null, null, endedAt, reason, 0, false, null);
     }
 
     private void stubCommonLookups() {
@@ -238,31 +255,159 @@ class LeaveApplicationServiceTest {
     @Test
     void resolveSilentApprovals_flipsPendingDueApplications_andAppliesElIfEligible() {
         stubCommonLookups();
-        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
-        when(leaveApplications.findByStatusAndLeaveDateLessThanEqual(LeaveApplicationStatus.PENDING, LocalDate.of(2026, 12, 1)))
-                .thenReturn(List.of(due));
-        when(leaveApplications.findByIdForUpdate(due.getId())).thenReturn(Optional.of(due));
+        // The work list holds ids only (an unsaved entity has none yet, so the test picks one).
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30))).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
         when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.DAILY));
 
-        int resolved = service().resolveSilentApprovals();
+        int resolved = service().resolveSilentApprovals(LocalDate.of(2026, 11, 30));
 
         assertThat(resolved).isEqualTo(1);
         assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        verify(leaveApplications).save(due);
+    }
+
+    /**
+     * The spec's "applied leave (unanswered) and EL balance at this company: auto-filled from EL, paid" (§7.6): a Salary
+     * worker's silently approved day draws one EL day (review of step 1h-4: no test drew EL on a silent approval).
+     */
+    @Test
+    void resolveSilentApprovals_salaryWithBalance_drawsOneElDay_andMarksTheApplicationElApplied() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30))).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("2"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+
+        assertThat(service().resolveSilentApprovals(LocalDate.of(2026, 11, 30))).isEqualTo(1);
+
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        assertThat(due.isElApplied()).isTrue();
+        assertThat(balance.availableDays()).isEqualByComparingTo("1");
+        verify(elBalances).save(balance);
+    }
+
+    /** Less than one whole EL day left: nothing is drawn and the approval still goes through (it used to throw). */
+    @Test
+    void resolveSilentApprovals_salaryWithLessThanAWholeElDay_drawsNothing_andStillApproves() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30))).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("0.50"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+
+        assertThat(service().resolveSilentApprovals(LocalDate.of(2026, 11, 30))).isEqualTo(1);
+
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        assertThat(due.isElApplied()).isFalse();
+        assertThat(balance.availableDays()).isEqualByComparingTo("0.50");
+        verify(elBalances, never()).save(any());
+    }
+
+    /** The worker came to work on the leave day after all: the day isn't an absence, so no EL is drawn. */
+    @Test
+    void resolveSilentApprovals_salary_onADayTheWorkerWorked_drawsNoEl() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30))).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        Attendance worked = mock(Attendance.class);
+        when(worked.getStatus()).thenReturn(AttendanceStatus.PRESENT);
+        when(attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, LocalDate.of(2026, 11, 30)))
+                .thenReturn(Optional.of(worked));
+
+        assertThat(service().resolveSilentApprovals(LocalDate.of(2026, 11, 30))).isEqualTo(1);
+
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        assertThat(due.isElApplied()).isFalse();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
+    }
+
+    /**
+     * A week-off is no working day: Salary already pays it as a day off, so a leave on it is approved but draws no EL
+     * (else the worker would lose an EL day for a day paid anyway).
+     */
+    @Test
+    void resolveSilentApprovals_salary_onAWeekOff_drawsNoEl() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LocalDate weekOff = LocalDate.of(2026, 11, 30);
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, weekOff, clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(weekOff)).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(new VacancyAssignmentSummary(
+                vacancyApplicationId, vacancyId, workerId, companyId, true, Instant.EPOCH, VacancyType.SALARY,
+                LocalTime.of(9, 0), LocalTime.of(18, 0), Set.of(weekOff.getDayOfWeek()), new BigDecimal("100.00"),
+                false, null, null, null, false, false, null, null, null, null, null, null, 0, false, null));
+
+        assertThat(service().resolveSilentApprovals(weekOff)).isEqualTo(1);
+
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        assertThat(due.isElApplied()).isFalse();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
+    }
+
+    /** A leave date after the assignment ended is no working day: approved, but no EL is drawn for it. */
+    @Test
+    void resolveSilentApprovals_salary_forADateAfterTheAssignmentEnded_drawsNoEl() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30))).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(
+                endedSalarySummary(Instant.parse("2026-11-25T12:00:00Z"), AssignmentEndedReason.COMPANY_REMOVAL));
+
+        assertThat(service().resolveSilentApprovals(LocalDate.of(2026, 11, 30))).isEqualTo(1);
+
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
+        assertThat(due.isElApplied()).isFalse();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
     }
 
     @Test
     void resolveSilentApprovals_skipsAlreadyDecidedConcurrently() {
-        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
-        when(leaveApplications.findByStatusAndLeaveDateLessThanEqual(any(), any())).thenReturn(List.of(due));
+        UUID dueId = UUID.randomUUID();
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(any())).thenReturn(List.of(dueId));
         // Re-read under lock shows it was already decided (e.g. an admin's explicit decide() won the race).
-        LeaveApplication alreadyApproved = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 12, 1), clock.instant());
+        LeaveApplication alreadyApproved = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 30), clock.instant());
         alreadyApproved.approve(decidedByAdminId, clock.instant());
-        when(leaveApplications.findByIdForUpdate(due.getId())).thenReturn(Optional.of(alreadyApproved));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(alreadyApproved));
 
-        int resolved = service().resolveSilentApprovals();
+        int resolved = service().resolveSilentApprovals(LocalDate.of(2026, 11, 30));
 
         assertThat(resolved).isZero();
         verify(leaveApplications, never()).save(any());
+    }
+
+    @Test
+    void resolveSilentApprovals_oneFailingApplication_isLogged_andTheOthersStillGoThrough() {
+        stubCommonLookups();
+        UUID broken = UUID.randomUUID();
+        UUID dueId = UUID.randomUUID();
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, LocalDate.of(2026, 11, 29), clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(LocalDate.of(2026, 11, 30)))
+                .thenReturn(List.of(broken, dueId));
+        when(leaveApplications.findByIdForUpdate(broken)).thenThrow(new IllegalStateException("database hiccup"));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.DAILY));
+
+        int resolved = service().resolveSilentApprovals(LocalDate.of(2026, 11, 30));
+
+        assertThat(resolved).isEqualTo(1);
+        assertThat(due.getStatus()).isEqualTo(LeaveApplicationStatus.SILENTLY_APPROVED);
     }
 
     // =================================================================================================

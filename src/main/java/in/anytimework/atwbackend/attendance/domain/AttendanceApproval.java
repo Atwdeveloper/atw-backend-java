@@ -185,6 +185,18 @@ public class AttendanceApproval extends BaseEntity {
         approvedUnits = approvedUnitsValue;
     }
 
+    /**
+     * Approved by the system on billing day (plan §18 AL-7, AJ-15; payroll redesign step 1h-4): a request still pending
+     * from an earlier month, approved as it was recorded - overtime and units in full, a forgotten check-out as
+     * pre-filled (AO-Q3) - with no admin as the decider. Any subject.
+     */
+    public void systemApprove(Instant at) {
+        requirePending();
+        decide(ApprovalStatus.SYSTEM_APPROVED, null, at);
+        approvedMinutes = requestedMinutes;
+        approvedUnits = requestedUnits;
+    }
+
     /** Rejected by {@code adminId} with its reason (always given, plan §18 AJ-14). */
     public void reject(UUID adminId, Instant at, String reason) {
         requirePending();

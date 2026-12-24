@@ -39,7 +39,7 @@ import java.util.function.Supplier;
 /**
  * The ONE routine that turns an attendance day into payroll credits (payroll redesign step 1h-3, plan §18 AP-4, AJ-10,
  * AL-3, AO-1). The day-final event's listener ({@link AttendanceDayFinalizedListener}) and the payroll walk
- * ({@link PayrollCreditSweepService}: "retry now" today, step 1h-4's nightly retry later) both credit through it, so a
+ * ({@link PayrollCreditSweepService}: the nightly job and "retry now") both credit through it, so a
  * day is paid by the same rule whichever path gets there first. Safe to repeat: payroll makes only the credits a day
  * doesn't have yet ({@code PayrollCreditIngestionService#ingestDay}), so a second call for a credited day adds nothing,
  * and a day sent while its overtime or week-off work waited for a decision gets only that extra credit once it is

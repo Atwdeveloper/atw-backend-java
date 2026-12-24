@@ -138,6 +138,24 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             Duration window = untilNextCheckIn.compareTo(cutOff) < 0 ? untilNextCheckIn : cutOff;
             return window.isNegative() ? Duration.ZERO : window;
         }
+
+        /**
+         * Whether overtime that starts {@code startsAfterHours} after the shift end can ever be recorded, when the
+         * shift takes its check-out for {@code window} after its end ({@link #checkOutWindow}): only when it starts
+         * strictly inside the window, because attendance counts whole minutes (plan §18 AO-Q2). Vacancy publish refuses
+         * overtime this says no to, and a Payroll Settings change that would turn a published vacancy's yes into a no is
+         * warned about (payroll redesign step 1h-4).
+         */
+        public static boolean overtimeReachable(int startsAfterHours, Duration window) {
+            return Duration.ofHours(startsAfterHours).compareTo(Objects.requireNonNull(window, "window")) < 0;
+        }
+
+        /** A check-out window in words: {@code 4 h}, {@code 1 h 30 min}, {@code 45 min}, {@code 0 min}. */
+        public static String windowText(Duration window) {
+            long hours = window.toHours();
+            int minutes = window.toMinutesPart();
+            return hours == 0 ? minutes + " min" : minutes == 0 ? hours + " h" : hours + " h " + minutes + " min";
+        }
     }
 
     /**

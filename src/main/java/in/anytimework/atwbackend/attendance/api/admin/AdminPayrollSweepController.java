@@ -13,8 +13,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Triggers the attendance-to-payroll-credit sweep on demand: since payroll redesign step 1h-3 the "retry now" behind
- * the days credited in the background when they become final (plan §18 AP-8), plus the attendance close-out until a
- * scheduled run exists (step 1h-4). Lives in the ATTENDANCE module's admin API
+ * the days credited in the background when they become final (plan §18 AP-8). Since step 1h-4 the nightly job runs the
+ * same sweep every night ({@code AttendanceJobs#runNightly}); this stays as the admin's way to run it sooner (plan §18
+ * AJ-18). Lives in the ATTENDANCE module's admin API
  * (not {@code payroll.api.admin}), gated by the PAYROLL module's own {@code payroll.run_sweep} permission
  * code (permission codes are plain strings, independent of which module's package exposes the endpoint) -
  * this placement mirrors {@link PayrollCreditSweepService}'s own: the orchestrator it calls must live in
@@ -24,8 +25,8 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @Tag(name = "Payroll - Credit sweep", description = "Retry now: records missed attendance days, then credits up to "
         + "yesterday any final attendance not credited yet (days are normally credited in the background as soon as "
-        + "they become final), reports the days still waiting and settles the finished assignments - callable on "
-        + "demand, no scheduled run exists yet.")
+        + "they become final), reports the days still waiting and settles the finished assignments. The nightly job "
+        + "runs the same sweep every night at 01:00 India time; call this only to run it sooner.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/credits")
 public class AdminPayrollSweepController {
@@ -40,8 +41,9 @@ public class AdminPayrollSweepController {
             **Permission:** `payroll.run_sweep`.
 
             Attendance days are credited **in the background as soon as they become final** (a check-out, an \
-            approval or rejection, a self-approved manual entry, recorded units). This endpoint is the **retry now** \
-            behind that, and it also runs the attendance close-out until a scheduled run exists. It runs in two \
+            approval or rejection, a self-approved manual entry, recorded units), and **the nightly job runs this \
+            same sweep every night at 01:00 India time** (since step 1h-4). This endpoint is the **retry now**: \
+            press it only to run the sweep sooner, for example right after fixing a missing setting. It runs in two \
             steps:
 
             1. **Close-out first:** records an absence for every past working day nobody checked in for on the \

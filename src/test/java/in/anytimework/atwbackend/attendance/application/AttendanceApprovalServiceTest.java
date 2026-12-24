@@ -1219,6 +1219,107 @@ class AttendanceApprovalServiceTest {
     }
 
     // =================================================================================================================
+    // step 1h-4: billing-day approvals by the system (plan §18 AL-7, AJ-15)
+    // =================================================================================================================
+
+    @Test
+    void systemApprovePending_approvesEachPendingRequestAsRecorded_inItsOwnTransaction_andOffersTheDayToPayroll() {
+        transactionsAvailable();
+        // Pre-filled at 14:00, before the shift end, as an assignment that ended at 14:00 leaves its open day (AO-Q3):
+        // the system keeps that time; a reset to the shift end would show.
+        Attendance flaggedDay = withId(new Attendance(vacancyApplicationId, DAY, ist(DAY, 9, 0), null, null, false, null,
+                true, 0.97));
+        flaggedDay.markForgottenCheckout(ist(DAY, 14, 0));
+        AttendanceApproval flag = AttendanceApproval.request(flaggedDay.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT,
+                null, FLAGGED_AT);
+        UUID flagId = stored(flag, flaggedDay);
+        Attendance overtimeDay = punchedDay(DAY.minusDays(1));
+        AttendanceApproval overtime = AttendanceApproval.overtime(overtimeDay.getId(), 90, null,
+                overtimeDay.getCheckOutAt());
+        UUID overtimeId = stored(overtime, overtimeDay);
+        Attendance unitsDay = punchedDay(DAY.minusDays(2));
+        AttendanceApproval units = AttendanceApproval.units(unitsDay.getId(), new BigDecimal("12.50"), makerAdminId,
+                ENTERED_AT);
+        UUID unitsId = stored(units, unitsDay);
+        // The maker's own entry: maker-checker is about people, so it doesn't stop the system (MS §7.4).
+        Attendance manual = manualDay(makerAdminId);
+        AttendanceApproval entry = AttendanceApproval.manualEntry(manual.getId(), makerAdminId, manual.getCheckInAt(),
+                manual.getCheckOutAt(), ENTERED_AT);
+        UUID entryId = stored(entry, manual);
+        LocalDate before = LocalDate.of(2027, 1, 1);
+        when(approvalRepository.findPendingIdsOnDaysBefore(before))
+                .thenReturn(List.of(flagId, overtimeId, unitsId, entryId));
+
+        AttendanceApprovalService.SystemApprovals result = service().systemApprovePending(before);
+
+        assertThat(result).isEqualTo(new AttendanceApprovalService.SystemApprovals(4, 4, 0, 0));
+        assertThat(List.of(flag, overtime, units, entry)).allSatisfy(decision -> {
+            assertThat(decision.getStatus()).isEqualTo(ApprovalStatus.SYSTEM_APPROVED);
+            assertThat(decision.getDecidedByAdminId()).isNull();
+            assertThat(decision.getDecidedAt()).isEqualTo(NOW);
+        });
+        // The forgotten check-out as pre-filled (never reset, AO-Q3), overtime and units in full.
+        assertThat(flaggedDay.getCheckOutAt()).isEqualTo(ist(DAY, 14, 0));
+        verify(adjustments, never()).save(any());
+        assertThat(overtime.getApprovedMinutes()).isEqualTo(90);
+        assertThat(units.getApprovedUnits()).isEqualByComparingTo("12.50");
+        verify(approvalRepository).save(flag);
+        verify(attendanceService).publishIfFinal(flaggedDay, assignment); // plan §18 AP-4
+        verify(attendanceService).publishIfFinal(manual, assignment);
+        ArgumentCaptor<TransactionDefinition> transactions = ArgumentCaptor.forClass(TransactionDefinition.class);
+        verify(transactionManager, times(4)).getTransaction(transactions.capture());
+        assertThat(transactions.getAllValues()).allSatisfy(definition -> assertThat(definition.getPropagationBehavior())
+                .isEqualTo(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        verify(transactionManager, times(4)).commit(transactionStatus);
+    }
+
+    @Test
+    void systemApprovePending_skipsWhatCanNoLongerBeApproved_countsAnUnexpectedFailure_andTheOthersGoThrough() {
+        transactionsAvailable();
+        // Decided by an admin after the list was read.
+        Attendance decidedDay = punchedDay(DAY.minusDays(1));
+        AttendanceApproval decided = AttendanceApproval.request(decidedDay.getId(), ApprovalSubject.NORMAL_DAY, null,
+                decidedDay.getCheckInAt());
+        decided.approve(approverAdminId, ENTERED_AT, null, null);
+        UUID decidedId = stored(decided, decidedDay);
+        // A day payroll has credited: only its overtime (or week-off work) can still be decided (AP-6).
+        Attendance creditedDay = punchedDay();
+        credited(DAY);
+        AttendanceApproval late = AttendanceApproval.request(creditedDay.getId(), ApprovalSubject.LATE_ARRIVAL, null,
+                creditedDay.getCheckInAt());
+        UUID lateId = stored(late, creditedDay);
+        AttendanceApproval overtime = AttendanceApproval.overtime(creditedDay.getId(), 90, null,
+                creditedDay.getCheckOutAt());
+        UUID overtimeId = stored(overtime, creditedDay);
+        UUID brokenId = UUID.randomUUID();
+        when(approvalRepository.findAttendanceIdById(brokenId)).thenThrow(new IllegalStateException("connection reset"));
+        LocalDate before = LocalDate.of(2027, 1, 1);
+        when(approvalRepository.findPendingIdsOnDaysBefore(before))
+                .thenReturn(List.of(decidedId, lateId, brokenId, overtimeId));
+
+        AttendanceApprovalService.SystemApprovals result = service().systemApprovePending(before);
+
+        assertThat(result).isEqualTo(new AttendanceApprovalService.SystemApprovals(4, 1, 2, 1));
+        assertThat(decided.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(decided.getDecidedByAdminId()).isEqualTo(approverAdminId);
+        assertThat(late.isPending()).isTrue();
+        assertThat(overtime.getStatus()).isEqualTo(ApprovalStatus.SYSTEM_APPROVED);
+        assertThat(overtime.getApprovedMinutes()).isEqualTo(90);
+        verify(transactionManager, times(3)).rollback(transactionStatus);
+        verify(transactionManager, times(1)).commit(transactionStatus);
+    }
+
+    @Test
+    void systemApprovePending_withNothingPending_doesNothing() {
+        LocalDate before = LocalDate.of(2027, 1, 1);
+        when(approvalRepository.findPendingIdsOnDaysBefore(before)).thenReturn(List.of());
+
+        assertThat(service().systemApprovePending(before))
+                .isEqualTo(new AttendanceApprovalService.SystemApprovals(0, 0, 0, 0));
+        verify(transactionManager, never()).getTransaction(any());
+    }
+
+    // =================================================================================================================
     // step 1h-3: the credited-day lock (plan §18 AP-6) and offering the day to payroll (AP-4)
     // =================================================================================================================
 

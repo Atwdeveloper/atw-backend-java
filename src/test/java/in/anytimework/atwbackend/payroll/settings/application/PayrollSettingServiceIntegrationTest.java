@@ -107,13 +107,16 @@ class PayrollSettingServiceIntegrationTest {
         List<PayrollSettingView> list = service.list(null);
 
         assertThat(list).extracting(PayrollSettingView::key).containsExactly(PayrollSettingKey.values());
-        assertThat(list).hasSize(26).allSatisfy(v -> {
+        assertThat(list).hasSize(27).allSatisfy(v -> {
             assertThat(v.current()).as(v.key() + " has a value today").isNotNull();
             assertThat(v.current().effectiveFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
             assertThat(v.upcoming()).isEmpty();
         });
         Map<PayrollSettingKey, PayrollSettingView> views = byKey(list);
         assertThat(views.get(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS).current().displayValue()).isEqualTo("8 hours");
+        assertThat(views.get(PayrollSettingKey.BILLING_DAY).current()) // V81, step 1h-4
+                .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
+                .containsExactly("5 of the month", "Starting value (plan §18 AJ-20)");
         assertThat(views.get(PayrollSettingKey.SALARY_MIN_WAGE_CHECK_DAYS).current())
                 .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
                 .containsExactly("26 days", "Copied from the old payroll rates (V70)");

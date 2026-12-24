@@ -105,9 +105,9 @@ or updates** the variables it is given and leaves every other variable on the co
   derived name exists in both, or if an App Configuration entry isn't a plain value.
 - Practical effect: **every variable in the tables below needs a matching `backend-*` entry in App
   Configuration or Key Vault (labeled/scoped to this dev environment)**, so that the store, not the
-  container, is the source of truth. A variable set only by hand with `az containerapp update
-  --env-vars` (as in §4's bootstrap example) is overwritten at the next deploy when a store entry with
-  the same name exists, and otherwise **survives unnoticed**. Deleting a store entry does **not**
+  container, is the source of truth. A variable set only by hand (as in §4's bootstrap example, or
+  with `az containerapp update --set-env-vars`) is overwritten at the next deploy when a store entry
+  with the same name exists, and otherwise **survives unnoticed**. Deleting a store entry does **not**
   remove the variable from the container: removing it there is a separate, deliberate step
   (`az containerapp update --remove-env-vars NAME`).
 
@@ -131,7 +131,8 @@ or updates** the variables it is given and leaves every other variable on the co
 > outside a developer's own machine.** That profile layers in a publicly-committed dev JWT secret and
 > a default bootstrap admin password (see §8) — it ships inside the image like any other classpath
 > resource, and nothing stops it from activating except this one setting never containing `local`.
-> Leave `SPRING_PROFILES_ACTIVE` unset in Azure.
+> On a production app, leave `SPRING_PROFILES_ACTIVE` unset. **Azure dev runs the `dev` profile**
+> (`SPRING_PROFILES_ACTIVE=dev`), the one exception described next.
 >
 > The one deliberate exception is `dev` — a separate, narrower profile for a pre-SMTP dev/staging
 > slot. It does **not** relax `JWT_SECRET`/`ADMIN_PII_ENCRYPTION_KEY`/`ADMIN_BOOTSTRAP_PASSWORD` at all; it
@@ -233,6 +234,26 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 | `ADMIN_OTP_IN_RESPONSE` | `false` | Test-only: puts the OTP directly in the login/resend-otp response instead of only emailing it. **Refused at startup outside local/test** — see §8. |
 | `ADMIN_FIXED_OTP` | *(unset)* | Pre-SMTP dev-slot-only: every issued OTP (login + resend) is this fixed value instead of a random code, so you can log in by typing a known code instead of reading logs/email. Must be exactly `ADMIN_OTP_LENGTH` numeric digits. **Refused at startup unless `SPRING_PROFILES_ACTIVE` includes `dev`** — see §8. |
 | `DOC_RECONCILE_STALE_AFTER` / `DOC_RECONCILE_INTERVAL` | `PT10M` / `PT5M` | How a background job self-heals a document upload that uploaded its blob but didn't finish committing |
+| `JOBS_ENABLED` | `true` | The three background jobs (§11). `false` stops all three timers on that app copy (the tests and the `seed` profile turn them off); the document upload clean-up above keeps running. |
+| `JOB_FORGOTTEN_CHECKOUTS_CRON` | `0 5 * * * *` | When the hourly forgotten check-out job runs (5 past every hour). |
+| `JOB_NIGHTLY_CRON` | `0 0 1-6 * * *` | When the nightly job runs: 01:00, with 02:00–06:00 as catch-up ticks that run only after a night that failed or found no app copy running. |
+| `JOB_OUTBOX_CRON` | `0 */15 * * * *` | When the outbox job runs (every 15 minutes). |
+| `EVENTS_REPUBLISH_ON_RESTART` | `false` | `true` re-sends every unfinished event at each app start (the old behaviour; not recommended with several copies). The outbox job does the retries instead. |
+| `ATW_OUTBOX_STUCK_AFTER` | `PT1H` | An event still unfinished this long after it was sent (or last retried) is treated as failed and retried, even if its listener is only slow (§11). ISO-8601 duration, **at least `PT15M`**: the app refuses to start with less. |
+| `ATW_OUTBOX_MAX_ATTEMPTS` | `8` | Tries, the first delivery included, before an event is moved to `event_publication_dead_letter` (at least 2; 8 tries take about 16 hours). |
+| `ATW_OUTBOX_RETENTION` | `P7D` | Every finished event (its completion date is set, whatever its status) is deleted this long after it finished. ISO-8601 duration. |
+| `ATW_OUTBOX_BATCH_SIZE` | `100` | The most failed events retried per run (1–1000), fewer while earlier retries are still running. Each run looks for the due ones among the 1000 oldest failed events (§11). |
+
+> **The nine background-job variables above (`JOBS_ENABLED` to `ATW_OUTBOX_BATCH_SIZE`, added 24 Dec
+> 2026) are all optional: no new env var is required for step 1h-4.** Their defaults are built into the
+> app (`application.properties`), so **nothing needs adding to App Configuration or Key Vault for the
+> defaults**. Add one only to change its value: a plain App Configuration entry, label `dev`, named
+> `backend-<kebab-case>` (for example `backend-jobs-enabled` becomes `JOBS_ENABLED`), then deploy as
+> usual (§4b). Never set it by hand in the Azure Portal. The cron values use Spring's 6 fields (second,
+> minute, hour, day of month, month, day of week) and are always India time, whatever the container's
+> own zone. Each job is done at most once per period (outbox: the minute; forgotten check-outs: the
+> hour; nightly: the date; the billing-day approvals inside it: the month), so changing a cron can make
+> a job run less often than its period, never more often. What the jobs do: §11.
 
 > **No working email yet on a dev slot?** Set `SPRING_PROFILES_ACTIVE=dev` *and* `ADMIN_FIXED_OTP=<N
 > digits>` together (both required — setting only one does nothing extra). Every admin then logs in
@@ -251,8 +272,12 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 **This section is for the one-time initial creation of the Container App resource itself (it doesn't
 exist yet), or for a from-scratch manual deploy with no pipeline.** Once `.github/workflows/
 deploy-backend.yml` is live against it, every ongoing config change goes through App Configuration /
-Key Vault instead (§4b below) — anything set here directly gets overwritten by the next automated
-deploy, since that pipeline rebuilds the full env-var set from those two stores every run.
+Key Vault instead (§4b below). On every run that pipeline **adds or updates** the container's env vars
+from those two stores and **never removes one** (verified live on 2026-11-23): a variable set here by
+hand is overwritten at the next deploy only if a store entry with the same name exists, and otherwise
+stays on the container unnoticed. Deleting an App Configuration key doesn't remove the env var already
+on the container either: the pipeline owner removes it on purpose with `az containerapp update --name
+<app> --resource-group <rg> --remove-env-vars <NAME>`.
 
 ```bash
 # Build (run from the repo root)
@@ -547,7 +572,8 @@ quirk, unrelated to the app or to how Azure's build pipeline will behave.
 - No HTTPS/TLS termination is handled by the app; terminate TLS at the Azure ingress.
 - **Business-date calculations (e.g. minimum-wage effective-dating) use `Asia/Kolkata` explicitly**
   (`ClockConfig`), independent of the container host's or JVM's default timezone — no `TZ` env var is
-  needed for "today" to resolve correctly against Indian statutory dates.
+  needed for "today" to resolve correctly against Indian statutory dates. The background jobs' timers
+  (§11) name the same zone, so they also run at India times without a `TZ` setting.
 - See **FRONTEND_HANDOVER.md** (the frontend entry point: every error code, and links to each module's endpoint reference) and
   **postman/** for ready-to-import Postman collections, split by module (Auth & Account, RBAC &
   Staff, Masterdata, Health, Worker, Worker-KYC, Worker-FaceAuth, Company, Vacancy, Attendance, and
@@ -560,3 +586,241 @@ quirk, unrelated to the app or to how Azure's build pipeline will behave.
   integrated against Auth & Account and RBAC & Staff; keep the pre-rename `staff.*`/`roles.*`
   permission codes in mind as a real, not just theoretical, compatibility concern if either of those
   is ever touched again.
+
+---
+
+## 11. Background jobs
+
+Since 24 Dec 2026 (payroll redesign step 1h-4, migration V81) the app runs three more timers by
+itself, besides the older document upload clean-up (`DOC_RECONCILE_*`, §3), which `JOBS_ENABLED`
+doesn't touch. Nothing needs setting up for them: they start with the app. Each job runs on **one
+app copy at a time**, however many copies Azure runs: before a run, a copy claims a lease on the
+job's row in the `scheduled_job` table, and the other copies skip that run. All times are **India
+time (IST)**, whatever the container's own zone. V81 adds two tables (`scheduled_job`,
+`event_publication_dead_letter`), which the old app version still running during a deploy ignores,
+and one Payroll Setting row (Billing day), which it does not: until the new version takes the traffic,
+the old version's Payroll Settings screens answer 500 (see "Rolling back past V81" below).
+
+| Job (`job_name`) | When (default) | What it does |
+|---|---|---|
+| `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
+| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | In this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, trials, crediting what is left, settling. It never closes a payroll month. |
+| `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. |
+| `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
+
+Before 24 Dec, a failed event was retried only when the app restarted. That restart resend is now
+off (`EVENTS_REPUBLISH_ON_RESTART`, §3): the outbox job retries instead. So an event that was being
+handled during a deploy is retried up to about 75 minutes later (the 1-hour limit plus one
+15-minute tick), not at the restart.
+
+### How the outbox job works
+
+Each run does four steps, in this order:
+
+1. **Stuck events.** An event still unfinished 1 hour (`ATW_OUTBOX_STUCK_AFTER`) after it was sent or
+   last retried is marked `FAILED`, so step 3 retries it (WARN line: `Outbox: 2 event(s) unfinished
+   for over PT1H marked FAILED, to be retried`). Usually the app copy handling it stopped (a deploy, a
+   crash), but its listener may only be slow: then it gets a second delivery that overlaps the first.
+   That is accepted, because every listener is safe to run twice, also at the same time (see
+   "Dead-lettered events" below). It is also why `ATW_OUTBOX_STUCK_AFTER` must be at least `PT15M`:
+   with less, the app refuses to start.
+2. **Dead-letter.** A failed event that has had its 8 tries (`ATW_OUTBOX_MAX_ATTEMPTS`, about 16
+   hours) moves to `event_publication_dead_letter`, and so does a failed event this version can no
+   longer read (see "Dead-lettered events" below).
+3. **Retry.** The failed events that are due are sent to their listener again: at most 100 per run
+   (`ATW_OUTBOX_BATCH_SIZE`), fewer while earlier retries are still running. The job looks for the due
+   ones among the 1000 oldest failed events, so older events still waiting out their delay can't hide
+   a newer one that is due. Only when more than 1000 failed events wait at once can a due event wait
+   behind them.
+4. **Purge.** Every event that finished (its completion date is set) more than 7 days ago
+   (`ATW_OUTBOX_RETENTION`) is deleted, whatever its status: an overlapping second delivery that failed
+   after the first one finished leaves a finished event marked `FAILED`.
+
+If step 3 throws (Spring Modulith fails to read or send the events), step 4 still runs. The run is
+then saved as `FAILED` on its `scheduled_job` row, and `last_error` holds the run's summary (it says
+`the retry failed`) and the retry's error.
+
+### Reading the jobs' state
+
+Run this with any PostgreSQL client connected to the app's database:
+
+```sql
+SELECT job_name, last_outcome, last_started_at, last_finished_at, last_completed_period, last_summary, last_error,
+       locked_by, locked_until
+  FROM scheduled_job ORDER BY job_name;
+```
+
+- A job's row appears after its first run.
+- `last_outcome`: `RUNNING` (a run is going on now, or its copy was killed, or the database failed
+  when its result was saved: see `locked_until` below), `SUCCEEDED`, or `FAILED` (the reason is in
+  `last_error`; the period stays open, so the next timer tries it again).
+- `last_completed_period`: the last period that finished without an error. For
+  `attendance.forgotten-checkouts` it is the IST hour (`2026-12-25T10`), for `attendance.nightly` the
+  IST date (`2026-12-25`), for `attendance.billing-day-approvals` the month (`2026-12`), for
+  `outbox.maintenance` the IST minute (`2026-12-25T10:15`). A timer tick for a period that is already
+  done is skipped, so a job is done at most once per period (changing a cron: §3).
+- `last_summary`: one line saying what the last run did.
+- `locked_by`: the app copy (replica name) that ran it. A copy that was killed mid-run keeps the lease
+  until `locked_until`: 50 minutes for the hourly job, 2 hours for the nightly job and the
+  billing-day approvals, 10 minutes for the outbox job. After that, the next timer takes over.
+
+### Logs
+
+Each run writes a start line and an end line. Search for them in Log Analytics (the app's console
+logs), or watch live with `az containerapp logs show --name <app> --resource-group <rg> --follow`:
+
+```
+Job attendance.nightly started for 2026-12-26 on <replica name>
+Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Billing day: already done for 2026-12. Walk: 3 absence(s) recorded, 12 assignment(s) visited, 40 credit(s) created, 1 settled, 0 with a problem, 2 waiting.
+```
+
+A failed run writes `Job <name> failed for <period>` at ERROR level, with the error. The app also
+puts the run's token in its logging context as `traceId` (the same key HTTP requests use), but the
+current log format (Spring Boot's default; no logging pattern is set) **does not print it**, so you
+can't search the logs by it. Find a run by the job name and the time instead: the job's own
+lines between its start and end lines come from a timer thread, shown in brackets as
+`[scheduling-1]` or `[scheduling-2]`.
+
+### When the database can't be reached
+
+- **When a run would start:** the timer tick logs one WARN line, `Job <name> not started for
+  <period>: its row can't be claimed (...)`, and does nothing else. The next tick tries again.
+- **Only when the run's result is saved:** a WARN line says the job finished but its row can't be
+  updated. The row still shows `RUNNING`; its lease runs out on its own and the period isn't marked
+  done, so a later tick runs the job again (all the jobs' work is safe to repeat).
+
+**Azure dev's Postgres stop/start schedule is not active today.** `.github/workflows/postgres-stop.yml`
+would stop the dev database at 03:00 India time and `postgres-start.yml` start it at 09:00, but GitHub
+runs scheduled workflows only from the default branch (`main`), so the database runs all the time. If
+the schedule is ever turned on, the nightly job's catch-up ticks from 03:00 on find no database (a
+failed 01:00 run then gets only the 02:00 retry), and a nightly run still going at 03:00 is cut off.
+So before turning it on, either move the stop to after 07:00 India time (past the last catch-up tick;
+a shorter stop saves less), or set `JOB_NIGHTLY_CRON` to `0 0 1-2 * * *` on dev (an App Configuration
+entry, as in §3). While the database is stopped, the WARN lines above are expected.
+
+### Dead-lettered events
+
+An event lands in `event_publication_dead_letter` after its listener failed 8 times (about 16
+hours). The outbox job then logs one ERROR line saying how many moved, per listener, with the first
+ids: `Outbox: 2 event(s) failed 8 tries and were moved to event_publication_dead_letter (per
+listener: ...); first ids: ...`. The event is no longer retried, and nothing reads this table, so it
+waits for a person.
+
+A failed event this version can no longer read (its class is gone, or its stored JSON no longer fits
+the class) lands there too, however few tries it had: it is never retried, and it is moved once a day
+has passed since its last try. The day's wait keeps an older app copy, still running during a deploy,
+from giving up a newer version's events. A WARN line names it first (`Outbox: failed events of 1
+type(s) this version doesn't have are given up: [...]`, or `Outbox: 1 failed event(s) this version
+can't read are given up, to be dead-lettered: [...]`), and the ERROR line then counts it as 8 tries.
+Sending such an event back only helps once a version that can read it runs.
+
+To list them:
+
+```sql
+SELECT id, listener_id, event_type, publication_date, completion_attempts, last_resubmission_date, dead_lettered_at
+  FROM event_publication_dead_letter ORDER BY dead_lettered_at DESC;
+```
+
+Fix the cause first (for example a missing Payroll Setting, or the mail server). Then send the event
+back: replace `<id>` with its id in both places. It goes back as a failed event that is due at once,
+so the next outbox run (within 15 minutes) retries it, and it counts its tries afresh:
+
+```sql
+BEGIN;
+INSERT INTO event_publication (id, listener_id, event_type, serialized_event, publication_date, status,
+                               completion_attempts, last_resubmission_date)
+SELECT id, listener_id, event_type, serialized_event, publication_date, 'FAILED', 1, now() - interval '15 minutes'
+  FROM event_publication_dead_letter WHERE id = '<id>';
+DELETE FROM event_publication_dead_letter WHERE id = '<id>';
+COMMIT;
+```
+
+Every listener is safe to run twice, also at the same time (a day is never credited twice, a flagged
+day is no longer open, a KYC result only moves a worker forward, an email may at worst arrive twice),
+so a retry never pays anyone twice.
+
+**Clean up by hand: delete the rows you have dealt with.** Nothing deletes rows from this table (a
+known limit), and each row keeps the event's raw JSON (`serialized_event`), which can hold personal
+data, email content or one-time codes. Sending an event back (above) already deletes its row. For an
+event you fixed another way, or decided to give up, look at it first if you need to (keep its JSON out
+of tickets and chats):
+
+```sql
+SELECT id, listener_id, event_type, dead_lettered_at, serialized_event
+  FROM event_publication_dead_letter WHERE id = '<id>';
+```
+
+Then delete it, with one id per handled row in the list:
+
+```sql
+DELETE FROM event_publication_dead_letter WHERE id IN ('<id 1>', '<id 2>');
+```
+
+### Stopping the jobs
+
+Stop them only for a reason, for example while you investigate a problem. Use the usual deploy
+mechanism (§3, §4b), **never the Azure Portal**:
+
+1. Add a plain App Configuration entry, label `dev`, key `backend-jobs-enabled`, value `false`:
+
+   ```bash
+   az appconfig kv set --endpoint <app_config_endpoint> --auth-mode login --label dev \
+     --key backend-jobs-enabled --value false
+   ```
+
+2. Deploy as usual: push to `develop`, or run the deploy workflow by hand (`workflow_dispatch`). The
+   app then starts with `JOBS_ENABLED=false`, and no copy runs any of the three timers.
+3. To check: `az containerapp show --name <app> --resource-group <rg> --query
+   "properties.template.containers[0].env"` lists `JOBS_ENABLED` with the value `false`.
+
+While the jobs are off: failed events are not retried, leave and billing-day approvals don't happen,
+forgotten check-outs are flagged only at the worker's next check-in or check-out (or when the
+assignment ends), and the payroll walk runs only when an admin presses "Retry now". **To turn them
+back on**, set the same entry to `true` and deploy again. Deleting the entry is not enough: the
+variable stays on the container until it is removed on purpose (§3).
+
+### Rolling back past V81
+
+V81 adds the Billing day row (`BILLING_DAY`) to `payroll_setting`. The app version before it (V80)
+maps every live Payroll Settings row onto its own list of keys, which has no `BILLING_DAY`. So
+wherever that version runs (during the deploy window, or after a rollback to a pre-V81 image), its
+Payroll Settings screens (list, preview, schedule, cancel) answer 500; credits, attendance and every
+other screen keep working. During a normal deploy this lasts only until the new version takes the
+traffic. To roll the app back to an image older than V81 on purpose:
+
+1. Before the rollback, switch the row off:
+
+   ```sql
+   UPDATE payroll_setting SET status = 'CANCELLED' WHERE setting_key = 'BILLING_DAY';
+   ```
+
+2. Roll the image back. The database stays at V81 (Flyway doesn't undo migrations); the older version
+   ignores the two new tables. It has none of the three jobs, so while it runs their work waits: it
+   re-sends unfinished events only when it starts, and the payroll walk runs only when an admin
+   presses "Retry now".
+3. After rolling forward again (V81's version or later running), switch the row back on:
+
+   ```sql
+   UPDATE payroll_setting SET status = 'ACTIVE' WHERE setting_key = 'BILLING_DAY';
+   ```
+
+While the row is off, the nightly job skips the billing-day approvals (its summary says `Billing day:
+skipped, no Billing day setting in force.`). From V81's version on, the settings screens load only the
+keys the code knows, so a later migration that adds a key no longer breaks the version still running
+(expand first, use later).
+
+### What the first runs after the 24 Dec deploy do (Azure dev; all its data is test data)
+
+Azure dev runs the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day. The
+first runs after the 1h-4 deploy:
+
+- **Within 15 minutes (outbox job):** failed or stuck events that are due are sent again, at most 100
+  per run (for example, an email that failed earlier may now arrive late). Any event that already had
+  8 tries moves to `event_publication_dead_letter` (one ERROR log line), and so does any failed event
+  last tried over a day ago whose class this version no longer has (a WARN line names its type
+  first). Finished events older than 7 days are deleted.
+- **At 5 past the next hour (forgotten check-outs):** every open day whose check-out has closed is
+  flagged, so old test days left checked in appear in the approvals queue as forgotten check-outs.
+- **At 01:00 the night after the deploy (nightly job):** every attendance request still pending from
+  November 2026 or earlier is approved by the system (billing day 5 has passed for December), every
+  pending leave dated up to the day before is silently approved, and then the payroll walk runs.

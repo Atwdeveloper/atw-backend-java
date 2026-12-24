@@ -71,14 +71,17 @@ public class PayrollSettingService {
     private final PayrollSettingValues values;
     private final PayrollSettingReader reader;
     private final AdminActorLookupService adminActorLookup;
+    private final OvertimeReachWarnings overtimeReachWarnings;
     private final Clock clock;
 
     public PayrollSettingService(PayrollSettingRepository settings, PayrollSettingValues values,
-                                 PayrollSettingReader reader, AdminActorLookupService adminActorLookup, Clock clock) {
+                                 PayrollSettingReader reader, AdminActorLookupService adminActorLookup,
+                                 OvertimeReachWarnings overtimeReachWarnings, Clock clock) {
         this.settings = settings;
         this.values = values;
         this.reader = reader;
         this.adminActorLookup = adminActorLookup;
+        this.overtimeReachWarnings = overtimeReachWarnings;
         this.clock = clock;
     }
 
@@ -106,7 +109,8 @@ public class PayrollSettingService {
 
     /**
      * The impact preview: runs the same checks as {@link #schedule} except the reason (422 with the problems), then
-     * says in plain words what changes, with a worked example where the mockup has one. Saves nothing.
+     * says in plain words what changes, with a worked example where the mockup has one, and lists the warnings
+     * {@link #schedule} would give ({@link OvertimeReachWarnings}). Saves nothing.
      */
     public PayrollSettingPreviewView preview(ScheduleSettingChangeCommand command) {
         Evaluation evaluation = evaluate(command, false);
@@ -118,17 +122,24 @@ public class PayrollSettingService {
                 + "keep the old value, and closed months never change." + example(key, evaluation, command.effectiveFrom());
         return new PayrollSettingPreviewView(key, command.effectiveFrom(),
                 evaluation.before() == null ? null : values.apiValue(evaluation.before()), before,
-                values.apiValue(evaluation.value()), after, text);
+                values.apiValue(evaluation.value()), after, text,
+                overtimeReachWarnings.warnings(key, evaluation.value(), evaluation.before(), command.effectiveFrom()));
     }
 
     // ================================================================================================== writes
 
-    /** "Schedule a change": a new row for {@code key} from a future date, with a reason. */
+    /**
+     * "Schedule a change": a new row for {@code key} from a future date, with a reason. Its warnings never block: a
+     * lower forgotten check-out cut-off or a higher earliest check-in that leaves published vacancies with overtime that
+     * can never be recorded is named ({@link OvertimeReachWarnings}, plan §18 AO-Q2's reverse case).
+     */
     @Transactional
     public PayrollSettingChangeResult schedule(ScheduleSettingChangeCommand command) {
         Objects.requireNonNull(command, "command");
         settings.acquireWriteLock(WRITE_LOCK_KEY);
         Evaluation evaluation = evaluate(command, true);
+        List<String> warnings = overtimeReachWarnings.warnings(command.key(), evaluation.value(), evaluation.before(),
+                command.effectiveFrom());
         PayrollSettingValues.Columns columns = values.encode(evaluation.value());
         PayrollSetting row = new PayrollSetting(command.key(), columns.number(), columns.text(), columns.json(),
                 command.effectiveFrom(), PayText.cleanName(command.reason()));
@@ -136,7 +147,7 @@ public class PayrollSettingService {
         String message = command.key().label() + " changes to " + PayrollSettingValues.display(command.key(),
                 evaluation.value()) + " from " + PayText.date(command.effectiveFrom())
                 + ". Until then the current value stays.";
-        return new PayrollSettingChangeResult(viewNow(command.key()), message, List.of());
+        return new PayrollSettingChangeResult(viewNow(command.key()), message, warnings);
     }
 
     /** Cancels a change whose date is still ahead (plan §11 Settings rule 3). Kept as CANCELLED for the history. */
@@ -343,9 +354,11 @@ public class PayrollSettingService {
 
     // ================================================================================================== helpers
 
+    /** The live rows by key, of the keys this version knows only (rows of a key added later are never loaded). */
     private Map<PayrollSettingKey, List<PayrollSetting>> liveRowsByKey() {
         Map<PayrollSettingKey, List<PayrollSetting>> byKey = new EnumMap<>(PayrollSettingKey.class);
-        for (PayrollSetting row : settings.findByStatusOrderByEffectiveFromAsc(PayrollSettingStatus.ACTIVE)) {
+        for (PayrollSetting row : settings.findByStatusAndSettingKeyInOrderByEffectiveFromAsc(PayrollSettingStatus.ACTIVE,
+                EnumSet.allOf(PayrollSettingKey.class))) {
             byKey.computeIfAbsent(row.getSettingKey(), k -> new ArrayList<>()).add(row);
         }
         return byKey;

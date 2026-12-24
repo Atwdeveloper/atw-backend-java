@@ -25,7 +25,8 @@ import org.springframework.transaction.annotation.Propagation;
  *
  * <p><b>Failures are never swallowed.</b> A business failure (for example a Payroll Setting that isn't set for the
  * day) is logged at WARN, anything else at ERROR, and both are rethrown: the registry then marks the publication FAILED
- * and the day waits for a retry ("retry now", a restart's republish, or step 1h-4's resubmission). Swallowing one would
+ * and the day waits for a retry (the outbox job resends it 15 to 30 minutes later, then less and less often; the
+ * nightly walk; or "retry now"; payroll redesign step 1h-4). Swallowing one would
  * mark the publication completed and lose the retry. The day's write has already committed and answered the user either
  * way.</p>
  *

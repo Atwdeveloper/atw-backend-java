@@ -111,7 +111,15 @@ public enum PayrollSettingKey {
 
     // ----------------------------------------------------------------------------------------------------- Billing
     GST_PERCENT(SettingGroup.BILLING, "GST", SettingType.NUMBER, "%", NumberRule.between("0", "100"), List.of(),
-            false, "Cost preview, later invoices");
+            false, "Cost preview, later invoices"),
+    /**
+     * Plan §18 AJ-20 (a Payroll Setting, default the 5th; the spec's §9.4 says the 3rd), seeded by V81. From 2 (the
+     * month's release window opens on the 1st) to 28 (a day every month has). Step 1h-4's nightly job reads it.
+     */
+    BILLING_DAY(SettingGroup.BILLING, "Billing day", SettingType.NUMBER, "of the month",
+            NumberRule.wholeBetween("2", "28"), List.of(), false,
+            "On this day of each month (at 01:00) the system approves the attendance requests still pending from "
+                    + "earlier months");
 
     private final SettingGroup group;
     private final String label;

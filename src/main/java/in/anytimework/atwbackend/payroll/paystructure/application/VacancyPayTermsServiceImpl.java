@@ -37,6 +37,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,9 @@ import java.util.stream.Collectors;
 public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
 
     static final String NO_PAY_TERMS = "This vacancy has no pay terms: it is not published, or it doesn't exist.";
+
+    /** The most vacancy ids one IN list of the batch "starts after" read carries. */
+    static final int IN_LIST_CHUNK = 500;
 
     private final PayStructureRepository structures;
     private final PayStructureVersionRepository versions;
@@ -211,6 +215,37 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                 .flatMap(p -> periodValues.findByVacancyPayStructureId(p.getId()).stream()
                         .map(VacancyPayComponentValue::getStartsAfterHours).filter(Objects::nonNull).findFirst())
                 .map(OptionalInt::of).orElseGet(OptionalInt::empty);
+    }
+
+    @Override
+    public Map<UUID, Integer> overtimeStartsAfterHours(Collection<UUID> vacancyIds, LocalDate date) {
+        Objects.requireNonNull(vacancyIds, "vacancyIds");
+        Objects.requireNonNull(date, "date");
+        List<UUID> ids = vacancyIds.stream().distinct().toList();
+        Map<UUID, Integer> hours = new HashMap<>();
+        for (int from = 0; from < ids.size(); from += IN_LIST_CHUNK) {
+            List<UUID> chunk = ids.subList(from, Math.min(from + IN_LIST_CHUNK, ids.size()));
+            // Oldest first: the latest period starting on or before the date wins; a vacancy whose terms all start
+            // after it keeps its first period.
+            Map<UUID, UUID> periodIdByVacancy = new HashMap<>();
+            Map<UUID, UUID> vacancyByPeriodId = new HashMap<>();
+            for (VacancyPayStructure period : periods.findByVacancyIdInOrderByEffectiveFromAsc(chunk)) {
+                if (!periodIdByVacancy.containsKey(period.getVacancyId()) || !period.getEffectiveFrom().isAfter(date)) {
+                    periodIdByVacancy.put(period.getVacancyId(), period.getId());
+                }
+            }
+            periodIdByVacancy.forEach((vacancyId, periodId) -> vacancyByPeriodId.put(periodId, vacancyId));
+            if (vacancyByPeriodId.isEmpty()) {
+                continue;
+            }
+            // Only Overtime Pay's row carries "starts after" hours.
+            for (VacancyPayComponentValue value : periodValues.findByVacancyPayStructureIdIn(vacancyByPeriodId.keySet())) {
+                if (value.getStartsAfterHours() != null) {
+                    hours.put(vacancyByPeriodId.get(value.getVacancyPayStructureId()), value.getStartsAfterHours());
+                }
+            }
+        }
+        return hours;
     }
 
     @Override

@@ -419,16 +419,14 @@ class AttendanceApprovalsTest {
     @Test
     void view_aSystemApproval_isDecidedByTheSystem() {
         AttendanceApproval overtime = pending(ApprovalSubject.OVERTIME);
-        // Nothing writes SYSTEM_APPROVED before step 1h-4 (billing-day approvals, plan §18 AL-7): set it directly.
-        ReflectionTestUtils.setField(overtime, "status", ApprovalStatus.SYSTEM_APPROVED);
-        ReflectionTestUtils.setField(overtime, "decidedAt", NOW);
-        ReflectionTestUtils.setField(overtime, "approvedMinutes", 90);
+        overtime.systemApprove(NOW); // billing day (plan §18 AL-7, step 1h-4)
 
         AttendanceApprovalView view = AttendanceApprovals.view(overtime, Map.of(), NOW);
 
+        assertThat(view.status()).isEqualTo(ApprovalStatus.SYSTEM_APPROVED);
         assertThat(view.decidedBy()).isEqualTo(ActorRef.SYSTEM);
         assertThat(view.decidedAt()).isEqualTo(NOW);
-        assertThat(view.approvedMinutes()).isEqualTo(90);
+        assertThat(view.approvedMinutes()).isEqualTo(overtime.getRequestedMinutes());
     }
 
     @Test

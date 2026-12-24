@@ -135,7 +135,11 @@ public class AdminAttendanceController {
             check-in opens; a 24-hour 08:00-08:00 shift at its end, 08:00. At or after the closing time: \
             **422 `CHECK_OUT_CLOSED`** - and the day IS flagged as a forgotten check-out (check-out set to \
             the shift end, no overtime, waiting for an approver, who may move it earlier). That flag is saved \
-            even though the request failed.
+            even though the request failed. The hourly job flags such a day on its own (5 past every hour), so \
+            it is no longer open; a check-out after its closing time still gets the same 422 \
+            `CHECK_OUT_CLOSED` while that flag waits for an approver (also for a day an admin flagged, once its \
+            closing time has passed). Before the closing time of a day an admin flagged early, or once the flag \
+            was decided: 422 "No open check-in to check out of on this assignment."
 
             **After the assignment ended** (removed, auto-exit, day-1 no-show, extension clash) no check-out \
             is taken. Moments after the ending, in the background, the day still open is flagged as a \

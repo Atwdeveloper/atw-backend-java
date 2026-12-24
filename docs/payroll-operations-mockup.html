@@ -126,7 +126,7 @@ tr.click:hover td{background:#f8f9fb}
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example data only (made-up names). Nothing here is live or saved. Refresh the page to start again. This dark bar belongs to the mockup: don’t copy it into the app.</span>
-  <span>Companion to <code>docs/payroll-redesign-mockup.html</code> · Mockup v1.0 (23 Dec 2026: matches what is built up to step 1h-3) · "Now" in this mockup = 23-Dec-2026 11:00 IST (the app uses the server’s time)</span>
+  <span>Companion to <code>docs/payroll-redesign-mockup.html</code> · Mockup v1.0 (24 Dec 2026: matches what is built up to step 1h-4) · "Now" in this mockup = 23-Dec-2026 11:00 IST (the app uses the server’s time)</span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
@@ -146,7 +146,7 @@ tr.click:hover td{background:#f8f9fb}
     <h4>Masterdata</h4>
     <a data-screen="desig">Designation pay settings <span class="badge b-grey">SA</span></a>
     <div class="navfoot small muted">SA = only Super Admin can change it.
-      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and deployed with the payroll redesign deploy of 23 Dec 2026 (Azure dev runs the old API until then).</div>
+      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
       <div style="margin-top:12px"><b>Setup mockup</b><br><a href="payroll-redesign-mockup.html">Payroll setup screens →</a><br>Pay Structures, statutory, deduction types, settings, the vacancy pay part and the payslip.</div>
       <div style="margin-top:12px"><b>Signed in as</b> Nisha Bhatt (a made-up admin; a second admin, Harsh Gupta, can approve too).
@@ -163,7 +163,7 @@ tr.click:hover td{background:#f8f9fb}
 <script>
 'use strict';
 /* =====================================================================================
-   ATW attendance and payroll operations: clickable mockup (v1.0, 23 Dec 2026: matches what is built up to step 1h-3).
+   ATW attendance and payroll operations: clickable mockup (v1.0, 24 Dec 2026: matches what is built up to step 1h-4).
    Companion to docs/payroll-redesign-mockup.html (the setup screens): the same design kit and the same patterns.
    Example data only: every name, id and time is made up. Field names, codes and messages are the server's
    (docs/attendance-api.md and the code). The app shows what the API sends: it never works out overtime, units,
@@ -202,9 +202,9 @@ const localToInstant = v => v ? at(v.slice(0, 10), v.slice(11, 16)) : null; // a
 const instantToLocal = iso => iso ? istIso(iso).slice(0, 16) : '';
 const NOW_LOCAL = instantToLocal(NOW); // the inputs' max: only past times (a plain input limit, not a rule check)
 
-/* Every screen says whether it is built. "Live on Azure dev" = built, on Azure dev after the payroll redesign deploy of
-   23 Dec 2026. "Coming later (step)" = designed, not built: there is no API for it, so the app shows no button for it.
-   Same badges as the setup mockup. */
+/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) since
+   24 Dec 2026 and step 1h-4 (V81) since the same day. "Coming later (step)" = designed, not built: there is no API for
+   it, so the app shows no button for it. Same badges as the setup mockup. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
 /* The permission and the calls behind a screen, for the frontend developer (paths under /api/v1/admin). */
@@ -219,6 +219,8 @@ const SUBJECT_LABEL = {MANUAL_ENTRY: 'Manual entry', FORGOTTEN_CHECKOUT: 'Forgot
 const APPROVAL_STATUSES = ['PENDING', 'APPROVED', 'SELF_APPROVED', 'SYSTEM_APPROVED', 'REJECTED', 'CANCELLED'];
 const APPROVAL_LABEL = {PENDING: 'Pending', APPROVED: 'Approved', SELF_APPROVED: 'Self-approved', SYSTEM_APPROVED: 'System-approved', REJECTED: 'Rejected', CANCELLED: 'Cancelled'};
 const APPROVAL_BADGE = {PENDING: 'b-amber', APPROVED: 'b-green', SELF_APPROVED: 'b-green', SYSTEM_APPROVED: 'b-green', REJECTED: 'b-red', CANCELLED: 'b-grey'};
+const APPROVAL_TITLE = {SYSTEM_APPROVED: 'Approved by the system (billing day)'}; // the badge's tooltip (docs/payroll-ui-guide.md §2.6)
+const aprTitle = s => APPROVAL_TITLE[s] ? ' title="' + APPROVAL_TITLE[s] + '"' : '';
 const DAY_STATUSES = ['PRESENT', 'ON_LEAVE_PAID', 'ABSENT_EXCUSED', 'ABSENT_UNEXCUSED', 'WEEK_OFF'];
 const DAY_LABEL = {PRESENT: 'Present', ON_LEAVE_PAID: 'On paid leave', ABSENT_EXCUSED: 'Absent (excused)', ABSENT_UNEXCUSED: 'Absent (unexcused)', WEEK_OFF: 'Week-off'};
 const DAY_SHORT = {PRESENT: 'Present', ON_LEAVE_PAID: 'Paid leave', ABSENT_EXCUSED: 'Absent (exc.)', ABSENT_UNEXCUSED: 'Absent', WEEK_OFF: 'Week-off'};
@@ -228,7 +230,7 @@ const TYPE_LABEL = {SALARY: 'Salary', DAILY: 'Daily', HOURLY: 'Hourly', PIECE_RA
 const HOLDS_DAY = {MANUAL_ENTRY: true, FORGOTTEN_CHECKOUT: true, LATE_ARRIVAL: true, NORMAL_DAY: true}; // OVERTIME, WEEK_OFF_WORK: only their extra pay waits
 const EXTRA_ONLY = {OVERTIME: true, WEEK_OFF_WORK: true}; // the only decisions still taken on a day credited to payroll
 const dayBadge = s => '<span class="badge ' + DAY_BADGE[s] + '">' + DAY_LABEL[s] + '</span>';
-const aprBadge = s => '<span class="badge ' + APPROVAL_BADGE[s] + '">' + APPROVAL_LABEL[s] + '</span>';
+const aprBadge = s => '<span class="badge ' + APPROVAL_BADGE[s] + '"' + aprTitle(s) + '>' + APPROVAL_LABEL[s] + '</span>';
 
 /* ---------- JSON as the API writes it ----------
    Jackson writes a BigDecimal with its database scale: units are NUMERIC(10,2), so 42.5 is sent as 42.50; payroll
@@ -373,7 +375,7 @@ const APR_SEED = [
 // Logged edits: an approver moved Meena's forgotten check-out of 18 Dec from the pre-filled 18:00 to 17:15.
 const ADJ_SEED = [[1, 16, 'check_out_at', '2026-12-18 18:00', '2026-12-18 17:15', 'HG', '2026-12-19 10:05']];
 // A Salary week-off credited as a paid day off has no attendance row (Anita, Sun 13 Dec). Her Sun 20 Dec waits: her
-// Saturday 19 Dec is still open (plan §18 AP-8), so it is paid at the next "Retry now" after that day is decided.
+// Saturday 19 Dec is still open (plan §18 AP-8), so it is paid by the next nightly run (or "Retry now") after that day is decided.
 const PAID_DAYS_OFF = ['a04|2026-12-13'];
 const att = n => uid('att', n);
 const apr = n => uid('apr', n);
@@ -956,7 +958,7 @@ function aqRow(it) {
 }
 function renderAQ() {
   const f = state.aq;
-  let h = head('Attendance approvals', 'Everything a day waits for, in one place: manual entries, forgotten check-outs, late arrivals, normal days (in Manual mode), overtime, week-off work and Piece Rate units. A request an admin made is decided by another admin (maker-checker); only a forgotten check-out may be approved by the admin who flagged it. A request the worker’s punch or the system opened has no maker: any admin with <code>attendance.approve</code> decides it. Until a company portal exists, admins decide everything.',
+  let h = head('Attendance approvals', 'Everything a day waits for, in one place: manual entries, forgotten check-outs, late arrivals, normal days (in Manual mode), overtime, week-off work and Piece Rate units. A request an admin made is decided by another admin (maker-checker); only a forgotten check-out may be approved by the admin who flagged it. A request the worker’s punch or the system opened has no maker: any admin with <code>attendance.approve</code> decides it. Until a company portal exists, admins decide everything, except what is still pending from an earlier month on Billing day: the system approves that (see the note under the list).',
     'Permission: <code>attendance.view</code> to see; <code>attendance.approve</code> to decide', ['GET /attendance/approvals', 'GET /attendance/approvals/summary', 'POST /attendance/approvals/{approvalId}/approve', 'POST /attendance/approvals/{approvalId}/reject', 'POST /attendance/approvals/bulk-approve']);
   h += mockbar('aq', ' <span class="spacer"></span><button class="chip" data-act="aqlimit">Preview: 201 selected</button>');
   const pv = previewHtml('aq', 'Nothing is waiting for a decision.', 'Couldn’t load the approvals:');
@@ -998,7 +1000,8 @@ function renderAQ() {
   }
   h += '<div class="box b-note small" style="margin-top:12px">After every decision the app re-fetches this list and the counts. A day is credited to payroll moments after it has nothing left to wait for. ' +
     'The queue item has no <code>credited</code> field and no face-verified check-out flag (backend follow-ups are proposed), so keep Approve and Reject visible and show the server’s refusal as sent, for example ' + quote(422, 'DAY_CREDITED', LOCK_TEXT.DECISION('2026-12-05')) + '</div>';
-  h += '<div class="box b-note small">' + LATER('company portal') + ' Reminder e-mails for overdue requests, and approval by the company. ' + LATER('1h-4') + ' System approval on the billing day (status <code>SYSTEM_APPROVED</code>, decided by “System”): nothing writes it yet.</div>';
+  h += '<div class="box b-note small" id="aq_system">' + aprBadge('SYSTEM_APPROVED') + ' On Billing day (a Payroll Setting, seeded 5), in the 01:00 run (India time; a missed night is caught up the next night), the system approves every request still pending on a day before the 1st of that month, as it stands: overtime and units in full, a forgotten check-out as pre-filled. Status <code>SYSTEM_APPROVED</code>, decided by “System” (<code>{"name": "System", "userType": "SYSTEM"}</code>, no <code>id</code>); final, like Approved. On a day already credited to payroll only overtime and week-off work are approved this way; anything else there stays pending. If a request fails unexpectedly, the month isn’t marked done: the next night tries the ones still pending again (if they keep failing all month, the next month’s Billing day does). Forgotten check-outs are also opened by the system: an hourly job (at 5 past every hour) flags a day once it stops taking its check-out, with no <code>requestedBy</code>.</div>';
+  h += '<div class="box b-note small">' + LATER('company portal') + ' Reminder e-mails for overdue requests, and approval by the company.</div>';
   return h + aqApi(res);
 }
 function aqApi(res) {
@@ -1060,12 +1063,14 @@ function renderDay() {
     h += '<div class="box b-note small">This day is credited to payroll, so its attendance is locked for good: it can’t be entered again and its units can’t be recorded again. Overtime or week-off work still waiting can be decided. Any other change needs a payroll correction ' + LATER('Phase 2') + '.</div>';
   }
   if (row.checkInAt && !row.checkOutAt) {
-    h += '<div class="box b-note small" id="day_open">No check-out yet. Once the shift has ended an admin may flag it. It is also flagged by itself: by the worker’s next check-in once the day has stopped taking its check-out (unless that check-in is refused), by a check-out tried after that (refused with CHECK_OUT_CLOSED) and, moments later, by the assignment ending. ' + LATER('1h-4') + ' An hourly job that flags open days by itself.</div>';
+    h += '<div class="box b-note small" id="day_open">No check-out yet. Once the shift has ended an admin may flag it. It is also flagged by itself: by the hourly job (at 5 past every hour, India time) once the day has stopped taking its check-out, by the worker’s next check-in once the day has stopped taking its check-out (unless that check-in is refused), by a check-out tried after that (refused with CHECK_OUT_CLOSED) and, moments later, by the assignment ending.</div>';
+    const closedAt = at(row.attendanceDate, v.closes); // the mockup's canned closing time (the server works it out per date)
+    if (closedAt <= NOW) h += '<div class="mockbar" id="day_mockopen"><b>Mockup only:</b> this day stopped taking its check-out at ' + timeText(closedAt) + ', so in the app the next hourly run would have flagged it already. It is left open here so that flagging can be tried.</div>';
   }
   // A Salary working day still open as a whole (no check-out yet, or a decision that holds the day) holds back the paid
   // week-off after it; a week-off date never does (PayrollCreditSweepService.walk, DayPayStatus).
   if (v.type === 'SALARY' && !isWeekOff(v, row.attendanceDate) && ((row.checkInAt && !row.checkOutAt) || row.approvals.some(a => a.status === 'PENDING' && HOLDS_DAY[a.subject]))) {
-    h += '<div class="box b-warn small" id="day_wait">Salary: while this day is still open (no check-out yet, or a decision that holds the day still waiting), the paid week-off after it waits (plan §18 AP-8). It is paid at the next “Retry now” (the payroll sweep) once this day has its check-out and nothing that holds it waits for a decision. ' + LATER('1h-4') + ' The nightly run that does this by itself.</div>';
+    h += '<div class="box b-warn small" id="day_wait">Salary: while this day is still open (no check-out yet, or a decision that holds the day still waiting), the paid week-off after it waits (plan §18 AP-8). It is paid by the next nightly run (at 01:00, India time), or sooner by “Retry now” (the payroll sweep), once this day has its check-out and nothing that holds it waits for a decision.</div>';
   }
   h += '</div>';
   h += '<div class="card"><div class="minihead" style="margin-top:0">Waiting and current decisions</div>' + (row.approvals.length
@@ -1100,7 +1105,7 @@ function dayApi(hr, gr) {
    SCREEN: Daily attendance report (S3a)
    ===================================================================================== */
 function decisionBadges(row) {
-  return row.approvals.map(a => '<span class="badge ' + (a.status === 'PENDING' ? 'b-amber' : a.status === 'REJECTED' ? 'b-red' : a.status === 'CANCELLED' ? 'b-grey' : 'b-green') + '">' +
+  return row.approvals.map(a => '<span class="badge ' + (a.status === 'PENDING' ? 'b-amber' : a.status === 'REJECTED' ? 'b-red' : a.status === 'CANCELLED' ? 'b-grey' : 'b-green') + '"' + aprTitle(a.status) + '>' +
     SUBJECT_LABEL[a.subject] + ': ' + APPROVAL_LABEL[a.status] + '</span>').join(' ') || '<span class="muted">—</span>';
 }
 function renderDaily() {
@@ -1290,6 +1295,7 @@ function renderEntry() {
     '<li>' + quote(422, 'CHECK_IN_CLOSED', 'Check-in is closed now: a shift\'s check-in opens 2 hours before it starts and closes when it ends. The next check-in opens at 07:00 on 6 Dec 2026.') + ' Nothing is saved.</li>' +
     '<li>' + quote(422, 'CHECK_OUT_CLOSED', 'Check-out for the shift of 5 Dec 2026 closed at 22:00 on 5 Dec 2026. The day is flagged as a forgotten check-out with the check-out at the shift end (18:00 on 5 Dec 2026); an approver may move it earlier.') +
       ' or, once the assignment has ended, ' + quote('', '', 'This assignment ended at 14:00 on 5 Dec 2026, so it takes no more check-outs. The shift of 5 Dec 2026 is flagged as a forgotten check-out with the check-out at 14:00 on 5 Dec 2026; an approver may move it earlier.') + ' The flag is saved: refresh the day.</li>' +
+    '<li>A check-out after the hourly job has flagged the day (the assignment’s latest) gets the same ' + P('CHECK_OUT_CLOSED') + ' answer while that flag waits for an approver. Once the flag is decided, when the latest day isn’t such a flag, or before the closing time of a day an admin flagged early, a check-out with nothing open gets ' + quote(422, BRV, 'No open check-in to check out of on this assignment.') + ' On an ended assignment it is always that refusal, ending “(it ended at …)”.</li>' +
     '<li>' + quote(422, BRV, 'Still checked in for the shift of 5 Dec 2026: check out first (check-out is taken until 22:00 on 5 Dec 2026).') + '</li></ul></div>';
   return h + entryApi();
 }
@@ -1991,7 +1997,7 @@ function renderCred() {
   if (res.status !== 200) return h + errBox(res, 'The list answered:') + credApi(res);
   const pg = res.body.data;
   if (!pg.content.length) {
-    h += emptyCard('No credits match these filters.', 'Worked days are credited automatically a moment after they become final. Salary week-offs are paid by “Retry now” until the nightly job arrives (step 1h-4).');
+    h += emptyCard('No credits match these filters.', 'Worked days are credited automatically a moment after they become final. Salary week-offs are paid by the nightly run at 01:00.');
   } else {
     const ws = {}, cs = {};
     pg.content.forEach(c => { ws[c.workerId] = 1; cs[c.companyId] = 1; });
@@ -2034,7 +2040,7 @@ function renderCredDetail() {
   h += '<div class="card" id="cr_head"><div class="row"><h3 style="margin:0">' + esc(workerText(k)) + ' · ' + CREDIT_TYPE_LABEL[c.creditType] + ' · ' + weekday(c.creditDate) + ' ' + fmtDate(c.creditDate) + '</h3>' + credBadge(c.status) +
     (c.trial ? '<span class="badge b-grey">trial day</span>' : '') + (paidLater(c) ? PAID_LATER : '') + '</div><div class="small muted" style="margin-top:4px">' + esc(CREDIT_STATUS_HELP[c.status]) + '</div></div>';
   if (c.status === 'HELD') h += '<div class="box b-warn" id="cr_trial">Held: made before the worker passed an unpaid trial. It is paid once the worker passes the trial; if the assignment finishes first (it ends, or its vacancy reaches its end date), it becomes “Not paid (trial failed)”. Until then the pay slip, the salary sheet and the ECR leave it out.</div>';
-  if (c.status === 'FORFEITED') h += '<div class="box b-err" id="cr_trial">Not paid: the assignment finished (it ended, or its vacancy reached its end date) before the trial was passed (“Retry now” forfeits it when it settles the assignment, until step 1h-4). The credit stays for the record; the reports leave it out.</div>';
+  if (c.status === 'FORFEITED') h += '<div class="box b-err" id="cr_trial">Not paid: the assignment finished (it ended, or its vacancy reached its end date) before the trial was passed (the payroll sweep forfeits it when it settles the assignment: the nightly run, or “Retry now”). The credit stays for the record; the reports leave it out.</div>';
   const kv = [
     ['Work date <span class="small muted">creditDate</span>', weekday(c.creditDate) + ' ' + fmtDate(c.creditDate)],
     ['Payroll month <span class="small muted">payrollMonth</span>', monthLong(c.payrollMonth) + (paidLater(c) ? ' ' + PAID_LATER + '<div class="small muted">Worked in ' + monthLong(c.creditDate.slice(0, 7)) + ' and credited after that month was fully closed, so it counts in the next month that isn’t fully closed.</div>' : '')],
@@ -2123,15 +2129,15 @@ function waitTodo(w) {
 }
 function renderSweep() {
   const f = state.sweep;
-  let h = head('Retry now', 'Days are credited automatically the moment they become final. This button runs the payroll sweep: it records past absences, pays Salary week-offs as days off, retries any day that failed, forfeits unpaid trials not passed by the time the assignment finished and settles finished assignments.',
+  let h = head('Retry now', 'Days are credited automatically the moment they become final. This button runs the payroll sweep: it records past absences, pays Salary week-offs as days off, retries any day that failed, forfeits unpaid trials not passed by the time the assignment finished and settles finished assignments. The nightly job runs the same sweep every night at 01:00 (India time); press it only to run it sooner.',
     'Permission: <code>payroll.run_sweep</code>', ['POST /payroll/credits/sweep']);
   if (!can('payroll.run_sweep')) return h + noPermCard('payroll.run_sweep', 'run the payroll sweep') + sweepApi();
   h += '<div class="mockbar"><b>Mockup only:</b> the answer when pressed ' + [['today', 'Today'], ['first', 'First run after the deploy'], ['nothing', 'Nothing new'], ['many', 'Over 100 waiting'], ['error', 'Error']]
     .map(x => '<button class="chip' + (f.answer === x[0] ? ' on' : '') + '" data-act="swanswer" data-k="' + x[0] + '">' + x[1] + '</button>').join('') +
     '<span class="spacer"></span><button class="chip' + (f.running ? ' on' : '') + '" data-act="swrunning">Running</button></div>';
-  h += '<div class="box b-warn" id="sw_daily"><b>Until step 1h-4, an admin presses it once a day.</b> Nothing else runs this work yet: past absences (working days with no attendance) are recorded, Salary week-offs are paid as days off, credits that failed are retried, unpaid trials not passed are forfeited once the assignment has finished (it ended, or its vacancy reached its end date), and finished assignments are settled. ' +
-    LATER('1h-4') + ' nightly jobs will do it; the button stays for retries.</div>';
-  h += '<div class="box b-note"><b>Once, right after the deploy:</b> one admin presses it to credit the attendance already recorded, on the new engine. It also records every missed past working day as an absence, and those absences end the assignments whose workers stopped coming: ' + P('AUTO_EXIT_ABSENCE') + ' after ' + P('AUTO_EXIT_ABSENCE_DAYS') + ' unexcused absences in a row (a Payroll Setting, 3 as seeded), and ' + P('DAY1_NO_SHOW') + ' when the worker never came on day 1. That is the rule working, not an error.</div>';
+  h += '<div class="box b-note" id="sw_daily"><b>The nightly job does this every night at 01:00 (India time).</b> Past absences (working days with no attendance) are recorded, Salary week-offs are paid as days off, credits that failed are retried, unpaid trials not passed are forfeited once the assignment has finished (it ended, or its vacancy reached its end date), and finished assignments are settled. ' +
+    'Before that, the same run marks leave nobody answered (dated yesterday or earlier) <code>SILENTLY_APPROVED</code> and, on Billing day, approves the attendance requests still pending from earlier months. It never closes a month. Nobody needs to press this button daily: press it only to see the result sooner, for example right after fixing a missing Payroll Setting or minimum wage that a problem named.</div>';
+  h += '<div class="box b-note"><b>The first run after the deploy</b> (an admin’s press, or else the first nightly run) credits the attendance already recorded, on the new engine. It also records every missed past working day as an absence, and those absences end the assignments whose workers stopped coming: ' + P('AUTO_EXIT_ABSENCE') + ' after ' + P('AUTO_EXIT_ABSENCE_DAYS') + ' unexcused absences in a row (a Payroll Setting, 3 as seeded), and ' + P('DAY1_NO_SHOW') + ' when the worker never came on day 1. That is the rule working, not an error.</div>';
   h += '<div class="card" id="sw_card"><div class="row"><h3 style="margin:0">Retry crediting now</h3><span class="spacer"></span>' +
     (f.running ? '<button class="btn primary" id="sw_btn" disabled>Running…</button>' : '<button class="btn primary" data-act="swpress" id="sw_btn">Retry now</button>') + '</div>' +
     '<p class="desc" style="margin:6px 0 0">' + (f.running ? 'Running: it can take a minute on a big database. Keep the page open and don’t press again; the answer appears here.'
@@ -2168,7 +2174,7 @@ function sweepApi() {
       P('creditsCreated') + ' can be more than the days: one day can make several credits (the day, its overtime, week-off work). ' + P('waitingCount') + ' and ' + P('problemCount') + ' count assignments.',
       'Waiting reasons and what to do: ' + WAIT_REASONS.map(x => P(x) + ' “' + WAIT_TODO[x] + '”').join(' · '),
       'The answer sends assignment ids only: resolve the names once per answer (a backend follow-up will add them).',
-      'Never press it from code or on a timer in the browser. Until step 1h-4 a person presses it once a day; after 1h-4 nightly jobs do the same work.',
+      'Never press it from code or on a timer in the browser. The nightly job runs the same sweep every night at 01:00 (India time); a person presses it only to run it sooner.',
       'It walks each assignment up to yesterday, or up to the day before while yesterday’s shift crossing midnight is still on; today is never walked (its days are credited by their own events once final).']);
 }
 
@@ -2213,7 +2219,7 @@ function renderClose() {
     '<div><label class="f" for="mc_chn">Challan number</label><input id="mc_chn" maxlength="50" value="' + esc(row && row.challanNumber || '') + '"' + dis + '></div>' +
     '<div><label class="f" for="mc_filed">Filed on</label><input type="date" id="mc_filed" value="' + (row && row.challanFiledAt || '') + '"' + dis + '></div></div>' +
     '<div class="row" style="margin-top:10px"><button class="btn primary" data-act="mcchallan" id="mc_csave"' + dis + '>Save challan details</button><span class="small muted">' + (row ? 'Up to 50 characters each; at least one of the three.' : 'Available once the month has a close record (after closing its earnings).') + '</span></div>' + (f.challanResult || '') + '</div>';
-  h += '<div class="card"><h3>Salary money and the wallet ' + LATER('1i') + '</h3><p class="desc" style="margin:0">Designed, not built: Salary workers’ Pending and Released amounts, “Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a planned Payroll Setting, default the 5th) and paying closed months into the wallet. Build no button for them yet.</p></div>';
+  h += '<div class="card"><h3>Salary money and the wallet ' + LATER('1i') + '</h3><p class="desc" style="margin:0">Designed, not built: Salary workers’ Pending and Released amounts, “Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a Payroll Setting since step 1h-4, default the 5th) and paying closed months into the wallet. Build no button for them yet.</p></div>';
   return h + closeApi(row);
 }
 function mcRun(stage) {
@@ -2499,7 +2505,7 @@ const APPROVE_EFFECT = {
   WEEK_OFF_WORK: 'The week-off extra is paid for this day.'
 };
 const REJECT_EFFECT = { // docs/attendance-api.md, "What a rejection does"
-  MANUAL_ENTRY: 'The day becomes an absence: excused when approved or pending leave covers it, otherwise unexcused (it counts toward the auto-exit run of unexcused absences). On one of the assignment’s week-off days it becomes an unworked week-off instead (no absence; a Salary assignment is paid it as a day off at the next Retry now). Its times, overtime and units are cleared and its other waiting requests are cancelled. To correct an entry instead, enter the day again.',
+  MANUAL_ENTRY: 'The day becomes an absence: excused when approved or pending leave covers it, otherwise unexcused (it counts toward the auto-exit run of unexcused absences). On one of the assignment’s week-off days it becomes an unworked week-off instead (no absence; a Salary assignment is paid it as a day off by the next nightly run, or sooner by Retry now). Its times, overtime and units are cleared and its other waiting requests are cancelled. To correct an entry instead, enter the day again.',
   LATE_ARRIVAL: 'Nothing changes on the day: it is paid for the time worked, and the rejection with its reason stays as a flag.',
   NORMAL_DAY: 'Nothing changes on the day: it is paid for the time worked, and the rejection with its reason stays as a flag.',
   OVERTIME: 'No overtime is paid; the day stays paid.',
@@ -3455,9 +3461,10 @@ function selftest() {
     const a = T('#main details.api');
     return a.indexOf('to fix one, on a field the attendance record itself stores, such as checkInAt,asc.') >= 0 && a.indexOf('such as workerName, workerCode or credited, gives 500 INTERNAL_ERROR “An unexpected error occurred”, not 400.') >= 0 ? true : a.slice(0, 400);
   });
-  flow('Fix (verify 24 Dec): the queue says who decides a punch’s request, how grace opens a Late arrival, and that bulk counts ids as sent', () => {
+  flow('Fix (verify 24 Dec): the queue says who decides a punch’s request, how grace opens a Late arrival, and that bulk counts ids as sent; its SYSTEM_APPROVED badge reads “System-approved” with the title “Approved by the system (billing day)”', () => {
     fresh(); go('aq');
-    const sub = T('#main p.sub'), a = T('#main details.api');
+    const sub = T('#main p.sub'), a = T('#main details.api'), sys = $('#aq_system .badge');
+    if (!sys || sys.textContent !== 'System-approved' || sys.title !== 'Approved by the system (billing day)') return 'system badge: ' + (sys ? sys.outerHTML : 'none');
     return sub.indexOf('A request the worker’s punch or the system opened has no maker: any admin with attendance.approve decides it.') >= 0 && sub.indexOf('A second admin decides each request') < 0 &&
       a.indexOf('opens a Late arrival when it comes more than the company’s grace after the shift start (graceMinutes from GET /api/v1/admin/attendance/settings/{companyId})') >= 0 &&
       a.indexOf('A company with no setting of its own has both modes Auto and the grace of the Payroll Setting GRACE_PERIOD_DEFAULT_MINUTES (30 as seeded).') >= 0 &&
@@ -3561,7 +3568,7 @@ function selftest() {
   flow('Fix (verify 24 Dec): month close: “Release last month” from the 1st, then billing day (default the 5th)', () => {
     fresh(); go('close');
     const t = T('#main');
-    return t.indexOf('“Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a planned Payroll Setting, default the 5th)') >= 0 && t.indexOf('1st to 3rd') < 0 ? true : 'text';
+    return t.indexOf('“Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a Payroll Setting since step 1h-4, default the 5th)') >= 0 && t.indexOf('1st to 3rd') < 0 ? true : 'text';
   });
   flow('Fix (verify 24 Dec): the pay slip matches the setup mockup: its Gratuity note, the “for information” note and “Credits in this payslip”', () => {
     fresh(); go('rep');

@@ -435,6 +435,7 @@ and `PIECE_RATE` → `DAILY`). The server copies it into every vacancy of that t
 ```
 
 `removalReason`/`exitRating` are required **unless** `companyCaused: true` — see §5.2 for the exact rule.
+`companyCaused` itself must always be sent, `false` included (§5.2).
 
 ### 4.8 `VacancyRefillSignalResponse`
 
@@ -862,7 +863,8 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
 
 Path `vacancyId` + body `RemoveWorkerRequest` (§4.7): `workerId` (UUID, required), `removalReason`
 (`PERFORMANCE`\|`MISCONDUCT`\|`ROLE_ENDED`\|`OTHER`, conditionally required — see below), `exitRating`
-(integer 1–5, conditionally required), `companyCaused` (boolean, defaults `false` if omitted).
+(integer 1–5, conditionally required), `companyCaused` (boolean, **required**: always send it, `false` included.
+Leaving it out gives `400 MALFORMED_REQUEST`, which names no field; Swagger doesn't list it as required).
 
 **Response:** `ApiResponse<VacancyApplicationResponse>` (§4.6) — same shared DTO, now reflecting the
 ended assignment. **Status: 200 OK.**
@@ -895,7 +897,7 @@ reachable through this endpoint).
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | The worker has no currently-active assignment on this vacancy. |
 | `VALIDATION_ERROR` | 400 | `removalReason` missing while `companyCaused=false`; `exitRating` missing while `companyCaused=false`; `exitRating` outside 1–5 (Bean Validation); `workerId` missing. |
-| `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON, or `removalReason` is an unknown enum literal. |
+| `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON, `removalReason` is an unknown enum literal, or `companyCaused` left out of the body (a plain `boolean`: send `false` too). |
 
 #### GET `/{vacancyId}/applications`
 
@@ -955,9 +957,10 @@ controller; there is no single-GET-by-id to compare it against (§7). **Status: 
 5. A signal is **closed** (`OPEN → CLOSED`) **exclusively** by a successful
    `POST .../applications/assign` (§5.2) against that vacancy — the only closing path. Closed signals are
    permanent history and are never shown by this endpoint.
-6. **Confirmed gap, not a silent omission:** no scheduled sweep exists to auto-close a stale `OPEN` signal
-   once a vacancy's `endDate` later drifts to within the minimum-days window without ever being refilled —
-   flagged directly in the owning migration's own column comment (see §8, Open Question 9).
+6. **Confirmed gap, not a silent omission:** no scheduled job auto-closes a stale `OPEN` signal once a
+   vacancy's `endDate` later drifts to within the minimum-days window without ever being refilled. None of the
+   background jobs of step 1h-4 closes one: the nightly payroll sweep's auto-exit and day-1 no-show endings can only
+   raise one (item 3). Flagged directly in the owning migration's own column comment (see §8, Open Question 9).
 7. This endpoint (and this whole sub-module) **never** searches for, contacts, or notifies a candidate
    replacement worker — see §3.5.
 
@@ -1039,10 +1042,10 @@ this module, endpoint by endpoint:
    superseded by `vacancy_application.view`/`vacancy_application.assign` (§2), so the live permission
    catalog (`GET /api/v1/admin/permissions`) no longer lists them. `vacancy.cancel` stays — reserved for the
    not-yet-built cancellation flow (§3.1).
-9. **Confirmed, deliberately deferred gap:** no scheduled sweep exists to auto-close a stale `OPEN` refill
-   signal once a vacancy's `endDate` later drifts to within the minimum-days window without ever being
-   refilled (§5.3) — documented directly in the owning migration's own column comment, not a silent
-   omission.
+9. **Confirmed, deliberately deferred gap:** no scheduled job auto-closes a stale `OPEN` refill signal (step
+   1h-4's background jobs close none) once a vacancy's `endDate` later drifts to within the minimum-days window
+   without ever being refilled (§5.3) — documented directly in the owning migration's own column comment, not a
+   silent omission.
 10. **`CompanyRef.companyCode` (§4.1) is always `null` on every response in this document this phase** —
     the underlying view only batch-resolves the company's display name, not its code. A known, flagged
     limitation in the code itself, not a bug.

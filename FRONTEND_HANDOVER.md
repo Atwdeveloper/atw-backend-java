@@ -1,6 +1,7 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 23 Dec 2026** for the payroll redesign deploy of 23 Dec 2026 (Phase 1, steps 1a to 1h-3).
+**Updated 24 Dec 2026** for the payroll redesign (Phase 1, steps 1a to 1h-4). It has been on Azure dev since the
+deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs (V81), since the same day.
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -8,7 +9,7 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 **Contents**
 
-1. Start here: what changed on 23 Dec 2026
+1. Start here: what changed on 24 Dec 2026
 2. Environments, Swagger and Postman
 3. The documents map
 4. Conventions every screen needs
@@ -21,26 +22,33 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 ---
 
-## 1. Start here: what changed on 23 Dec 2026
+## 1. Start here: what changed on 24 Dec 2026
 
-The backend has finished the payroll redesign Phase 1 up to step 1h-3:
+The backend has finished the payroll redesign Phase 1 up to step 1h-4:
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
 - **Statutory Components.** PF, ESIC and the other statutory rows are dated versions that a Super Admin manages.
-- **Payroll Settings and Deduction Types** replace the old payroll rates and settings.
+- **Payroll Settings and Deduction Types.** The old payroll rates and settings are gone. Their statutory
+  percentages moved to Statutory Components (above); Payroll Settings hold the other numbers, and Deduction Types
+  the kinds of deduction.
 - **Credits are lines.** A payroll credit has one earning line per Pay Structure component and one statutory line
   per statutory row, instead of fixed Basic/HRA/PF/ESIC columns.
 - **The approvals queue.** Attendance requests wait in one queue. A second admin approves or rejects them
   (maker-checker), one at a time or in bulk.
 - **Background crediting and the credited lock.** A day is credited to payroll a moment after it becomes final, and
   from then on its attendance is locked. Each credit has a payroll month (`payrollMonth`): the month it is paid in.
+- **Background jobs (step 1h-4).** Timers now do on their own what used to wait for a person: every night they do
+  Retry now's work, approve unanswered leave and, on billing day, the attendance requests still pending from earlier
+  months; every hour they flag forgotten check-outs; and they retry failed background work (1.1).
 
-**When it reaches Azure dev.** These changes reach Azure dev with the payroll redesign deploy of 23 Dec 2026.
-Until then Azure dev runs the old API (database version V66). To check, open Swagger on Azure dev (section 2):
-after the deploy it lists `/api/v1/admin/payroll/pay-structures`, and `/api/v1/admin/payroll-rates` is gone.
+**On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
+2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
+the same day. To check, open Swagger on Azure dev (section 2): it lists `/api/v1/admin/payroll/pay-structures`,
+and `/api/v1/admin/payroll-rates` is gone. With step 1h-4, `GET /api/v1/admin/payroll/settings` also lists
+`BILLING_DAY`.
 
-**How much changes, compared with Azure dev today:**
+**How much changed, compared with the old API (V66):**
 
 | Operations | Count |
 |---|---|
@@ -53,7 +61,7 @@ edits. Every removed, added and changed endpoint, with the replacement for each 
 [docs/frontend-api-changes.md](docs/frontend-api-changes.md). (A diff run before the 23 Dec merge also showed 6
 Uniform order endpoints as changed. They are not: the merge kept their worker contact fields.)
 
-**What breaks in `atw-admin` the moment the deploy lands** (branch `dev-test`). The full file-by-file list is in
+**What breaks in `atw-admin` since the deploy** (branch `dev-test`). The full file-by-file list is in
 [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md). The main items:
 
 | Screen | What happens |
@@ -64,7 +72,7 @@ Uniform order endpoints as changed. They are not: the merge kept their worker co
 | Vacancy → Field Config | Removed, with no replacement: the vacancy type rules drive the form |
 | Vacancy create and update | The old pay fields (`bonusPercent`, `elAmount`, the overtime fields, `nightAllowanceAmount`, `payoutFrequency`) are ignored, so their values are lost. Send `payValues` |
 | Vacancy view: cost preview and snapshot | Every field they read was removed |
-| Payroll credits, credit detail, payslip, salary sheet, ECR | They show "N/A": `grossEarning` is now `grossAmount`, and the fixed columns became `earnings[]` and `statutory[]` lines |
+| Payroll credits, credit detail, payslip, salary sheet, ECR | They show "N/A": the fixed columns became lines. Credits and credit detail: `grossEarning` is now `grossAmount`, and the detail has `earnings[]` and `statutory[]`. Payslip: `totalGross`, `earnings[]`, `workerStatutory[]` and `companyStatutory[]`. Salary sheet: `totalGross`, `earnings[]` and `statutory[]`. ECR: `fields[]` |
 | Sweep result | The answer is now an object with counts, `problems[]` and `waiting[]`, not a number |
 | Attendance approval badges and counters | Empty: the decisions now live in `approvals[]` |
 | Company attendance settings | The grace range came from the removed payroll rates API (section 7, item 4) |
@@ -77,12 +85,63 @@ and never port them: every amount comes from the API.
 
 **Make the screens look like the mockups.** The new and changed payroll and attendance screens must look and behave
 like the two clickable mockups (section 3). Each mockup screen carries a badge. "Live on Azure dev" means it is built
-and available once the deploy lands. "Coming later (<step>)" means do not build it yet.
+and on Azure dev. "Coming later (<step>)" means do not build it yet, with one exception: step 1h-4 is built, so a
+part still badged "Coming later (1h-4)" is live now (1.1).
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
 `companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
 again" or "Enter manually" on a day whose `entryMethod` is `ONLINE_PUNCH`: the server refuses to replace a
 face-verified check-in.
+
+### 1.1 What changed with step 1h-4: the background jobs
+
+Step 1h-4 (database version V81) adds three timers. Each runs on one backend copy only, however many copies Azure
+runs, and the times are India time. No endpoint was added, removed or renamed, and no request body changed. What
+the screens see:
+
+- **Retry now is no longer a daily task.** Every night at 01:00 the nightly job does the same work as Retry now
+  (5.3). Keep the "Retry now" button as an optional action. The job never releases money or closes a month.
+- **Forgotten check-outs appear on their own.** Every hour, at 5 past, a job flags each open day (checked in, never
+  checked out) whose check-out has closed. So within about an hour after the check-out closes, the day shows the
+  pre-filled check-out (`checkOutPrefilled: true`) and a pending `FORGOTTEN_CHECKOUT` request, without waiting for
+  the worker's next check-in. Example: a 09:00 to 18:00 shift with the seeded 4-hour cut-off is flagged by the 22:05
+  run. A check-out for that day still gets 422 `CHECK_OUT_CLOSED` while the flag waits for an approver (4.2).
+- **Unanswered leave is approved.** At 01:00 after its leave date, a leave application still `PENDING` turns
+  `SILENTLY_APPROVED`, with the same Earned Leave draw-down an approval makes. Until then an admin can decide it;
+  after that, deciding it gives 422 "This leave application has already been resolved (current status:
+  SILENTLY_APPROVED)." An approval (an admin's or the silent one) draws 1 Earned Leave day (`elApplied: true`) only
+  on a Salary assignment, and only when the leave date is one of the assignment's working days (a week-off is not
+  one: it is paid as a day off anyway), the worker did not come to work that day, and at least one whole EL day is
+  left at that company. Otherwise the leave is still approved and excused, but unpaid (`elApplied: false`); these
+  three conditions await the owner's confirmation. To try leave decisions on Azure dev, apply for a leave date after
+  today (today or earlier gives 400).
+- **Billing day and `SYSTEM_APPROVED`.** There is a new Payroll Setting, `BILLING_DAY` ("Billing day", group
+  `BILLING`, a whole number from 2 to 28, seeded 5 and shown as "5 of the month"), so
+  `GET /api/v1/admin/payroll/settings` now lists 27 keys. Once a month, on the first night on or after that day, the nightly job approves every attendance request
+  still pending on a day before the 1st of that month. Example: with billing day 5, at 01:00 on 5 Jan everything
+  still pending from 31 Dec or earlier is approved; a request about 3 Jan waits for 5 Feb. Such a request becomes
+  `SYSTEM_APPROVED` (the status existed, but nothing produced it until now), approved as recorded: `decidedBy` is
+  `{"name": "System", "userType": "SYSTEM"}` with no `id` key (detect it with `decidedBy.userType === "SYSTEM"`),
+  overtime gets `approvedMinutes` = `requestedMinutes`, units get `approvedUnits` = `requestedUnits`, and a
+  forgotten check-out keeps its pre-filled check-out. Show it as approved: a "System-approved" badge with the title
+  "Approved by the system (billing day)" (label and colour: [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md)
+  §2.6). It is final, like `APPROVED`. A missed night is caught up the next night. If a request fails unexpectedly,
+  the month stays open: the next night approves the ones still pending, until none fails (a request that can no
+  longer be approved, for example one decided meanwhile, is skipped, not failed).
+- **`warnings` on the Payroll Settings preview.** `POST /api/v1/admin/payroll/settings/preview` now answers
+  `warnings` (a list of texts, always present, usually empty), as saving a change already did. Lowering the
+  "Forgotten check-out cut-off" or raising the "Earliest check-in" (more hours before the shift start) so that
+  overtime could no longer be recorded on published vacancies names those vacancies in a warning, on the preview and
+  again after saving. Show each warning as a yellow notice on the preview step and after saving. Warnings never
+  block: never disable Save for them.
+- **Failed background work is retried.** Every 15 minutes a job sends failed background work again, such as a day's
+  credit or an e-mail: 15 minutes after the failure, then after 30 minutes, 1 hour, 2 hours and every 4 hours, 8 tries
+  in all (about 16 hours). Before, only a backend restart retried it. A login-code e-mail sent late carries an
+  expired code: the admin asks for a new one.
+
+Details: [docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 1h-4", §6.6 Payroll Settings) and
+[docs/attendance-api.md](docs/attendance-api.md) (§2.1 the check-out closing time, §2.2 the decision statuses, §4.5
+leave, §4.6 Retry now).
 
 ---
 
@@ -95,15 +154,18 @@ face-verified check-in.
 | OpenAPI JSON | `/v3/api-docs` | `/v3/api-docs` |
 | Health | `/actuator/health` | `/actuator/health` |
 | Login code (OTP) | E-mailed. A local run may also return it as `testOtp` (section 9.8) | E-mailed only |
-| Browser origins allowed (CORS) | `http://localhost:3000` by default | `http://localhost:3000` |
+| Browser origins allowed (CORS) | `http://localhost:3000` by default | Five: the deployed `atw-admin` sites and `http://localhost:3000` (below) |
 
 - Every API path starts with `/api/v1`. Admin endpoints are under `/api/v1/admin/...`; the two geography lookups
   are under `/api/v1/masterdata/...`.
 - Swagger UI, the OpenAPI JSON and the health check need no login. `/swagger-ui.html` redirects to
   `/swagger-ui/index.html`.
-- **CORS.** Browsers may call Azure dev only from `http://localhost:3000` (credentials are allowed and the
-  `X-Correlation-Id` header is readable). Any other origin is refused with 403. To call Azure dev from a deployed
-  frontend, ask the backend lead to add its origin.
+- **CORS.** Browsers may call Azure dev from five origins: `https://atw-admin-atw14.vercel.app`,
+  `https://atw-admin-pearl.vercel.app`, `https://atw-admin-git-dev-test-atw14.vercel.app`,
+  `https://admin-dev.anytimework.in` and `http://localhost:3000` (credentials are allowed and the
+  `X-Correlation-Id` header is readable). Any other origin is refused with 403. To call Azure dev from a new origin
+  (another deployed frontend, say), ask the backend lead: they add it through the deploy configuration, and the
+  frontend can't add one itself.
 - **Your account.** Ask the backend lead for an admin account on Azure dev and for the permissions your screens
   need. Never put a password, an OTP or a token in a document, a Postman file or a commit.
 - **Shared data.** Everyone shares Azure dev's data. Some actions can't be undone: activating a Pay Structure draft,
@@ -148,7 +210,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between Azure dev today (V66) and the deploy (V80), with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -229,7 +291,7 @@ Every error code, with its HTTP status:
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the action; the message says why. It may carry `fieldErrors` | Show the message (and `fieldErrors`) as sent |
 | 422 | `DAY_CREDITED` (new) | The attendance day is already credited to payroll, so it is locked ([docs/attendance-api.md](docs/attendance-api.md) §2.4). Nothing is saved | Show the message and refresh the row: its `credited` is now true |
 | 422 | `CHECK_IN_CLOSED` (new) | A check-in outside every shift's check-in window. Nothing is saved | Show the message |
-| 422 | `CHECK_OUT_CLOSED` (new) | A check-out after the day's check-out closed. The day **was** flagged as a forgotten check-out and now waits for an approver | Show the message and refresh the day |
+| 422 | `CHECK_OUT_CLOSED` (new) | A check-out after the day's check-out closed. The day **was** flagged as a forgotten check-out (by this call, or earlier by the hourly job, 1.1, or by an admin) and now waits for an approver. A check-out gets 422 `BUSINESS_RULE_VIOLATION` "No open check-in to check out of on this assignment." instead once that flag was decided, or before the closing time of a day an admin flagged early; on an ended assignment whose open day was already flagged, that refusal ends "(it ended at ...)" | Show the message and refresh the day |
 | 429 | `RATE_LIMITED` | "Too many requests. Please try again later." (the public auth endpoints, 9.8) | Ask the admin to wait a moment |
 | 500 | `PAYROLL_RATE_NOT_CONFIGURED` (new meaning) | A Payroll Setting has no value for the date needed: a setup gap on ATW's side | Show the message. A Super Admin fixes it in Payroll Setup → Payroll Settings |
 | 500 | `INTERNAL_ERROR` | "An unexpected error occurred" | A generic error with the `traceId`. A known case: a month-close action in the wrong state (section 7, item 5) |
@@ -348,14 +410,21 @@ The deploy migrates Azure dev's data. Only payroll starts again:
   exists.
 - A trial saved in the wrong unit is cleared (Salary keeps days, the other types keep hours).
 
+**The first night after step 1h-4** (V81) catches up on the decisions nobody made. At 01:00 the nightly job approves,
+as the system (`SYSTEM_APPROVED`), every attendance request still pending from November 2026 or earlier: billing day
+5 has passed in December, so requests about December days wait for 5 Jan 2027. It also turns every leave
+application still pending for a date up to the day before into `SILENTLY_APPROVED`. This is expected (1.1).
+
 ### 5.2 Press Retry now once, right after the deploy
 
 After the deploy the Credits, Reports, Anomalies and Month close screens are empty. Right after it, one admin with
 `payroll.run_sweep` presses Retry now once: `POST /api/v1/admin/payroll/credits/sweep` (Postman: **Attendance ›
 Payroll Sweep › Run the Payroll-Credit Sweep**). It credits the existing attendance on the new engine. It is safe to
-run again: a day is never credited twice.
+run again: a day is never credited twice. If nobody presses it, the nightly job (step 1h-4) does the same at 01:00
+(5.3).
 
-Know what the first press also does, because it runs the attendance rules that had nothing to run them before:
+Know what the first run (the first press, or the first nightly job) also does, because it runs the attendance rules
+that had nothing to run them before:
 
 - every missed past working day of an active assignment is recorded as an absence;
 - an assignment whose worker missed `AUTO_EXIT_ABSENCE_DAYS` working days in a row (Payroll Settings; 3 as seeded)
@@ -368,23 +437,26 @@ working, not an error; start new assignments to keep testing. The deploy was tes
 recorded 22 absences, ended 10 stale assignments, settled 11, and left 3 days waiting (2 for an approval, 1 for its
 Piece Rate units).
 
-### 5.3 Then press Retry now every day until step 1h-4
+### 5.3 Retry now is optional: the nightly job does its work at 01:00
 
-A worked day is credited in the background a moment after it becomes final. These things still happen only when
-someone presses Retry now, until step 1h-4 adds background jobs:
+A worked day is credited in the background a moment after it becomes final. The rest used to wait until someone
+pressed Retry now. Since step 1h-4 the nightly job does it every night at 01:00 India time:
 
 - recording missed working days as absences, and the day-1 no-show and auto-exit that follow from them;
 - paying a Salary worker's week-off days;
-- retrying credits that failed in the background;
+- crediting the days whose background credit failed (each failure is also retried on its own, 1.1);
 - forfeiting a failed trial's held credits;
 - settling finished assignments.
 
-So the admin app needs a Retry now button (the mockup's Retry now screen), and an admin should press it once a day.
-It answers counts, plus `problems[]` (one message per failed assignment) and `waiting[]` (the first day each
-assignment waits at, with a reason: `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING` or
-`FIRST_DAY_PENDING`). Each list holds the first 100 entries; `problemCount` and `waitingCount` give the totals. A
-waiting day is normal. A Salary worker's paid week-off also waits while an earlier working day is still open (for
-example a manual entry waiting for approval); the next Retry now after that day is decided pays it. Details:
+So nobody needs to press Retry now every day. Keep the Retry now button (the mockup's Retry now screen) as an
+optional action for an admin who wants the credits sooner, for example right after fixing a missing Payroll
+Setting. Its endpoint, permission (`payroll.run_sweep`), request and answer are unchanged. It answers counts, plus
+`problems[]` (one message per failed assignment) and `waiting[]` (the first day each assignment waits at, with a
+reason: `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING` or `FIRST_DAY_PENDING`). Each
+list holds the first 100 entries; `problemCount` and `waitingCount` give the totals. No endpoint returns the nightly
+run's own counts: its work shows in the credits, approvals and leave lists. A waiting day is normal. A Salary
+worker's paid week-off also waits while an earlier working day is still open (for example a manual entry waiting
+for approval); the next nightly run (or Retry now) after that day is decided pays it. Details:
 [docs/attendance-api.md](docs/attendance-api.md) §4.6.
 
 ### 5.4 Approvals: maker-checker
@@ -403,7 +475,9 @@ example a manual entry waiting for approval); the next Retry now after that day 
     request is `SELF_APPROVED` at once and never reaches the queue. Forgotten check-outs are never self-approved.
 - A forgotten check-out can't be rejected: approve it, moving the check-out earlier if needed.
 - On a credited day only overtime and week-off work can still be decided; anything else gives 422 `DAY_CREDITED`.
-- Until a company portal exists, ATW admins decide everything.
+- **Billing day.** Once a month the nightly job approves, as the system, every request still pending on a day
+  before the 1st of that month: `SYSTEM_APPROVED`, decided by "System" (1.1). It can't be decided again.
+- Apart from that, until a company portal exists, ATW admins decide everything.
 - To try the queue on Azure dev you need two admin accounts: one makes the request, the other (a Super Admin or an
   admin with `attendance.approve`) decides it.
 - The full rules: [docs/attendance-api.md](docs/attendance-api.md) §2.2, §2.3 and §4.7.
@@ -417,8 +491,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 
 | Item | When |
 |---|---|
-| Background jobs: the nightly close-out and credits, the hourly forgotten check-out, the failed-credit retry, the billing-day `SYSTEM_APPROVED` decisions, the overtime warning when settings change | Step 1h-4, next. Until then: Retry now (5.3) |
-| The Salary money state Pending / Released, and "Release last month" | Step 1i |
+| The Salary money state Pending / Released, "Release last month", and the automatic release | Step 1i, next. No job releases money or closes a month: month close stays an admin action |
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
 | Statutory change impact counts and notices, arrears, payslip rounding lines, the Fixed month-days adjustment | Phase 2 |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`), corrections (`CORRECTION`) | Phase 2. Until then a credited day stays locked. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec) |
@@ -427,7 +500,6 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
 | A worker applying to a vacancy | Not built: admins assign workers directly |
 | The wallet module | Not built. `PENDING_WALLET_CREDIT` is a credit's last status today |
-| Leave "silently approved" when its date arrives | No trigger: a pending leave stays pending until an admin decides it |
 | Admin documents, "resend invite", an audit-log read API | Not built |
 
 ---
@@ -444,7 +516,7 @@ These are proposed to the backend lead and are **not built**. Until they are, us
 | 4 | The company attendance settings need the grace range, which is a Payroll Setting (`payroll.setup_view`) | Only a Super Admin can save the settings, and a Super Admin can read `GET /api/v1/admin/payroll/settings` (`GRACE_PERIOD_MIN_MINUTES`, `GRACE_PERIOD_MAX_MINUTES`). Load the range in the editor only; others see the saved value. The server checks it anyway: 400 "graceMinutes must be between … and … minutes (platform-configured range)." |
 | 5 | A month-close action in the wrong state answers 500 `INTERNAL_ERROR`, not 422 | Read the state first: `GET /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}` (`payroll.close_month`; a 404 means still `OPEN`). Offer Close earnings only when `OPEN`, Close fully only when `EARNINGS_CLOSED`, and nothing when `FULLY_CLOSED` |
 | 6 | A few lists check no sort fields (4.3): an unknown sort field gives 500 `INTERNAL_ERROR`, not 400 | Sort them only by `createdAt` (the daily report also by `checkInAt`) |
-| 7 | A body field Swagger shows as a plain `boolean` or `integer` can be required without being listed as required: leaving it out gives 400 `MALFORMED_REQUEST` "Request body is missing or malformed", with no field named | Always send these fields, `0` and `false` included. Vacancy create and edit: `headcountRequired`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `overtimeAllowed`, `transportSafetyConfirmed`, `trialPeriodPaid`, `autoRefillEnabled`. Cost preview: `lunchDurationMinutes`, `lunchPaid`, `overtimeAllowed`. Attendance settings: `graceMinutes`. Company address: `primary`. Aadhaar OTP: `consentGiven`. Bulk deductions: `recurring` |
+| 7 | A body field Swagger shows as a plain `boolean` or `integer` can be required without being listed as required: leaving it out gives 400 `MALFORMED_REQUEST` "Request body is missing or malformed", with no field named | Always send these fields, `0` and `false` included. Vacancy create and edit: `headcountRequired`, `lunchDurationMinutes`, `lunchPaid`, `foodProvided`, `overtimeAllowed`, `transportSafetyConfirmed`, `trialPeriodPaid`, `autoRefillEnabled`. Cost preview: `lunchDurationMinutes`, `lunchPaid`, `overtimeAllowed`. Attendance settings: `graceMinutes`. Company addresses: `primary`, when adding or editing an address and in every `addresses[]` entry of create company. Aadhaar OTP: `consentGiven`. Deductions, single and bulk: `recurring`. Remove a worker from a vacancy: `companyCaused`. Leave decide: `approved` |
 
 ---
 
