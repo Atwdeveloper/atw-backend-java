@@ -62,7 +62,9 @@ import java.util.stream.Collectors;
  * <p><b>Who may decide.</b> Any admin holding {@code attendance.approve} (the controller checks it), except the maker
  * of the request: a manual entry, recorded units, and the overtime or week-off decisions a manual entry opened are
  * decided by a DIFFERENT admin (MS §7.4). A worker's punch and a forgotten check-out flag have no maker in that sense
- * (flagging is not entering attendance), so whoever flagged one may approve it.</p>
+ * (flagging is not entering attendance), so whoever flagged one may approve it. On billing day the system approves
+ * what is still pending from earlier months ({@link #systemApprovePending}, plan §18 AL-7; the nightly job, step
+ * 1h-4).</p>
  *
  * <p><b>What a decision does.</b> Approving a day-level request lets the day be paid; overtime may be approved for fewer
  * minutes, units for fewer units; a forgotten check-out may be moved earlier (never later than the pre-filled check-out:
@@ -237,7 +239,7 @@ public class AttendanceApprovalService {
         if (stripped.length() > MAX_REASON_LENGTH) {
             throw new ValidationException("The reason can be at most " + MAX_REASON_LENGTH + " characters.");
         }
-        Decided locked = lockForDecision(approvalId, adminId);
+        Decided locked = lockForDecision(approvalId, Decider.admin(adminId));
         AttendanceApproval decision = locked.decision();
         if (!decision.getSubject().rejectable()) {
             throw new BusinessRuleException("A forgotten check-out can't be rejected: approve it, moving the check-out "
@@ -293,7 +295,7 @@ public class AttendanceApprovalService {
 
     private Decided approveLocked(UUID approvalId, UUID adminId, Integer approvedMinutes, BigDecimal approvedUnits,
                                   Instant checkOutAt) {
-        Decided locked = lockForDecision(approvalId, adminId);
+        Decided locked = lockForDecision(approvalId, Decider.admin(adminId));
         AttendanceApproval decision = locked.decision();
         Instant now = clock.instant();
         switch (decision.getSubject()) {
@@ -339,13 +341,14 @@ public class AttendanceApprovalService {
     }
 
     /**
-     * Locks the request's day, then the request (the order every writer uses), and checks this admin may decide it now:
-     * it must still be pending, the day must not be credited to payroll yet unless the request is overtime or week-off
-     * work (plan §18 AP-6, read under both locks), and a maker never decides their own request (except a forgotten
-     * check-out flag).
+     * Locks the request's day, then the request (the order every writer uses), and checks it may be decided now: it must
+     * still be pending, the day must not be credited to payroll yet unless the request is overtime or week-off work
+     * (plan §18 AP-6, read under both locks), and a maker never decides their own request (except a forgotten check-out
+     * flag). The system (billing day) passes every check an admin passes except the last two that are about a person:
+     * it needs no signed-in admin and is nobody's maker.
      */
-    private Decided lockForDecision(UUID approvalId, UUID adminId) {
-        if (adminId == null) {
+    private Decided lockForDecision(UUID approvalId, Decider decider) {
+        if (!decider.system() && decider.adminId() == null) {
             throw new BusinessRuleException("Only a signed-in admin can decide attendance requests.");
         }
         UUID attendanceId = approvalRepository.findAttendanceIdById(approvalId)
@@ -363,12 +366,57 @@ public class AttendanceApprovalService {
             creditedDayLock.requireNotCredited(day.getVacancyApplicationId(), day.getAttendanceDate(),
                     LockedEdit.DECISION);
         }
-        if (decision.getSubject() != ApprovalSubject.FORGOTTEN_CHECKOUT
-                && Objects.equals(decision.getRequestedByAdminId(), adminId)) {
+        if (!decider.system() && decision.getSubject() != ApprovalSubject.FORGOTTEN_CHECKOUT
+                && Objects.equals(decision.getRequestedByAdminId(), decider.adminId())) {
             throw new BusinessRuleException("You made this request, so a different admin must decide it.");
         }
         VacancyAssignmentSummary assignment = assignmentLookup.get(day.getVacancyApplicationId());
         return new Decided(decision, day, assignment);
+    }
+
+    /**
+     * Billing day (plan §18 AL-7, AJ-15; run by the nightly job, payroll redesign step 1h-4): approves every request
+     * still pending on a day before {@code before} (the 1st of the billing month, so every earlier month) as it was
+     * recorded - overtime and units in full, a forgotten check-out as pre-filled (never reset to the shift end: an ended
+     * assignment's pre-fill can be earlier, AO-Q3), late arrivals, normal days, week-off work and manual entries - each
+     * saved as {@code SYSTEM_APPROVED}. Each request goes the way an admin's approval goes, with the system as the
+     * decider ({@link #lockForDecision}): its day and then the request are locked, it must still be pending, a day
+     * already credited to payroll refuses all but overtime and week-off work (AP-6), and a day left final is credited
+     * right after the commit (AP-4). Never a bulk UPDATE.
+     *
+     * <p>Each request in its own transaction: one that can't be approved any more (decided after the list was read, a
+     * credited day) is skipped and logged, one that fails unexpectedly is logged with its error, and the others still
+     * go through. Deliberately not {@code @Transactional} itself.</p>
+     */
+    public SystemApprovals systemApprovePending(LocalDate before) {
+        Objects.requireNonNull(before, "before");
+        List<UUID> pendingIds = approvalRepository.findPendingIdsOnDaysBefore(before);
+        int approved = 0;
+        int skipped = 0;
+        int failed = 0;
+        for (UUID approvalId : pendingIds) {
+            try {
+                systemApprove(approvalId);
+                approved++;
+            } catch (ApplicationException e) {
+                skipped++;
+                log.warn("Billing-day approval skipped attendance request {}: {}", approvalId, e.getMessage());
+            } catch (RuntimeException e) {
+                failed++;
+                log.error("Billing-day approval failed for attendance request {}", approvalId, e);
+            }
+        }
+        return new SystemApprovals(pendingIds.size(), approved, skipped, failed);
+    }
+
+    /** One request approved by the system, in its own transaction (see {@link #systemApprovePending}). */
+    void systemApprove(UUID approvalId) {
+        requiresNewTransaction.executeWithoutResult(status -> {
+            Decided locked = lockForDecision(approvalId, Decider.SYSTEM);
+            locked.decision().systemApprove(clock.instant());
+            approvalRepository.save(locked.decision());
+            attendanceService.publishIfFinal(locked.day(), locked.assignment()); // plan §18 AP-4
+        });
     }
 
     /**
@@ -471,5 +519,26 @@ public class AttendanceApprovalService {
 
     /** A request locked for its decision, with its day and the day's assignment. */
     private record Decided(AttendanceApproval decision, Attendance day, VacancyAssignmentSummary assignment) {
+    }
+
+    /** Who decides a request: a signed-in admin, or the system on billing day (plan §18 AL-7). */
+    private record Decider(UUID adminId, boolean system) {
+
+        static final Decider SYSTEM = new Decider(null, true);
+
+        static Decider admin(UUID adminId) {
+            return new Decider(adminId, false);
+        }
+    }
+
+    /**
+     * What one billing-day run did ({@link #systemApprovePending}).
+     *
+     * @param pending  requests pending on the earlier months' days when the run started
+     * @param approved approved by the system
+     * @param skipped  not approved because they could no longer be (decided meanwhile, a credited day); each logged
+     * @param failed   failed unexpectedly; each logged with its error
+     */
+    public record SystemApprovals(int pending, int approved, int skipped, int failed) {
     }
 }

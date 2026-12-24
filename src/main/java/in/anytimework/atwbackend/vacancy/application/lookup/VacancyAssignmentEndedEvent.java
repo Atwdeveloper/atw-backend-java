@@ -16,8 +16,8 @@ import java.util.UUID;
  * (the {@code event_publication} table, the same transactional outbox as {@code KycVerifiedEvent}) stores it in that
  * transaction and hands it to each {@code @ApplicationModuleListener} only after the transaction commits, in the
  * listener's own transaction: an ending that rolls back publishes nothing. A listener that fails leaves its
- * publication incomplete, and it is delivered again when the application restarts
- * ({@code spring.modulith.events.republish-outstanding-events-on-restart}), so a listener must be safe to run twice.</p>
+ * publication failed, and the outbox job delivers it again ({@code shared.outbox.OutboxMaintenance}, payroll redesign
+ * step 1h-4), so a listener must be safe to run twice.</p>
  *
  * @param vacancyApplicationId the assignment that ended
  * @param reason               why it ended

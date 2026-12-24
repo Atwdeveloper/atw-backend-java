@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplication;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplicationRepository;
 import in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus;
@@ -23,7 +25,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -38,7 +43,7 @@ import java.util.stream.Collectors;
 /**
  * Leave applications (apply/decide/the "no response within the window" silent-approval resolver) and the
  * EL-consumption side effect an approval (explicit or silent) triggers for a SALARY-type vacancy worker
- * with balance remaining. Authorization ({@code leave_application.apply}/{@code .approve}/{@code .view})
+ * (only for a working day not worked, with a whole EL day left - see {@link #applyElIfEligible}). Authorization ({@code leave_application.apply}/{@code .approve}/{@code .view})
  * is left entirely to the admin controller - this codebase's standing "service layer has zero permission
  * checks" convention.
  *
@@ -70,20 +75,27 @@ public class LeaveApplicationService implements LeaveLookup {
 
     private final LeaveApplicationRepository leaveApplications;
     private final WorkerElBalanceRepository elBalances;
+    private final AttendanceRepository attendances;
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
+    private final TransactionTemplate requiresNewTransaction;
 
     public LeaveApplicationService(LeaveApplicationRepository leaveApplications, WorkerElBalanceRepository elBalances,
+                                   AttendanceRepository attendances,
                                    VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
-                                   AdminActorLookupService adminActorLookup, Clock clock) {
+                                   AdminActorLookupService adminActorLookup, Clock clock,
+                                   PlatformTransactionManager transactionManager) {
         this.leaveApplications = leaveApplications;
         this.elBalances = elBalances;
+        this.attendances = attendances;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
         this.clock = clock;
+        this.requiresNewTransaction = new TransactionTemplate(transactionManager);
+        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /**
@@ -115,10 +127,11 @@ public class LeaveApplicationService implements LeaveLookup {
 
     /**
      * An explicit company decision - {@code approved = true} also triggers {@link #applyElIfEligible}
-     * (SALARY-type vacancy, balance remaining: consumes 1 EL day and marks this application {@code
-     * elApplied}; otherwise unpaid, but still non-auto-exit-counting since it was applied, not unannounced).
+     * (SALARY-type vacancy, a working day not worked, a whole EL day left: consumes 1 EL day and marks this
+     * application {@code elApplied}; otherwise unpaid, but still non-auto-exit-counting since it was applied, not
+     * unannounced).
      * Rejected if the application is not currently {@code PENDING} (already decided, or already
-     * silently-approved - {@link #resolveSilentApprovals} got there first).
+     * silently-approved - the nightly {@link #resolveSilentApprovals} got there first).
      */
     @Transactional
     public LeaveApplicationView decide(UUID leaveApplicationId, boolean approved, UUID decidedByAdminId) {
@@ -139,42 +152,47 @@ public class LeaveApplicationService implements LeaveLookup {
     }
 
     /**
-     * The governing spec's "no response within the window is treated as approved" rule - flips every
-     * still-{@code PENDING} application whose {@code leaveDate} has now arrived (the shift it concerned has
-     * started) to {@code SILENTLY_APPROVED}, applying the same EL-consumption side effect {@link #decide}'s
-     * approval path does. Deliberately a single {@code @Transactional} method covering the whole sweep
-     * (not one transaction per row via {@code REQUIRES_NEW}) - proportionate given the realistically small
-     * daily backlog this resolver processes (every row here is, by definition, a PENDING application whose
-     * date arrived only since the last sweep), and consistent with how this codebase's one other scheduled
-     * reconciliation job ({@code document.infrastructure.DocumentUploadReconciliationJob}) is written: a
-     * plain loop, each row's own precondition (still {@code PENDING}) re-checked under its OWN pessimistic
-     * lock immediately before mutating it, so a row already resolved by a concurrent {@link #decide} call
-     * between the initial scan and this re-check is simply skipped, never double-processed.
+     * The spec's "no response = approved leave" (§7.6): every application still {@code PENDING} whose leave day is on
+     * or before {@code through} becomes {@code SILENTLY_APPROVED}, with the same EL draw-down an explicit approval makes
+     * ({@link #applyElIfEligible}). Run by the nightly job for the days that have passed ({@code through} = yesterday,
+     * payroll redesign step 1h-4), so a company can still answer during the leave day itself ({@link #decide} has no
+     * date check). Nothing in pay waits for it: the close-out treats a pending leave like an approved one
+     * ({@code AttendanceService#absenceStatus}).
      *
-     * <p>Callable on-demand (e.g. from an admin action) or wired to a {@code @Scheduled} job - this task
-     * does not itself add the scheduled trigger (see this module's final report for why); the method itself
-     * is trigger-agnostic.</p>
+     * <p>Each application in its own transaction ({@code REQUIRES_NEW}), locked and re-checked first: one an admin
+     * decided after the list was read is skipped, never decided twice, and one that fails is logged while the others
+     * still go through. Deliberately not {@code @Transactional} itself.</p>
      *
-     * @return how many applications this sweep resolved
+     * @return how many applications were silently approved
      */
-    @Transactional
-    public int resolveSilentApprovals() {
-        LocalDate today = LocalDate.now(clock);
+    public int resolveSilentApprovals(LocalDate through) {
+        Objects.requireNonNull(through, "through");
         int resolvedCount = 0;
-        for (LeaveApplication dueApplication : leaveApplications.findByStatusAndLeaveDateLessThanEqual(LeaveApplicationStatus.PENDING, today)) {
-            LeaveApplication locked = leaveApplications.findByIdForUpdate(dueApplication.getId()).orElse(null);
-            if (locked == null || locked.getStatus() != LeaveApplicationStatus.PENDING) {
-                continue; // resolved concurrently (e.g. an admin decided it) between the scan above and this re-check
+        for (UUID id : leaveApplications.findPendingIdsDatedOnOrBefore(through)) {
+            try {
+                if (Boolean.TRUE.equals(requiresNewTransaction.execute(status -> resolveSilentApproval(id)))) {
+                    resolvedCount++;
+                }
+            } catch (RuntimeException e) {
+                log.error("Leave silent approval failed for application {}", id, e);
             }
-            locked.markSilentlyApproved();
-            applyElIfEligible(locked);
-            leaveApplications.save(locked);
-            resolvedCount++;
         }
         if (resolvedCount > 0) {
-            log.info("Leave silent-approval sweep resolved {} application(s)", resolvedCount);
+            log.info("Leave silent approval resolved {} application(s) dated on or before {}", resolvedCount, through);
         }
         return resolvedCount;
+    }
+
+    /** One application, locked: silently approved when still pending (true), else left as it is (false). */
+    private boolean resolveSilentApproval(UUID leaveApplicationId) {
+        LeaveApplication locked = leaveApplications.findByIdForUpdate(leaveApplicationId).orElse(null);
+        if (locked == null || locked.getStatus() != LeaveApplicationStatus.PENDING) {
+            return false; // decided after the list was read (e.g. an admin's decide() won the race)
+        }
+        locked.markSilentlyApproved();
+        applyElIfEligible(locked);
+        leaveApplications.save(locked);
+        return true;
     }
 
     /**
@@ -213,24 +231,54 @@ public class LeaveApplicationService implements LeaveLookup {
     }
 
     /**
-     * Draws down 1 EL day if, and only if, this is a {@link VacancyType#SALARY} vacancy AND the worker has
-     * balance remaining at this company - otherwise a no-op (unpaid, but the application itself still
-     * counts as "applied", never as an unannounced absence, regardless of this method's outcome). Shared by
-     * both {@link #decide}'s approval path and {@link #resolveSilentApprovals} - the EL-eligibility rule
-     * applies identically to an explicit and a silent approval.
+     * Draws down 1 EL day if, and only if, this is a {@link VacancyType#SALARY} vacancy, the leave date is one of the
+     * assignment's working days (a day it employs the worker on, {@link EmployedDays}, that is not a week-off), the
+     * worker didn't work that day after all, and at least one whole EL day remains at this company - otherwise a no-op (unpaid, but the application itself still counts as
+     * "applied", never as an unannounced absence, regardless of this method's outcome). Shared by both
+     * {@link #decide}'s approval path and {@link #resolveSilentApprovals} - the EL-eligibility rule applies identically
+     * to an explicit and a silent approval.
+     *
+     * <p>The spec fills an applied leave day from EL (§7.6); it says nothing of a date that is no working day (after
+     * the assignment ended, an application never accepted, a week-off - Salary already pays a week-off as a day off),
+     * of a day the worker came to work anyway, or of a balance under one day. Step 1h-4's review: the nightly job now approves such applications after their date, so none of
+     * these draws EL - there is no absent working day to fill, and a part-day balance can't fill a whole day. Awaiting
+     * the owner's confirmation (plan §18 AQ). A day worked after an approval made in advance keeps the EL drawn.</p>
      */
     private void applyElIfEligible(LeaveApplication application) {
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
         if (summary.vacancyType() != VacancyType.SALARY) {
             return; // DAILY/HOURLY/PIECE_RATE vacancies have no EL concept at all - per the governing spec
         }
+        LocalDate leaveDate = application.getLeaveDate();
+        if (EmployedDays.notEmployedReason(summary, leaveDate, clock.getZone()).isPresent()) {
+            log.info("Leave application {}: no Earned Leave drawn, {} is not one of the assignment's working days",
+                    application.getId(), leaveDate);
+            return;
+        }
+        if (summary.weekOffDays().contains(leaveDate.getDayOfWeek())) {
+            log.info("Leave application {}: no Earned Leave drawn, {} is a week-off (paid as a day off anyway)",
+                    application.getId(), leaveDate);
+            return;
+        }
+        if (workedOn(summary.vacancyApplicationId(), leaveDate)) {
+            log.info("Leave application {}: no Earned Leave drawn, the worker worked on {}", application.getId(),
+                    leaveDate);
+            return;
+        }
         WorkerElBalance balance = elBalances.findByWorkerIdAndCompanyIdForUpdate(summary.workerId(), summary.companyId()).orElse(null);
-        if (balance == null || balance.availableDays().signum() <= 0) {
-            return; // no balance on file, or none remaining - unpaid, but still excused (already applied)
+        if (balance == null || balance.availableDays().compareTo(ONE_DAY) < 0) {
+            return; // no balance on file, or less than one whole day left - unpaid, but still excused (already applied)
         }
         balance.consume(ONE_DAY);
         elBalances.save(balance);
         application.markElApplied();
+    }
+
+    /** Whether the worker came to work on {@code date} on this assignment (its attendance record says present). */
+    private boolean workedOn(UUID vacancyApplicationId, LocalDate date) {
+        return attendances.findByVacancyApplicationIdAndAttendanceDate(vacancyApplicationId, date)
+                .map(day -> day.getStatus() == AttendanceStatus.PRESENT)
+                .orElse(false);
     }
 
     private LeaveApplicationView toView(LeaveApplication application) {

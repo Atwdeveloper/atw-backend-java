@@ -37,8 +37,8 @@ import java.util.stream.Collectors;
  * ({@link AttendanceDayFinalizedListener}); this walk goes over each assignment's employed days again through the same
  * routine ({@link AttendanceDayCreditor}). It credits what the events left behind (a day whose event failed, a Salary
  * week-off with no row, which no event announces), reports the days still waiting, releases or forfeits the held trial
- * credits, and settles the assignments whose payroll is finished. An admin runs it on demand today; step 1h-4's nightly
- * job will run it too.
+ * credits, and settles the assignments whose payroll is finished. The nightly job runs it every night
+ * ({@code AttendanceJobs#runNightly}, step 1h-4); an admin may also run it on demand ("retry now").
  *
  * <p><b>Why it lives in attendance, not payroll.</b> Vacancy and attendance call payroll, never the other way round
  * (Spring Modulith's {@code ModularityTests} fail on a cycle). This module may read both the vacancy module (through
@@ -163,8 +163,8 @@ public class PayrollCreditSweepService {
 
     /**
      * One full run: the attendance close-out first ({@link AttendanceService#closeOutMissedDays}), then
-     * {@link #sweepOne} for every accepted assignment whose payroll isn't settled. Callable on demand (no scheduled
-     * trigger exists yet).
+     * {@link #sweepOne} for every accepted assignment whose payroll isn't settled. Run every night by the nightly job
+     * (step 1h-4) and on demand ("retry now").
      *
      * <p>An assignment that fails is reported in {@link PayrollSweepResult#problems} and the run goes on with the
      * others. A business failure (for example a missing Payroll Setting or minimum wage) keeps its own message, which

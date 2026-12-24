@@ -98,7 +98,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example numbers only. Nothing here is live or saved. Refresh the page to start again. This dark bar belongs to the mockup: don’t copy it into the app.</span>
-  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.4 (23 Dec 2026: matches what is built up to step 1h-3) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.4</button></span>
+  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.4 (24 Dec 2026: matches what is built up to step 1h-4) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.4</button></span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
@@ -115,7 +115,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
     <h4>Payroll reports</h4>
     <a data-screen="slip">Payslip</a>
     <div class="navfoot small muted">SA = only Super Admin can change it.
-      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built: on Azure dev from the payroll redesign deploy of 23 Dec 2026 (until then Azure dev runs the old API).</div>
+      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
       <div style="margin-top:12px"><b>Companion mockup</b><br><a href="payroll-operations-mockup.html">Attendance and payroll operations →</a><br>Approvals, the attendance day, credits, Retry now, month close and reports.</div>
       <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v3.4</a></div>
@@ -129,7 +129,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <script>
 'use strict';
 /* =====================================================================================
-   ATW payroll redesign: clickable mockup (v3.4, 23 Dec 2026: matches what is built up to step 1h-3). Example numbers only.
+   ATW payroll redesign: clickable mockup (v3.4, 24 Dec 2026: matches what is built up to step 1h-4). Example numbers only.
    v3.4: every screen carries "Live on Azure dev", and every designed but not built element "Coming later (step)".
    Codes, setting keys, value shapes and messages are the server's. The engine below only makes the example numbers:
    in the app every figure comes from the API, and the browser never works out money (see docs/payroll-ui-guide.md).
@@ -161,7 +161,8 @@ const plusDays = (iso, n) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCD
 const TOMORROW = plusDays(TODAY, 1);
 let seq = 1;
 const nid = p => (p || 'id') + (seq++);
-/* Every screen says whether it is built. "Live on Azure dev" = built: on Azure dev from the payroll redesign deploy of 23 Dec 2026.
+/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) since
+   24 Dec 2026 and step 1h-4 (V81) since the same day.
    "Coming later (step)" = designed, not built: there is no API for it, so the app shows no button for it. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
@@ -255,7 +256,7 @@ const DAY_PAY_BASE = ['Basic Pay', 'House Rent Allowance', 'Conveyance Allowance
 // Round 5: Overtime has ONE base, a tick list like every other base (seed: Basic Pay only). The admin sets it and the
 // company does not pick one. Several named options with a default (round 4) were dropped; add them later only if needed.
 
-/* The 26 Payroll Settings as GET /api/v1/admin/payroll/settings returns them: key, group label, label, type, unit,
+/* The 27 Payroll Settings as GET /api/v1/admin/payroll/settings returns them: key, group label, label, type, unit,
    limits, choices, usedFor and changesOnlyFromFirstOfMonth (here: firstOfMonth). In the app, build the table from that
    call; never hard-code this list. Value shapes (send exactly these):
    NUMBER a number · CHOICE a code (choices[].value, e.g. ON) · MONTH_DAYS {mode: 'CALENDAR'} or {mode: 'FIXED', days: N}
@@ -290,7 +291,8 @@ const SETTINGS_SEED = [
   {key: 'AUTO_REFILL_MIN_DAYS_REMAINING', group: 'Attendance & vacancy', label: 'Auto-refill minimum days remaining', type: 'NUMBER', unit: 'days', limits: lim(1, 365, {wholeNumber: true}), value: 7, usedFor: 'Vacancy auto-refill: only when at least this many days remain'},
   {key: 'TRIAL_MAX_DAYS_SALARY', group: 'Attendance & vacancy', label: 'Trial max days (Salary)', type: 'NUMBER', unit: 'days', limits: lim(1, 31, {wholeNumber: true}), value: 2, usedFor: 'Vacancy trial limit'},
   {key: 'TRIAL_MAX_HOURS_OTHER', group: 'Attendance & vacancy', label: 'Trial max hours (others)', type: 'NUMBER', unit: 'hours', limits: lim(1, 24), value: 4, usedFor: 'Vacancy trial limit'},
-  {key: 'GST_PERCENT', group: 'Billing', label: 'GST', type: 'NUMBER', unit: '%', limits: lim(0, 100), value: 18, usedFor: 'Cost preview, later invoices'}
+  {key: 'GST_PERCENT', group: 'Billing', label: 'GST', type: 'NUMBER', unit: '%', limits: lim(0, 100), value: 18, usedFor: 'Cost preview, later invoices'},
+  {key: 'BILLING_DAY', group: 'Billing', label: 'Billing day', type: 'NUMBER', unit: 'of the month', limits: lim(2, 28, {wholeNumber: true}), value: 5, usedFor: 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months'}
 ];
 const GRACE_KEYS = ['GRACE_PERIOD_MIN_MINUTES', 'GRACE_PERIOD_DEFAULT_MINUTES', 'GRACE_PERIOD_MAX_MINUTES'];
 
@@ -1631,6 +1633,7 @@ function openDedForm(id) {
 function renderSet() {
   let h = '<h1>Payroll Settings ' + LIVE + '</h1><p class="sub">Every setting follows the date: a change is scheduled from a future date, with a reason and an impact preview. Credits use the value in force on the date of work. A scheduled change can be cancelled before its date; a value in force can’t (schedule a new change instead).</p>';
   h += devNote('Read: <code>payroll.setup_view</code> · Schedule, Preview impact and Cancel: Super Admin only', ['GET /payroll/settings?asOf=', 'POST /payroll/settings/preview', 'POST /payroll/settings', 'DELETE /payroll/settings/{id}', 'GET /payroll/settings/{key}/history']);
+  h += '<div id="set_warn"></div>'; // the saved change's warnings[] (yellow, never blocking); empty until a Schedule answers some
   const groups = [];
   state.settings.forEach(s => { if (groups.indexOf(s.group) < 0) groups.push(s.group); });
   h += '<div class="card"><div class="tablewrap"><table><thead><tr><th>Setting</th><th>Value now</th><th>In force since</th><th>Next changes</th><th>Used for</th><th></th></tr></thead><tbody>';
@@ -1643,7 +1646,7 @@ function renderSet() {
     });
   });
   h += '</tbody></table></div><p class="small muted">Group, label, unit, limits and “Used for” come from the API. “Value now” and the next changes show the server’s <code>displayValue</code>: never format a value yourself. No value in force shows “Not set”.</p></div>';
-  h += '<div class="box b-note small">' + LATER('1h-4') + ' A warning when a new <b>Earliest check-in</b> or <b>Forgotten check-out cut-off</b> would make a published vacancy’s overtime impossible to record. Today only vacancy publish and the cost preview check it.</div>';
+  h += '<div class="box b-note small" id="set_otnote">A lower <b>Forgotten check-out cut-off</b> or a higher <b>Earliest check-in</b> (more hours before the shift start) can leave published vacancies that allow overtime with no time to record it. Then <b>Preview impact</b> and <b>Schedule</b> answer a warning naming them (<code>warnings[]</code>, shown in yellow). It never blocks: the change can still be scheduled. To see it here, lower the cut-off to 1 hour (the mockup’s published VAC0000042, a 09:00–18:00 shift, starts its overtime after 1 h).</div>';
   const md = S('MONTH_DAYS') || {mode: 'CALENDAR'};
   h += '<div class="card" id="monthcalc"><h3>See how the Month days setting works (salary) ' + LATER('Phase 2: the Fixed month-end adjustment') + '</h3><p class="desc">Formula: <b>salary × employed days ÷ days in month − unpaid absences × salary ÷ M</b>, never below 0. M = the real days in the month (Calendar) or N (Fixed). One salary day credit per employed calendar day, week-offs included. A Fixed value can be saved now, but payroll pays calendar days until the month-end adjustment line arrives (Phase 2). In the app this calculator is not built: <b>Preview impact</b> sends the worked example.</p>' +
     '<div class="row"><div><label class="f">Monthly salary (₹)</label><input type="number" id="mc_s" value="20000"></div><div><label class="f">Days in month</label><input type="number" id="mc_dim" value="31"></div><div><label class="f">Joins on day</label><input type="number" id="mc_join" value="1"></div><div><label class="f">Unpaid absences</label><input type="number" id="mc_abs" value="2"></div>' +
@@ -1783,7 +1786,7 @@ function openSetChange(key) {
   const firstOfNext = y + '-' + String(m).padStart(2, '0') + '-01';
   openModal('<h3>Schedule a change: ' + esc(s.label) + '</h3><p class="desc">Now: <b>' + esc(fmtSetting(s, s.value)) + '</b> since ' + fmtDate(s.since) + '. Used for: ' + esc(s.usedFor) + '</p>' +
     '<label class="f">New value</label>' + input + '<label class="f">From date ' + (s.firstOfMonth ? '(must be the 1st of a month)' : '(a future date)') + '</label><input type="date" id="m_date" min="' + TOMORROW + '" value="' + (s.firstOfMonth ? firstOfNext : TOMORROW) + '">' +
-    '<label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_err"></div>' +
+    '<label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_setwarn"></div><div id="m_err"></div>' +
     '<div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn" data-act="msetpreview" data-key="' + key + '">Preview impact</button><button class="btn primary" data-act="msetsave" data-key="' + key + '">Schedule</button></div>');
   if (s.type === 'MONTH_DAYS') {
     const sync = () => { const f = $$('input[name=m_md]').find(x => x.checked); $('#m_n').disabled = !(f && f.value === 'FIXED'); };
@@ -1825,6 +1828,33 @@ function settingPreviewText(s, v, date) {
     txt += ' Example (Piece Rate, 4 booked workers, cancelled within 3 h): ' + money(4 * pct * before) + ' now → ' + money(4 * pct * v) + '.';
   }
   return txt;
+}
+/* warnings[] of POST /payroll/settings/preview and POST /payroll/settings (OvertimeReachWarnings, step 1h-4): a lower
+   Forgotten check-out cut-off, or a higher Earliest check-in (more hours before the shift start), that leaves published
+   vacancies with overtime they can no longer record. Never blocks; usually empty. The mockup checks its one published
+   vacancy that allows overtime (VAC0000042 of the pay terms screen, taken as a 09:00-18:00 shift whose overtime starts
+   after 1 h). The server names every such vacancy (10 codes, then "and K more"); like it, this ignores the company's
+   grace and later scheduled changes. The text is the server's, for one vacancy and for several (its ending too). In
+   the app, show warnings[] as sent. */
+const OT_PUBLISHED = [{code: 'VAC0000042', start: '09:00', end: '18:00', startsAfter: 1}];
+function settingWarnings(s, v, date) {
+  const cutOff = s.key === 'FORGOTTEN_CHECKOUT_CUTOFF_HOURS';
+  if (!cutOff && s.key !== 'EARLIEST_CHECK_IN_HOURS') return [];
+  const before = +valueOn(s, date), after = +v;
+  if (isNaN(before) || isNaN(after) || (cutOff ? after >= before : after <= before)) return []; // only a shorter window warns
+  const day = cutOff ? date : plusDays(date, -1); // the earliest check-in shortens the day before (its next check-in opens sooner)
+  const other = cutOff ? +valueOn(settingObj('EARLIEST_CHECK_IN_HOURS'), plusDays(day, 1)) : +valueOn(settingObj('FORGOTTEN_CHECKOUT_CUTOFF_HOURS'), day);
+  const win = (x, h) => cutOff ? checkOutWindow(x.start, x.end, h, other) : checkOutWindow(x.start, x.end, other, h);
+  const wt = W => Math.floor(W / 60) === 0 ? W % 60 + ' min' : W % 60 === 0 ? Math.floor(W / 60) + ' h' : Math.floor(W / 60) + ' h ' + W % 60 + ' min';
+  const lost = OT_PUBLISHED.filter(x => x.startsAfter * 60 < win(x, before) && !(x.startsAfter * 60 < win(x, after))).map(x => {
+    const W = win(x, after);
+    return x.code + ' (starts after ' + x.startsAfter + ' h; ' + (W === 0 ? 'no check-out after the shift end' : 'check-out taken until ' + wt(W) + ' after the shift end') + ')';
+  });
+  if (!lost.length) return [];
+  const listed = lost.length <= 10 ? lost.join(', ') : lost.slice(0, 10).join(', ') + ' and ' + (lost.length - 10) + ' more';
+  return ['From the ' + fmtDate(day) + ' shift, no overtime could be recorded on ' + lost.length + (lost.length === 1 ? ' published vacancy that allows it' : ' published vacancies that allow it') +
+    ': a check-out would be taken only until before the overtime starts. ' + listed + '. ' + (lost.length === 1 ? 'This vacancy is already published, so its' : 'These vacancies are already published, so their') +
+    ' “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn\'t checked against it.'];
 }
 function openSetHistory(key) {
   const s = settingObj(key);
@@ -2263,16 +2293,16 @@ function renderSlip() {
 function openWhatsNew() {
   const items = [
     ['Badges', 'Every screen says whether it is built: <span class="badge b-green">Live on Azure dev</span> (call the API) or <span class="badge b-amber">Coming later (step)</span> (designed only: build no button for it). Under each live title: the permission and the API calls.'],
-    ['Codes and words', 'The server’s codes everywhere: <code>PIECE_RATE</code>, the 26 setting keys, ON/OFF, WARN/BLOCK, WITH_EACH_CREDIT/INTO_FUND, EVERYONE/WAGE_LIMIT, MONTH/HALF_YEAR, rounding UP/NEAREST/NONE. Errors, warnings and the messages the API sends are the server’s, word for word; the other toasts are suggested UI text. Names ignore capital letters and spaces.'],
+    ['Codes and words', 'The server’s codes everywhere: <code>PIECE_RATE</code>, the 27 setting keys, ON/OFF, WARN/BLOCK, WITH_EACH_CREDIT/INTO_FUND, EVERYONE/WAGE_LIMIT, MONTH/HALF_YEAR, rounding UP/NEAREST/NONE. Errors, warnings and the messages the API sends are the server’s, word for word; the other toasts are suggested UI text. Names ignore capital letters and spaces.'],
     ['Pay Structures', 'A draft’s “New in draft” and “Changed in draft” badges come from the API’s <code>draftChange</code> (NEW, CHANGED); Delete for a component added in the draft; Try it asks for the days in the month and shows the facts and the Payroll Settings behind its sample.'],
     ['Statutory Components', 'A change is a full snapshot of the category (its rules and every row) from a date; wage ceiling and rounding per row; several scheduled changes per category, each cancelled by its id; the late government notice; the preview lists the changes and a sample month (worker deduction and company cost, before → after). Counts of affected companies and workers come in Phase 2.'],
     ['Deduction Types', 'Edit; “Needs approval” has no default, and “No” needs a Super Admin; the server’s messages.'],
-    ['Payroll Settings', 'The 26 settings with their real keys, labels, units and limits; several scheduled changes per setting, each cancelled by its id; History; the server’s checks and preview text.'],
+    ['Payroll Settings', 'The 27 settings with their real keys, labels, units and limits (Billing day came with step 1h-4); several scheduled changes per setting, each cancelled by its id; History; the server’s checks, preview text and warnings (yellow, never blocking).'],
     ['Vacancy form', 'Company, address and designation; the payout per type, read-only (from the type rules); shift times and lunch instead of “shift hours”; week-off days for every type; the trial in days (Salary) or paid hours; the overtime switch only when the Pay Structure offers overtime (<code>overtimeOffered</code>); no Festival Pay field: its default is used until the festival calendar (decided 23 Dec); the cost box is the API’s quote (fee and GST in the total, blocks, warnings, paid-per-event notes); Publish follows the server’s checks.'],
     ['Vacancy pay terms', 'Read-only: the Published periods, the saved quote, and an example backfilled by V73 that starts on the vacancy’s first day (V80). Move and lock breaks come in Phase 2.'],
     ['Payslip', 'An admin screen per payroll month: the API’s month figures (each rounded up to the paisa), one “Net to wallet” line, the company’s statutory for information and the credits list. Rupee rounding comes in Phase 2.'],
     ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.']];
-  openModal('<h3>What changed in v3.4 (23 Dec 2026)</h3><p class="desc">v3.3 showed the design. v3.4 shows what is built up to step 1h-3, so the frontend can copy it.</p><table id="m_whatsnew"><tbody>' +
+  openModal('<h3>What changed in v3.4 (23–24 Dec 2026)</h3><p class="desc">v3.3 showed the design. v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, and step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec.</p><table id="m_whatsnew"><tbody>' +
     items.map(x => '<tr><td style="white-space:nowrap;vertical-align:top"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>').join('') + '</tbody></table><div class="foot"><button class="btn primary" data-act="mclose">Close</button></div>');
 }
 
@@ -2539,14 +2569,17 @@ const ACTIONS = {
     const ps = settingProblems(s, v, date, '', false);
     $('#m_err').innerHTML = ps.length ? problemsHtml(ps) : '';
     $('#m_impact').innerHTML = ps.length ? '' : '<div class="box b-note">' + esc(settingPreviewText(s, v, date)) + '</div>';
+    $('#m_setwarn').innerHTML = ps.length ? '' : warnBoxes(settingWarnings(s, v, date)); // the preview's warnings[]: nothing when empty
   },
   msetsave: d => {
     const s = settingObj(d.key), date = $('#m_date').value, reason = $('#m_reason').value.trim(), v = readSetValue(s);
     const ps = settingProblems(s, v, date, reason, true);
     if (ps.length) { $('#m_err').innerHTML = problemsHtml(ps); return; }
+    const warnings = settingWarnings(s, v, date); // they never block: the change is saved anyway
     const row = {id: nid('ps'), seq: seq++, value: v, from: date, reason: reason, status: 'ACTIVE', by: 'Super Admin (you)'};
     s.upcoming.push(row); s.upcoming.sort((a, b) => (a.from < b.from ? -1 : 1)); s.history.push(row);
     closeModal(); render(); toast(s.label + ' changes to ' + fmtSetting(s, v) + ' from ' + fmtDate(date) + '. Until then the current value stays.');
+    if (warnings.length && $('#set_warn')) $('#set_warn').innerHTML = warnBoxes(warnings); // on the page too, not only in the toast
   },
   publish: () => {
     const v = readVac(), out = msgs => { state.vacMsg = msgs; $('#v_msg').innerHTML = msgs; };
@@ -3445,8 +3478,8 @@ function selftest() {
     });
     return bad.length ? 'screens: ' + bad.join(', ') : true;
   });
-  flow('Flow (v3.4): designed but not built parts say “Coming later (step)”: Payroll Settings (1h-4, Phase 2), Statutory (Phase 2), vacancy form (company portal, festival calendar, worker app), pay terms (Phase 2), payslip (worker app, Phase 2)', () => {
-    const want = {set: ['1h-4', 'Phase 2'], stat: ['Phase 2'], vac: ['company portal', 'festival calendar', 'worker app'], terms: ['Phase 2'], slip: ['worker app', 'Phase 2']}, miss = [];
+  flow('Flow (v3.4): designed but not built parts say “Coming later (step)”: Payroll Settings (Phase 2), Statutory (Phase 2), vacancy form (company portal, festival calendar, worker app), pay terms (Phase 2), payslip (worker app, Phase 2)', () => {
+    const want = {set: ['Phase 2'], stat: ['Phase 2'], vac: ['company portal', 'festival calendar', 'worker app'], terms: ['Phase 2'], slip: ['worker app', 'Phase 2']}, miss = [];
     Object.keys(want).forEach(s => {
       state.screen = s; state.vacType = 'DAILY'; render();
       const got = $$('#main .badge.b-amber').map(b => b.textContent).join(' | ');
@@ -3456,7 +3489,7 @@ function selftest() {
   });
   flow('Flow (v3.4): the dark bar and the nav say v3.4; the nav links the companion mockup (payroll-operations-mockup.html); “What changed in v3.4” opens from the bar and from the nav', () => {
     const link = $('#nav a[href="payroll-operations-mockup.html"]');
-    const version = /Mockup v3\.4 \(23 Dec 2026: matches what is built up to step 1h-3\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.4/.test($('#nav .brand').textContent);
+    const version = /Mockup v3\.4 \(24 Dec 2026: matches what is built up to step 1h-4\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.4/.test($('#nav .brand').textContent);
     $('.banner [data-act="whatsnew"]').click();
     const fromBar = modalOpen() && /What changed in v3\.4/.test($('#modal').textContent) && $$('#m_whatsnew tr').length === 10;
     closeModal();
@@ -3465,12 +3498,23 @@ function selftest() {
     closeModal();
     return link && version && fromBar && fromNav ? true : JSON.stringify({link: !!link, version: version, fromBar: fromBar, fromNav: fromNav});
   });
-  flow('Flow (v3.4): Payroll Settings lists the 26 settings of the API, in its order, each row showing its key', () => {
-    const keys = 'MONTH_DAYS NORMAL_WORKING_DAY_HOURS NIGHT_SHIFT_WINDOW STATUTORY_MIN_BONUS_PERCENT BONUS_BASE_CEILING STATUTORY_MIN_OVERTIME_MULTIPLIER STATUTORY_MIN_EL_DAYS_SALARY SALARY_MIN_WAGE_CHECK_DAYS MAX_TOTAL_DEDUCTION_PERCENT MIN_WAGE_WALL PIECE_RATE_MIN_WAGE_TOP_UP CANCELLATION_WINDOWS CANCELLATION_PIECE_RATE_DAY_WAGE BONUS_EL_PAYOUT_OTHER BONUS_EL_PAYOUT_SALARY GROSS_PAY_CAP_ENFORCEMENT GRACE_PERIOD_DEFAULT_MINUTES GRACE_PERIOD_MIN_MINUTES GRACE_PERIOD_MAX_MINUTES EARLIEST_CHECK_IN_HOURS FORGOTTEN_CHECKOUT_CUTOFF_HOURS AUTO_EXIT_ABSENCE_DAYS AUTO_REFILL_MIN_DAYS_REMAINING TRIAL_MAX_DAYS_SALARY TRIAL_MAX_HOURS_OTHER GST_PERCENT'.split(' ');
+  flow('Flow (v3.4): Payroll Settings lists the 27 settings of the API, in its order, each row showing its key; the cut-off lowered to 1 h from 10-Jan-2027 still schedules, with the server’s overtime warning about the published VAC0000042 on the preview and on the page', () => {
+    const keys = 'MONTH_DAYS NORMAL_WORKING_DAY_HOURS NIGHT_SHIFT_WINDOW STATUTORY_MIN_BONUS_PERCENT BONUS_BASE_CEILING STATUTORY_MIN_OVERTIME_MULTIPLIER STATUTORY_MIN_EL_DAYS_SALARY SALARY_MIN_WAGE_CHECK_DAYS MAX_TOTAL_DEDUCTION_PERCENT MIN_WAGE_WALL PIECE_RATE_MIN_WAGE_TOP_UP CANCELLATION_WINDOWS CANCELLATION_PIECE_RATE_DAY_WAGE BONUS_EL_PAYOUT_OTHER BONUS_EL_PAYOUT_SALARY GROSS_PAY_CAP_ENFORCEMENT GRACE_PERIOD_DEFAULT_MINUTES GRACE_PERIOD_MIN_MINUTES GRACE_PERIOD_MAX_MINUTES EARLIEST_CHECK_IN_HOURS FORGOTTEN_CHECKOUT_CUTOFF_HOURS AUTO_EXIT_ABSENCE_DAYS AUTO_REFILL_MIN_DAYS_REMAINING TRIAL_MAX_DAYS_SALARY TRIAL_MAX_HOURS_OTHER GST_PERCENT BILLING_DAY'.split(' ');
     state.screen = 'set'; render();
     const rows = $$('#main tr[data-key]').map(tr => tr.dataset.key).filter((k, i, a) => a.indexOf(k) === i);
     const shown = $$('#main tr[data-key] code').map(c => c.textContent);
-    return keys.length === 26 && state.settings.map(s => s.key).join() === keys.join() && rows.length === 26 && keys.every(k => rows.indexOf(k) >= 0 && shown.indexOf(k) >= 0) ? true : rows.join(',');
+    const listed = keys.length === 27 && state.settings.map(s => s.key).join() === keys.join() && rows.length === 27 && keys.every(k => rows.indexOf(k) >= 0 && shown.indexOf(k) >= 0);
+    // The overtime warning (OvertimeReachWarnings, step 1h-4): never blocks; the same text on the preview and, after Schedule, on the page.
+    const note = $('#set_otnote').textContent.indexOf('A lower Forgotten check-out cut-off or a higher Earliest check-in (more hours before the shift start) can leave') === 0;
+    const cut = settingObj('FORGOTTEN_CHECKOUT_CUTOFF_HOURS'), had = cut.upcoming.length;
+    openSetChange(cut.key); $('#m_val').value = '1'; $('#m_date').value = '2027-01-10'; ACTIONS.msetpreview({key: cut.key});
+    const pv = $('#m_setwarn').textContent;
+    $('#m_reason').value = 'Self-test'; ACTIONS.msetsave({key: cut.key});
+    const saved = !modalOpen() && cut.upcoming.length === had + 1, page = $('#set_warn').textContent;
+    cut.upcoming.filter(u => u.from === '2027-01-10').forEach(u => ACTIONS.setcancel({key: cut.key, id: u.id}));
+    const want = 'From the 10-Jan-2027 shift, no overtime could be recorded on 1 published vacancy that allows it: a check-out would be taken only until before the overtime starts. VAC0000042 (starts after 1 h; check-out taken until 1 h after the shift end). ' +
+      'This vacancy is already published, so its “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn\'t checked against it.';
+    return listed && note && pv === want && page === want && saved && cut.upcoming.length === had ? true : JSON.stringify({rows: rows.join(','), note: note, pv: pv, page: page, saved: saved});
   });
   flow('Flow (v3.4): Try it shows what is behind its sample (the date read, the earning, the minimum-wage floor) and the Payroll Settings it assumed, plus the fee', () => {
     state.screen = 'ps'; state.type = 'DAILY'; st('DAILY').viewNo = activeV('DAILY').no; render();

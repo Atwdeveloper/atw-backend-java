@@ -14,14 +14,16 @@ pays for overtime, Piece Rate units and week-off work now follows them, and Payr
 pay quote now blocks overtime that could never be recorded. **Step 1h-3 (23 Dec 2026)** credits each attendance
 day in the background as soon as it becomes final, and gives every credit a **payroll month** (`payrollMonth`, the
 month it is paid in) next to its work date (`creditDate`): a late credit for an already fully closed month is paid
-in the next month that isn't, and a month can be closed only once it has ended. Read the "Changes in step 1h-3",
-"Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking
+in the next month that isn't, and a month can be closed only once it has ended. **Step 1h-4 (24 Dec 2026)** adds
+the background jobs: every night at 01:00 (India time) the payroll sweep runs on its own, so "retry now" is no longer
+a daily duty, and Payroll Settings has a new key, Billing day. Read the "Changes in step 1h-4", "Changes in step
+1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking
 changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
-  (it serves this redesigned API once the payroll redesign deploy of 23 Dec 2026 lands; until then it runs the
-  old API). Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
+  (it runs the payroll redesign, migration `V80`, since 24 Dec 2026, and step 1h-4, migration `V81`, since the
+  same day). Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
 - **Content type:** `application/json` for all requests/responses
@@ -29,6 +31,44 @@ changes in step 1f" boxes below first.
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Changes in step 1h-4 (24 Dec 2026)
+>
+> The background jobs (plan `docs/payroll-redesign-plan.md` §18 AJ-13, AJ-15, AJ-18, AJ-20, AL-5, AL-7; migration
+> `V81`). No endpoint was added, removed or renamed, and no request body changed: one new response field
+> (`warnings` on the settings preview) and one new Payroll Setting. Times are India time. The attendance side (the
+> hourly forgotten check-out job, the billing-day approvals, silent leave approval) is in `docs/attendance-api.md`.
+>
+> 1. **The payroll sweep runs every night at 01:00** (AJ-18). The nightly job runs exactly what
+>    `POST /api/v1/admin/payroll/credits/sweep` ("retry now", permission `payroll.run_sweep`) does: the close-out
+>    (absences up to yesterday, day-1 no-show, auto-exit), Salary week-offs, trial release and forfeit, crediting
+>    what the events left behind, and settling. So pressing "retry now" is no longer a daily duty. The endpoint is
+>    unchanged (same path, permission, request and response): keep its button as an optional "Retry now" for an
+>    admin who wants the credits sooner, e.g. right after fixing a missing setting. (§5, §6.1;
+>    `docs/attendance-api.md` §4.6)
+> 2. **A failed background credit is retried on its own.** The outbox job (every 15 minutes) sends a failed day
+>    credit again about 15 minutes after the first try, then after 30 minutes, 1 hour, 2 hours and every 4 hours
+>    after that: 8 tries over about 16 hours (before, only an app restart retried it). The nightly walk picks the
+>    day up too, also after those 8 tries. (§6.6)
+> 3. **No month is closed automatically.** The nightly job never runs close-earnings or close-fully: both stay
+>    admin actions (§6.4). The automatic release on billing day (AJ-20) is step 1i.
+> 4. **Payroll Settings: 27 keys.** New `BILLING_DAY` ("Billing day", group `BILLING`, a whole number from 2 to 28,
+>    shown as `5 of the month`; seeded 5 from 01-Jan-2026 by `V81`). Once a month, on the first night on or after
+>    that day, the system approves every attendance request still pending on a day before the 1st of that month
+>    (status `SYSTEM_APPROVED`, badge "System-approved"; `decidedBy` `{"name": "System", "userType": "SYSTEM"}`
+>    with no `id`: overtime for the full minutes requested, Piece Rate units as recorded, a forgotten check-out at
+>    its pre-filled time), and a day each approval leaves final is credited at once, as after an admin's approval.
+>    *Example:* Billing day 5 → at 01:00 on 5 Jan everything still pending from 31 Dec or earlier is approved; a
+>    request about 3 Jan waits for 5 Feb. If a request fails unexpectedly, the month isn't marked done: the next
+>    night approves the ones still pending, until none fails (a request that can no longer be approved, say one
+>    decided meanwhile, is skipped, not failed; `docs/attendance-api.md` §2.2). (§6.6, §7)
+> 5. **The settings preview has `warnings`** (`string[]`, always present, usually empty), and scheduling a change
+>    now returns the same warning in its `warnings`: lowering the "Forgotten check-out cut-off" or raising the
+>    "Earliest check-in" so that published vacancies' overtime could no longer be recorded names those vacancies.
+>    It never blocks: show it as a yellow notice and never disable Save for it. (§6.6, §6.12)
+> 6. **Forgotten check-outs are flagged on their own** (AJ-13): within about an hour after a running assignment's
+>    check-out closes, the day gets its pre-filled check-out and a pending `FORGOTTEN_CHECKOUT` request, without
+>    waiting for the worker's next check-in. Until it is decided, the day waits as `APPROVAL_PENDING`.
 
 > ## Changes in step 1h-3 (23 Dec 2026)
 >
@@ -107,10 +147,10 @@ changes in step 1f" boxes below first.
 > field changed; the attendance side (the approvals queue, the check-in window, the check-out cut-off) is in
 > `docs/attendance-api.md`.
 >
-> 1. **Payroll Settings: 26 keys.** New `EARLIEST_CHECK_IN_HOURS` (how long before a shift starts its check-in
->    opens; 2 hours, whole 0 to 12) and `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (how long after a shift ends a check-out
->    is still taken; since the follow-up above, less when the next day's check-in opens sooner; 4 hours, whole 1
->    to 12), group "Attendance & vacancy", both from 01-Jan-2026 (`V78`). (§6.6, §7)
+> 1. **Payroll Settings: 26 keys** (27 since step 1h-4). New `EARLIEST_CHECK_IN_HOURS` (how long before a shift
+>    starts its check-in opens; 2 hours, whole 0 to 12) and `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` (how long after a
+>    shift ends a check-out is still taken; since the follow-up above, less when the next day's check-in opens
+>    sooner; 4 hours, whole 1 to 12), group "Attendance & vacancy", both from 01-Jan-2026 (`V78`). (§6.6, §7)
 > 2. **What payroll pays follows the attendance decisions.** An `OVERTIME` credit pays the minutes an approver
 >    allowed (perhaps fewer than recorded; no `OVERTIME` credit when the overtime was rejected; the recorded minutes
 >    when the company's overtime mode is Auto). A Piece Rate day pays the units an approver allowed (0 when they
@@ -185,7 +225,8 @@ changes in step 1f" boxes below first.
 >    `{absencesRecorded, assignmentsVisited, daysProcessed, creditsCreated, assignmentsSettled, problemCount,
 >    problems[], waitingCount, waiting[]}` — see `docs/attendance-api.md` §4.6.
 > 9. **Payroll Settings:** `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (read only by the old engine) are
->    deleted; 24 keys remained (26 since step 1h-2, §7). **Anomalies:** new type `MISSING_DOB` (§6.3).
+>    deleted; 24 keys remained (26 since step 1h-2, 27 since step 1h-4, §7). **Anomalies:** new type
+>    `MISSING_DOB` (§6.3).
 > 10. **Clean start:** `V74` deleted every old credit, credit deduction line, anomaly and month close (dev and
 >     test data only). The next sweep credits the past days again on the new engine, at each vacancy's current
 >     pay rate.
@@ -342,7 +383,7 @@ below.
 | **`OPEN`** | Just computed (paid-trial or passed-trial credits start here directly), or just released from `HELD`. This credit's company and payroll month are still open. | Construction default (a credit made while its payroll month's earnings are closed starts `EARNINGS_CLOSED` instead, since step 1h-3), or `release()` from `HELD` | `markEarningsClosed()` → `EARNINGS_CLOSED`, or `markFullyClosed()` → `PENDING_WALLET_CREDIT` directly |
 | **`EARNINGS_CLOSED`** | This credit's company and payroll month reached the Sec 9.2 **first** close ("earnings close" — salary workers' approved pending earnings become withdrawable). Stamped with `payrollMonthCloseId`. | `markEarningsClosed()`, called in bulk by `POST .../month-close/.../close-earnings` for every then-`OPEN` credit of that company paid in that month; since step 1h-3 also at once, for a credit made or released while its payroll month's earnings are closed | `markFullyClosed()` → `PENDING_WALLET_CREDIT` |
 | **`PENDING_WALLET_CREDIT`** | This credit's company and payroll month reached the Sec 9.2 **second** close ("full close" / billing). Named for what *should* happen next — no wallet module exists yet in this codebase to actually move money, so this is the credit's **final, stable state for now**. | `markFullyClosed()`, called in bulk by `POST .../month-close/.../close-fully` for every credit **not already** `PENDING_WALLET_CREDIT` (i.e. both still-`OPEN` and `EARNINGS_CLOSED`) | Terminal — nothing in this codebase advances it further |
-| **`FORFEITED`** | This credit's unpaid trial **failed**: the assignment finished (it ended, or its vacancy's end date passed) before the trial was passed. The worker never receives this amount. Kept only for audit/traceability. | `forfeit()`, called by the sweep when it settles a finished assignment (`docs/attendance-api.md` §4.6) | Terminal |
+| **`FORFEITED`** | This credit's unpaid trial **failed**: the assignment finished (it ended, or its vacancy's end date passed) before the trial was passed. The worker never receives this amount. Kept only for audit/traceability. | `forfeit()`, called by the sweep when it settles a finished assignment (every night at 01:00 since step 1h-4, or "retry now"; `docs/attendance-api.md` §4.6) | Terminal |
 
 **Where this matters elsewhere in this document:**
 - `GET /payroll/credits` and `GET /payroll/credits/{id}` return every status unfiltered unless you pass the
@@ -378,7 +419,7 @@ below.
 | Value | Meaning | Produced today? |
 |---|---|---|
 | `DAY` | A worked day of a **Daily, Hourly or Piece Rate** assignment. Since step 1h a part day is paid by its **share of the shift** (plan §18 AJ-8): the minutes present inside the shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion. A check-in within the grace counts from the shift start; time before the shift or after its end is never paid here (after the end only overtime pays). Daily = day rate × share; Hourly = rate × the shift's paid hours × share; Piece Rate = units × rate (only its minimum-wage floor shrinks by the share). Since step 1h-2 the Piece Rate units are the **approved** units: the count an approver allowed on the day's `UNITS` decision (perhaps fewer than recorded), or 0 when the units were rejected — the minimum-wage top-up still applies then when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (plan §18 AN-4). *Example:* Daily ₹800, 9:00–18:00 with a 1-hour unpaid lunch, present 13:00–18:00 → 300/540 × ₹800 = ₹444.44. A worked day with no minute inside the shift gets no day credit, only its overtime (counted from the check-in), except a Piece Rate day, whose approved units are still paid (with no minimum-wage floor). | Yes |
-| `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in) — except the paid day off of a `WEEK_OFF` row (a manual entry rejected on a week-off day, since step 1h-3, plan §18 AP-3), which carries that row's id. A week-off nobody worked is paid only by the payroll sweep, never by the background credit. | Yes |
+| `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in) — except the paid day off of a `WEEK_OFF` row (a manual entry rejected on a week-off day, since step 1h-3, plan §18 AP-3), which carries that row's id. A week-off nobody worked is paid only by the payroll sweep (every night at 01:00 since step 1h-4, or "retry now"), never by the background credit. | Yes |
 | `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). Overtime is recorded only at a check-out, and a day takes its check-out only until its closing time (the earlier of the shift end + the cut-off and the next date's check-in opening, `docs/attendance-api.md` §2.1); a forgotten check-out records none. Since the follow-up to step 1h-2, publish refuses a vacancy whose overtime could never be recorded before that time (§6.12). | Yes |
 | `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
 | `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
@@ -392,9 +433,11 @@ below.
   nothing that holds the day is pending (a manual entry, forgotten check-out, late arrival or normal day
   decision) and, on Piece Rate, its units are decided. A pending overtime or week-off decision holds only its
   own credit: the `OVERTIME` / `WEEK_OFF_WORK` credit is added once that decision is approved (none when it is
-  rejected). The payroll sweep is the retry behind it, and walks a day only once the day's shift has ended (a
-  night shift's day: the next morning, plan §18 AO-19). In step 1h-2 the sweep held the whole day while any of
-  its decisions was pending. See `docs/attendance-api.md` §2.2, §2.4, §4.6.
+  rejected). The payroll sweep is the retry behind it: since step 1h-4 the nightly job runs it every night at
+  01:00 (India time), and an admin can run it sooner with "retry now". It walks a day only once the day's shift
+  has ended (a night shift's day: the next morning, plan §18 AO-19; so the nightly run first walks a 22:00–06:00
+  shift of 10 Jan at 01:00 on 12 Jan). In step 1h-2 the sweep held the whole day while any of its decisions was
+  pending. See `docs/attendance-api.md` §2.2, §2.4, §4.6.
 - **`trial` is a label, not a type.** `trial: true` means the day falls inside the vacancy's trial window.
   Whether the money is payable is the `status` (§4): `HELD` while an unpaid trial is not yet passed.
 - **Deductions only on the day credit of a worked day** — never on an Extra Pay credit and never on a Salary
@@ -419,7 +462,8 @@ from both the background credit and the sweep ever pays a day twice.
 
 `AdminPayrollCreditController` is deliberately **read-only**: there is no create/update/delete endpoint
 here. A credit is only ever produced by payroll's credit writer — in the background as each attendance day
-becomes final (since step 1h-3), and by the attendance module's sweep (a different controller,
+becomes final (since step 1h-3), and by the attendance module's sweep, which the nightly job runs every night at
+01:00 (since step 1h-4) and an admin can run sooner with "retry now" (a different controller,
 `AdminPayrollSweepController.sweep`) — and only advanced by the trial's release or forfeit and the month-close
 endpoints in §6.4. This is the per-credit
 audit trail behind every report in §6.5 — this table "grows without bound over time (one row per worked day
@@ -627,7 +671,7 @@ Request (`CreateDeductionRequest`):
 | `vacancyApplicationId` | UUID | optional — **audit/display only**, never ownership-validated against `workerId`/`companyId` |
 | `deductionTypeId` | UUID | required; an **Active** deduction type (`GET /api/v1/admin/payroll/deduction-types?status=ACTIVE`) |
 | `amount` | BigDecimal | required, `>= 0.01`, up to 8 integer + 2 fraction digits |
-| `recurring` | boolean | primitive — defaults `false` if omitted (no `@NotNull`) |
+| `recurring` | boolean | **always send it**, `false` included: a plain (primitive) `boolean`, so leaving it out gives `400 MALFORMED_REQUEST` "Request body is missing or malformed", naming no field (it doesn't default to `false`) |
 | `reason` | string | optional, max 500 chars |
 
 `requestedByAdminId` is **not** a request field — the controller fills it server-side from the caller's own
@@ -665,16 +709,18 @@ Business rules:
   and the earning calendar (§6.5).
 - A forfeited trial credit leaves its one-time deductions used up (today's behaviour, AI-15).
 
-Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `RESOURCE_NOT_FOUND` ("Deduction
-type not found", "Company not found" or "Worker not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is
-Inactive. Pick an active deduction type.`, field `deductionTypeId`).
+Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `MALFORMED_REQUEST` (`recurring`
+left out, or a body that isn't valid JSON), `RESOURCE_NOT_FOUND` ("Deduction type not found", "Company not
+found" or "Worker not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is Inactive. Pick an active deduction
+type.`, field `deductionTypeId`).
 
 #### `POST /bulk`
 **Permission:** `deduction.create`
 
 Request (`CreateBulkDeductionRequest`): one shared `companyId`/`deductionTypeId`/`amount`/`recurring`/`reason`
 fanned out across `targets: [{workerId, vacancyApplicationId?}]` (`@NotEmpty`) — one `WorkerDeduction` row
-created per target.
+created per target. `recurring` is a plain `boolean` here too: always send it, `false` included (left out →
+`400 MALFORMED_REQUEST`, naming no field).
 
 Response: `ApiResponse<BulkActionResult>` — `{successCount: int, failures: [{id: UUID, reason: string}]}`
 (`id` here is the **failing target's `workerId`**, not a deduction id).
@@ -692,13 +738,15 @@ Business rules:
 
 Errors: `VALIDATION_ERROR` (request-level only — null `companyId`/`deductionTypeId`/`amount`, empty `targets`,
 or a target missing its own `workerId`; an individual bad `workerId` instead lands in `data.failures`, not a
-top-level error), `RESOURCE_NOT_FOUND`/`BUSINESS_RULE_VIOLATION` for the type, as above.
+top-level error), `MALFORMED_REQUEST` (`recurring` left out, or a body that isn't valid JSON),
+`RESOURCE_NOT_FOUND`/`BUSINESS_RULE_VIOLATION` for the type, as above.
 
 #### `POST /{id}/decide`
 **Permission:** `deduction.approve`
 
-Request: path `id` (UUID). Body (`DecideDeductionRequest`): `{approved: Boolean}` — **boxed** `Boolean`, so
-an omitted/null value is rejected (unlike the primitive `recurring` field elsewhere in this module).
+Request: path `id` (UUID). Body (`DecideDeductionRequest`): `{approved: Boolean}` — a **boxed** `Boolean`
+with `@NotNull`, so an omitted or null value is refused with `400 VALIDATION_ERROR` naming `approved` (unlike
+the plain `boolean` `recurring` on create, whose omission gives `400 MALFORMED_REQUEST`, naming no field).
 
 Response: `ApiResponse<DeductionResponse>` — same shape as create.
 
@@ -817,7 +865,8 @@ An anomaly's credit can't be deleted while the anomaly exists (the link is `REST
 ### 6.4 Month close — `/api/v1/admin/payroll/month-close`
 
 Sec 9.2's "two-step month close", per company per calendar month. **An admin, not a scheduler, decides when
-each step happens** — there is no `@Scheduled` trigger anywhere in this codebase for either step. All four
+each step happens** — no scheduled job runs either step: the background jobs of step 1h-4 never close a month
+(the automatic release on billing day, plan §18 AJ-20, comes with step 1i). All four
 endpoints require `payroll.close_month`, **including the plain read** — per the controller's own
 description, seeing a month's current close state is part of deciding whether to advance it further, not a
 separate reporting concern (that is §6.5's `payroll.view_reports`).
@@ -899,7 +948,10 @@ the service's own documented reasoning), not an oversight.
 #### `POST /{companyId}/{yearMonth}/close-fully`
 **Permission:** `payroll.close_month`
 
-Sec 9.2 stage 2 — *"3rd, billing: Full close — remaining items system-approved at billing."*
+Sec 9.2 stage 2 — *"3rd, billing: Full close — remaining items system-approved at billing."* Since step 1h-4 the
+"system-approved at billing" half runs on its own: on Billing day (`BILLING_DAY`, default the 5th, §6.6) the
+nightly job approves the attendance requests still pending from earlier months, and each day this leaves final is
+credited. The full close itself stays this admin action.
 
 Request: path params only, no body.
 
@@ -1294,13 +1346,20 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 >
 > **Step 1h-2:** two attendance keys are added in the "Attendance & vacancy" group, both in force from
 > 01-Jan-2026 (`V78`): **`EARLIEST_CHECK_IN_HOURS`** ("Earliest check-in", 2 hours, whole 0 to 12) and
-> **`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`** ("Forgotten check-out cut-off", 4 hours, whole 1 to 12). **26 keys** now
-> (§7). What they do: `docs/attendance-api.md` §2.1.
+> **`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`** ("Forgotten check-out cut-off", 4 hours, whole 1 to 12). **26 keys**
+> after it (§7). What they do: `docs/attendance-api.md` §2.1.
 >
 > **Follow-up to step 1h-2 (23 Dec, plan §18 AO-Q1, AO-Q2):** together the two keys set a day's check-out
 > **closing time**: the earlier of the shift end + the cut-off and the next date's check-in opening, never before
 > the shift end. Vacancy publish refuses overtime that could never be recorded before it (§6.12). Both `usedFor`
 > texts say so (§7).
+>
+> **Step 1h-4 (24 Dec, plan §18 AJ-20, AL-7):** one key is added in the "Billing" group, in force from
+> 01-Jan-2026 (`V81`): **`BILLING_DAY`** ("Billing day", 5 of the month, whole 2 to 28; the spec says the 3rd,
+> AJ-20 chose the 5th, and a Super Admin can change it like any key). **27 keys** now (§7). On that day of each
+> month, at 01:00 India time, the nightly job approves the attendance requests still pending from earlier months
+> (`docs/attendance-api.md`). The preview now returns `warnings`, and scheduling a lower cut-off or a higher
+> Earliest check-in (more hours before the shift start) can warn (below).
 
 **One list of dated settings** for everything that isn't statutory law: month & time, legal limits,
 deductions, piece rate, cancellation, funds, alerts, the attendance & vacancy keys (moved, unchanged) and
@@ -1308,13 +1367,14 @@ billing (§7). A key's value is in force from its
 `effectiveFrom` until the next one. Changing one is **"Schedule a change"**: a new value from a **future**
 date, with a reason. It applies to all companies from that date; earlier dates keep the old value, and closed
 months never change. A scheduled change can be cancelled before its date; a value in force can't (schedule a
-new one). All values seeded by `V70` are in force from 01-Jan-2026.
+new one). All values seeded by `V70` are in force from 01-Jan-2026, and so are the keys added later (`V78`,
+`V81`).
 
 | Method & path | Permission | Notes |
 |---|---|---|
 | `GET /` | `payroll.setup_view` | query `asOf` (default today). Every key in screen order with its `current` value on `asOf` and its `upcoming` changes. |
 | `GET /{key}/history` | `payroll.setup_view` | One key's rows, newest date first, cancelled ones included. |
-| `POST /preview` | Super Admin | Same body as `POST /`; the same checks except the reason; saves nothing; returns the impact text. |
+| `POST /preview` | Super Admin | Same body as `POST /`; the same checks except the reason; saves nothing; returns the impact text and, since step 1h-4, the `warnings` saving would give. |
 | `POST /` | Super Admin | Schedule a change. |
 | `DELETE /{id}` | Super Admin | Cancel a scheduled change. |
 
@@ -1342,7 +1402,8 @@ several give `The change has N problems. Fix them and try again.`:
 - `Pick a future date.`; Month days changes only from the 1st of a month.
 - The value fits its type and the key's limits, e.g. `Normal working-day hours must be between 1 and 24
   hours.`, `GST must be between 0% and 100%.`, `Bonus base ceiling must be above ₹0.`, `Earliest check-in must be
-  between 0 and 12 hours.`, `Forgotten check-out cut-off must be a whole number.`
+  between 0 and 12 hours.`, `Forgotten check-out cut-off must be a whole number.`, `Billing day must be between 2
+  and 28 of the month.`
 - `A change from 01-Jan-2027 is already scheduled. Cancel it first.`
 - `That is already the value on 01-Jan-2027.`
 - Grace period minimum ≤ default ≤ maximum, on the date and on every later date one of the three changes:
@@ -1354,9 +1415,11 @@ several give `The change has N problems. Fix them and try again.`:
 `Scheduled change cancelled.` Cancel errors: 404 `Payroll setting change not found`; `This change was already
 cancelled.`; `This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new
 change instead.` Cancelling warns about each later change of the same key (`The later change from … was
-scheduled while this one was, so check that it still makes sense.`).
+scheduled while this one was, so check that it still makes sense.`). Since step 1h-4 scheduling a change can warn
+too (before, its `warnings` was always empty): the overtime warning below, the same text the preview gives.
 
-`POST /preview` returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text}`:
+`POST /preview` returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text,
+warnings}` (`warnings` since step 1h-4, see below). `text` reads:
 `Impact preview (example): 8 hours → 9 hours. Applies from 01-Jan-2027 for all companies (it follows the
 date): earlier dates keep the old value, and closed months never change.`, plus a worked example for Month days
 (salary ₹20,000, 31-day month, 2 unpaid absences), the cancellation windows (Daily ₹1,000, 5 booked workers,
@@ -1364,6 +1427,30 @@ cancelled 10 h before the shift) and the Piece Rate one-day wage (4 booked worke
 **Month days set to Fixed (step 1f, plan §18 AI-8):** saved and shown, never refused, but credits still use
 the calendar days for now; the preview text then ends with `Payroll pays calendar days until the Fixed
 month-end adjustment arrives (Phase 2).`
+
+**`warnings`: the overtime warning (since step 1h-4, plan §18 AO-Q2's reverse case).** The preview's `warnings`
+(`string[]`, always present, usually empty) lists what saving would warn about; `POST /` returns the same text in
+its `warnings`. Today there is one warning, and it never blocks: lowering the "Forgotten check-out cut-off", or
+raising the "Earliest check-in", so that overtime could no longer be recorded on **published** vacancies that allow
+overtime and still run then. Their locked Overtime Pay "starts after" hours no longer fit before the day stops
+taking its check-out (the reverse of the publish block, §6.12 "The overtime block"). The rules:
+
+- Only vacancies whose overtime could be recorded with the old value and no longer can with the new one are
+  named: at most 10 by code, then `and K more`.
+- The day checked is the change's date for the cut-off, and the day before it for the earliest check-in (that
+  day's check-out stops when the changed date's check-in opens); the warning names that day's shift.
+- Not counted, as at publish: the company's grace, and later scheduled changes of either setting.
+
+Example (the cut-off lowered from 4 to 1 hour from 10-Jan-2027; VAC0000001 runs 09:00–18:00 and its overtime
+starts after 1 h):
+
+`From the 10-Jan-2027 shift, no overtime could be recorded on 1 published vacancy that allows it: a check-out would be taken only until before the overtime starts. VAC0000001 (starts after 1 h; check-out taken until 1 h after the shift end). This vacancy is already published, so its “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn't checked against it.`
+
+With two or more vacancies it reads `… on 12 published vacancies that allow it: …` and, after the list,
+`These vacancies are already published, so their “starts after” hours are locked. Publishing checks overtime …`
+(the same last sentence); a vacancy left with no check-out time after its shift end at all reads
+`VAC0000100 (starts after 1 h; no check-out after the shift end)`. Show each warning as a yellow notice on the
+preview step and on the saved change's toast or banner; never disable Save for it.
 
 Who reads them: attendance (grace period, auto-exit, and since step 1h-2 the **earliest check-in** — check-ins and
 manual entries outside a shift's window are refused, read as in force on the shift's date — and the **forgotten
@@ -1375,10 +1462,14 @@ pay cap enforcement, **night shift window** — no longer hardcoded; since the f
 check-in and the cut-off in force today, for the publish quote's overtime block, §6.12), the **credit engine** since step 1f (normal working-day hours, bonus base ceiling, GST, the Piece
 Rate minimum-wage top-up, the two Bonus/EL payout choices — "with each credit" or "into the fund" — the night
 shift window, Month days (saved in each credit's snapshot), **maximum total deductions** and the
-**minimum-wage wall**), and Pay Structures (legal limits, Try it assumptions). A missing value for a key a
-caller needs is an error, never a silent default: for the credit engine the day isn't credited and the sweep
-reports `Payroll Settings are incomplete on {date}: set {labels}.` (`docs/attendance-api.md` §4.6; since step 1h-3
-the background credit fails the same way and the day waits for the sweep, §2.4 there).
+**minimum-wage wall**), Pay Structures (legal limits, Try it assumptions) and, since step 1h-4, attendance's
+nightly job (**Billing day**, for the billing-day approvals; with no value in force they are skipped and logged).
+A missing value for a key a caller needs is an error, never a silent default: for the credit engine the day isn't
+credited and the sweep reports `Payroll Settings are incomplete on {date}: set {labels}.` (`docs/attendance-api.md`
+§4.6; since step 1h-3 the background credit fails the same way, §2.4 there). Since step 1h-4 such a day is retried
+on its own: the outbox job sends its credit again (about 15 minutes later, then less and less often: 8 tries over
+about 16 hours), and the nightly walk at 01:00 tries it every night, logging the same message on the server. Once
+the cause is fixed, "retry now" credits the day at once and lists any problem left in its `problems[]`.
 
 ---
 
@@ -2347,7 +2438,9 @@ closing time. Otherwise the quote has a block. The rules:
   refused at publish (422, one `fieldErrors` entry with `field` null, like every block), and shown in a published
   vacancy's preview, which uses today's settings: if a Super Admin later lowers the cut-off or raises the earliest
   check-in, a published vacancy's preview can show the block. The vacancy stays published and its locked "starts
-  after" doesn't change. (A warning when such a settings change is scheduled comes with step 1h-4.)
+  after" doesn't change. Since step 1h-4 the Payroll Settings preview and the saved change warn about it first,
+  naming the published vacancies whose overtime could no longer be recorded (`warnings`, §6.6); the warning
+  never blocks the change.
 
 The text is the fact, then only the fixes that each make the overtime reachable on their own: lower "starts after"
 (when the company may pick that low), else turn overtime off; raise the cut-off (when the cut-off limits the time
@@ -2389,7 +2482,7 @@ Employee PF, Employer EPF, EPS, EDLI, Admin Charges (with the PF wage ceiling), 
 Gratuity (decision U3), plus any row a Super Admin adds (step 1f saves one line per row, §6.1). A category or row that is Inactive on the date counts as 0; no version in force on the
 date is an error, never a silent default. A designation's switch Off (§6.11) makes that category 0 too.
 
-### `PayrollSettingKey` (26 keys, §6.6)
+### `PayrollSettingKey` (27 keys, §6.6)
 
 | Group | Key | Label | Type, unit | Value from 01-Jan-2026 (`V70`) |
 |---|---|---|---|---|
@@ -2417,6 +2510,7 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 | | `TRIAL_MAX_DAYS_SALARY` | Trial max days (Salary) | NUMBER, days | 2 |
 | | `TRIAL_MAX_HOURS_OTHER` | Trial max hours (others) | NUMBER, hours | 4 |
 | Billing | `GST_PERCENT` | GST | NUMBER, % | 18 |
+| | `BILLING_DAY` | Billing day (on this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months) | NUMBER, of the month (whole, 2 to 28) | 5 (`V81`, step 1h-4) |
 
 `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (group "Today's engine (until step 1f)") were deleted in step 1f
 (`V74` also deleted their rows); Bonus and EL come from each Pay Structure.

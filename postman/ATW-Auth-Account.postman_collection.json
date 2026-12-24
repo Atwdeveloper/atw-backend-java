@@ -881,10 +881,10 @@
                 "reset-password"
               ]
             },
-            "description": "**Permission:** none (public). **Rate limited:** yes, own 10 req/60s-per-IP bucket.\n\nSets a new password from the token in a Forgot Password reset link. `{{resetToken}}` isn't auto-populated by this collection (it only ever reaches the admin's inbox, or the server log with `MAIL_PROVIDER=log`) — copy it from the `token=` query param of the emailed/logged link and set it manually.\n\n**Validation**\n- `token` — required, non-blank.\n- `newPassword` — required, 8-100 characters.\n\n**Behavior / errors** — all four of the following collapse to the *same* generic message, by design (so a client can't use the error to probe whether a given token value was ever issued, merely expired, or already used):\n\n| Condition | Code | HTTP | Message |\n|---|---|---|---|\n| Token hash not found | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| Token exists but isn't type `PASSWORD_RESET` (e.g. it's actually an invite token) | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| Token already used, or past its TTL | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| `newPassword` outside 8-100 chars | `VALIDATION_ERROR` | 400 | Bean Validation message, with `fieldErrors` |\n\n**On success:** sets the new password, bumps `security_version` (every access token issued before this moment stops working immediately, regardless of its remaining TTL), **revokes every refresh token** for that admin (logs out all devices), marks this reset token used, invalidates every *other* outstanding `PASSWORD_RESET` token and every pending login OTP for that admin, emails an \"your password was changed\" notification, and audits `PASSWORD_RESET`.\n\n**Concurrency:** the admin row is locked before the token is re-checked, specifically to close a race where a sibling reset token (from a second Forgot Password call) is used concurrently — whichever request gets the lock first is the one whose effects \"win\".",
+            "description": "**Permission:** none (public). **Rate limited:** yes, own 10 req/60s-per-IP bucket.\n\nSets a new password from the token in a Forgot Password reset link. `{{resetToken}}` isn't auto-populated by this collection (it only ever reaches the admin's inbox, or the server log with `MAIL_PROVIDER=log`) — copy it from the `token=` query param of the emailed/logged link and set it manually. The body's `newPassword` is `{{newPassword}}`, a **secret** environment variable that is empty in both shipped environments (**ATW Backend - Local** and **ATW Backend - Azure Dev**): fill it in your own environment with the new password (8-100 characters) before sending, and never commit a real value.\n\n**Validation**\n- `token` — required, non-blank.\n- `newPassword` — required, 8-100 characters.\n\n**Behavior / errors** — all four of the following collapse to the *same* generic message, by design (so a client can't use the error to probe whether a given token value was ever issued, merely expired, or already used):\n\n| Condition | Code | HTTP | Message |\n|---|---|---|---|\n| Token hash not found | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| Token exists but isn't type `PASSWORD_RESET` (e.g. it's actually an invite token) | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| Token already used, or past its TTL | `VALIDATION_ERROR` | 400 | \"Invalid or expired reset link\" |\n| `newPassword` outside 8-100 chars | `VALIDATION_ERROR` | 400 | Bean Validation message, with `fieldErrors` |\n\n**On success:** sets the new password, bumps `security_version` (every access token issued before this moment stops working immediately, regardless of its remaining TTL), **revokes every refresh token** for that admin (logs out all devices), marks this reset token used, invalidates every *other* outstanding `PASSWORD_RESET` token and every pending login OTP for that admin, emails an \"your password was changed\" notification, and audits `PASSWORD_RESET`.\n\n**Concurrency:** the admin row is locked before the token is re-checked, specifically to close a race where a sibling reset token (from a second Forgot Password call) is used concurrently — whichever request gets the lock first is the one whose effects \"win\".",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+              "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
             }
           },
           "event": [
@@ -930,7 +930,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "OK",
@@ -969,7 +969,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "Bad Request",
@@ -1009,10 +1009,10 @@
                 "accept-invite"
               ]
             },
-            "description": "**Permission:** none (public). **Rate limited:** yes, own 10 req/60s-per-IP bucket.\n\nCompletes a staff invite issued by **Staff > Create Staff**: sets that brand-new account's *first* real password (it was created with a random, never-disclosed one, so it cannot be used to log in until this runs). `{{inviteToken}}` comes from the `token=` query param of the invite email (or server log, with `MAIL_PROVIDER=log`) — paste it in manually, same as `{{resetToken}}`.\n\n**Validation**\n- `token` — required, non-blank.\n- `password` — required, 8-100 characters.\n\n**Behavior / errors** — same collapsed-generic-message pattern as Reset Password, for the same reason:\n\n| Condition | Code | HTTP | Message |\n|---|---|---|---|\n| Token hash not found | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n| Token exists but isn't type `INVITE` | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n| Token already used, or past `atw.admin.security.invite-ttl` (default 3 days) | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n\n**On success:** sets the password (which also clears `mustChangePassword` — the new staff member can log in immediately afterward with no forced-change step), bumps `security_version`, marks the invite token used, invalidates every *other* outstanding `INVITE` token for that admin, and audits `STAFF_INVITE_ACCEPTED`.\n\n**Deliberately different from Reset Password:** does **not** revoke refresh tokens (there are none yet — the account has never logged in) and does **not** send a \"password changed\" email (there's no prior password to notify about). Kept as a fully separate code path precisely so it can skip those steps without touching Reset Password's already-reasoned-through locking behavior, and so the audit trail accurately reflects which event actually happened.",
+            "description": "**Permission:** none (public). **Rate limited:** yes, own 10 req/60s-per-IP bucket.\n\nCompletes a staff invite issued by **Staff > Create Staff**: sets that brand-new account's *first* real password (it was created with a random, never-disclosed one, so it cannot be used to log in until this runs). `{{inviteToken}}` comes from the `token=` query param of the invite email (or server log, with `MAIL_PROVIDER=log`) — paste it in manually, same as `{{resetToken}}`. The body's `password` is `{{newPassword}}`, a **secret** environment variable that is empty in both shipped environments (**ATW Backend - Local** and **ATW Backend - Azure Dev**): fill it in your own environment with the new staff member's password (8-100 characters) before sending, and never commit a real value.\n\n**Validation**\n- `token` — required, non-blank.\n- `password` — required, 8-100 characters.\n\n**Behavior / errors** — same collapsed-generic-message pattern as Reset Password, for the same reason:\n\n| Condition | Code | HTTP | Message |\n|---|---|---|---|\n| Token hash not found | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n| Token exists but isn't type `INVITE` | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n| Token already used, or past `atw.admin.security.invite-ttl` (default 3 days) | `VALIDATION_ERROR` | 400 | \"Invalid or expired invite link\" |\n\n**On success:** sets the password (which also clears `mustChangePassword` — the new staff member can log in immediately afterward with no forced-change step), bumps `security_version`, marks the invite token used, invalidates every *other* outstanding `INVITE` token for that admin, and audits `STAFF_INVITE_ACCEPTED`.\n\n**Deliberately different from Reset Password:** does **not** revoke refresh tokens (there are none yet — the account has never logged in) and does **not** send a \"password changed\" email (there's no prior password to notify about). Kept as a fully separate code path precisely so it can skip those steps without touching Reset Password's already-reasoned-through locking behavior, and so the audit trail accurately reflects which event actually happened.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"NewStrongPassword@123\"\n}"
+              "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"{{newPassword}}\"\n}"
             }
           },
           "event": [
@@ -1058,7 +1058,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "OK",
@@ -1097,7 +1097,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "Bad Request",
@@ -1314,10 +1314,10 @@
                 "change-password"
               ]
             },
-            "description": "**Permission:** none beyond being authenticated (reachable even while `mustChangePassword` is set — this is how it gets cleared).\n\n**Validation**\n- `currentPassword` — required, non-blank.\n- `newPassword` — required, 8-100 characters.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `currentPassword` doesn't match the account's actual password | `VALIDATION_ERROR` | 400 — \"Current password is incorrect\" |\n| `newPassword` outside 8-100 chars | `VALIDATION_ERROR` | 400 — Bean Validation, with `fieldErrors` |\n\n**On success:** sets the new password and clears `mustChangePassword`, bumps `security_version`, **revokes every refresh token** for every device/session, invalidates any outstanding forgot-password reset link and pending login OTP, emails a \"password changed\" notification, and audits `PASSWORD_CHANGED`.\n\n**Important:** the access token used to make *this* request also stops working immediately afterward (its baked-in security version is now stale) — the frontend must log the user back in, or silently re-authenticate, right after a successful call. Don't assume the current session continues.",
+            "description": "**Permission:** none beyond being authenticated (reachable even while `mustChangePassword` is set — this is how it gets cleared).\n\nThe body's `currentPassword` is `{{adminPassword}}` (the password you log in with) and its `newPassword` is `{{newPassword}}`: both are **secret** environment variables that are empty in both shipped environments (**ATW Backend - Local** and **ATW Backend - Azure Dev**). Fill them in your own environment before sending, and never commit a real value. After a successful change, put the new password into `{{adminPassword}}` too, or the next **Login** fails. The **400 - Current password is incorrect** example sends a deliberately wrong `currentPassword`.\n\n**Validation**\n- `currentPassword` — required, non-blank.\n- `newPassword` — required, 8-100 characters.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `currentPassword` doesn't match the account's actual password | `VALIDATION_ERROR` | 400 — \"Current password is incorrect\" |\n| `newPassword` outside 8-100 chars | `VALIDATION_ERROR` | 400 — Bean Validation, with `fieldErrors` |\n\n**On success:** sets the new password and clears `mustChangePassword`, bumps `security_version`, **revokes every refresh token** for every device/session, invalidates any outstanding forgot-password reset link and pending login OTP, emails a \"password changed\" notification, and audits `PASSWORD_CHANGED`.\n\n**Important:** the access token used to make *this* request also stops working immediately afterward (its baked-in security version is now stale) — the frontend must log the user back in, or silently re-authenticate, right after a successful call. Don't assume the current session continues.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"currentPassword\": \"{{adminPassword}}\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+              "raw": "{\n  \"currentPassword\": \"{{adminPassword}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
             }
           },
           "event": [
@@ -1363,7 +1363,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"currentPassword\": \"{{adminPassword}}\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"currentPassword\": \"{{adminPassword}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "OK",
@@ -1402,7 +1402,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"currentPassword\": \"WrongPassword@123\",\n  \"newPassword\": \"NewStrongPassword@123\"\n}"
+                  "raw": "{\n  \"currentPassword\": \"WrongPassword@123\",\n  \"newPassword\": \"{{newPassword}}\"\n}"
                 }
               },
               "status": "Bad Request",

@@ -221,6 +221,40 @@ class AttendanceApprovalTest {
         assertThat(entry.getDecidedByAdminId()).isEqualTo(APPROVER);
     }
 
+    // ---- system approval (billing day, plan §18 AL-7; step 1h-4) -------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(ApprovalSubject.class)
+    void systemApprove_approvesAnySubjectAsRecorded_withNoAdmin(ApprovalSubject subject) {
+        AttendanceApproval decision = pending(subject);
+
+        decision.systemApprove(DECIDED_AT);
+
+        assertThat(decision.getStatus()).isEqualTo(ApprovalStatus.SYSTEM_APPROVED);
+        assertThat(decision.getStatus().approved()).isTrue();
+        assertThat(decision.getDecidedByAdminId()).isNull();
+        assertThat(decision.getDecidedAt()).isEqualTo(DECIDED_AT);
+        assertThat(decision.getApprovedMinutes()).isEqualTo(subject == ApprovalSubject.OVERTIME ? 90 : null);
+        if (subject == ApprovalSubject.UNITS) {
+            assertThat(decision.getApprovedUnits()).isEqualByComparingTo("12.50");
+        } else {
+            assertThat(decision.getApprovedUnits()).isNull();
+        }
+        assertThat(decision.isCurrent()).isTrue();
+    }
+
+    @Test
+    void systemApprove_onlyAPendingDecision() {
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY);
+        entry.approve(APPROVER, DECIDED_AT, null, null);
+
+        assertThatThrownBy(() -> entry.systemApprove(LATER))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("pending");
+        assertThat(entry.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(entry.getDecidedByAdminId()).isEqualTo(APPROVER);
+    }
+
     // ---- approve ----------------------------------------------------------------------------------------------
 
     @Test

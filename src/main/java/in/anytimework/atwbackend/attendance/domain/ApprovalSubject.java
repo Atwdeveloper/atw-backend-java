@@ -13,8 +13,9 @@ public enum ApprovalSubject {
     /** A day an admin entered by hand. Always manual (maker-checker). Rejected: the day becomes Absent (AN-2). */
     MANUAL_ENTRY,
     /**
-     * A check-out the system or an admin pre-filled at the shift end because the worker never checked out. Always
-     * decided by a person, never self-approved and never rejected: the approver may move the time earlier (AJ-13).
+     * A check-out the system or an admin pre-filled at the shift end because the worker never checked out. Decided by
+     * a person, never self-approved and never rejected: the approver may move the time earlier (AJ-13). One still
+     * pending on billing day is approved by the system as pre-filled (plan §18 AL-7, step 1h-4).
      */
     FORGOTTEN_CHECKOUT,
     /** A check-in after the grace, when the company's late-arrival mode is Manual. Rejected: still paid, flagged (AJ-14). */

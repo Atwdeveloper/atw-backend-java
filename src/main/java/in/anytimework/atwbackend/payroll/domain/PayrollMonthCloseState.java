@@ -19,9 +19,8 @@ package in.anytimework.atwbackend.payroll.domain;
  *       phase - see {@code CreditType.CORRECTION}'s own Javadoc).</li>
  * </ul>
  *
- * <p>Advanced by {@code payroll.application.PayrollMonthCloseService}, callable on demand (no
- * {@code @Scheduled} trigger this round - same "a developer/ops decision, not silently wired" precedent as
- * {@code AttendanceService#closeOutMissedDays}/{@code LeaveApplicationService#resolveSilentApprovals}).</p>
+ * <p>Advanced by {@code payroll.application.PayrollMonthCloseService}, on demand only: no background job closes a
+ * month (the system's release on billing day, plan §18 AJ-20, is step 1i; a full close can't be undone).</p>
  */
 public enum PayrollMonthCloseState {
     OPEN,

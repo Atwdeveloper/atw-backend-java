@@ -22,8 +22,15 @@ public interface LeaveApplicationRepository extends JpaRepository<LeaveApplicati
 
     Page<LeaveApplication> findByVacancyApplicationId(UUID vacancyApplicationId, Pageable pageable);
 
-    /** Every still-undecided application whose shift date has now arrived (or passed) - backs the silent-approval resolver's "no response within the window" sweep. */
-    List<LeaveApplication> findByStatusAndLeaveDateLessThanEqual(LeaveApplicationStatus status, LocalDate asOf);
+    /**
+     * The silent-approval resolver's work list (spec §7.6 "no response = approved leave"; run nightly since payroll
+     * redesign step 1h-4): the ids of the still-undecided applications dated on or before {@code through}, oldest first.
+     * Ids only: the resolver locks and re-checks each one in its own transaction.
+     */
+    @Query("select l.id from LeaveApplication l "
+            + "where l.status = in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus.PENDING "
+            + "and l.leaveDate <= :through order by l.leaveDate asc, l.id asc")
+    List<UUID> findPendingIdsDatedOnOrBefore(@Param("through") LocalDate through);
 
     /** Locked single-row read for {@code decide}/{@code resolveSilentApproval} - serializes a concurrent double-decision on the same application (e.g. two admins deciding it at once, or a decision racing the silent-approval sweep). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

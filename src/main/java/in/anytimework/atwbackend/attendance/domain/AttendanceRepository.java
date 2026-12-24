@@ -25,6 +25,9 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     /** Backs {@code AttendanceService.checkIn}'s "one check-in per day" guard - one calendar day = one attendance record. */
     Optional<Attendance> findByVacancyApplicationIdAndAttendanceDate(UUID vacancyApplicationId, LocalDate attendanceDate);
 
+    /** The assignment's latest day (the one with the latest date), if it has any. */
+    Optional<Attendance> findFirstByVacancyApplicationIdOrderByAttendanceDateDesc(UUID vacancyApplicationId);
+
     /**
      * Locked read of an existing (vacancyApplicationId, attendanceDate) row, for {@code
      * ManualAttendanceService.recordManualAttendance}'s read-then-write correction path - serializes two
@@ -78,6 +81,21 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     @Query("select a from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "
             + "and a.checkInAt is not null and a.checkOutAt is null order by a.attendanceDate asc")
     List<Attendance> findOpenCheckInsForUpdate(@Param("vacancyApplicationId") UUID vacancyApplicationId);
+
+    /**
+     * The assignments that have an open day (checked in, never checked out): the hourly forgotten check-out job's work
+     * list (payroll redesign step 1h-4, plan §18 AJ-13). Each is then locked and checked on its own
+     * ({@code AttendanceService#flagForgottenCheckouts}). Native SQL on purpose: its WHERE is, word for word, the
+     * predicate of the V78 partial index {@code idx_attendance_open_check_in}, so Postgres answers it from that small
+     * index. Unpaged: a background job's list, and open days are few (one per worker checked in right now, plus the
+     * forgotten ones).
+     */
+    @Query(value = """
+            SELECT DISTINCT vacancy_application_id
+            FROM attendance
+            WHERE check_in_at IS NOT NULL AND check_out_at IS NULL
+            """, nativeQuery = true)
+    List<UUID> findAssignmentIdsWithOpenDay();
 
     /** Whether this assignment has an open day (checked in, not checked out) on a date other than {@code date}: a manual entry without a check-out may not open a second one. */
     @Query("select count(a) > 0 from Attendance a where a.vacancyApplicationId = :vacancyApplicationId "

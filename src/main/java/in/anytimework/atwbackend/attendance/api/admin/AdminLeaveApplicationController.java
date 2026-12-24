@@ -71,8 +71,11 @@ public class AdminLeaveApplicationController {
             **Permission:** `leave_application.approve`.
 
             Rejected (422) if the application is not currently `PENDING` (already decided, or already \
-            silently-approved). Approving (not rejecting) also triggers EL consumption if this is a SALARY \
-            vacancy with balance remaining - see this controller's own module documentation.""")
+            silently-approved). Approving (not rejecting) also draws 1 EL day (`elApplied` true) on a SALARY \
+            vacancy, only when the leave date is one of the assignment's working days (employed, not a week-off), \
+            the worker didn't work that day, and at least one whole EL day is left; otherwise the leave is still \
+            approved, unpaid. Always send `approved` (true or false): leaving it out gives 400 \
+            `MALFORMED_REQUEST`.""")
     @Parameter(name = "leaveApplicationId", description = "Leave application id.")
     @PostMapping("/{leaveApplicationId}/decide")
     @PreAuthorize("@authz.has('leave_application.approve')")

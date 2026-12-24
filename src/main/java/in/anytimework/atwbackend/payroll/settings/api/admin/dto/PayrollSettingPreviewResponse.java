@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @Schema(description = "The impact preview of a change. Nothing is saved.")
 public record PayrollSettingPreviewResponse(
@@ -23,10 +24,14 @@ public record PayrollSettingPreviewResponse(
         Object valueAfter,
         @Schema(example = "9 hours") String displayAfter,
         @Schema(description = "The preview in plain words, with a worked example for Month days and Cancellation.")
-        String text) {
+        String text,
+        @Schema(description = "What saving would warn about; never blocks, usually empty. Today: lowering the "
+                + "forgotten check-out cut-off or raising the earliest check-in so that published vacancies' overtime "
+                + "could no longer be recorded (the same text `warnings` has after saving).")
+        List<String> warnings) {
 
     public static PayrollSettingPreviewResponse from(PayrollSettingPreviewView view) {
         return new PayrollSettingPreviewResponse(view.key(), view.effectiveFrom(), view.valueBefore(),
-                view.displayBefore(), view.valueAfter(), view.displayAfter(), view.text());
+                view.displayBefore(), view.valueAfter(), view.displayAfter(), view.text(), view.warnings());
     }
 }

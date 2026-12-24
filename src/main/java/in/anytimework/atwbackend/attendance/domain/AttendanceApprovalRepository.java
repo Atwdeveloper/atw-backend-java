@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +44,16 @@ public interface AttendanceApprovalRepository extends JpaRepository<AttendanceAp
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select ap from AttendanceApproval ap where ap.id = :id")
     Optional<AttendanceApproval> findByIdForUpdate(@Param("id") UUID id);
+
+    /**
+     * The billing-day approvals' work list (payroll redesign step 1h-4, plan §18 AL-7): the ids of the pending requests
+     * whose day is before {@code before} (the 1st of the billing month, so every earlier month), oldest day first. Ids
+     * only: each is then locked and decided in its own transaction, like an admin's approval.
+     */
+    @Query("select ap.id from AttendanceApproval ap join Attendance a on a.id = ap.attendanceId "
+            + "where ap.status = in.anytimework.atwbackend.attendance.domain.ApprovalStatus.PENDING "
+            + "and a.attendanceDate < :before order by a.attendanceDate asc, ap.requestedAt asc, ap.id asc")
+    List<UUID> findPendingIdsOnDaysBefore(@Param("before") LocalDate before);
 
     /** Pending decisions per subject, and how many of them are overdue (asked for at or before {@code overdueBefore}). */
     @Query("select ap.subject as subject, count(ap) as pending, "

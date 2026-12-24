@@ -1,8 +1,9 @@
-# Frontend API changes: Azure dev today (V66) to the payroll redesign deploy (V80)
+# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev runs today and the payroll redesign deploy of 23 Dec 2026. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
+- Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -42,12 +43,13 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 
 | | Backend branch | Database |
 |---|---|---|
-| From: Azure dev today | `develop` | Flyway V66 |
-| To: the payroll redesign deploy of 23 Dec 2026 | `feature-rahul` | Flyway V80 |
+| From: Azure dev before the deploy | `develop` | Flyway V66 |
+| To: the payroll redesign deploy of 24 Dec 2026 | `feature-rahul` | Flyway V80 |
+| Then, the same day: step 1h-4, the background jobs (§1.7) | `feature-rahul` | Flyway V81 |
 
-- **Until the deploy, Azure dev serves the old API**, and its Swagger shows the old API. None of the new endpoints exist there yet.
-- Build your changes against this doc, the mockups and the Postman collections.
-- Release them right after the deploy. The old and new APIs can't run side by side.
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint.
+- Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
+- Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
   - Swagger UI: `/swagger-ui/index.html`.
   - OpenAPI spec: `/v3/api-docs`.
@@ -76,7 +78,7 @@ The admin API grows from 248 to 266 endpoints:
 
 ### 1.3 What "breaks at the deploy" means
 
-The deploy switches Azure dev from the old API to the new one in a single step. It also runs migrations V66.1 and V67 to V80 on Azure's data. From that moment, the current atw-admin (dev-test, analysed at commit 8a28662) will:
+The deploy of 24 Dec 2026 switched Azure dev from the old API to the new one in a single step. It also ran migrations V66.1 and V67 to V80 on Azure's data. From that moment, the current atw-admin (dev-test, analysed at commit 8a28662) will:
 - get **404** on every removed endpoint;
 - get **400 or 422** wherever a request still sends a removed enum value or sort key, leaves out a new required field (such as `deductionTypeId`), or breaks a new rule (such as a trial in the wrong unit);
 - show **"N/A" or blanks** wherever it reads a removed response field;
@@ -109,7 +111,7 @@ The deploy switches Azure dev from the old API to the new one in a single step. 
 
 ### 1.5 Swagger caveats
 
-After the deploy, Swagger on Azure dev shows the new API. Three long-standing caveats still apply:
+Since the deploy, Swagger on Azure dev shows the new API. Three long-standing caveats still apply:
 1. Responses are wrapped in the envelope above, even where Swagger shows a bare DTO.
 2. A `pageable` object on a list endpoint really means the `page`, `size` and `sort` query parameters.
 3. Multipart form fields are shown as query parameters. This affects attendance check-in and check-out, and face enrolment. Send them as `multipart/form-data` fields.
@@ -124,8 +126,7 @@ These don't exist yet. Build none of them: no button, menu item or placeholder (
   - arrears and payslip rounding lines;
   - the festival calendar (`FESTIVAL_WORK` credits);
   - payroll corrections (`CORRECTION` credits).
-- **The company and worker portals.** Until they exist, admins decide every approval.
-- **Step 1h-4, next:** the background jobs. Until then, an admin presses "Retry now" once a day (§7.1).
+- **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -136,6 +137,39 @@ Backend follow-ups were proposed but not built. Use these workarounds now:
 | The attendance report row has no `vacancyType` | Read it from the assignment or the vacancy |
 | Reading the grace range on the attendance settings screen needs `payroll.setup_view` | Only a Super Admin can save the settings, and a Super Admin passes every check. Show the range to others only when they hold `payroll.setup_view`. |
 | Month close in the wrong state gives 500, not 422 | Enable each close button only in the right state (§7.5) |
+
+### 1.7 24 Dec 2026: step 1h-4 (background jobs)
+
+Step 1h-4 (Flyway V81) adds three background jobs. They run on the server, on India time. However many server copies Azure runs, one copy runs each job.
+- **Every hour, at 5 past:** forgotten check-outs (item 4 below).
+- **Every night, at 01:00:** unanswered leave (item 5), the billing-day approvals (item 3), then the payroll walk that Retry now runs (item 6). The timers from 02:00 to 06:00 only re-run a night that failed or found no server running.
+- **Every 15 minutes:** background work that failed (crediting a day, sending an email) runs again: first after 15 minutes, then less often, up to 8 tries (about 16 hours). Before, it was retried only when the server restarted.
+
+No endpoint was added, removed or renamed, and no request body changed. The responses only gain things:
+
+1. **Payroll Settings: a new key, `BILLING_DAY`.** There are 27 keys now, not 26 (§6.5).
+   - Group BILLING ("Billing"), label "Billing day", type NUMBER, unit "of the month", a whole number from 2 to 28. A change can start on any future date, not only on the 1st (`changesOnlyFromFirstOfMonth` is false).
+   - Seeded 5 from 01-Jan-2026, with the reason "Starting value (plan §18 AJ-20)". It shows as "5 of the month". The spec says the 3rd; the plan chose the 5th as the default, and a Super Admin can change it.
+   - Its `usedFor`: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months".
+   - A Settings screen built from the A-42 metadata, as §6.5 asks, shows it with no code change.
+2. **Settings preview: `warnings[]`.** The A-45 preview response adds `warnings` (a list of texts, always present, usually empty). The A-44 save already returned `warnings[]`; it now carries the same new warning. §6.5 (A-45) says when it appears and gives an example text.
+   - Show the warnings as yellow notices on the preview step and on the saved-change toast or banner. They never block: never disable Save for them.
+3. **Attendance decisions can now be `SYSTEM_APPROVED`: the billing-day approvals.** The value and the System actor were already in the API (§3.1), but nothing wrote them until now.
+   - Once a month, at 01:00 on the Billing day (5 as seeded), the system approves every decision still PENDING on a day before the 1st of the current month. This covers all seven subjects. No admin and no maker-checker is involved.
+   - The decision gets `status` SYSTEM_APPROVED, `decidedBy` `{"name": "System", "userType": "SYSTEM"}` (no `id` key: detect it with `decidedBy.userType === "SYSTEM"`) and `decidedAt`. Overtime is approved for the full `requestedMinutes` (`approvedMinutes` = `requestedMinutes`), units for the units recorded (`approvedUnits` = `requestedUnits`), and a forgotten check-out at its pre-filled time. The day is then credited, as after an admin's approval.
+   - It is final, like APPROVED. Deciding it again gives 422 "This request is no longer waiting for a decision (it is SYSTEM_APPROVED)."
+   - Example, with Billing day 5: at 01:00 on 5 Jan 2027, everything still pending from 31 Dec 2026 or earlier is approved. A request about 3 Jan waits for 5 Feb.
+   - A missed night is caught up the next night. A request about an earlier month that is entered after that month's run waits for the next Billing day. A request that can't be approved any more (for example, a request other than overtime or week-off work on a day already credited, §11.2) is skipped and stays PENDING. If a request fails unexpectedly, the month isn't marked done: the next night approves the ones still pending, until none fails; if they keep failing all month, the next month's Billing day picks them up again. A skipped request is not a failure.
+   - Show it as a "System-approved" badge with the title "Approved by the system (billing day)" (label and colour: [docs/payroll-ui-guide.md](payroll-ui-guide.md) §2.6).
+4. **Forgotten check-outs are flagged on their own.** Within about an hour after a running assignment's check-out closes (§11.6), the day shows the check-out pre-filled at the shift end (`checkOutPrefilled: true`) and a PENDING FORGOTTEN_CHECKOUT decision with no `requestedBy`. Before, such a day waited for the worker's next check-in or for the assignment to end; both still flag it too. Example: a 09:00 to 18:00 shift with the 4-hour cut-off closes at 22:00, and the 22:05 run flags it. A check-out for that day still gets 422 `CHECK_OUT_CLOSED` while its FORGOTTEN_CHECKOUT decision is pending (§3.3).
+5. **Leave: no answer means approved.** A leave application still PENDING becomes `SILENTLY_APPROVED` at 01:00 on the day after its leave date (the spec's "no response = approved leave"). So an admin can still decide it during the leave day itself.
+   - The status already existed in `GET /admin/leave-applications`; nothing wrote it until now. It has no `decidedBy` and no `decidedAt`. It uses Earned Leave exactly as an approval does (`elApplied`).
+   - For an admin's or a silent approval alike, 1 Earned Leave day is drawn (`elApplied: true`) only on a Salary assignment, and only when the leave date is one of the assignment's working days (so not before day 1, after the vacancy's end date or after the assignment ended, not a week-off, which Salary pays as a day off anyway, nor on an application never accepted or a day-1 no-show), the worker didn't come to work that day (the day isn't PRESENT), and at least one whole EL day is left at that company (a part-day balance such as 0.5 draws nothing). Otherwise the leave is still approved and excused, but unpaid (`elApplied: false`); these three conditions are not in the spec and await the owner's confirmation.
+   - Deciding it afterwards (`POST /admin/leave-applications/{id}/decide`) gives 422 "This leave application has already been resolved (current status: SILENTLY_APPROVED)."
+   - Pay never waited for it: the close-out already treats a pending leave like an approved one.
+6. **Retry now is optional.** `POST /admin/payroll/credits/sweep` (C-33) keeps its path, permission, request and response. The nightly job runs the same walk at 01:00, so nobody has to press it every day. Keep the "Retry now" button as an optional action for an admin who wants the credits sooner, for example right after fixing a missing setting (§7.1).
+
+The jobs never close or release a month. Month close stays manual (§7.5), and the automatic release is step 1i (§1.6). Where a mockup still marks one of the items above "Coming later (1h-4)", it is built now. On Azure dev, the first nightly run after the step 1h-4 deploy approves the attendance requests still pending from November 2026 or earlier, and silently approves the pending leave dated up to the day before (§12).
 
 ---
 
@@ -162,7 +196,7 @@ What the current atw-admin (dev-test) hits on deploy day. Exact files and lines 
 | 15 | Deductions list sorted by type | 400 "Cannot sort by 'deductionType'. Allowed fields: amount, approvalStatus, createdAt, recurring" | Drop that sort (§8) |
 | 16 | Deductions type filter | Ignored: `types` is gone, so the list is unfiltered | Use `deductionTypeIds` (§8) |
 | 17 | Menu entries and buttons gated on deleted permission codes | Hidden for staff. The new codes are held by no role yet. | §10 |
-| 18 | Credits, anomalies, reports, month close | Empty right after the deploy: all payroll rows are deleted by design | One admin presses Retry now once (§12) |
+| 18 | Credits, anomalies, reports, month close | Empty right after the deploy: all payroll rows are deleted by design | The nightly job re-credits them at 01:00; to see them sooner, one admin presses Retry now once (§12) |
 
 ---
 
@@ -177,7 +211,7 @@ Screens:
 
 | Enum | Values | Note |
 |---|---|---|
-| Decision `status` | PENDING, APPROVED, SELF_APPROVED, SYSTEM_APPROVED, REJECTED, CANCELLED | SYSTEM_APPROVED means approved by the system on billing day; it is written only from step 1h-4. CANCELLED means replaced by a newer request before anyone decided it. |
+| Decision `status` | PENDING, APPROVED, SELF_APPROVED, SYSTEM_APPROVED, REJECTED, CANCELLED | SYSTEM_APPROVED means approved by the system on billing day, by the nightly job since step 1h-4 (§1.7). CANCELLED means replaced by a newer request before anyone decided it. |
 | Decision `subject` | MANUAL_ENTRY, FORGOTTEN_CHECKOUT, LATE_ARRIVAL, NORMAL_DAY, OVERTIME, WEEK_OFF_WORK, UNITS | NORMAL_DAY and UNITS are new |
 | Day `status` | PRESENT, ON_LEAVE_PAID, ABSENT_EXCUSED, ABSENT_UNEXCUSED, WEEK_OFF | WEEK_OFF (an unworked week-off) is new |
 | `entryMethod` | ONLINE_PUNCH, MANUAL, SYSTEM_DERIVED | unchanged |
@@ -291,9 +325,9 @@ The old `unitsApprovalStatus` becomes the `approvals[]` entry with subject UNITS
 | Code | When | Message |
 |---|---|---|
 | 422 `CHECK_IN_CLOSED` | A check-in outside every shift's check-in window. Nothing is saved. | "Check-in is closed now: a shift's check-in opens <N hours before it starts, or: at its start> and closes when it ends. The next check-in opens at <HH:mm on d MMM yyyy>." |
-| 422 `CHECK_OUT_CLOSED` | A check-out at or after the day's closing time. **The day is still flagged as a forgotten check-out**, although the call failed. | "Check-out for the shift of <d MMM yyyy> closed at <time>. The day is flagged as a forgotten check-out with the check-out at the shift end (<time>); an approver may move it earlier." |
+| 422 `CHECK_OUT_CLOSED` | A check-out at or after the day's closing time. **The day is still flagged as a forgotten check-out**, although the call failed. The same answer comes when the hourly job has already flagged a running assignment's latest day and its FORGOTTEN_CHECKOUT decision is still pending. | "Check-out for the shift of <d MMM yyyy> closed at <time>. The day is flagged as a forgotten check-out with the check-out at the shift end (<time>); an approver may move it earlier." |
 | 422 `CHECK_OUT_CLOSED` | A check-out after the assignment ended | "This assignment ended at <time>, so it takes no more check-outs. The shift of <date> is flagged as a forgotten check-out with the check-out at <time>; an approver may move it earlier." |
-| 422 `BUSINESS_RULE_VIOLATION` | No open check-in to close | "No open check-in to check out of on this assignment." When the assignment ended, " (it ended at <time>)" comes before the full stop. |
+| 422 `BUSINESS_RULE_VIOLATION` | No open check-in to close, and the assignment has ended or its latest day has no forgotten check-out still waiting for a decision (for example, that flag was decided) | "No open check-in to check out of on this assignment." When the assignment ended, " (it ended at <time>)" comes before the full stop. |
 
 - **What to do:**
   - Replace the status and reason badge with the list of the day's decisions.
@@ -1215,6 +1249,7 @@ Enum values used on these screens:
   - `effectiveFrom` must be a future date. For MONTH_DAYS it must be the 1st of a month.
   - `reason` is required, at most 500 characters.
 - Returns `{setting, message, warnings[]}`, for example the message "Normal working-day hours changes to 9 hours from 01-Jan-2027. Until then the current value stays."
+  - Since step 1h-4, `warnings[]` can hold the overtime warning described under A-45. It never blocks: the change is saved.
 - **Errors:** 422 with `fieldErrors`. The cases are:
   - a value outside its limits;
   - a second change on the same date;
@@ -1227,7 +1262,12 @@ Enum values used on these screens:
 
 **A-45, preview.**
 - The same body; `reason` is not needed. It saves nothing.
-- Returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text}`. `text` includes a worked example for Month days and Cancellation.
+- Returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text, warnings[]}`. `text` includes a worked example for Month days and Cancellation.
+- **`warnings[]`** (new in step 1h-4) is always present and usually empty. It lists what saving would warn about; A-44 returns the same texts after the save. Show them as yellow notices on the preview step and after the save, and never disable Save for them.
+  - Today there is one warning. It appears when lowering the Forgotten check-out cut-off (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`), or raising the Earliest check-in (`EARLIEST_CHECK_IN_HOURS`: more hours before the shift start), would leave PUBLISHED vacancies that allow overtime, and still run then, unable to record it: their overtime "starts after" hours no longer fall inside the check-out window (§11.6).
+  - It names only the vacancies whose overtime could be recorded before the change and can't after it: up to 10 codes, then "and K more". The company's grace and later scheduled changes of either setting are not counted.
+  - Example: "From the 10-Jan-2027 shift, no overtime could be recorded on 1 published vacancy that allows it: a check-out would be taken only until before the overtime starts. VAC0000001 (starts after 1 h; check-out taken until 1 h after the shift end). This vacancy is already published, so its “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn't checked against it."
+  - With several vacancies it reads "... on 12 published vacancies that allow it: ..." and "These vacancies are already published, so their “starts after” hours are locked.", with the same last sentence. A window of zero reads "no check-out after the shift end" instead of "check-out taken until ...".
 
 **A-46, cancel a future change.**
 - The change is kept, as CANCELLED. Returns `{setting, message, warnings[]}`.
@@ -1246,7 +1286,7 @@ Enum values used on these screens:
 | TIME_WINDOW | `{"start": "22:00", "end": "06:00"}` | "The start and end can't be the same time."; `value.start` and `value.end`: "Enter the time as HH:mm (24-hour), for example 22:00." |
 | CANCELLATION_WINDOWS | `[{"withinHours": null, "percent": 0}, {"withinHours": 24, "percent": 25}, {"withinHours": 12, "percent": 50}, {"withinHours": 3, "percent": 100}]`. The first window has no hours. The hours go down and the percent never goes down. | "Send the windows as a list, the first one without hours."; "Add at least one window after the first."; `value[i].withinHours` and `value[i].percent` |
 
-**The 26 keys, in screen order.** Groups (`groupLabel`):
+**The 27 keys, in screen order.** Groups (`groupLabel`):
 - MONTH_AND_TIME ("Month & time");
 - LEGAL_LIMITS ("Legal limits");
 - DEDUCTIONS ("Deductions");
@@ -1285,6 +1325,7 @@ Enum values used on these screens:
 | 24 | TRIAL_MAX_DAYS_SALARY | Attendance & vacancy | Trial max days (Salary) | NUMBER, days, whole, 1 to 31 | Copied |
 | 25 | TRIAL_MAX_HOURS_OTHER | Attendance & vacancy | Trial max hours (others) | NUMBER, hours, 1 to 24 | Copied |
 | 26 | GST_PERCENT | Billing | GST | NUMBER, %, 0 to 100 | Copied |
+| 27 | BILLING_DAY | Billing | Billing day | NUMBER, of the month, whole, 2 to 28 | New in step 1h-4 (V81); seeded 5 |
 
 **Where the old rate and setting keys went** (the frontend's `RATE_TYPES` and `SETTING_KEYS`):
 
@@ -1324,9 +1365,11 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
   - It re-walks unsettled assignments up to yesterday and credits what is missing.
   - It records absences, and runs the day-1 no-show and auto-exit rules.
   - It is safe to run again at any time: it never credits a day twice.
-- **Until step 1h-4, it is the only thing that runs** the absences close-out, Salary week-off paid days, failed-credit retries, trial forfeits and settling. So an admin presses it once a day.
+- **Since step 1h-4, the nightly job runs this same walk every night at 01:00 India time** (§1.7): the absences close-out, Salary week-off paid days, failed-credit retries, trial release and forfeits, and settling. So nobody has to press it every day.
+  - It stays for an admin who wants the credits sooner, for example right after fixing a missing setting.
+  - The path, permission, request and response are unchanged. Swagger calls it "retry now" too.
 - **What to show:**
-  - Label the button "Retry now".
+  - Keep the button for `payroll.run_sweep` holders, as an optional action labelled "Retry now".
   - Show the counters and both lists, with "showing 100 of N" when a count is above 100.
 
 | `waiting[].reason` | Meaning |
@@ -1509,7 +1552,7 @@ Every error uses the envelope from §1.4.
 | `BUSINESS_RULE_VIOLATION` | 422 | A business rule refused the request. **It can now carry `fieldErrors`**: one entry per problem, and `field` may be left out. Used by vacancy `payValues`, `overtimeAllowed` and publish; Statutory; Pay Structures; Settings; designation switches; and deduction types. With several problems, the message is "The change has N problems. Fix them and try again." (or the vacancy wording in §4.2). |
 | `DAY_CREDITED` | 422 | **New.** The day is credited to payroll, so its attendance is locked (§9.2) |
 | `CHECK_IN_CLOSED` | 422 | **New.** A check-in outside every shift's check-in window. Nothing is saved. |
-| `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time, or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
+| `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time (also once the hourly job has flagged the day, while that flag waits for a decision), or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | A Payroll Setting has no value for a date. The old name is kept. |
 | `INTERNAL_ERROR` | 500 | Anything unexpected: "An unexpected error occurred". This includes month close in the wrong state. |
 
@@ -1613,14 +1656,14 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 
 ## 11. Behaviours the UI must reflect
 
-### 11.1 Credits happen in the background; Retry now catches up
+### 11.1 Credits happen in the background; the nightly job and Retry now catch up
 - A day is credited **in the background, moments after it becomes final**. A day becomes final on:
   - a check-out;
   - an approval or a rejection;
   - a self-approved manual entry;
   - units being recorded.
 - So right after the action, `credited` can still be false. Fetch the day again (A-6, or the report) before showing it as credited.
-- Retry now (C-33) catches up on anything missed and explains what is waiting. Until step 1h-4, an admin presses it once a day.
+- The nightly job catches up on anything missed, every night at 01:00 India time (§1.7). Retry now (C-33) runs the same walk on demand and explains what is waiting.
 
 ### 11.2 Credited days are locked
 - Once `credited` is true, the day's attendance can't change.
@@ -1648,6 +1691,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 - **Maker-checker:** the maker of a request can't decide it; a different admin holding `attendance.approve` must. Two exceptions:
   - a decision is SELF_APPROVED at once when no other active admin holds `attendance.approve`;
   - the admin who flagged a forgotten check-out may approve it.
+- **Billing day:** at 01:00 on the Billing day, the system approves every decision still pending from an earlier month (§1.7). It shows as SYSTEM_APPROVED, decided by the System actor, and it can't be decided again.
 - Reject always needs a reason. Its effect depends on the subject (§3.4, A-4).
 - Bulk approve takes up to 200 ids. Each is approved as it stands, and partial success is normal.
 - **The queue screen needs:**
@@ -1682,12 +1726,14 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 | 08:00 to 08:00 (24 hours) | 08:00 |
 
 - At or after closing: 422 `CHECK_OUT_CLOSED`, and the day is flagged as a forgotten check-out.
+- If the worker never checks out, the hourly job flags the day within about an hour after the closing time (§11.7). A check-out after that still gets 422 `CHECK_OUT_CLOSED` while the flag waits for a decision.
 - **Day 1** is the first shift whose check-in window is still open when the worker is accepted.
 - In the UI: show the window and the closing time on the punch screen. Treat `CHECK_OUT_CLOSED` as "flagged for approval", not as a plain failure.
 
 ### 11.7 Forgotten check-out
-- A day can be flagged in four ways:
+- A day can be flagged in five ways:
   - by hand (C-7), once the shift has ended;
+  - automatically, by the hourly job (5 past every hour, India time; since step 1h-4), once the day's check-out has closed (§11.6). For example, a 09:00 to 18:00 shift closes at 22:00 with the defaults, and the 22:05 run flags it;
   - automatically, when a check-out comes too late;
   - automatically, when the worker checks in for a later shift;
   - automatically, when the assignment ends while the worker is checked in. This includes removing the worker (§4.4).
@@ -1774,7 +1820,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 
 ## 12. Data after the deploy
 
-The user chose **keep and migrate**. The deploy is a normal one: migrations V66.1 and V67 to V80 run on Azure dev's existing data. V66.1 was added on 24 Dec, after the first deploy attempt stopped in V70 on a tester's Employee PF rate (20% from 13-Dec-2026, against the Statutory screen's 12%): it puts the old payroll rates and the old payroll setting back to their seed rows. The user confirmed that Azure dev's data is test data.
+The user chose **keep and migrate**. The deploy is a normal one: migrations V66.1 and V67 to V80 run on Azure dev's existing data. V66.1 was added on 24 Dec, after the first deploy attempt stopped in V70 on a tester's Employee PF rate (20% from 13-Dec-2026, against the Statutory screen's 12%): it puts the old payroll rates and the old payroll setting back to their seed rows. The user confirmed that Azure dev's data is test data. Step 1h-4 added V81 the same day: the Billing day setting and two tables that the background jobs use. It changes no existing data.
 
 | What | After the deploy |
 |---|---|
@@ -1787,15 +1833,16 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 | Designations (V72) | A designation whose old PF, ESIC or Gratuity flag was off gets an Off switch for that category from 01-Jan-2026 (A-12). The old flags are dropped. |
 | Statutory (V68) | EPF, ESIC and GRATUITY, version 1 from 01-Jan-2026, with the rows in §6.5 |
 | Pay Structures (V69) | Salary, Daily, Hourly and Piece Rate, version 1 ACTIVE from 01-Jan-2026, "activated by" System. Piece Rate has no Overtime Pay. |
-| Payroll Settings (V66.1, V70, V78) | V66.1 first deletes every rate and setting a tester added on the old Payroll Rates screen and switches the seed rows back on. V70 then copies those seed values (STANDARD_MONTH_DAYS becomes SALARY_MIN_WAGE_CHECK_DAYS), and the new keys are seeded (§6.5). So Azure dev starts with exactly the starting values: the same 26 rows as a fresh install |
+| Payroll Settings (V66.1, V70, V78, V81) | V66.1 first deletes every rate and setting a tester added on the old Payroll Rates screen and switches the seed rows back on. V70 then copies those seed values (STANDARD_MONTH_DAYS becomes SALARY_MIN_WAGE_CHECK_DAYS), and the new keys are seeded (§6.5). V81 (step 1h-4) adds Billing day, seeded 5. So Azure dev starts with exactly the starting values: the same 27 rows as a fresh install |
 | Deduction types and deductions (V71) | Food, Accommodation, Travel and Custom are seeded. Existing deductions point to the matching type. |
 | **Payroll credits, credit deductions, anomalies, month-close rows (V74)** | **All deleted, by design.** Each deduction's "applied" mark is reset, so it is applied again to the new credits. |
 | Permissions (V67 to V76) | §10.1 |
 
 **Right after the deploy:**
-1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`). It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
-2. Check the result's `problems` and `waiting` lists.
-3. Then press Retry now once a day until step 1h-4 adds the background jobs.
+1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`), or everyone waits for the first nightly run at 01:00 (step 1h-4), which runs the same walk. It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
+2. Check the result's `problems` and `waiting` lists. No endpoint shows a nightly run's result, so press Retry now (safe at any time) to see the lists.
+3. No daily press is needed after that. Since step 1h-4, the nightly job runs the same walk every night at 01:00 India time. Press Retry now only to get the credits sooner.
+4. The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still pending from November 2026 or earlier (Billing day 5 has passed for December; `SYSTEM_APPROVED`, §1.7). It also silently approves every pending leave application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
 
 Azure keeps 7 days of automatic database backups.
 
@@ -1827,7 +1874,7 @@ Azure keeps 7 days of automatic database backups.
 | R-20 | `GET /admin/payroll-rates/current` | `inForce` (statutory), `current` (settings) | Read the values in force from the list endpoints |
 | R-21 | `GET /admin/payroll-rates/{id}` | `GET .../statutory-categories/{id}/versions`, `GET /admin/payroll/settings/{key}/history` | History views |
 | R-22 | `POST /admin/payroll-rates/{id}/status` | `DELETE .../statutory-categories/{id}/versions/{versionId}`, `DELETE /admin/payroll/settings/{id}` | Cancel a future change only |
-| R-23 | `GET /admin/payroll-settings` | `GET /admin/payroll/settings` | 26 keys with metadata, grouped by `group` |
+| R-23 | `GET /admin/payroll-settings` | `GET /admin/payroll/settings` | 27 keys with metadata, grouped by `group` |
 | R-24 | `POST /admin/payroll-settings` | `POST /admin/payroll/settings` (+ `/preview`) | `value` is raw JSON by type. A reason and a future date are needed. |
 | R-25 | `POST /admin/payroll-settings/bulk-status` | None | Remove |
 | R-26 | `GET /admin/payroll-settings/current` | `GET /admin/payroll/settings` (`current`) | Read `current` |
@@ -1865,7 +1912,7 @@ Azure keeps 7 days of automatic database backups.
 | C-30 | `PUT /admin/masterdata/skill-categories/{id}` | Same | `designations[]` loses the three flags |
 | C-31 | `POST /admin/masterdata/skill-categories/{id}/status` | Same | `designations[]` loses the three flags |
 | C-32 | `GET /admin/workers/filter-options` | Same | `designations[]` loses the three flags |
-| C-33 | `POST /admin/payroll/credits/sweep` | Same | Label it "Retry now". Show the result object (counters, problems, waiting). |
+| C-33 | `POST /admin/payroll/credits/sweep` | Same | Optional since step 1h-4 (the nightly job runs it at 01:00): label it "Retry now". Show the result object (counters, problems, waiting). |
 | C-34 | `GET /admin/payroll/credits` | Same | New types; the `trial` and `payrollMonth` filters; the new money columns |
 | C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions` |
 | C-36 | `GET /admin/payroll/anomalies` | Same | Add MISSING_DOB |
