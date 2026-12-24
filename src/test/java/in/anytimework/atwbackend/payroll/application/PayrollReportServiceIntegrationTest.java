@@ -3,16 +3,19 @@ package in.anytimework.atwbackend.payroll.application;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -26,9 +29,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * §18 AJ-17), the earning calendar's credits by work date, the pay slip's batched line reads, and the Pay Structure
  * name reader (whose query, unlike a repository's {@code @Query}, is not checked when the application starts). Random
  * ids match nothing on the shared database, so these prove the queries are valid SQL on PostgreSQL and map back, never
- * any count; the name reader is checked against the V69 seeded Pay Structures. Read-only, and {@code @Transactional}
- * anyway. The reports' figures on real swept credits are checked by
- * {@code in.anytimework.atwbackend.payroll.credit.PayrollReportsOnSweptCreditsIntegrationTest}.
+ * any count; the name reader is checked against the V69 seeded Pay Structures. The month close's and the Salary
+ * release's queries (step 1i) are run the same way. {@code @Transactional}, so the one bulk UPDATE (on a random
+ * company, matching nothing) is rolled back too. The reports' figures on real swept credits are checked by
+ * {@code in.anytimework.atwbackend.payroll.credit.PayrollReportsOnSweptCreditsIntegrationTest}, and the month close's
+ * queries on real credits by {@code in.anytimework.atwbackend.payroll.credit.SalaryReleaseIntegrationTest}.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -50,6 +55,8 @@ class PayrollReportServiceIntegrationTest {
     @Autowired
     private PayComponentNameReader componentNames;
     @Autowired
+    private PayrollMonthCloseRepository monthCloses;
+    @Autowired
     private JdbcTemplate jdbc;
 
     @Test
@@ -69,6 +76,29 @@ class PayrollReportServiceIntegrationTest {
                 PayrollReportService.ECR_CATEGORY_CODES)).isEmpty();
         assertThat(statutoryLines.findByPayrollCreditIdInAndPaidBy(List.of(UUID.randomUUID()), PaidBy.WORKER))
                 .isEmpty();
+    }
+
+    /**
+     * Step 1i's native queries (the month overview and its count, the all-companies and nightly release lists, the
+     * bulk release) are valid SQL on PostgreSQL. A month no test uses (2099) has nothing; the nightly list up to a far
+     * month reads whatever the shared database holds, so each of its rows proves the projection maps back.
+     */
+    @Test
+    void theMonthCloseQueries_runOnTheRealSchema() {
+        LocalDate farMonth = LocalDate.of(2099, 1, 1);
+
+        assertThat(payrollCredits.findMonthOverview(farMonth, null, PageRequest.of(0, 20))).isEmpty();
+        assertThat(payrollCredits.findMonthOverview(farMonth, "EARNINGS_CLOSED", PageRequest.of(1, 5))
+                .getTotalElements()).isZero();
+        assertThat(payrollCredits.findCompaniesWithUnreleasedMonth(farMonth)).isEmpty();
+        assertThat(payrollCredits.findCompanyMonthsDueForRelease(LocalDate.of(2000, 1, 1))).isEmpty();
+        assertThat(payrollCredits.findCompanyMonthsDueForRelease(farMonth)).allSatisfy(due -> {
+            assertThat(due.getCompanyId()).isNotNull();
+            assertThat(due.getPayrollMonth().getDayOfMonth()).as("a month's 1st").isEqualTo(1);
+        });
+        assertThat(monthCloses.countReleasedInMonth(farMonth)).isZero();
+        assertThat(payrollCredits.releasePendingOfMonth(UUID.randomUUID(), OCTOBER, Instant.now(), "system"))
+                .isZero();
     }
 
     @Test

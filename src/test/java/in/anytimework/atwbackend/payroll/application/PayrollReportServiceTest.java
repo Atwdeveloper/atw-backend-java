@@ -24,6 +24,7 @@ import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNa
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -37,6 +38,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
@@ -61,7 +63,8 @@ import static org.mockito.Mockito.when;
  * figures are kept to the paisa and rounded once at month end, per worker, upward").
  *
  * <p>The pay slip, salary sheet and ECR read by payroll month (the 1st of the month the credits are paid in); the
- * earning calendar by work date (plan §18 AJ-17, AL-9).</p>
+ * earning calendar by work date (plan §18 AJ-17, AL-9). Payable means PENDING or RELEASED (step 1i, plan §18 AR-1); the
+ * pay slip and the salary sheet split the net into the two, each rounded up on its own.</p>
  *
  * <p>Most money figures carry a tiny remainder past 2 decimals (a trailing {@code ...0001} at the 6th decimal), so
  * {@code CEILING} and {@code HALF_UP} disagree: a test asserting the {@code CEILING} value would not pass under the
@@ -70,8 +73,10 @@ import static org.mockito.Mockito.when;
  */
 class PayrollReportServiceTest {
 
-    private static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.OPEN,
-            PayrollCreditStatus.EARNINGS_CLOSED, PayrollCreditStatus.PENDING_WALLET_CREDIT);
+    private static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.PENDING,
+            PayrollCreditStatus.RELEASED);
+    /** When the test credits were written (a released one is released then). */
+    private static final Instant WRITTEN_AT = Instant.parse("2026-02-01T04:30:00Z");
 
     private final PayrollCreditRepository payrollCredits = mock(PayrollCreditRepository.class);
     private final PayrollCreditEarningRepository earningLines = mock(PayrollCreditEarningRepository.class);
@@ -125,15 +130,27 @@ class PayrollReportServiceTest {
 
     /**
      * A credit paid in {@code paidIn}: a later month than its work date when it was made after its work month's full
-     * close (plan §18 AJ-17).
+     * close (plan §18 AJ-17). A DAY credit is a Daily vacancy's (RELEASED at once); every other type a Salary
+     * vacancy's, PENDING while its month isn't released (HELD when {@code held}).
      */
     private PayrollCredit credit(LocalDate date, YearMonth paidIn, CreditType type, UUID versionId, boolean trial,
                                  boolean held, String gross, String workerStatutory, String companyStatutory,
                                  String fund, String deductions) {
+        return credit(date, paidIn, type, versionId, trial, held, false, gross, workerStatutory, companyStatutory,
+                fund, deductions);
+    }
+
+    /** The same, written while its payroll month was already released ({@code monthReleased}: a Salary credit then
+     *  starts RELEASED, kind MONTH_RELEASE). */
+    private PayrollCredit credit(LocalDate date, YearMonth paidIn, CreditType type, UUID versionId, boolean trial,
+                                 boolean held, boolean monthReleased, String gross, String workerStatutory,
+                                 String companyStatutory, String fund, String deductions) {
+        PayStructureType vacancyType = type == CreditType.DAY ? PayStructureType.DAILY : PayStructureType.SALARY;
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(), workerId, companyId, null,
                 date, paidIn, type, trial, UUID.randomUUID(), versionId, UUID.randomUUID(), "{}",
                 new BigDecimal(gross), new BigDecimal(workerStatutory), new BigDecimal(companyStatutory),
-                new BigDecimal(fund), new BigDecimal(deductions), BigDecimal.ZERO, false, null, held, null));
+                new BigDecimal(fund), new BigDecimal(deductions), BigDecimal.ZERO, false, null, vacancyType, held,
+                monthReleased, false, WRITTEN_AT));
         // A credit read back from the database always has an id; the line lookups key off it.
         ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
         return credit;
@@ -344,6 +361,44 @@ class PayrollReportServiceTest {
         assertThat(view.lineItems()).isEmpty();
         assertThat(view.totalGross()).isEqualByComparingTo("0.00");
         assertThat(view.totalNet()).isEqualByComparingTo("0.00");
+        assertThat(view.totalPendingNet()).isEqualByComparingTo("0.00");
+        assertThat(view.totalReleasedNet()).isEqualByComparingTo("0.00");
+    }
+
+    /**
+     * Step 1i (plan §18 AR-1): the payable credits are PENDING and RELEASED - never HELD (an unpaid trial not decided
+     * yet) or FORFEITED - and the slip splits the net between the two. Each part is a month total rounded up on its
+     * own: 100.004 Pending and 50.001 Released show 100.01 and 50.01, while the net, 150.005, shows 150.01.
+     */
+    @Test
+    void payslip_splitsTheNetIntoPendingAndReleased_eachRoundedUpOnItsOwn() {
+        assertThat(PayrollReportService.PAYABLE).containsExactly(PayrollCreditStatus.PENDING,
+                PayrollCreditStatus.RELEASED);
+        stubWorker();
+        PayrollCredit pendingSalaryDay = payable(LocalDate.of(2026, 1, 10), version1, "100.004", "0", "0", "0", "0");
+        PayrollCredit releasedDailyDay = credit(LocalDate.of(2026, 1, 11), CreditType.DAY, version1, false, false,
+                "50.001", "0", "0", "0", "0");
+        PayrollCredit releasedSalaryDay = credit(LocalDate.of(2026, 1, 12), yearMonth, CreditType.SALARY_DAY,
+                version1, false, false, true, "0", "0", "0", "0", "0");
+        assertThat(pendingSalaryDay.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(releasedDailyDay.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(releasedSalaryDay.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        stubPayableCredits(pendingSalaryDay, releasedDailyDay, releasedSalaryDay);
+        when(componentNames.read(anyCollection())).thenReturn(names());
+        when(earningLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryLines.findByPayrollCreditIdIn(anyCollection())).thenReturn(List.of());
+        when(statutoryRates.details(anyCollection())).thenReturn(Map.of());
+        when(deductionBreakdown.totalsForCredits(List.of(pendingSalaryDay.getId(), releasedDailyDay.getId(),
+                releasedSalaryDay.getId()))).thenReturn(List.of());
+
+        PayslipView view = service().payslip(workerId, yearMonth);
+
+        assertThat(view.totalPendingNet()).isEqualByComparingTo("100.01");
+        assertThat(view.totalReleasedNet()).isEqualByComparingTo("50.01");
+        assertThat(view.totalNet()).as("rounded on its own: a paisa less than the two parts")
+                .isEqualByComparingTo("150.01");
+        assertThat(view.lineItems()).extracting(PayrollCreditView::status).containsExactly(
+                PayrollCreditStatus.PENDING, PayrollCreditStatus.RELEASED, PayrollCreditStatus.RELEASED);
     }
 
     /**
@@ -424,7 +479,7 @@ class PayrollReportServiceTest {
         assertThat(day.creditDate()).isEqualTo(LocalDate.of(2026, 1, 4));
         assertThat(day.payrollMonth()).as("paid in its work month").isEqualTo(yearMonth);
         assertThat(day.jobType()).isEqualTo(CreditType.SALARY_DAY);
-        assertThat(day.status()).isEqualTo(PayrollCreditStatus.OPEN);
+        assertThat(day.status()).as("a Salary day of a month not released yet").isEqualTo(PayrollCreditStatus.PENDING);
         assertThat(day.trial()).isFalse();
         assertThat(day.companyId()).isEqualTo(companyId);
         assertThat(day.companyName()).isEqualTo("Test Company");
@@ -509,8 +564,9 @@ class PayrollReportServiceTest {
         UUID otherWorker = UUID.randomUUID();
         when(companyLookup.exists(companyId)).thenReturn(true);
         when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
-                totals(workerId, 21L, "2100.001", "87.001", "252.001", "42.001", "20.501", "1740.498"),
-                totals(otherWorker, 3L, "300", "0", "0", "0", "0", "300")));
+                totals(workerId, 21L, "2100.001", "87.001", "252.001", "42.001", "20.501", "1740.498",
+                        "1657.598", "82.9", 20L),
+                totals(otherWorker, 3L, "300", "0", "0", "0", "0", "300", "0", "300", 0L)));
         when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 componentTotal(workerId, bonus, PaySection.BENEFITS, PayDestination.FUND, "87.001"),
                 componentTotal(workerId, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "1050.001"),
@@ -548,6 +604,10 @@ class PayrollReportServiceTest {
         assertThat(row.totalCompanyStatutory()).isEqualByComparingTo("42.01");
         assertThat(row.totalDeductions()).isEqualByComparingTo("20.51");
         assertThat(row.totalNet()).isEqualByComparingTo("1740.50");
+        assertThat(row.pendingNet()).as("1657.598 rounds up on its own").isEqualByComparingTo("1657.60");
+        assertThat(row.releasedNet()).isEqualByComparingTo("82.90");
+        assertThat(rows.get(0).pendingNet()).isEqualByComparingTo("0.00");
+        assertThat(rows.get(0).releasedNet()).isEqualByComparingTo("300.00");
 
         assertThat(row.earnings()).extracting(EarningAmountView::name).as("the component's name, not the payslip name")
                 .containsExactly("Basic", "Statutory Bonus");
@@ -731,9 +791,17 @@ class PayrollReportServiceTest {
     // Aggregate rows (what Spring Data fills from the queries' column aliases)
     // =================================================================================================================
 
+    /** A worker's totals with every credit still PENDING (a Salary month not released yet). */
     private static WorkerTotals totals(UUID workerId, Long creditDays, String gross, String fund,
                                        String workerStatutory, String companyStatutory, String deductions,
                                        String net) {
+        return totals(workerId, creditDays, gross, fund, workerStatutory, companyStatutory, deductions, net, net,
+                "0", creditDays);
+    }
+
+    private static WorkerTotals totals(UUID workerId, Long creditDays, String gross, String fund,
+                                       String workerStatutory, String companyStatutory, String deductions,
+                                       String net, String pendingNet, String releasedNet, Long pendingCredits) {
         return new WorkerTotals() {
             @Override public UUID getWorkerId() { return workerId; }
             @Override public Long getCreditDays() { return creditDays; }
@@ -743,6 +811,9 @@ class PayrollReportServiceTest {
             @Override public BigDecimal getCompanyStatutory() { return new BigDecimal(companyStatutory); }
             @Override public BigDecimal getDeductions() { return new BigDecimal(deductions); }
             @Override public BigDecimal getNet() { return new BigDecimal(net); }
+            @Override public BigDecimal getPendingNet() { return new BigDecimal(pendingNet); }
+            @Override public BigDecimal getReleasedNet() { return new BigDecimal(releasedNet); }
+            @Override public Long getPendingCredits() { return pendingCredits; }
         };
     }
 

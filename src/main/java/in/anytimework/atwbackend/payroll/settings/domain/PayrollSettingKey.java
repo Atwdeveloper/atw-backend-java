@@ -114,12 +114,16 @@ public enum PayrollSettingKey {
             false, "Cost preview, later invoices"),
     /**
      * Plan §18 AJ-20 (a Payroll Setting, default the 5th; the spec's §9.4 says the 3rd), seeded by V81. From 2 (the
-     * month's release window opens on the 1st) to 28 (a day every month has). Step 1h-4's nightly job reads it.
+     * month's release window opens on the 1st) to 7: the owner capped it at the 7th on 24 Dec 2026 (step 1i), because
+     * billing day ends the Salary release window and the Code on Wages wants monthly wages paid by the 7th (the lawyer
+     * list, plan §17 item 32); widening it later is a one-line change. Step 1h-4's nightly approvals and step 1i's
+     * Salary release read it, and a month can be fully closed only from its billing day.
      */
     BILLING_DAY(SettingGroup.BILLING, "Billing day", SettingType.NUMBER, "of the month",
-            NumberRule.wholeBetween("2", "28"), List.of(), false,
+            NumberRule.wholeBetween("2", "7"), List.of(), false,
             "On this day of each month (at 01:00) the system approves the attendance requests still pending from "
-                    + "earlier months");
+                    + "earlier months and releases last month's Salary pay if nobody did. A month can be fully "
+                    + "closed from its billing day.");
 
     private final SettingGroup group;
     private final String label;

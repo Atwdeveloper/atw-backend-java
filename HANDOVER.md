@@ -601,10 +601,15 @@ time (IST)**, whatever the container's own zone. V81 adds two tables (`scheduled
 and one Payroll Setting row (Billing day), which it does not: until the new version takes the traffic,
 the old version's Payroll Settings screens answer 500 (see "Rolling back past V81" below).
 
+Since payroll redesign step 1i (migration V82) the nightly job has a fourth step, the **Salary
+release**, and a new background listener releases a leaver's Salary pay ("The Salary release and the
+release at exit" below). V82 can't be rolled back without a database restore ("Deploying V82 and
+rolling back past it" below).
+
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
 | `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | In this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, trials, crediting what is left, settling. It never closes a payroll month. |
+| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Four steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling; (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all four steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
 
@@ -612,6 +617,77 @@ Before 24 Dec, a failed event was retried only when the app restarted. That rest
 off (`EVENTS_REPUBLISH_ON_RESTART`, §3): the outbox job retries instead. So an event that was being
 handled during a deploy is retried up to about 75 minutes later (the 1-hour limit plus one
 15-minute tick), not at the restart.
+
+### The Salary release and the release at exit (since step 1i, V82)
+
+Two things release Salary pay without an admin (plan `docs/payroll-redesign-plan.md` §18 AR-8 and
+AR-10). Daily, Hourly and Piece rate pay needs neither: it is Released the moment it is credited.
+"Released" means officially credited; no money moves until the wallet exists.
+
+- **The nightly job's fourth step, "Salary release".** It reads Billing day (the value in force
+  today). Once today is billing day or later, last month is due; before that, the month before it.
+  It then releases, each in its own transaction and with the System recorded as who released it,
+  every company with credits in the due month whose month isn't released yet, and every company-month
+  up to the due month that still holds Pending pay (for example one that failed the night before). A
+  company-month that fails is logged and tried again the next night; it doesn't fail the night. The
+  step has no `scheduled_job` row of its own (it works out what is due from the data every night), and
+  it never fully closes a month: that stays an admin action, allowed from billing day. Its part of the
+  night's summary is one of:
+  - `Salary release: nothing to release (months up to November 2026 are released).`
+  - `Salary release: released 3 company-month(s) up to November 2026 (42 credit(s)), 0 failed.`
+  - `Salary release: released 2 company-month(s) up to November 2026 (30 credit(s)), 1 failed, see the log; retried at the next run.`
+  - `Salary release: skipped, no Billing day setting in force.`
+- **The release at exit.** When a Salary assignment ends, the listener
+  `attendance.release-pay-at-exit` releases that assignment's Pending pay a few seconds later,
+  through the outbox like a day's credit; if it fails, the outbox job retries it like any other event
+  (below). The nightly walk does the same for every Salary assignment that ended, or whose vacancy's
+  end date has passed, so a missed event is caught the next night. **The listener id is a stored
+  contract:** every row in `event_publication` and `event_publication_dead_letter` keeps it in
+  `listener_id`, so renaming the listener later needs a migration that renames the stored rows too.
+
+The log lines (INFO unless marked):
+
+```
+Released 2026-11 for company <company id>: 42 credit(s) (automatic)
+Released 2026-12 for company <company id>: 186 credit(s) (manual by admin <admin id>)
+Released 3 Pending credit(s) of assignment <assignment id> at the worker's exit (the assignment ended)
+Released 2 Pending credit(s) of assignment <assignment id> at the worker's exit (the vacancy ended on 2026-12-20)
+```
+
+Lines that need a person:
+
+- **WARN** `Month 2026-11 of company <id> was already EARNINGS_CLOSED but still had 2 Pending
+  credit(s); released them now (they should have started Released).` This should never happen: a
+  credit paid in a released month must start Released. The pay is safe (it was released at that
+  moment), but tell the developers, because it means a bug in how credits start.
+- **WARN** `Salary release of 2026-11 failed for company <id>: <message>` (a business rule), or the
+  same line at **ERROR** with the stack trace (anything else). That company-month is tried again the
+  next night; fix the cause if it repeats.
+- **WARN** `Salary release skipped: No value for the payroll setting BILLING_DAY ...`: no Billing day
+  is in force, so nothing is released automatically until one is (Payroll Settings screen).
+- **WARN** `Couldn't release the pay of assignment <id> at its exit: <message>`, or **ERROR**
+  `Couldn't release the pay of assignment <id> at its exit; the publication stays incomplete`: the
+  outbox job retries it, and the next nightly walk releases the pay anyway.
+
+**A Log Analytics check** for all of these (the app's console logs, table
+`ContainerAppConsoleLogs_CL`; replace `<app>` with the container app's name). From Windows PowerShell
+5.1, keep every string in the query in single quotes, because PowerShell strips double quotes from
+arguments to `az`:
+
+```kusto
+ContainerAppConsoleLogs_CL
+| where TimeGenerated > ago(2d)
+| where RevisionName_s startswith '<app>'
+| where Log_s contains 'Salary release' or Log_s contains 'should have started Released'
+     or Log_s contains 'Pending credit(s) of assignment' or Log_s contains 'release the pay of assignment'
+| project TimeGenerated, RevisionName_s, Log_s
+| order by TimeGenerated desc
+```
+
+Run it in the Azure Portal's Logs view of the workspace (reading logs only; change nothing there), or
+with `az monitor log-analytics query -w <workspace id> --analytics-query $q -o table`, where `$q`
+holds the query. The night's summary (the `Job attendance.nightly finished` line) contains
+`Salary release`, so the query shows every night's result too.
 
 ### How the outbox job works
 
@@ -671,10 +747,13 @@ logs), or watch live with `az containerapp logs show --name <app> --resource-gro
 
 ```
 Job attendance.nightly started for 2026-12-26 on <replica name>
-Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Billing day: already done for 2026-12. Walk: 3 absence(s) recorded, 12 assignment(s) visited, 40 credit(s) created, 1 settled, 0 with a problem, 2 waiting.
+Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Billing day: already done for 2026-12. Walk: 3 absence(s) recorded, 12 assignment(s) visited, 40 credit(s) created, 1 settled, 0 with a problem, 2 waiting. Salary release: nothing to release (months up to November 2026 are released).
 ```
 
-A failed run writes `Job <name> failed for <period>` at ERROR level, with the error. The app also
+(The `Salary release:` part is there since step 1i.) A failed run writes `Job <name> failed for
+<period>` at ERROR level, with the error. Since step 1i a nightly step that fails also writes `Nightly
+step <step> failed; the other steps still run` at ERROR, and the night's error then holds the whole
+summary, with `<step>: failed (<message>)` in place of that step's result. The app also
 puts the run's token in its logging context as `traceId` (the same key HTTP requests use), but the
 current log format (Spring Boot's default; no logging pattern is set) **does not print it**, so you
 can't search the logs by it. Find a run by the job name and the time instead: the job's own
@@ -775,7 +854,9 @@ mechanism (§3, §4b), **never the Azure Portal**:
 
 While the jobs are off: failed events are not retried, leave and billing-day approvals don't happen,
 forgotten check-outs are flagged only at the worker's next check-in or check-out (or when the
-assignment ends), and the payroll walk runs only when an admin presses "Retry now". **To turn them
+assignment ends), the payroll walk runs only when an admin presses "Retry now", and no month's Salary
+pay is released automatically on billing day (admins can still press "Release last month"; a
+leaver's pay is still released at exit by its listener, but a failed release isn't retried). **To turn them
 back on**, set the same entry to `true` and deploy again. Deleting the entry is not enough: the
 variable stays on the container until it is removed on purpose (§3).
 
@@ -809,6 +890,30 @@ skipped, no Billing day setting in force.`). From V81's version on, the settings
 keys the code knows, so a later migration that adds a key no longer breaks the version still running
 (expand first, use later).
 
+### Deploying V82 and rolling back past it
+
+V82 (payroll redesign step 1i) changes `payroll_credit` in a way the V81 app version can't live with:
+a credit's `status` becomes its money state (`HELD`, `PENDING`, `RELEASED`, `FORFEITED`; the old
+`OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are mapped, not deleted) and the
+`payroll_month_close_id` column is dropped.
+
+- **During the deploy:** from the moment V82 runs until the new revision takes all the traffic, the
+  old revision can't read the new status values and still writes the dropped column, so its credit
+  reads and writes and its month-close calls fail (errors in the log; those screens answer 500). Day
+  credits that fail then are retried by the new revision's outbox job (within about 75 minutes) and
+  its nightly walk, so no pay is lost. **Deploy outside working hours, and deploy the atw-admin
+  frontend at the same time:** the credit statuses, the month-close responses and one field name
+  (`creditsAdvanced` → `creditsReleased`) change (`docs/payroll-api.md`, "Breaking changes in step
+  1i").
+- **To check the deploy migrated:** the new revision's log shows `Successfully applied 1 migration
+  ... now at version v82` and `Started AtwBackendApplication`; then check the revision is Healthy and
+  takes 100% of the traffic.
+- **Rolling back to an image older than V82 needs a database restore or a re-seed.** Flyway doesn't
+  undo V82, and the older version can't read the new statuses or find the dropped column, so its
+  payroll screens and its crediting fail. On Azure dev (all its data is test data) roll forward
+  instead: fix the problem and deploy again, or restore the database from before the deploy and run
+  the older image on it. This must be planned properly before production.
+
 ### What the first runs after the 24 Dec deploy do (Azure dev; all its data is test data)
 
 Azure dev runs the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day. The
@@ -824,3 +929,17 @@ first runs after the 1h-4 deploy:
 - **At 01:00 the night after the deploy (nightly job):** every attendance request still pending from
   November 2026 or earlier is approved by the system (billing day 5 has passed for December), every
   pending leave dated up to the day before is silently approved, and then the payroll walk runs.
+
+After the V82 deploy (step 1i):
+
+- **V82 itself** maps every existing credit by step 1i's rule: Daily, Hourly and Piece rate credits
+  become Released; Salary credits of a month that was already earnings-closed or fully closed become
+  Released; the other Salary credits become Pending, except those of a worker who has already left
+  (assignment ended, or vacancy end date passed), which are released at exit. Months closed before
+  V82 show the System as who released and fully closed them.
+- **At 01:00 the first night after the deploy (nightly job, Salary release):** November 2026 is
+  released for every company that hasn't released it (billing day 5 has passed for it), and so is any
+  older month still holding Pending pay. Its summary says, for example, `Salary release: released 4
+  company-month(s) up to November 2026 (120 credit(s)), 0 failed.` December 2026 stays Pending until
+  an admin releases it (from 1 Jan) or the nightly job does on 5 Jan at 01:00. Testers should expect
+  this.

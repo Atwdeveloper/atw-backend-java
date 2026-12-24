@@ -52,9 +52,11 @@ import java.util.stream.Collectors;
  * BI system: every lookup is batched (one query per table, never one per row or per worker), and the two company
  * reports are summed by the database.
  *
- * <p><b>Which credits count</b> (plan §18 AI-18): the pay slip, salary sheet and ECR read only payable credits
- * ({@link #PAYABLE}); a HELD credit (an unpaid trial not decided yet) and a FORFEITED one are left out. The earning
- * calendar lists every credit with its status.</p>
+ * <p><b>Which credits count</b> (plan §18 AI-18, AR-1): the pay slip, salary sheet and ECR read only payable credits
+ * ({@link #PAYABLE}): PENDING (Salary pay waiting for its month's release or the worker's exit) and RELEASED. A HELD
+ * credit (an unpaid trial not decided yet) and a FORFEITED one are left out. The pay slip and the salary sheet also
+ * split the net into what is still Pending and what is Released. The earning calendar lists every credit with its
+ * status.</p>
  *
  * <p><b>Which month</b> (plan §18 AJ-17, AL-9): the pay slip, salary sheet and ECR read a month's credits by their
  * payroll month ({@code payroll_credit.payroll_month}, the month each credit is paid in), so they show the days worked
@@ -72,9 +74,12 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class PayrollReportService {
 
-    /** The credits a worker is paid for: everything except HELD (unpaid trial not decided) and FORFEITED. */
-    static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.OPEN,
-            PayrollCreditStatus.EARNINGS_CLOSED, PayrollCreditStatus.PENDING_WALLET_CREDIT);
+    /**
+     * The credits a worker is paid for: PENDING (earned, waiting for its release) and RELEASED; never HELD (unpaid
+     * trial not decided) or FORFEITED.
+     */
+    static final List<PayrollCreditStatus> PAYABLE = List.of(PayrollCreditStatus.PENDING,
+            PayrollCreditStatus.RELEASED);
 
     /** The statutory categories the ECR / ESIC file covers, in file order (design §20.4). */
     static final List<String> ECR_CATEGORY_CODES = List.of("EPF", "ESIC");
@@ -135,6 +140,8 @@ public class PayrollReportService {
         BigDecimal deductions = ZERO;
         BigDecimal toFunds = ZERO;
         BigDecimal net = ZERO;
+        BigDecimal pendingNet = ZERO;
+        BigDecimal releasedNet = ZERO;
         for (PayrollCredit c : credits) {
             gross = gross.add(c.getGrossAmount());
             workerStatutory = workerStatutory.add(c.getWorkerStatutoryTotal());
@@ -142,6 +149,11 @@ public class PayrollReportService {
             deductions = deductions.add(c.getTotalDeductionsApplied());
             toFunds = toFunds.add(c.getFundTotal());
             net = net.add(c.getNetAmount());
+            if (c.getStatus() == PayrollCreditStatus.PENDING) {
+                pendingNet = pendingNet.add(c.getNetAmount());
+            } else {
+                releasedNet = releasedNet.add(c.getNetAmount());
+            }
         }
 
         List<EarningAmountView> earnings = List.of();
@@ -161,7 +173,8 @@ public class PayrollReportService {
         return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth, earnings, workerRows,
                 companyRows, deductionRows, roundUpAtMonthEnd(gross), roundUpAtMonthEnd(workerStatutory),
                 roundUpAtMonthEnd(companyStatutory), roundUpAtMonthEnd(deductions), roundUpAtMonthEnd(toFunds),
-                roundUpAtMonthEnd(net), credits.stream().map(PayrollCreditView::from).toList());
+                roundUpAtMonthEnd(net), roundUpAtMonthEnd(pendingNet), roundUpAtMonthEnd(releasedNet),
+                credits.stream().map(PayrollCreditView::from).toList());
     }
 
     /** The month's earning lines summed per (component, destination), labelled with the newest version's payslip name. */
@@ -324,7 +337,8 @@ public class PayrollReportService {
                 t.getCreditDays() == null ? 0 : t.getCreditDays().intValue(), roundUpAtMonthEnd(t.getGross()),
                 earningAmounts(earnings, names, ComponentName::name), roundUpAtMonthEnd(t.getFundTotal()),
                 roundUpAtMonthEnd(t.getWorkerStatutory()), roundUpAtMonthEnd(t.getCompanyStatutory()), statutoryRows,
-                roundUpAtMonthEnd(t.getDeductions()), roundUpAtMonthEnd(t.getNet()));
+                roundUpAtMonthEnd(t.getDeductions()), roundUpAtMonthEnd(t.getNet()),
+                roundUpAtMonthEnd(t.getPendingNet()), roundUpAtMonthEnd(t.getReleasedNet()));
     }
 
     // =================================================================================================================

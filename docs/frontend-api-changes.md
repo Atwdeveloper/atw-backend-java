@@ -1,9 +1,10 @@
-# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81)
+# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 and V82)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there from its deploy. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
 - Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
+- Updated on 24 Dec 2026 for step 1i, Salary money Pending and Released (V82). What it changes for the frontend is in §1.8: **it breaks the credits screen and the month close screen**, so release those changes with the V82 deploy.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -46,8 +47,9 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | From: Azure dev before the deploy | `develop` | Flyway V66 |
 | To: the payroll redesign deploy of 24 Dec 2026 | `feature-rahul` | Flyway V80 |
 | Then, the same day: step 1h-4, the background jobs (§1.7) | `feature-rahul` | Flyway V81 |
+| Then: step 1i, Salary money Pending and Released (§1.8) | `feature-rahul` | Flyway V82 |
 
-- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint.
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there from its deploy: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
 - Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
@@ -71,6 +73,8 @@ The admin API grows from 248 to 266 endpoints:
 | Credits, Retry now, anomalies, reports (§7) | 0 | 9 | 0 |
 | Deductions (§8) | 0 | 5 | 0 |
 | **Total** | **28** | **46** | **46** |
+
+Step 1i (V82) adds 2 more endpoints, so the admin API has 268: the month overview and "Release all" (§1.8, §7.5).
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -119,7 +123,7 @@ Since the deploy, Swagger on Azure dev shows the new API. Three long-standing ca
 ### 1.6 Not in this deploy
 
 These don't exist yet. Build none of them: no button, menu item or placeholder (decided 24 Dec). The mockups mark them "Coming later".
-- **Step 1i:** Pending and Released salary money, and "Release last month".
+- **The wallet:** paying Released pay into the worker's wallet. Since step 1i a credit can be Released (§1.8), but no money moves yet.
 - **Phase 2:**
   - moving or breaking a vacancy's pay-terms lock;
   - statutory impact counts and notices;
@@ -136,7 +140,6 @@ Backend follow-ups were proposed but not built. Use these workarounds now:
 | The credits list has worker and company ids, not names | Resolve the ids once per page in one batch, never per row |
 | The attendance report row has no `vacancyType` | Read it from the assignment or the vacancy |
 | Reading the grace range on the attendance settings screen needs `payroll.setup_view` | Only a Super Admin can save the settings, and a Super Admin passes every check. Show the range to others only when they hold `payroll.setup_view`. |
-| Month close in the wrong state gives 500, not 422 | Enable each close button only in the right state (§7.5) |
 
 ### 1.7 24 Dec 2026: step 1h-4 (background jobs)
 
@@ -148,9 +151,9 @@ Step 1h-4 (Flyway V81) adds three background jobs. They run on the server, on In
 No endpoint was added, removed or renamed, and no request body changed. The responses only gain things:
 
 1. **Payroll Settings: a new key, `BILLING_DAY`.** There are 27 keys now, not 26 (§6.5).
-   - Group BILLING ("Billing"), label "Billing day", type NUMBER, unit "of the month", a whole number from 2 to 28. A change can start on any future date, not only on the 1st (`changesOnlyFromFirstOfMonth` is false).
+   - Group BILLING ("Billing"), label "Billing day", type NUMBER, unit "of the month", a whole number from 2 to 28 (step 1i narrows it to 2 to 7, §1.8). A change can start on any future date, not only on the 1st (`changesOnlyFromFirstOfMonth` is false).
    - Seeded 5 from 01-Jan-2026, with the reason "Starting value (plan §18 AJ-20)". It shows as "5 of the month". The spec says the 3rd; the plan chose the 5th as the default, and a Super Admin can change it.
-   - Its `usedFor`: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months".
+   - Its `usedFor`: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months". Step 1i extends it (§1.8).
    - A Settings screen built from the A-42 metadata, as §6.5 asks, shows it with no code change.
 2. **Settings preview: `warnings[]`.** The A-45 preview response adds `warnings` (a list of texts, always present, usually empty). The A-44 save already returned `warnings[]`; it now carries the same new warning. §6.5 (A-45) says when it appears and gives an example text.
    - Show the warnings as yellow notices on the preview step and on the saved-change toast or banner. They never block: never disable Save for them.
@@ -169,7 +172,59 @@ No endpoint was added, removed or renamed, and no request body changed. The resp
    - Pay never waited for it: the close-out already treats a pending leave like an approved one.
 6. **Retry now is optional.** `POST /admin/payroll/credits/sweep` (C-33) keeps its path, permission, request and response. The nightly job runs the same walk at 01:00, so nobody has to press it every day. Keep the "Retry now" button as an optional action for an admin who wants the credits sooner, for example right after fixing a missing setting (§7.1).
 
-The jobs never close or release a month. Month close stays manual (§7.5), and the automatic release is step 1i (§1.6). Where a mockup still marks one of the items above "Coming later (1h-4)", it is built now. On Azure dev, the first nightly run after the step 1h-4 deploy approves the attendance requests still pending from November 2026 or earlier, and silently approves the pending leave dated up to the day before (§12).
+Step 1i (§1.8) adds one more step to the nightly job: from billing day, it releases last month's Salary pay for every company that hasn't released it. The jobs never fully close a month: that stays manual (§7.5). Where a mockup still marks one of the items above "Coming later (1h-4)", it is built now. On Azure dev, the first nightly run after the step 1h-4 deploy approves the attendance requests still pending from November 2026 or earlier, and silently approves the pending leave dated up to the day before (§12).
+
+### 1.8 Step 1i (V82): Salary money Pending and Released
+
+Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds month close around "Release last month". Azure dev gets it with the V82 deploy.
+
+**It breaks two screens of the deployed atw-admin:** the credits list and detail (old status values, `payrollMonthCloseId`) and month close (the 404 it expects, `creditsAdvanced`). Release the frontend changes below together with the V82 deploy, and agree the date with the backend.
+
+**The rule** (spec §9.1 step 5; plan §18 AJ-19 to AJ-22):
+- Daily, Hourly and Piece Rate pay is **Released** the moment it is credited (release kind `AT_ONCE`).
+- Salary pay waits as **Pending** until its payroll month is released (release kind `MONTH_RELEASE`). An admin releases a month with "Release last month", from the 1st of the next month. If nobody does, the nightly job releases it on billing day (the `BILLING_DAY` setting, 5 as seeded). A Salary day credited later in a released month starts Released.
+- When a Salary worker leaves (the assignment ends, or the vacancy's end date passes), that assignment's Pending pay is released at once (release kind `EXIT`).
+- An unpaid trial's pay stays **Held** until the worker passes the trial (it then follows the rules above) or the assignment finishes without a pass (**Forfeited**).
+- **"Released" moves no money yet.** It means officially credited: the wallet, when it is built, pays out Released credits.
+
+**Before and after:**
+
+| What | Before (V81) | After (V82) |
+|---|---|---|
+| Credit `status` (C-34, C-35, payslip `lineItems[]`, earning calendar) | HELD, OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT, FORFEITED: the month's stage, copied onto each credit | HELD, PENDING, RELEASED, FORFEITED: the money state. Labels: Held (trial), Pending, Released, Forfeited |
+| C-34 `statuses` filter | The old values | The new values. An old value gives 400 "Invalid value for parameter 'statuses'" |
+| Credit row fields | `payrollMonthCloseId` | `payrollMonthCloseId` is removed. New: `vacancyType` (SALARY, DAILY, HOURLY, PIECE_RATE), and on a RELEASED credit only, `releaseKind` (AT_ONCE, MONTH_RELEASE, EXIT) and `releasedAt` |
+| `GET /admin/payroll/month-close/{companyId}/{yearMonth}`, month never closed | 404 "No month-close record yet for this company and month - nothing has been closed." | **200**: an OPEN month view without `id`. 404 "Company not found" for an unknown or deleted company |
+| The month view (all month close answers) | `{id, companyId, yearMonth, state, earningsClosedAt, fullyClosedAt, trrn, challanNumber, challanFiledAt, creditsAdvanced}` | `{id, companyId, yearMonth, state, earningsClosedAt, earningsClosedBy, fullyClosedAt, fullyClosedBy, trrn, challanNumber, challanFiledAt, pendingNet, releasedNet, pendingCredits, changed, creditsReleased}`. **`creditsAdvanced` is renamed `creditsReleased`** |
+| `POST .../close-earnings` | "Close earnings": needed OPEN and moved the month's credits on; a repeat answered 500 | **"Release last month"**: the month becomes EARNINGS_CLOSED and its PENDING credits RELEASED. A repeat answers 200 with `changed: false` |
+| `POST .../close-fully` | Needed EARNINGS_CLOSED and moved the credits on again; the wrong state answered 500 | Touches no credit (`creditsReleased: 0`). Already fully closed: 200 with `changed: false`. Before the month's billing day, or not released yet: **422** |
+| A list of companies for a month | None: one read per company | **New:** `GET /admin/payroll/month-close?yearMonth=` (the month overview) |
+| Release for every company | None | **New:** `POST /admin/payroll/month-close/all-companies/{yearMonth}/close-earnings` ("Release all") |
+| Payslip (C-40) | `totalNet` | Adds `totalPendingNet` and `totalReleasedNet` |
+| Salary sheet row (C-41) | `totalNet` | Adds `pendingNet` and `releasedNet` |
+| Payable credits (payslip, salary sheet, ECR/ESIC) | OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT | PENDING and RELEASED. The same credits count: HELD and FORFEITED stay out |
+| `BILLING_DAY` | A whole number from 2 to 28 | A whole number from **2 to 7**. A save outside it gives 422 "Billing day must be between 2 and 7 of the month." |
+| `BILLING_DAY` `usedFor` | "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months" | "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month's Salary pay if nobody did. A month can be fully closed from its billing day." |
+| The nightly job (01:00) | Never closed or released a month | Adds a "Salary release" step after the payroll walk: once billing day has come, it releases last month for every company that hasn't released it (and any older month still holding Pending pay), with System as the actor. It never fully closes a month |
+| Permission `payroll.close_month` | The old label | Same code, grants and checks. New label: "Release a company's month (close its earnings) and fully close it; record challan details" |
+
+**The new server texts** (month and dates change):
+- Release, Release all and close fully, before the month has ended (IST), 422: "December 2026 hasn't ended yet, so it can't be released or closed. It can be released from 1 Jan 2027."
+- Close fully before the month's billing day, 422: "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then companies can still approve its attendance, and on billing day the system approves what is left." The billing day is the setting in force today.
+- Close fully on a month not released yet, 422: "December 2026 can't be fully closed yet: it hasn't been released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay."
+- The month overview with a `sort`, 400: "The month overview has a fixed order (most Pending first) and can't be sorted."
+- A Release all failure's `reason` that isn't a business rule: "Unexpected error; see the server log."
+
+**What to build** (screens: [docs/payroll-ui-guide.md](payroll-ui-guide.md) S5, S7, P7 and S8; files: [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md) §1.4):
+1. **Credits:** the new status badges and filter values; drop `payrollMonthCloseId` and any "Closed" mark; add the job type (`vacancyType`) and, on a Released credit, the release kind and time (§7.2).
+2. **Month close, rebuilt:** a payroll month picker and the month overview table; "Release…" on each Open row and "Release all…" with a confirm; a company card with its Pending and Released totals and who released and fully closed it; "Close fully…" enabled once the month is released (the server refuses before billing day with a 422 you show as sent); the challan card. Drop the 404 handling and the 500 workaround (§7.5).
+3. **Reports:** "of which Pending" and "of which Released" under the payslip's net, and Pending and Released columns on the salary sheet (§7.4).
+4. **Settings:** nothing. The Billing day range and text come from the settings metadata (§6.5).
+
+**On Azure dev:**
+- V82 maps the existing credits instead of deleting them (§12). During the few minutes of the deploy, the payroll credit screens may fail: reload once the new revision serves.
+- **The first nightly run after the V82 deploy (01:00) releases November 2026 Salary pay** for every company that hasn't released it (billing day 5 has passed), and any older month still holding Pending pay. December 2026 stays Pending until an admin releases it from 1 Jan 2027, or the nightly job does on 5 Jan 2027.
+- "Released" moves no money until the wallet exists.
 
 ---
 
@@ -197,6 +252,8 @@ What the current atw-admin (dev-test) hits on deploy day. Exact files and lines 
 | 16 | Deductions type filter | Ignored: `types` is gone, so the list is unfiltered | Use `deductionTypeIds` (§8) |
 | 17 | Menu entries and buttons gated on deleted permission codes | Hidden for staff. The new codes are held by no role yet. | §10 |
 | 18 | Credits, anomalies, reports, month close | Empty right after the deploy: all payroll rows are deleted by design | The nightly job re-credits them at 01:00; to see them sooner, one admin presses Retry now once (§12) |
+
+Step 1i (V82) breaks the credits screen and month close once more: the list of its changes is in §1.8.
 
 ---
 
@@ -1325,7 +1382,7 @@ Enum values used on these screens:
 | 24 | TRIAL_MAX_DAYS_SALARY | Attendance & vacancy | Trial max days (Salary) | NUMBER, days, whole, 1 to 31 | Copied |
 | 25 | TRIAL_MAX_HOURS_OTHER | Attendance & vacancy | Trial max hours (others) | NUMBER, hours, 1 to 24 | Copied |
 | 26 | GST_PERCENT | Billing | GST | NUMBER, %, 0 to 100 | Copied |
-| 27 | BILLING_DAY | Billing | Billing day | NUMBER, of the month, whole, 2 to 28 | New in step 1h-4 (V81); seeded 5 |
+| 27 | BILLING_DAY | Billing | Billing day | NUMBER, of the month, whole, 2 to 7 (2 to 28 before step 1i) | New in step 1h-4 (V81); seeded 5. Step 1i (V82) narrows the range and adds the Salary release to its `usedFor` (§1.8) |
 
 **Where the old rate and setting keys went** (the frontend's `RATE_TYPES` and `SETTING_KEYS`):
 
@@ -1395,18 +1452,20 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
   - A trial day is now a normal credit with `trial: true`.
   - Today only DAY, SALARY_DAY, OVERTIME and WEEK_OFF_WORK are produced. FESTIVAL_WORK and CORRECTION come with Phase 2.
 - **Sort keys:** `creditDate` (the default, descending), `payrollMonth`, `creditType`, `status`, `netAmount`, `createdAt`.
-- **Row** (`PayrollCreditResponse`): `{id, vacancyApplicationId, workerId, companyId, attendanceId, creditDate, payrollMonth, creditType, trial, status, grossAmount, workerStatutoryTotal, companyStatutoryTotal, fundTotal, totalDeductionsApplied, netAmount, minWageTopUp, belowMinimumWage, overtimeMinutes, payrollMonthCloseId, correctsCreditId, createdAt}`.
+- **Row** (`PayrollCreditResponse`): `{id, vacancyApplicationId, workerId, companyId, attendanceId, creditDate, payrollMonth, creditType, vacancyType, trial, status, grossAmount, workerStatutoryTotal, companyStatutoryTotal, fundTotal, totalDeductionsApplied, netAmount, minWageTopUp, belowMinimumWage, overtimeMinutes, releaseKind, releasedAt, correctsCreditId, createdAt}`.
+  - Step 1i (§1.8) removed `payrollMonthCloseId` and added `vacancyType` (SALARY, DAILY, HOURLY, PIECE_RATE: the vacancy type the credit was paid under), `releaseKind` (AT_ONCE, MONTH_RELEASE, EXIT) and `releasedAt`. The last two are present only on a RELEASED credit.
   - Removed: `grossEarning`, `basic`, `hra`, `conveyance`, `bonus`, `el`, `employeePf`, `employeeEsic`, `employerPfTotal`, `employerEsic`, `gratuity`.
   - `netAmount`, which goes to the wallet, is gross minus worker statutory, minus the fund total, minus deductions. The server works it out.
-- The status values are unchanged: HELD, OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT, FORFEITED.
+- **The status is the money state since step 1i** (§1.8): HELD (an unpaid trial's pay, not payable yet), PENDING (Salary pay waiting for its month's release or the worker's exit), RELEASED and FORFEITED. Labels: Held (trial), Pending, Released, Forfeited. `statuses` takes these four; any other value gives 400 "Invalid value for parameter 'statuses'".
 - **What to do:**
   - Show columns `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal` and `netAmount`.
   - Add a `payrollMonth` column and filter.
   - Flag `belowMinimumWage`, and show `minWageTopUp`.
+  - Show the status badge, the job type (`vacancyType`) and, on a Released credit, the release kind (At once, With the month, At exit) and `releasedAt`.
   - Resolve worker and company names once per page (§1.6).
 
 ```json
-{"id": "c7000000-0000-0000-0000-000000000001", "vacancyApplicationId": "a0000000-0000-0000-0000-000000000001", "workerId": "d0000000-0000-0000-0000-000000000001", "companyId": "c0000000-0000-0000-0000-000000000001", "attendanceId": "ad000000-0000-0000-0000-000000000001", "creditDate": "2026-12-22", "payrollMonth": "2026-12", "creditType": "DAY", "trial": false, "status": "OPEN", "grossAmount": 800.000000, "workerStatutoryTotal": 96.000000, "companyStatutoryTotal": 163.240000, "fundTotal": 0.000000, "totalDeductionsApplied": 0.000000, "netAmount": 704.000000, "minWageTopUp": 0.000000, "belowMinimumWage": false, "createdAt": "2026-12-22T13:46:02Z"}
+{"id": "c7000000-0000-0000-0000-000000000001", "vacancyApplicationId": "a0000000-0000-0000-0000-000000000001", "workerId": "d0000000-0000-0000-0000-000000000001", "companyId": "c0000000-0000-0000-0000-000000000001", "attendanceId": "ad000000-0000-0000-0000-000000000001", "creditDate": "2026-12-22", "payrollMonth": "2026-12", "creditType": "DAY", "vacancyType": "DAILY", "trial": false, "status": "RELEASED", "grossAmount": 800.000000, "workerStatutoryTotal": 96.000000, "companyStatutoryTotal": 163.240000, "fundTotal": 0.000000, "totalDeductionsApplied": 0.000000, "netAmount": 704.000000, "minWageTopUp": 0.000000, "belowMinimumWage": false, "releaseKind": "AT_ONCE", "releasedAt": "2026-12-22T13:46:02Z", "createdAt": "2026-12-22T13:46:02Z"}
 ```
 
 **C-35 `GET /admin/payroll/credits/{id}`** (`payroll.view_credits`)
@@ -1433,7 +1492,7 @@ All four reports need `payroll.view_reports`, and their parameters are required.
 
 | Report | What `month` means | Which credits count |
 |---|---|---|
-| Payslip | Payroll month | Payable only: OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT |
+| Payslip | Payroll month | Payable only: PENDING and RELEASED (since step 1i) |
 | Salary sheet | Payroll month | Payable only |
 | ECR/ESIC file | Payroll month | Payable only |
 | Earning calendar | **Work** month (the credit's `creditDate`) | Every credit of that work month, HELD and FORFEITED included, with `status` and `payrollMonth` |
@@ -1441,7 +1500,8 @@ All four reports need `payroll.view_reports`, and their parameters are required.
 Label the month pickers "Payroll month" or "Work month" to match.
 
 **C-40 `GET /admin/payroll/reports/payslip`** (`workerId`, `month`)
-- The response: `{workerId, workerCode, workerName, yearMonth, earnings[], workerStatutory[], companyStatutory[], deductions[], totalGross, totalWorkerStatutory, totalCompanyStatutory, totalDeductions, totalToFunds, totalNet, lineItems[]}`.
+- The response: `{workerId, workerCode, workerName, yearMonth, earnings[], workerStatutory[], companyStatutory[], deductions[], totalGross, totalWorkerStatutory, totalCompanyStatutory, totalDeductions, totalToFunds, totalNet, totalPendingNet, totalReleasedNet, lineItems[]}`.
+- Step 1i added `totalPendingNet` (the net still Pending: Salary pay waiting for its month's release or the worker's exit) and `totalReleasedNet`. Each is its own month total rounded up to the paisa, so together they can differ from `totalNet` by a paisa. Show them as sent, as "of which Pending" and "of which Released" under the net.
 - Added:
   - `earnings[]`: `{payComponentId, name, kind, section, goesTo, amount}`;
   - `workerStatutory[]` and `companyStatutory[]`, each `{statutoryComponentId, categoryCode, name, amount}`;
@@ -1452,7 +1512,8 @@ Label the month pickers "Payroll month" or "Work month" to match.
 - **Show `companyStatutory[]` and `totalCompanyStatutory` in a separate "Paid by the company, for information" block** (decided 24 Dec, as in the setup mockup v3.4). The company pays them, so they never reduce the worker's `totalNet`.
 
 **C-41 `GET /admin/payroll/reports/salary-sheet`** (`companyId`, `month`)
-- Row: `{workerId, workerCode, workerName, creditDaysCount, totalGross, earnings[], totalToFunds, totalWorkerStatutory, totalCompanyStatutory, statutory[], totalDeductions, totalNet}`.
+- Row: `{workerId, workerCode, workerName, creditDaysCount, totalGross, earnings[], totalToFunds, totalWorkerStatutory, totalCompanyStatutory, statutory[], totalDeductions, totalNet, pendingNet, releasedNet}`.
+  - `pendingNet` and `releasedNet` were added by step 1i: the worker's net split by money state, each rounded up to the paisa on its own.
   - `statutory[]` is `{statutoryComponentId, categoryCode, name, paidBy, amount}`.
 - Removed: `totalGrossEarning`, `totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`.
 - `creditDaysCount` can be more than the days in the month, because late credits from earlier months are paid in this one.
@@ -1466,28 +1527,45 @@ Label the month pickers "Payroll month" or "Work month" to match.
 **C-38 `GET /admin/payroll/reports/earning-calendar`** (`workerId`, `month`)
 - Row: `{creditId, creditDate, payrollMonth, companyId, companyName, jobType, trial, status, gross, workerStatutory[], workerStatutoryTotal, fundTotal, deductions[], totalDeductionsApplied, net}`.
   - `jobType` takes the new credit types.
+  - `status` takes the money states of step 1i: HELD, PENDING, RELEASED, FORFEITED.
   - `deductions[]` now has `deductionTypeId` and `deductionTypeName`.
 - Removed: `employeePf`, `employeeEsic`, and `deductions[].type`.
 
-### 7.5 Month close: same path, new behaviour
+### 7.5 Month close: rebuilt in step 1i
 
-The endpoints are unchanged (`payroll.close_month`):
-- `GET /admin/payroll/month-close/{companyId}/{yearMonth}`;
-- `POST .../close-earnings`;
-- `POST .../close-fully`;
-- `POST .../challan-details`.
+All endpoints need `payroll.close_month`, the reads too. Base path `/admin/payroll/month-close`.
 
-What changed:
-- **A month must have ended (IST) before it can be closed.** Both closes give 422, for example: "December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027."
-- Both closes move credits by `payrollMonth`, and leave HELD credits alone.
-- A day approved after the earnings close, but before the full close, still counts in that month.
-- **The wrong state is still a 500** (`INTERNAL_ERROR`), not a 422:
-  - close-earnings needs the month OPEN;
-  - close-fully needs it EARNINGS_CLOSED.
+| Endpoint | What it does |
+|---|---|
+| `GET ?yearMonth=&state=&page=&size=` | **New in step 1i.** The month overview: a page of rows `{companyId, companyName, state, earningsClosedAt, earningsClosedBy, fullyClosedAt, pendingNet, releasedNet, pendingCredits}`, one per company with PENDING or RELEASED credits paid in the month. `yearMonth` is required. `state` (OPEN, EARNINGS_CLOSED, FULLY_CLOSED) filters; OPEN also matches a company with no close record. The order is fixed, highest `pendingNet` first, then `companyId`; a `sort` gives 400. `size` defaults to 100. A deleted company shows as "Unknown company" |
+| `GET /{companyId}/{yearMonth}` | One company's month. **Always 200** for a known company: a month with no close record is an OPEN view without `id`. 404 "Company not found" for an unknown or deleted company |
+| `POST /{companyId}/{yearMonth}/close-earnings` | **"Release last month"**: the month becomes EARNINGS_CLOSED, with the admin as `earningsClosedBy`, and every PENDING credit paid in it becomes RELEASED (`releaseKind` MONTH_RELEASE). HELD credits stay HELD. A repeat answers 200 with `changed: false` and `creditsReleased: 0`, keeping the first release's time and actor |
+| `POST /all-companies/{yearMonth}/close-earnings` | **New in step 1i: "Release all".** Releases the month for every company with credits paid in it whose month isn't released yet, deleted companies included, each in its own transaction. Answers `{yearMonth, companiesReleased, companiesAlreadyReleased, creditsReleased, failures: [{id, reason}]}` (`id` is the company's id; `companiesAlreadyReleased` is counted before the run). One failure never undoes the others. Safe to repeat |
+| `POST /{companyId}/{yearMonth}/close-fully` | The month becomes FULLY_CLOSED, with the admin as `fullyClosedBy`. **It touches no credit** (`creditsReleased: 0`). Never done automatically |
+| `POST /{companyId}/{yearMonth}/challan-details` | Unchanged: `{trrn?, challanNumber?, challanFiledAt?}`, at least one, and every call replaces all three. Answers the month view |
 
-  Enable each button only in the right state, and keep both disabled for the current and future months.
-- GET on a month never closed: 404 "No month-close record yet for this company and month - nothing has been closed."
-- The response is unchanged: `{id, companyId, yearMonth, state, earningsClosedAt, fullyClosedAt, trrn, challanNumber, challanFiledAt, creditsAdvanced}`.
+**The month view** (every answer but the overview and Release all): `{id, companyId, yearMonth, state, earningsClosedAt, earningsClosedBy, fullyClosedAt, fullyClosedBy, trrn, challanNumber, challanFiledAt, pendingNet, releasedNet, pendingCredits, changed, creditsReleased}`.
+- Empty fields are left out: an OPEN month has no `id`, no times and no actors.
+- `earningsClosedBy` and `fullyClosedBy` are `{id, name, userType}`. System (`{"name": "System", "userType": "SYSTEM"}`, no `id`) means the nightly job released the month; a month released or fully closed before V82 also shows System.
+- `pendingNet` and `releasedNet` are net amounts: each worker's month total rounded up to the paisa, then added up. `pendingCredits` counts the PENDING credits.
+- `changed` is true when the call moved the month on; `creditsReleased` counts the credits it made RELEASED. On a read and on challan they are false and 0.
+- `creditsAdvanced` is gone: it is now `creditsReleased`.
+
+**Checks, in order:**
+- Release (one company): 404 "Company not found"; then 422 if the month hasn't ended (IST): "December 2026 hasn't ended yet, so it can't be released or closed. It can be released from 1 Jan 2027." Release all gives the same 422.
+- Close fully: 404 "Company not found"; the same 422 before the month has ended; then 200 with `changed: false` if it is already FULLY_CLOSED; then 422 before the month's billing day: "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then companies can still approve its attendance, and on billing day the system approves what is left."; then 422 if it isn't released yet: "December 2026 can't be fully closed yet: it hasn't been released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay."
+- The billing day is the month after, on the `BILLING_DAY` setting in force today (5 as seeded). Show the 422 as sent; don't work it out in the browser.
+- **No month close call answers 500 for a wrong state any more.**
+
+**What to do:**
+- Build the screen from the overview: a payroll month picker, the overview table, "Release…" on each OPEN row, "Release all…" with a confirm, and a company card from the month view with "Release…", "Close fully…" and the challan form ([docs/payroll-ui-guide.md](payroll-ui-guide.md) S7, mockup screen `close`).
+- Enable Release once the month has ended (IST) and the company's month is OPEN; enable Close fully when it is EARNINGS_CLOSED, and show the server's 422 before billing day.
+- Show `failures[]` of Release all in a table, with each `reason` as sent.
+- Drop the 404 "nothing has been closed" handling and the 500 workaround.
+
+```json
+{"id": "e1000000-0000-0000-0000-000000000001", "companyId": "c0000000-0000-0000-0000-000000000001", "yearMonth": "2026-11", "state": "EARNINGS_CLOSED", "earningsClosedAt": "2026-12-04T19:30:00Z", "earningsClosedBy": {"name": "System", "userType": "SYSTEM"}, "pendingNet": 0.00, "releasedNet": 46812.50, "pendingCredits": 0, "changed": false, "creditsReleased": 0}
+```
 
 ---
 
@@ -1554,7 +1632,7 @@ Every error uses the envelope from §1.4.
 | `CHECK_IN_CLOSED` | 422 | **New.** A check-in outside every shift's check-in window. Nothing is saved. |
 | `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time (also once the hourly job has flagged the day, while that flag waits for a decision), or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | A Payroll Setting has no value for a date. The old name is kept. |
-| `INTERNAL_ERROR` | 500 | Anything unexpected: "An unexpected error occurred". This includes month close in the wrong state. |
+| `INTERNAL_ERROR` | 500 | Anything unexpected: "An unexpected error occurred". Since step 1i, month close in the wrong state is a 200 (`changed: false`) or a 422, never a 500 (§7.5). |
 
 Calling a removed endpoint is expected to give 404 `NOT_FOUND` "No such endpoint". The one exception is `GET /admin/vacancies/type-field-config`: it now matches `GET /admin/vacancies/{id}`, so it gives 400 "Invalid value for parameter 'id'". Both results were worked out from the mappings, not run.
 
@@ -1612,7 +1690,7 @@ How to handle errors:
 | Payroll | Credits list and detail | `payroll.view_credits` |
 | Payroll | Anomalies list and resolve | `payroll.manage_anomalies` |
 | Payroll | Reports | `payroll.view_reports` |
-| Payroll | Month close | `payroll.close_month` |
+| Payroll | Month close: the overview, one company's month, Release, Release all, close fully, challan | `payroll.close_month` |
 | Deductions | List and GET; create and bulk; decide | `deduction.view`; `deduction.create`; `deduction.approve` |
 
 ### 10.3 Super Admin only
@@ -1754,10 +1832,10 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
   - every other type's trial counts **paid hours inside the shift**, from final days only, never overtime.
 - Trial days are normal credits with `trial: true`. The TRIAL credit type no longer exists.
 - In an **unpaid** trial, the credits stay **HELD**:
-  - when the worker passes the trial, they are **released** and paid in the next open payroll month;
+  - when the worker passes the trial, they become payable in the first payroll month that isn't fully closed: Daily, Hourly and Piece Rate pay becomes RELEASED at once, Salary pay PENDING (or RELEASED when that month is already released, or the worker has left);
   - if the assignment finishes without a pass, they become **FORFEITED**.
 - Month close leaves HELD credits alone, and the payslip doesn't count them.
-- In the UI: show the `trial` flag, and the HELD, released and forfeited states.
+- In the UI: show the `trial` flag and the money state: Held (trial), Pending, Released or Forfeited (§1.8).
 
 ### 11.10 Overtime is its own approval
 - Overtime is recorded only from a check-out.
@@ -1781,17 +1859,18 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 
 ### 11.12 Late credits go into the next open month
 - Each credit has two dates: `creditDate` (the work date) and `payrollMonth` (the month it is paid in).
-- A credit made after its work month was fully closed keeps its work date, but is paid in the **next month that isn't fully closed**. Examples: a late approval, or an unpaid trial passed later.
+- A credit made after its work month was fully closed keeps its work date, but is paid in the **next month that isn't fully closed**. Examples: a late approval, or an unpaid trial passed later. Salary pay is PENDING there until that month's release; in a month already released it starts RELEASED.
 - In the UI: show both dates. Filter the credits list by `payrollMonth` for payout views.
 
-### 11.13 Month close only after the month has ended
-- Close-earnings and close-fully give 422 until the month has ended (IST).
-- Both move credits by `payrollMonth`, and leave HELD credits alone.
-- A day approved between the earnings close and the full close still counts in that month.
-- In the UI: turn off both close buttons for the current and future months, and show each only in its right state (§7.5).
+### 11.13 Release and close only after the month has ended
+- Release (one company or all) and close fully give 422 until the month has ended (IST).
+- Release makes the month's PENDING credits RELEASED, by `payrollMonth`, and leaves HELD credits alone. Close fully touches no credit.
+- Close fully also waits for the month's billing day (`BILLING_DAY`, 5 as seeded) and for the release. Until billing day, companies can still approve the month's attendance; a day approved in a released month still counts in that month and starts RELEASED.
+- If nobody releases a month, the nightly job does on billing day. Nobody but an admin fully closes a month.
+- In the UI: turn off Release for the current and future months; enable Close fully once the month is released, and show the server's 422 before billing day (§7.5).
 
 ### 11.14 Reports and the payslip use the payroll month
-- The payslip, salary sheet and ECR/ESIC file use the **payroll month**, and count payable credits only.
+- The payslip, salary sheet and ECR/ESIC file use the **payroll month**, and count payable credits only: PENDING and RELEASED since step 1i.
 - The earning calendar uses the **work month**, and shows every credit with its `status` and `payrollMonth` (§7.4).
 - `creditDaysCount` on the salary sheet can be more than the days in the month.
 
@@ -1820,7 +1899,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 
 ## 12. Data after the deploy
 
-The user chose **keep and migrate**. The deploy is a normal one: migrations V66.1 and V67 to V80 run on Azure dev's existing data. V66.1 was added on 24 Dec, after the first deploy attempt stopped in V70 on a tester's Employee PF rate (20% from 13-Dec-2026, against the Statutory screen's 12%): it puts the old payroll rates and the old payroll setting back to their seed rows. The user confirmed that Azure dev's data is test data. Step 1h-4 added V81 the same day: the Billing day setting and two tables that the background jobs use. It changes no existing data.
+The user chose **keep and migrate**. The deploy is a normal one: migrations V66.1 and V67 to V80 run on Azure dev's existing data. V66.1 was added on 24 Dec, after the first deploy attempt stopped in V70 on a tester's Employee PF rate (20% from 13-Dec-2026, against the Statutory screen's 12%): it puts the old payroll rates and the old payroll setting back to their seed rows. The user confirmed that Azure dev's data is test data. Step 1h-4 added V81 the same day: the Billing day setting and two tables that the background jobs use. It changes no existing data. Step 1i adds V82: it maps the existing credits onto the money state, and deletes nothing (rows at the end of the table).
 
 | What | After the deploy |
 |---|---|
@@ -1837,12 +1916,16 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 | Deduction types and deductions (V71) | Food, Accommodation, Travel and Custom are seeded. Existing deductions point to the matching type. |
 | **Payroll credits, credit deductions, anomalies, month-close rows (V74)** | **All deleted, by design.** Each deduction's "applied" mark is reset, so it is applied again to the new credits. |
 | Permissions (V67 to V76) | §10.1 |
+| Credit statuses (V82, step 1i) | HELD and FORFEITED stay. Every other Daily, Hourly or Piece Rate credit becomes RELEASED (AT_ONCE, released when it was made). A Salary credit already moved on by a close, or paid in a month whose earnings were closed, becomes RELEASED (MONTH_RELEASE). Every other Salary credit becomes PENDING. Each credit gets `vacancyType` from its vacancy. `payrollMonthCloseId` is dropped |
+| Salary workers who have already left (V82) | Their assignments' PENDING credits become RELEASED (EXIT) at the deploy |
+| Month-close rows (V82) | Kept. Who released and who fully closed them shows as System |
 
 **Right after the deploy:**
 1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`), or everyone waits for the first nightly run at 01:00 (step 1h-4), which runs the same walk. It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
 2. Check the result's `problems` and `waiting` lists. No endpoint shows a nightly run's result, so press Retry now (safe at any time) to see the lists.
 3. No daily press is needed after that. Since step 1h-4, the nightly job runs the same walk every night at 01:00 India time. Press Retry now only to get the credits sooner.
 4. The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still pending from November 2026 or earlier (Billing day 5 has passed for December; `SYSTEM_APPROVED`, §1.7). It also silently approves every pending leave application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
+5. **The first nightly run after the V82 deploy releases November 2026 Salary pay** (and any older month still holding Pending pay) for every company that hasn't released it, with System as the actor (§1.8). December 2026 stays Pending until it is released. "Released" moves no money until the wallet exists.
 
 Azure keeps 7 days of automatic database backups.
 
@@ -1913,14 +1996,14 @@ Azure keeps 7 days of automatic database backups.
 | C-31 | `POST /admin/masterdata/skill-categories/{id}/status` | Same | `designations[]` loses the three flags |
 | C-32 | `GET /admin/workers/filter-options` | Same | `designations[]` loses the three flags |
 | C-33 | `POST /admin/payroll/credits/sweep` | Same | Optional since step 1h-4 (the nightly job runs it at 01:00): label it "Retry now". Show the result object (counters, problems, waiting). |
-| C-34 | `GET /admin/payroll/credits` | Same | New types; the `trial` and `payrollMonth` filters; the new money columns |
-| C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions` |
+| C-34 | `GET /admin/payroll/credits` | Same | New types; the `trial` and `payrollMonth` filters; the new money columns; since step 1i the money-state statuses, `vacancyType`, `releaseKind` and `releasedAt`, and no `payrollMonthCloseId` |
+| C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions`; the step 1i fields as in C-34 |
 | C-36 | `GET /admin/payroll/anomalies` | Same | Add MISSING_DOB |
 | C-37 | `POST /admin/payroll/anomalies/{id}/resolve` | Same | Add MISSING_DOB |
 | C-38 | `GET /admin/payroll/reports/earning-calendar` | Same | Work month. Statutory lines and deduction type names. |
 | C-39 | `GET /admin/payroll/reports/ecr-esic-file` | Same | Payroll month. One line per `fields[]` entry. |
-| C-40 | `GET /admin/payroll/reports/payslip` | Same | Payroll month; payable credits only. Lists built from the data, and the new totals. |
-| C-41 | `GET /admin/payroll/reports/salary-sheet` | Same | Payroll month. `earnings[]`, `statutory[]` and the new totals. |
+| C-40 | `GET /admin/payroll/reports/payslip` | Same | Payroll month; payable credits only. Lists built from the data, and the new totals, with `totalPendingNet` and `totalReleasedNet` since step 1i. |
+| C-41 | `GET /admin/payroll/reports/salary-sheet` | Same | Payroll month. `earnings[]`, `statutory[]` and the new totals, with `pendingNet` and `releasedNet` since step 1i. |
 | C-42 | `GET /admin/deductions` | Same, plus `GET /admin/payroll/deduction-types` | The `deductionTypeIds` filter. Show `deductionTypeName`. The sort keys changed. |
 | C-43 | `POST /admin/deductions` | Same | Send `deductionTypeId`, picked from the active types |
 | C-44 | `POST /admin/deductions/bulk` | Same | Send `deductionTypeId` |
@@ -1940,3 +2023,7 @@ Azure keeps 7 days of automatic database backups.
   - `POST /admin/payroll/statutory-categories`: create a category.
   - The Pay Structures form-rules, validate, Try it, copy-from, order and activation-check endpoints.
   - `POST /admin/payroll/settings/preview`.
+- **Month close (step 1i):**
+  - `GET /admin/payroll/month-close?yearMonth=`: the month overview.
+  - `POST /admin/payroll/month-close/all-companies/{yearMonth}/close-earnings`: Release all.
+  - The other month close endpoints keep their paths with new behaviour (§7.5).

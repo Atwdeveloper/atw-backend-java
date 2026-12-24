@@ -17,6 +17,8 @@ import in.anytimework.atwbackend.payroll.api.admin.dto.ResolveAnomalyRequest;
 import in.anytimework.atwbackend.payroll.credit.api.admin.AdminPayrollCreditController;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -138,7 +140,7 @@ class PayrollEngineAuthorizationIntegrationTest {
     /**
      * Last month by the application's IST clock: a month that has ended, so a month close called with it can only fail
      * on what each test checks (the permission, or the unknown company), never on the "only an ended month can be
-     * closed" rule (plan §18 AP-7).
+     * released or closed" rule (plan §18 AP-7).
      */
     private static YearMonth aMonth() {
         return YearMonth.now(ZoneId.of("Asia/Kolkata")).minusMonths(1);
@@ -164,7 +166,7 @@ class PayrollEngineAuthorizationIntegrationTest {
         // Random ids match nothing on the shared database: only the call's success is asserted, never a count.
         var response = actingAs(withPerm, () -> creditController.list(UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), Set.of(CreditType.SALARY_DAY, CreditType.WEEK_OFF_WORK),
-                Set.of(PayrollCreditStatus.HELD, PayrollCreditStatus.OPEN), true, LocalDate.of(2026, 10, 1),
+                Set.of(PayrollCreditStatus.HELD, PayrollCreditStatus.PENDING), true, LocalDate.of(2026, 10, 1),
                 LocalDate.of(2026, 10, 31), YearMonth.of(2026, 10), PageRequest.of(0, 20)));
 
         assertThat(response.success()).isTrue();
@@ -289,6 +291,65 @@ class PayrollEngineAuthorizationIntegrationTest {
                 .isInstanceOf(ResourceNotFoundException.class));
     }
 
+    /** Step 1i's month overview: the same permission as every month-close endpoint. */
+    @Test
+    void monthOverview_withoutCloseMonthPermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions();
+
+        actingAs(noPerms, () -> assertThatThrownBy(
+                () -> monthCloseController.list(aMonth(), null, PageRequest.of(0, 20)))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void monthOverview_withCloseMonthPermission_isAllowed() {
+        UUID withPerm = createStaffWithPermissions("payroll.close_month");
+
+        // A month no test uses has no credits, so the page is empty whatever else the shared database holds.
+        var response = actingAs(withPerm, () -> monthCloseController.list(YearMonth.of(2099, 1),
+                PayrollMonthCloseState.OPEN, PageRequest.of(0, 20)));
+
+        assertThat(response.success()).isTrue();
+        assertThat(response.data().content()).isEmpty();
+    }
+
+    @Test
+    void releaseForAllCompanies_withoutCloseMonthPermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions();
+
+        // A month that hasn't ended: were the check ever missing, nothing on the shared database would be released.
+        actingAs(noPerms, () -> assertThatThrownBy(
+                () -> monthCloseController.closeEarningsForAllCompanies(YearMonth.of(2099, 12)))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void releaseForAllCompanies_withCloseMonthPermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("payroll.close_month");
+
+        // A month that hasn't ended -> the 422 business rule, never AccessDeniedException; and nothing is released on
+        // the shared database.
+        actingAs(withPerm, () -> assertThatThrownBy(
+                () -> monthCloseController.closeEarningsForAllCompanies(YearMonth.of(2099, 12)))
+                .isInstanceOf(BusinessRuleException.class));
+    }
+
+    @Test
+    void closeFully_withoutCloseMonthPermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions();
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> monthCloseController.closeFully(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void closeFully_withCloseMonthPermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("payroll.close_month");
+
+        actingAs(withPerm, () -> assertThatThrownBy(() -> monthCloseController.closeFully(UUID.randomUUID(), aMonth()))
+                .isInstanceOf(ResourceNotFoundException.class));
+    }
+
     @Test
     void recordChallanDetails_withoutCloseMonthPermission_isRejected() {
         UUID noPerms = createStaffWithPermissions();
@@ -390,8 +451,9 @@ class PayrollEngineAuthorizationIntegrationTest {
             try {
                 monthCloseController.get(UUID.randomUUID(), aMonth());
             } catch (ResourceNotFoundException expected) {
-                // Expected business rejection for no month-close row yet - proves authorization passed, not denied.
+                // Expected business rejection for an unknown company - proves authorization passed, not denied.
             }
+            monthCloseController.list(YearMonth.of(2099, 1), null, PageRequest.of(0, 20));
             try {
                 anomalyController.resolve(UUID.randomUUID(), new ResolveAnomalyRequest(null));
             } catch (ResourceNotFoundException expected) {

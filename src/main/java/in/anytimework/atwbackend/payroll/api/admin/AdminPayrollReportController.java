@@ -47,8 +47,8 @@ public class AdminPayrollReportController {
             **Permission:** `payroll.view_reports`.
 
             One ATW slip per worker per month, aggregated across EVERY company/assignment this worker had a \
-            credit under this month - not per company. Only payable credits count (OPEN, EARNINGS_CLOSED, \
-            PENDING_WALLET_CREDIT): an unpaid trial's HELD credits and FORFEITED ones are left out.
+            credit under this month - not per company. Only payable credits count (PENDING, RELEASED): an \
+            unpaid trial's HELD credits and FORFEITED ones are left out.
 
             `month` is the payroll month: the slip holds the credits paid in that month. Normally those are the \
             days worked in it; a day of an earlier month credited (approved late, or an unpaid trial released) \
@@ -67,6 +67,9 @@ public class AdminPayrollReportController {
             - Totals (`totalGross`, `totalWorkerStatutory`, `totalCompanyStatutory`, `totalDeductions`, \
             `totalToFunds`, `totalNet`) and every list amount are month totals rounded up to the paisa, each on \
             its own; `lineItems` are the payable credit rows themselves (6 decimals), oldest work date first.
+            - `totalPendingNet` / `totalReleasedNet`: the net split by money state - still `PENDING` (Salary pay \
+            waiting for its month's release or the worker's exit) and `RELEASED` (officially credited). Each is \
+            rounded up on its own, so together they can differ from `totalNet` by a paisa.
 
             **404** when the worker doesn't exist.""")
     @Parameter(name = "workerId", description = "Worker id.")
@@ -107,9 +110,11 @@ public class AdminPayrollReportController {
             **Permission:** `payroll.view_reports`.
 
             Per company, that company's days only - one row per worker (ordered by worker code), totaled across \
-            that worker's payable credits for this company+month (HELD and FORFEITED left out). Each row has \
-            the earnings per (component, `goesTo`), the statutory amounts per (statutory row, `paidBy`), and the \
-            totals; every amount is rounded up to the paisa.
+            that worker's payable credits for this company+month (`PENDING` and `RELEASED`; HELD and FORFEITED \
+            left out). Each row has the earnings per (component, `goesTo`), the statutory amounts per (statutory \
+            row, `paidBy`), and the totals, with the net split into `pendingNet` (Salary pay waiting for its \
+            month's release or the worker's exit) and `releasedNet`; every amount is rounded up to the paisa, \
+            each on its own.
 
             `month` is the payroll month: the credits paid in that month, including any day of an earlier month \
             credited after that month was fully closed (see the pay slip). So `creditDaysCount` (distinct work \

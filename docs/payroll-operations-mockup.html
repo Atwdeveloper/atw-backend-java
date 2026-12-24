@@ -121,17 +121,18 @@ pre.json{background:#111827;color:#e5e7eb;border-radius:9px;padding:10px 12px;fo
 .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 12px;margin:6px 0}
 tr.click{cursor:pointer}
 tr.click:hover td{background:#f8f9fb}
+tr.sel td{background:#eef4ff}
 </style>
 </head>
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example data only (made-up names). Nothing here is live or saved. Refresh the page to start again. This dark bar belongs to the mockup: don’t copy it into the app.</span>
-  <span>Companion to <code>docs/payroll-redesign-mockup.html</code> · Mockup v1.0 (24 Dec 2026: matches what is built up to step 1h-4) · "Now" in this mockup = 23-Dec-2026 11:00 IST (the app uses the server’s time)</span>
+  <span>Companion to <code>docs/payroll-redesign-mockup.html</code> · Mockup v1.1 (24 Dec 2026: matches what is built up to step 1i) · "Now" in this mockup = 23-Dec-2026 11:00 IST (the app uses the server’s time) · <button class="btn sm" data-act="whatsnew">What changed in v1.1</button></span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
   <aside class="nav" id="nav">
-    <div class="brand">ATW Admin<small>Attendance and payroll operations mockup v1.0</small></div>
+    <div class="brand">ATW Admin<small>Attendance and payroll operations mockup v1.1</small></div>
     <h4>Attendance</h4>
     <a data-screen="aq">Approvals queue <span class="badge b-amber" id="navcount"></span></a>
     <a data-screen="day">Attendance day</a>
@@ -146,9 +147,10 @@ tr.click:hover td{background:#f8f9fb}
     <h4>Masterdata</h4>
     <a data-screen="desig">Designation pay settings <span class="badge b-grey">SA</span></a>
     <div class="navfoot small muted">SA = only Super Admin can change it.
-      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day.</div>
+      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
       <div style="margin-top:12px"><b>Setup mockup</b><br><a href="payroll-redesign-mockup.html">Payroll setup screens →</a><br>Pay Structures, statutory, deduction types, settings, the vacancy pay part and the payslip.</div>
+      <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v1.1</a></div>
       <div style="margin-top:12px"><b>Signed in as</b> Nisha Bhatt (a made-up admin; a second admin, Harsh Gupta, can approve too).
         <label class="f" for="role">Mockup: permissions of this admin</label>
         <select id="role" data-chg="role"><option value="full">Super Admin (all permissions)</option><option value="payroll">All permissions, not Super Admin</option><option value="view">attendance.view only</option></select>
@@ -163,7 +165,7 @@ tr.click:hover td{background:#f8f9fb}
 <script>
 'use strict';
 /* =====================================================================================
-   ATW attendance and payroll operations: clickable mockup (v1.0, 24 Dec 2026: matches what is built up to step 1h-4).
+   ATW attendance and payroll operations: clickable mockup (v1.1, 24 Dec 2026: matches what is built up to step 1i).
    Companion to docs/payroll-redesign-mockup.html (the setup screens): the same design kit and the same patterns.
    Example data only: every name, id and time is made up. Field names, codes and messages are the server's
    (docs/attendance-api.md and the code). The app shows what the API sends: it never works out overtime, units,
@@ -202,9 +204,9 @@ const localToInstant = v => v ? at(v.slice(0, 10), v.slice(11, 16)) : null; // a
 const instantToLocal = iso => iso ? istIso(iso).slice(0, 16) : '';
 const NOW_LOCAL = instantToLocal(NOW); // the inputs' max: only past times (a plain input limit, not a rule check)
 
-/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) since
-   24 Dec 2026 and step 1h-4 (V81) since the same day. "Coming later (step)" = designed, not built: there is no API for
-   it, so the app shows no button for it. Same badges as the setup mockup. */
+/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) and
+   step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy. "Coming later (step)" = designed, not built:
+   there is no API for it, so the app shows no button for it. Same badges as the setup mockup. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
 /* The permission and the calls behind a screen, for the frontend developer (paths under /api/v1/admin). */
@@ -1373,17 +1375,23 @@ const YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CREDIT_TYPES = ['DAY', 'SALARY_DAY', 'OVERTIME', 'WEEK_OFF_WORK', 'FESTIVAL_WORK', 'CORRECTION']; // the API's order
 const CREDIT_TYPE_LABEL = {DAY: 'Day', SALARY_DAY: 'Salary day', OVERTIME: 'Overtime', WEEK_OFF_WORK: 'Week-off work', FESTIVAL_WORK: 'Festival work', CORRECTION: 'Correction'};
 const CREDIT_TYPE_LATER = {FESTIVAL_WORK: true, CORRECTION: true}; // valid filter values, but nothing makes them yet (Phase 2): no chip
-const CREDIT_STATUSES = ['HELD', 'OPEN', 'EARNINGS_CLOSED', 'PENDING_WALLET_CREDIT', 'FORFEITED'];
-const CREDIT_STATUS_LABEL = {HELD: 'Pending trial', OPEN: 'Open', EARNINGS_CLOSED: 'Earnings closed', PENDING_WALLET_CREDIT: 'Pending wallet credit', FORFEITED: 'Not paid (trial failed)'};
-const CREDIT_STATUS_BADGE = {HELD: 'b-amber', OPEN: 'b-blue', EARNINGS_CLOSED: 'b-blue', PENDING_WALLET_CREDIT: 'b-green', FORFEITED: 'b-red'};
+const CREDIT_STATUSES = ['HELD', 'PENDING', 'RELEASED', 'FORFEITED']; // a credit's money state (step 1i), in the API's order
+const CREDIT_STATUS_LABEL = {HELD: 'Held (trial)', PENDING: 'Pending', RELEASED: 'Released', FORFEITED: 'Forfeited'};
+const CREDIT_STATUS_BADGE = {HELD: 'b-grey', PENDING: 'b-amber', RELEASED: 'b-green', FORFEITED: 'b-red'}; // neutral, warning, success, danger
 const CREDIT_STATUS_HELP = {
   HELD: 'Made before the worker passed an unpaid trial (in the trial window or after it): held until the trial is passed, and not paid if the assignment finishes first (it ends, or its vacancy reaches its end date). Left out of the pay slip, the salary sheet and the ECR.',
-  OPEN: 'Earned in a payroll month that is still open.',
-  EARNINGS_CLOSED: 'Its payroll month’s earnings are closed (stage 1 of the month close).',
-  PENDING_WALLET_CREDIT: 'Its payroll month is fully closed: it waits to be paid into the wallet (the wallet isn’t built yet).',
+  PENDING: 'Salary pay waiting for its month’s release (“Release last month” on Month close, from the 1st; if nobody does it, the nightly job releases it on billing day). If the worker leaves first, it is released at exit. Counted in the pay slip, the salary sheet and the ECR.',
+  RELEASED: 'Officially credited: Daily, Hourly and Piece Rate pay the moment it is credited, Salary pay when its month is released or the worker leaves. It moves no money yet: the wallet comes later.',
   FORFEITED: 'A held credit that is not paid: the assignment finished (it ended, or its vacancy reached its end date) before the unpaid trial was passed. Kept for the record.'
 };
-const PAYABLE = {OPEN: true, EARNINGS_CLOSED: true, PENDING_WALLET_CREDIT: true}; // what the pay slip, salary sheet and ECR count
+const PAYABLE = {PENDING: true, RELEASED: true}; // what the pay slip, salary sheet and ECR count
+// How a RELEASED credit was released (releaseKind; left out unless RELEASED).
+const RELEASE_KINDS = ['AT_ONCE', 'MONTH_RELEASE', 'EXIT'];
+const RELEASE_KIND_LABEL = {AT_ONCE: 'At once', MONTH_RELEASE: 'With the month', EXIT: 'At exit'};
+const RELEASE_KIND_HELP = {AT_ONCE: 'Daily, Hourly or Piece Rate pay: released when it was credited (or when the unpaid trial was passed).',
+  MONTH_RELEASE: 'Salary pay released with its payroll month (“Release last month”, or the nightly job on billing day).',
+  EXIT: 'Salary pay released when the worker left (the assignment ended, or its vacancy reached its end date).'};
+const releaseText = c => c.releaseKind ? '<span title="' + esc(RELEASE_KIND_HELP[c.releaseKind]) + '">' + RELEASE_KIND_LABEL[c.releaseKind] + '</span> · ' + whenText(c.releasedAt) : '—';
 const SECTIONS = ['PAY_RATE_BREAKUP', 'BENEFITS', 'EXTRA_PAY'];
 const SEC_LABEL = {PAY_RATE_BREAKUP: 'Pay Rate Breakup', BENEFITS: 'Benefits', EXTRA_PAY: 'Extra Pay'};
 const credBadge = s => '<span class="badge ' + CREDIT_STATUS_BADGE[s] + '" title="' + esc(CREDIT_STATUS_HELP[s]) + '">' + CREDIT_STATUS_LABEL[s] + '</span>';
@@ -1465,58 +1473,60 @@ const PAY_TPL = {
     gross: 950, wst: 63.75, cst: 105.3, fund: 0, ded: 0, net: 886.25}
 };
 // The credits: n, assignment, work date, credit type, lines (PAY_TPL), status, trial, payroll month, made at (IST),
-// attendance row, the month close that moved it (company|month). trial is the window label: a 24-hour trial on an
+// attendance row, and for a held credit released later the credit whose making released it (the trial was passed that
+// day). The status is the money state (step 1i): Daily, Hourly and Piece Rate pay is RELEASED at once; Anita's Salary
+// days wait as PENDING until December is released. trial is the window label: a 24-hour trial on an
 // 8-paid-hour shift is a 4-day window from day 1 (Sameer's 23-26 Nov). Pooja's 21 Dec (day 1 was 1 Dec) and Prakash's
 // 28 Nov (day 1 was 10 Nov) fall after their windows, so they say false; they are still held, as holding depends only
 // on the unpaid trial not being passed yet.
 const CREDIT_SEED = [
-  [1, 'a01', '2026-12-01', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-01 19:00:04', att(1), null],
-  [2, 'a01', '2026-12-02', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-02 18:04:05', att(2), null],
-  [3, 'a01', '2026-12-03', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-03 18:02:04', att(3), null],
-  [4, 'a01', '2026-12-04', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-04 18:06:05', att(4), null],
-  [5, 'a01', '2026-12-05', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-05 18:01:04', att(5), null],
-  [6, 'a01', '2026-12-07', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-07 18:03:04', att(6), null],
-  [7, 'a01', '2026-12-08', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-08 18:05:05', att(7), null],
-  [8, 'a01', '2026-12-10', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-10 18:02:04', att(9), null],
-  [9, 'a01', '2026-12-11', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-11 19:30:05', att(10), null],
-  [10, 'a01', '2026-12-11', 'OVERTIME', 'OT60', 'OPEN', false, '2026-12', '2026-12-12 10:00:04', att(10), null],
-  [11, 'a01', '2026-12-12', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-12 18:00:04', att(11), null],
-  [12, 'a01', '2026-12-14', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-14 18:03:05', att(12), null],
-  [13, 'a01', '2026-12-16', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-16 18:01:04', att(14), null],
-  [14, 'a01', '2026-12-17', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-17 18:04:05', att(15), null],
-  [15, 'a01', '2026-12-18', 'DAY', 'P471', 'OPEN', false, '2026-12', '2026-12-19 10:05:04', att(16), null],
-  [16, 'a01', '2026-12-19', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-19 18:02:04', att(17), null],
-  [17, 'a01', '2026-12-21', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-21 20:00:05', att(18), null],
-  [18, 'a01', '2026-12-22', 'DAY', 'DF', 'OPEN', false, '2026-12', '2026-12-22 18:03:04', att(19), null],
-  [19, 'a02', '2026-12-21', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-21 18:00:04', att(21), null],
-  [20, 'a03', '2026-12-15', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-16 12:00:04', att(23), null],
-  [21, 'a04', '2026-12-12', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-12 18:01:04', att(44), null],
-  [22, 'a04', '2026-12-13', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-15 09:40:12', null, null],
-  [23, 'a04', '2026-12-14', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-14 18:00:04', att(45), null],
-  [24, 'a04', '2026-12-15', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-15 18:03:05', att(46), null],
-  [25, 'a04', '2026-12-16', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-16 18:02:04', att(47), null],
-  [26, 'a04', '2026-12-17', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-17 18:01:04', att(48), null],
-  [27, 'a04', '2026-12-18', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-18 18:04:05', att(49), null],
-  [28, 'a04', '2026-12-21', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-21 18:02:04', att(26), null],
-  [29, 'a04', '2026-12-22', 'SALARY_DAY', 'S', 'OPEN', false, '2026-12', '2026-12-22 18:00:04', att(27), null],
-  [30, 'a05', '2026-12-17', 'DAY', 'P502', 'OPEN', false, '2026-12', '2026-12-17 18:01:04', att(28), null],
+  [1, 'a01', '2026-12-01', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-01 19:00:04', att(1), null],
+  [2, 'a01', '2026-12-02', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-02 18:04:05', att(2), null],
+  [3, 'a01', '2026-12-03', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-03 18:02:04', att(3), null],
+  [4, 'a01', '2026-12-04', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-04 18:06:05', att(4), null],
+  [5, 'a01', '2026-12-05', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-05 18:01:04', att(5), null],
+  [6, 'a01', '2026-12-07', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-07 18:03:04', att(6), null],
+  [7, 'a01', '2026-12-08', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-08 18:05:05', att(7), null],
+  [8, 'a01', '2026-12-10', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-10 18:02:04', att(9), null],
+  [9, 'a01', '2026-12-11', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-11 19:30:05', att(10), null],
+  [10, 'a01', '2026-12-11', 'OVERTIME', 'OT60', 'RELEASED', false, '2026-12', '2026-12-12 10:00:04', att(10), null],
+  [11, 'a01', '2026-12-12', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-12 18:00:04', att(11), null],
+  [12, 'a01', '2026-12-14', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-14 18:03:05', att(12), null],
+  [13, 'a01', '2026-12-16', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-16 18:01:04', att(14), null],
+  [14, 'a01', '2026-12-17', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-17 18:04:05', att(15), null],
+  [15, 'a01', '2026-12-18', 'DAY', 'P471', 'RELEASED', false, '2026-12', '2026-12-19 10:05:04', att(16), null],
+  [16, 'a01', '2026-12-19', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-19 18:02:04', att(17), null],
+  [17, 'a01', '2026-12-21', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-21 20:00:05', att(18), null],
+  [18, 'a01', '2026-12-22', 'DAY', 'DF', 'RELEASED', false, '2026-12', '2026-12-22 18:03:04', att(19), null],
+  [19, 'a02', '2026-12-21', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-21 18:00:04', att(21), null],
+  [20, 'a03', '2026-12-15', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-16 12:00:04', att(23), null],
+  [21, 'a04', '2026-12-12', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-12 18:01:04', att(44), null],
+  [22, 'a04', '2026-12-13', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-15 09:40:12', null, null],
+  [23, 'a04', '2026-12-14', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-14 18:00:04', att(45), null],
+  [24, 'a04', '2026-12-15', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-15 18:03:05', att(46), null],
+  [25, 'a04', '2026-12-16', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-16 18:02:04', att(47), null],
+  [26, 'a04', '2026-12-17', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-17 18:01:04', att(48), null],
+  [27, 'a04', '2026-12-18', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-18 18:04:05', att(49), null],
+  [28, 'a04', '2026-12-21', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-21 18:02:04', att(26), null],
+  [29, 'a04', '2026-12-22', 'SALARY_DAY', 'S', 'PENDING', false, '2026-12', '2026-12-22 18:00:04', att(27), null],
+  [30, 'a05', '2026-12-17', 'DAY', 'P502', 'RELEASED', false, '2026-12', '2026-12-17 18:01:04', att(28), null],
   [31, 'a06', '2026-12-21', 'DAY', 'PR38', 'HELD', false, '2026-12', '2026-12-21 18:10:04', att(30), null],
-  [32, 'a07', '2026-12-20', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-20 18:01:04', att(32), null],
-  [33, 'a07', '2026-12-22', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-22 18:00:04', att(33), null],
-  [34, 'a09', '2026-12-22', 'DAY', 'P538', 'OPEN', false, '2026-12', '2026-12-22 17:58:04', att(35), null],
-  [35, 'a10', '2026-12-22', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-23 09:15:04', att(36), null],
-  [36, 'a15', '2026-12-22', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-22 18:01:04', att(41), null],
+  [32, 'a07', '2026-12-20', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-20 18:01:04', att(32), null],
+  [33, 'a07', '2026-12-22', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-22 18:00:04', att(33), null],
+  [34, 'a09', '2026-12-22', 'DAY', 'P538', 'RELEASED', false, '2026-12', '2026-12-22 17:58:04', att(35), null],
+  [35, 'a10', '2026-12-22', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-23 09:15:04', att(36), null],
+  [36, 'a15', '2026-12-22', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-22 18:01:04', att(41), null],
   [37, 'a16', '2026-11-28', 'DAY', 'D', 'FORFEITED', false, '2026-11', '2026-11-28 18:02:04', att(43), null],
-  [38, 'x1', '2026-11-23', 'DAY', 'D', 'PENDING_WALLET_CREDIT', true, '2026-11', '2026-11-23 18:02:04', 'x1-1', 'CO1|2026-11'],
-  [39, 'x1', '2026-11-24', 'DAY', 'D', 'PENDING_WALLET_CREDIT', true, '2026-11', '2026-11-24 18:01:05', 'x1-2', 'CO1|2026-11'],
-  [40, 'x1', '2026-11-25', 'DAY', 'D', 'PENDING_WALLET_CREDIT', true, '2026-11', '2026-11-25 18:03:04', 'x1-3', 'CO1|2026-11'],
-  [41, 'x1', '2026-11-26', 'DAY', 'D', 'PENDING_WALLET_CREDIT', true, '2026-11', '2026-11-26 18:00:04', 'x1-4', 'CO1|2026-11'],
-  [42, 'x1', '2026-11-27', 'DAY', 'D', 'OPEN', false, '2026-12', '2026-12-04 11:30:04', 'x1-5', null],
-  [43, 'x2', '2026-11-24', 'DAY', 'D', 'EARNINGS_CLOSED', false, '2026-11', '2026-11-24 23:02:04', 'x2-1', 'CO2|2026-11'],
-  [44, 'x2', '2026-11-25', 'DAY', 'D', 'EARNINGS_CLOSED', false, '2026-11', '2026-11-25 23:01:05', 'x2-2', 'CO2|2026-11'],
-  [45, 'x2', '2026-11-26', 'DAY', 'D', 'EARNINGS_CLOSED', false, '2026-11', '2026-11-26 23:00:04', 'x2-3', 'CO2|2026-11'],
-  [46, 'x2', '2026-11-27', 'DAY', 'D', 'EARNINGS_CLOSED', false, '2026-11', '2026-11-27 23:04:04', 'x2-4', 'CO2|2026-11'],
-  [47, 'x2', '2026-11-28', 'DAY', 'D', 'EARNINGS_CLOSED', false, '2026-11', '2026-11-28 23:02:05', 'x2-5', 'CO2|2026-11']
+  [38, 'x1', '2026-11-23', 'DAY', 'D', 'RELEASED', true, '2026-11', '2026-11-23 18:02:04', 'x1-1', 41],
+  [39, 'x1', '2026-11-24', 'DAY', 'D', 'RELEASED', true, '2026-11', '2026-11-24 18:01:05', 'x1-2', 41],
+  [40, 'x1', '2026-11-25', 'DAY', 'D', 'RELEASED', true, '2026-11', '2026-11-25 18:03:04', 'x1-3', 41],
+  [41, 'x1', '2026-11-26', 'DAY', 'D', 'RELEASED', true, '2026-11', '2026-11-26 18:00:04', 'x1-4', null],
+  [42, 'x1', '2026-11-27', 'DAY', 'D', 'RELEASED', false, '2026-12', '2026-12-05 15:30:04', 'x1-5', null],
+  [43, 'x2', '2026-11-24', 'DAY', 'D', 'RELEASED', false, '2026-11', '2026-11-24 23:02:04', 'x2-1', null],
+  [44, 'x2', '2026-11-25', 'DAY', 'D', 'RELEASED', false, '2026-11', '2026-11-25 23:01:05', 'x2-2', null],
+  [45, 'x2', '2026-11-26', 'DAY', 'D', 'RELEASED', false, '2026-11', '2026-11-26 23:00:04', 'x2-3', null],
+  [46, 'x2', '2026-11-27', 'DAY', 'D', 'RELEASED', false, '2026-11', '2026-11-27 23:04:04', 'x2-4', null],
+  [47, 'x2', '2026-11-28', 'DAY', 'D', 'RELEASED', false, '2026-11', '2026-11-28 23:02:05', 'x2-5', null]
 ];
 // Employee PF already taken in the credit's payroll month when it was made (the snapshot's alreadyThisMonth).
 const PF_ALREADY = {1: 0, 2: 60, 3: 120, 4: 180, 5: 240, 6: 300, 7: 360, 8: 420, 9: 480, 10: 540, 11: 540, 12: 600, 13: 660, 14: 720, 15: 780, 16: 832.333333, 17: 892.333333, 18: 952.333333, 19: 0, 20: 0, 21: 0, 22: 129.83671, 23: 64.918355, 24: 194.755065, 25: 259.67342, 26: 324.591775, 27: 389.51013, 28: 454.428485, 29: 519.34684, 30: 0, 31: 0, 32: 0, 33: 60, 34: 0, 35: 0, 36: 0, 37: 0, 38: 0, 39: 60, 40: 120, 41: 180, 42: 0, 43: 0, 44: 60, 45: 120, 46: 180, 47: 240};
@@ -1592,24 +1602,29 @@ function paySeed() {
       const made = ist(s[8].slice(0, 16));
       return {n: s[0], id: uid('cr', s[0]), k: s[1], date: s[2], type: s[3], tpl: s[4], status: s[5], trial: s[6], pm: s[7],
         createdAt: made.slice(0, 17) + s[8].slice(17) + '.' + String(s[0] * 104729 % 1000000).padStart(6, '0') + 'Z',
-        att: /^x\d-\d$/.test(s[9]) ? uid('att', 500 + 10 * +s[9][1] + +s[9].slice(3)) : s[9], close: s[10]}; // x1-1: a day not in this mockup
+        att: /^x\d-\d$/.test(s[9]) ? uid('att', 500 + 10 * +s[9][1] + +s[9].slice(3)) : s[9], // x1-1: a day not in this mockup
+        vacancyType: payVac(s[1]).type, relBy: s[10], kind: s[5] === 'RELEASED' ? 'AT_ONCE' : null, releasedAt: null};
     }),
     closes: {
-      'CO1|2026-11': {id: uid('mc', 1), co: 'CO1', ym: '2026-11', state: 'FULLY_CLOSED', earningsClosedAt: ist('2026-12-01 10:05'), fullyClosedAt: ist('2026-12-03 11:20'),
-        trrn: '9990012345678', challanNumber: 'CHN-2026-11-0042', challanFiledAt: '2026-12-05'},
-      'CO2|2026-11': {id: uid('mc', 2), co: 'CO2', ym: '2026-11', state: 'EARNINGS_CLOSED', earningsClosedAt: ist('2026-12-02 16:40'), fullyClosedAt: null,
-        trrn: null, challanNumber: null, challanFiledAt: null}},
+      // Released by Harsh Gupta on 1 Dec; fully closed by Nisha Bhatt on its billing day (5 Dec), the first day it could be.
+      'CO1|2026-11': {id: uid('mc', 1), co: 'CO1', ym: '2026-11', state: 'FULLY_CLOSED', earningsClosedAt: ist('2026-12-01 10:05'), earningsClosedBy: 'HG',
+        fullyClosedAt: ist('2026-12-05 11:20'), fullyClosedBy: 'ME', trrn: '9990012345678', challanNumber: 'CHN-2026-11-0042', challanFiledAt: '2026-12-05'},
+      // Nobody released Lakeview's November, so the nightly job did on its billing day (5 Dec, 01:00): by System.
+      'CO2|2026-11': {id: uid('mc', 2), co: 'CO2', ym: '2026-11', state: 'EARNINGS_CLOSED', earningsClosedAt: ist('2026-12-05 01:00'), earningsClosedBy: null,
+        fullyClosedAt: null, fullyClosedBy: null, trrn: null, challanNumber: null, challanFiledAt: null}},
     seqClose: 2,
     switches: SWITCH_SEED.map(s => ({id: uid('sw', s[0]), dk: s[1], cat: s[2], enabled: s[3], from: s[4], reason: s[5], by: s[6], at: ist(s[7]), status: 'ACTIVE'})),
     seqSwitch: SWITCH_SEED.length,
     caps: {D1: DESIGS.D1.cap, D2: DESIGS.D2.cap, D3: DESIGS.D3.cap}
   };
+  // A credit released at once was released when it was made; Sameer's held trial days when their day 4 was made.
+  DB.pay.credits.forEach(c => { if (c.kind) c.releasedAt = (c.relBy ? DB.pay.credits.find(x => x.n === c.relBy) : c).createdAt; });
 }
 function payState() {
   return {
     cred: {companyId: '', workerId: '', types: [], statuses: [], trial: '', from: '', to: '', payrollMonth: '', sort: 'creditDate,DESC', demo: '', open: null},
     sweep: {answer: 'today', running: false, res: null},
-    close: {coK: 'CO1', month: '2026-11', result: '', challanResult: '', demo: ''},
+    close: {coK: 'CO1', month: '2026-11', stateFilter: '', today: TODAY, result: '', allResult: '', challanResult: '', demo: ''},
     rep: {tab: 'slip', workerK: 'a01', month: '2026-12', calMonth: '2026-12', coK: 'CO1', coMonth: '2026-12', demo: ''},
     desig: {dk: 'D3', asOf: TODAY, result: '', capResult: '', demo: ''}
   };
@@ -1621,11 +1636,11 @@ function creditJson(c) {
   const t = PAY_TPL[c.tpl], a = payAsg(c.k), v = payVac(c.k);
   const o = {id: c.id, vacancyApplicationId: a.id, workerId: a.worker.id, companyId: COMPANIES[v.co].id};
   if (c.att) o.attendanceId = c.att; // none for a Salary week-off paid as a day off
-  Object.assign(o, {creditDate: c.date, payrollMonth: c.pm, creditType: c.type, trial: c.trial, status: c.status,
+  Object.assign(o, {creditDate: c.date, payrollMonth: c.pm, creditType: c.type, vacancyType: c.vacancyType, trial: c.trial, status: c.status,
     grossAmount: t.gross, workerStatutoryTotal: t.wst, companyStatutoryTotal: t.cst, fundTotal: t.fund, totalDeductionsApplied: t.ded,
     netAmount: t.net, minWageTopUp: 0, belowMinimumWage: false});
   if (c.type === 'OVERTIME') o.overtimeMinutes = 60;
-  if (c.close) o.payrollMonthCloseId = DB.pay.closes[c.close].id;
+  if (c.status === 'RELEASED') { o.releaseKind = c.kind; o.releasedAt = c.releasedAt; }
   o.createdAt = c.createdAt;
   return o;
 }
@@ -1684,7 +1699,8 @@ function creditDetailJson(c) {
 // Jackson's scale per field (see apiJson): credit money 6 decimals, ratePercent 4, report month figures 2, the
 // snapshot's saved numbers as saved (payRate 1000.0; alreadyThisMonth like a Java double).
 const CREDIT_MONEY = {grossAmount: 6, workerStatutoryTotal: 6, companyStatutoryTotal: 6, fundTotal: 6, totalDeductionsApplied: 6, netAmount: 6, minWageTopUp: 6, amount: 6, baseAmount: 6, ratePercent: 4};
-const REPORT_MONEY = {amount: 2, wages: 2, totalGross: 2, totalWorkerStatutory: 2, totalCompanyStatutory: 2, totalDeductions: 2, totalToFunds: 2, totalNet: 2};
+const REPORT_MONEY = {amount: 2, wages: 2, totalGross: 2, totalWorkerStatutory: 2, totalCompanyStatutory: 2, totalDeductions: 2, totalToFunds: 2, totalNet: 2,
+  totalPendingNet: 2, totalReleasedNet: 2, pendingNet: 2, releasedNet: 2};
 const CAL_MONEY = {gross: 6, amount: 6, workerStatutoryTotal: 6, fundTotal: 6, totalDeductionsApplied: 6, net: 6};
 const SNAP_ONE = {payRate: 1, units: 1, minimumDailyWage: 1, gstPercent: 1, normalHours: 1, bonusCeiling: 1};
 function creditScale(k, o) {
@@ -1702,7 +1718,7 @@ function payslipJson(k, month) {
   const o = {workerId: w.id, workerCode: w.workerCode, workerName: w.name, yearMonth: month};
   if (!fig || !items.length) {
     return Object.assign(o, {earnings: [], workerStatutory: [], companyStatutory: [], deductions: [], totalGross: 0, totalWorkerStatutory: 0, totalCompanyStatutory: 0,
-      totalDeductions: 0, totalToFunds: 0, totalNet: 0, lineItems: []});
+      totalDeductions: 0, totalToFunds: 0, totalNet: 0, totalPendingNet: 0, totalReleasedNet: 0, lineItems: []});
   }
   const st = s => ({statutoryComponentId: uid('sc', s[0]), categoryCode: STAT_ROWS[s[0]][0], name: STAT_ROWS[s[0]][1], amount: s[1]});
   return Object.assign(o, {
@@ -1710,7 +1726,7 @@ function payslipJson(k, month) {
     workerStatutory: fig.ws.map(st), companyStatutory: fig.cs.map(st),
     deductions: fig.ded.map(d => ({deductionId: FOOD.deductionId, deductionTypeId: FOOD.deductionTypeId, payslipName: FOOD.payslipName, reason: FOOD.reason, amount: d[1]})),
     totalGross: fig.t.gross, totalWorkerStatutory: fig.t.wst, totalCompanyStatutory: fig.t.cst, totalDeductions: fig.t.ded, totalToFunds: fig.t.fund, totalNet: fig.t.net,
-    lineItems: items.map(creditJson)});
+    totalPendingNet: netOf(items, 'PENDING'), totalReleasedNet: netOf(items, 'RELEASED'), lineItems: items.map(creditJson)});
 }
 function calendarJson(k, month) {
   return DB.pay.credits.filter(c => c.k === k && c.date.slice(0, 7) === month)
@@ -1726,12 +1742,12 @@ function calendarJson(k, month) {
 }
 function sheetJson(coK, month) {
   return (SHEET_FIG[coK + '|' + month] || []).map(r => {
-    const w = payAsg(r.k).worker;
+    const w = payAsg(r.k).worker, mine = DB.pay.credits.filter(c => c.k === r.k && payVac(c.k).co === coK && c.pm === month);
     return {workerId: w.id, workerCode: w.workerCode, workerName: w.name, creditDaysCount: r.days, totalGross: r.t.gross,
       earnings: r.earn.map(e => ({payComponentId: pcId(e[0], e[1]), name: COMP[e[1]][0], kind: COMP[e[1]][2], section: COMP[e[1]][3], goesTo: e[2], amount: e[3]})),
       totalToFunds: r.t.fund, totalWorkerStatutory: r.t.wst, totalCompanyStatutory: r.t.cst,
       statutory: r.stat.map(s => ({statutoryComponentId: uid('sc', s[0]), categoryCode: STAT_ROWS[s[0]][0], name: STAT_ROWS[s[0]][1], paidBy: STAT_ROWS[s[0]][2], amount: s[1]})),
-      totalDeductions: r.t.ded, totalNet: r.t.net};
+      totalDeductions: r.t.ded, totalNet: r.t.net, pendingNet: netOf(mine, 'PENDING'), releasedNet: netOf(mine, 'RELEASED')};
   });
 }
 function ecrJson(coK, month) {
@@ -1743,12 +1759,38 @@ function ecrJson(coK, month) {
     return o;
   });
 }
-function closeJson(row, advanced) {
-  const o = {id: row.id, companyId: COMPANIES[row.co].id, yearMonth: row.ym, state: row.state};
-  ['earningsClosedAt', 'fullyClosedAt', 'trrn', 'challanNumber', 'challanFiledAt'].forEach(k => { if (row[k] != null) o[k] = row[k]; });
-  o.creditsAdvanced = advanced || 0;
-  return o;
+/* Month close (step 1i). Pending and Released are net: per worker, the month total of their credits in that state,
+   rounded up to the paisa (3 decimals half-up, then up), then added up over the workers, as the reports do. */
+const upPaisa = x => Math.ceil(Math.round(x * 1000) / 10 - 1e-7) / 100;
+const netOf = (credits, status) => upPaisa(credits.filter(c => c.status === status).reduce((s, c) => s + PAY_TPL[c.tpl].net, 0));
+function monthMoney(coK, ym) {
+  const by = {};
+  DB.pay.credits.filter(c => payVac(c.k).co === coK && c.pm === ym && PAYABLE[c.status]).forEach(c => { (by[c.k] = by[c.k] || []).push(c); });
+  const ks = Object.keys(by), add = st => Math.round(ks.reduce((s, k) => s + netOf(by[k], st), 0) * 100) / 100;
+  return {pendingNet: add('PENDING'), releasedNet: add('RELEASED'), pendingCredits: ks.reduce((s, k) => s + by[k].filter(c => c.status === 'PENDING').length, 0), any: ks.length > 0};
 }
+const hasCredits = (coK, ym) => DB.pay.credits.some(c => payVac(c.k).co === coK && c.pm === ym); // any status
+const closeActor = by => by ? actor(by) : SYSTEM_ACTOR; // null = System: the nightly job (or a month released before step 1i)
+// PayrollMonthCloseView: a null field is left out; with no record it is an OPEN view without an id.
+function closeJson(coK, ym, changed, released) {
+  const row = DB.pay.closes[coK + '|' + ym], m = monthMoney(coK, ym), o = {};
+  if (row) o.id = row.id;
+  Object.assign(o, {companyId: COMPANIES[coK].id, yearMonth: ym, state: row ? row.state : 'OPEN'});
+  if (row && row.earningsClosedAt) Object.assign(o, {earningsClosedAt: row.earningsClosedAt, earningsClosedBy: closeActor(row.earningsClosedBy)});
+  if (row && row.fullyClosedAt) Object.assign(o, {fullyClosedAt: row.fullyClosedAt, fullyClosedBy: closeActor(row.fullyClosedBy)});
+  ['trrn', 'challanNumber', 'challanFiledAt'].forEach(k => { if (row && row[k] != null) o[k] = row[k]; });
+  return Object.assign(o, {pendingNet: m.pendingNet, releasedNet: m.releasedNet, pendingCredits: m.pendingCredits, changed: !!changed, creditsReleased: released || 0});
+}
+// The overview rows (GET /payroll/month-close): one per company with Pending or Released pay in the month, most Pending first.
+function overviewRows(ym, st) {
+  return Object.keys(COMPANIES).map(k => ({k, m: monthMoney(k, ym), row: DB.pay.closes[k + '|' + ym]})).filter(x => x.m.any).map(x => {
+    const o = {companyId: COMPANIES[x.k].id, companyName: COMPANIES[x.k].name, state: x.row ? x.row.state : 'OPEN'};
+    if (x.row && x.row.earningsClosedAt) Object.assign(o, {earningsClosedAt: x.row.earningsClosedAt, earningsClosedBy: closeActor(x.row.earningsClosedBy)});
+    if (x.row && x.row.fullyClosedAt) o.fullyClosedAt = x.row.fullyClosedAt;
+    return Object.assign(o, {pendingNet: x.m.pendingNet, releasedNet: x.m.releasedNet, pendingCredits: x.m.pendingCredits});
+  }).filter(o => !st || o.state === st).sort((a, b) => b.pendingNet - a.pendingNet || (a.companyId < b.companyId ? -1 : 1));
+}
+const CLOSE_MONEY = {pendingNet: 2, releasedNet: 2};
 const switchJson = r => ({id: r.id, enabled: r.enabled, effectiveFrom: r.from, reason: r.reason, status: r.status, createdBy: r.by ? actor(r.by) : SYSTEM_ACTOR, createdAt: r.at});
 function desigView(dk, asOf) {
   const d = DESIGS[dk];
@@ -1768,11 +1810,27 @@ function designationJson(dk) {
 }
 const enabledOn = (live, code, date) => { const r = live.filter(x => x.cat === code && x.from <= date).sort((a, b) => a.from < b.from ? -1 : 1).pop(); return r ? r.enabled : true; };
 const switchProblems = p => fail(422, BRV, p.length === 1 ? p[0].message : 'The change has ' + p.length + ' problems. Fix them and try again.', p);
-const notEndedText = ym => {
-  const next = ym.slice(5, 7) === '12' ? (+ym.slice(0, 4) + 1) + '-01-01' : ym.slice(0, 5) + String(+ym.slice(5, 7) + 1).padStart(2, '0') + '-01';
-  return monthLong(ym) + " hasn't ended yet, so it can't be closed. Its earnings can be closed from " + dText(next) + '.';
-};
-const monthEnded = ym => ym < TODAY.slice(0, 7); // a month has ended once today (IST) is in a later month
+// The month-close screen can pretend today is another day (mockup only); every other screen uses TODAY.
+const mcToday = () => state.close.today;
+const mcNow = () => mcToday() === TODAY ? NOW : at(mcToday(), '11:00');
+const BILLING_DAY = 5; // the Payroll Setting "Billing day" in force today (seeded 5; a whole number from 2 to 7)
+const nextMonthStart = ym => ym.slice(5, 7) === '12' ? (+ym.slice(0, 4) + 1) + '-01-01' : ym.slice(0, 5) + String(+ym.slice(5, 7) + 1).padStart(2, '0') + '-01';
+const billingDate = ym => nextMonthStart(ym).slice(0, 8) + String(BILLING_DAY).padStart(2, '0');
+const monthEnded = ym => ym < mcToday().slice(0, 7); // a month has ended once today (IST) is in a later month
+const notEndedText = ym => monthLong(ym) + " hasn't ended yet, so it can't be released or closed. It can be released from " + dText(nextMonthStart(ym)) + '.';
+const beforeBillingText = ym => monthLong(ym) + " can't be fully closed before its billing day, " + dText(billingDate(ym)) + ': until then companies can still approve its attendance, and on billing day the system approves what is left.';
+const notReleasedText = ym => monthLong(ym) + " can't be fully closed yet: it hasn't been released. Release it first (\"Release last month\"): that closes its earnings and releases its Salary pay.";
+// "Release last month" for one company: the same steps the server takes (state first, then the month's Pending pay).
+function releaseMonth(coK, ym, by) {
+  const key = coK + '|' + ym, when = mcNow();
+  const row = DB.pay.closes[key] || (DB.pay.closes[key] = {id: uid('mc', ++DB.pay.seqClose), co: coK, ym, state: 'OPEN', earningsClosedAt: null, earningsClosedBy: null,
+    fullyClosedAt: null, fullyClosedBy: null, trrn: null, challanNumber: null, challanFiledAt: null});
+  let changed = false;
+  if (row.state === 'OPEN') { Object.assign(row, {state: 'EARNINGS_CLOSED', earningsClosedAt: when, earningsClosedBy: by}); changed = true; }
+  const due = DB.pay.credits.filter(c => payVac(c.k).co === coK && c.pm === ym && c.status === 'PENDING');
+  due.forEach(c => Object.assign(c, {status: 'RELEASED', kind: 'MONTH_RELEASE', releasedAt: when}));
+  return closeJson(coK, ym, changed, due.length);
+}
 const NO_PERM = () => fail(403, 'ACCESS_DENIED', 'You do not have permission to perform this action');
 const INTERNAL = () => fail(500, 'INTERNAL_ERROR', 'An unexpected error occurred');
 const CREDIT_SORTS = ['createdAt', 'creditDate', 'creditType', 'netAmount', 'payrollMonth', 'status']; // SortValidation's set, as the message lists it
@@ -1833,24 +1891,48 @@ const payApi = {
     if (!can('payroll.run_sweep')) return NO_PERM();
     return state.sweep.answer === 'error' ? INTERNAL() : ok(sweepAnswer(state.sweep.answer));
   },
-  closeGet(coId, ym) {
+  closeList(p) { // GET /payroll/month-close?yearMonth&state&page&size
     if (!can('payroll.close_month')) return NO_PERM();
-    const coK = companyKeyById(coId), row = coK && DB.pay.closes[coK + '|' + ym];
-    return row ? ok(closeJson(row, 0)) : fail(404, NF, 'No month-close record yet for this company and month - nothing has been closed.');
+    if (!p.yearMonth) return fail(400, VE, "Missing parameter 'yearMonth'");
+    if (!YM_RE.test(p.yearMonth)) return fail(400, VE, "Invalid value for parameter 'yearMonth'");
+    if (p.state && MC_STATES.indexOf(p.state) < 0) return fail(400, VE, "Invalid value for parameter 'state'");
+    if (p.sort) return fail(400, VE, "The month overview has a fixed order (most Pending first) and can't be sorted.");
+    return ok(pageOf(overviewRows(p.yearMonth, p.state), p.page, p.size));
   },
-  closeStage(coId, ym, stage) { // stage 1: close-earnings; stage 2: close-fully
+  closeGet(coId, ym) { // always 200 for a known company: no record = an OPEN view without an id
+    if (!can('payroll.close_month')) return NO_PERM();
+    const coK = companyKeyById(coId);
+    return coK ? ok(closeJson(coK, ym)) : fail(404, NF, 'Company not found');
+  },
+  release(coId, ym) { // POST …/{companyId}/{yearMonth}/close-earnings: "Release last month"
     if (!can('payroll.close_month')) return NO_PERM();
     const coK = companyKeyById(coId);
     if (!coK) return fail(404, NF, 'Company not found');
     if (!monthEnded(ym)) return fail(422, BRV, notEndedText(ym));
-    const key = coK + '|' + ym, row = DB.pay.closes[key];
-    if (stage === 1 ? row && row.state !== 'OPEN' : !row || row.state !== 'EARNINGS_CLOSED') return INTERNAL(); // wrong state: a 500 today
-    const r = row || (DB.pay.closes[key] = {id: uid('mc', ++DB.pay.seqClose), co: coK, ym, state: 'OPEN', earningsClosedAt: null, fullyClosedAt: null, trrn: null, challanNumber: null, challanFiledAt: null});
-    const from = stage === 1 ? {OPEN: true} : {OPEN: true, EARNINGS_CLOSED: true};
-    const moved = DB.pay.credits.filter(c => payVac(c.k).co === coK && c.pm === ym && from[c.status]);
-    moved.forEach(c => { c.status = stage === 1 ? 'EARNINGS_CLOSED' : 'PENDING_WALLET_CREDIT'; c.close = key; });
-    if (stage === 1) Object.assign(r, {state: 'EARNINGS_CLOSED', earningsClosedAt: NOW}); else Object.assign(r, {state: 'FULLY_CLOSED', fullyClosedAt: NOW});
-    return ok(closeJson(r, moved.length));
+    return ok(releaseMonth(coK, ym, ME));
+  },
+  releaseAll(ym) { // POST …/all-companies/{yearMonth}/close-earnings: each company on its own
+    if (!can('payroll.close_month')) return NO_PERM();
+    if (!YM_RE.test(ym)) return fail(400, VE, "Invalid value for parameter 'yearMonth'");
+    if (!monthEnded(ym)) return fail(422, BRV, notEndedText(ym));
+    const released = k => { const r = DB.pay.closes[k + '|' + ym]; return !!r && r.state !== 'OPEN'; };
+    const already = Object.keys(COMPANIES).filter(released).length; // counted before the loop
+    let done = 0, credits = 0;
+    Object.keys(COMPANIES).filter(k => hasCredits(k, ym) && !released(k)).forEach(k => { const v = releaseMonth(k, ym, ME); if (v.changed) done++; credits += v.creditsReleased; });
+    const failures = state.close.demo === 'failall' ? [{id: uid('co', 903), reason: 'Unexpected error; see the server log.'}] : []; // mockup only: a company not in this mockup fails
+    return ok({yearMonth: ym, companiesReleased: done, companiesAlreadyReleased: already, creditsReleased: credits, failures});
+  },
+  closeFully(coId, ym) { // the server's order: company, month ended, (lock), already fully closed, billing day, released
+    if (!can('payroll.close_month')) return NO_PERM();
+    const coK = companyKeyById(coId);
+    if (!coK) return fail(404, NF, 'Company not found');
+    if (!monthEnded(ym)) return fail(422, BRV, notEndedText(ym));
+    const row = DB.pay.closes[coK + '|' + ym];
+    if (row && row.state === 'FULLY_CLOSED') return ok(closeJson(coK, ym, false, 0));
+    if (mcToday() < billingDate(ym)) return fail(422, BRV, beforeBillingText(ym));
+    if (!row || row.state === 'OPEN') return fail(422, BRV, notReleasedText(ym));
+    Object.assign(row, {state: 'FULLY_CLOSED', fullyClosedAt: mcNow(), fullyClosedBy: ME}); // no credit is touched
+    return ok(closeJson(coK, ym, true, 0));
   },
   challan(coId, ym, body) {
     if (!can('payroll.close_month')) return NO_PERM();
@@ -1860,7 +1942,7 @@ const payApi = {
     const coK = companyKeyById(coId), row = coK && DB.pay.closes[coK + '|' + ym];
     if (!row) return fail(404, NF, 'No month-close record yet for this company and month.');
     Object.assign(row, {trrn: body.trrn, challanNumber: body.challanNumber, challanFiledAt: body.challanFiledAt});
-    return ok(closeJson(row, 0));
+    return ok(closeJson(coK, ym));
   },
   report(kind, id, month) { // payslip and earning-calendar take workerId; salary-sheet and ecr-esic-file take companyId
     if (!can('payroll.view_reports')) return NO_PERM();
@@ -2004,19 +2086,21 @@ function renderCred() {
     h += '<div class="card"><div class="tablewrap"><table id="cr_table"><tr><th>Work date</th><th>Payroll month</th><th>Worker · company</th><th>Type</th><th>Status</th><th class="r">Gross</th><th class="r">Worker statutory</th><th class="r">Deductions</th><th class="r">To funds</th><th class="r">Net</th></tr>' +
       pg.content.map(c => '<tr class="click" data-act="cropen" data-id="' + c.id + '" data-cr="' + c.id + '"><td style="white-space:nowrap">' + weekday(c.creditDate) + ' ' + fmtDate(c.creditDate) + '</td><td style="white-space:nowrap">' + monthShort(c.payrollMonth) + (paidLater(c) ? ' ' + PAID_LATER : '') + '</td>' +
         '<td>' + esc(payAsg(keyByWorkerId(c.workerId)).worker.name) + '<div class="small muted">' + esc(payAsg(keyByWorkerId(c.workerId)).worker.workerCode) + ' · ' + esc(COMPANIES[companyKeyById(c.companyId)].name) + '</div></td><td style="white-space:nowrap">' + CREDIT_TYPE_LABEL[c.creditType] +
-        (c.overtimeMinutes ? ' <span class="small muted">' + c.overtimeMinutes + ' min</span>' : '') + (c.trial ? ' <span class="badge b-grey">trial</span>' : '') + '</td><td>' + credBadge(c.status) + '</td>' +
+        (c.overtimeMinutes ? ' <span class="small muted">' + c.overtimeMinutes + ' min</span>' : '') + (c.trial ? ' <span class="badge b-grey">trial</span>' : '') + '<div class="small muted">' + TYPE_LABEL[c.vacancyType] + ' job</div></td><td>' + credBadge(c.status) +
+        (c.releaseKind ? '<div class="small muted" style="white-space:nowrap">' + releaseText(c) + '</div>' : '') + '</td>' +
         '<td class="money">' + inrX(c.grossAmount) + '</td><td class="money">' + less(c.workerStatutoryTotal) + '</td><td class="money">' + less(c.totalDeductionsApplied) + '</td><td class="money">' + less(c.fundTotal) + '</td><td class="money"><b>' + inrX(c.netAmount) + '</b></td></tr>').join('') +
       '</table></div>' + pager(pg) +
       '<div class="small muted" style="margin-top:6px" id="cr_names">Names: the list sends <code>workerId</code> and <code>companyId</code> only. Resolve each distinct id once per page (this page: ' + pl(Object.keys(ws).length, 'worker', 'workers') + ', ' + pl(Object.keys(cs).length, 'company', 'companies') + '), never once per row. A backend follow-up will add the names to the list.</div></div>';
   }
-  h += '<div class="legend">' + CREDIT_STATUSES.map(s => credBadge(s) + ' ' + esc(CREDIT_STATUS_HELP[s])).join('<br>') + '<br>' + PAID_LATER + ' the payroll month differs from the work date’s month: worked earlier, credited after that month was fully closed.</div>';
+  h += '<div class="legend">' + CREDIT_STATUSES.map(s => credBadge(s) + ' ' + esc(CREDIT_STATUS_HELP[s])).join('<br>') + '<br>' + PAID_LATER + ' the payroll month differs from the work date’s month: worked earlier, credited after that month was fully closed.' +
+    '<br><b>Released</b> (under the badge, from <code>releaseKind</code> and <code>releasedAt</code>): ' + RELEASE_KINDS.map(k => '<b>' + RELEASE_KIND_LABEL[k] + '</b> ' + esc(RELEASE_KIND_HELP[k])).join(' ') + '</div>';
   return h + credApi(res);
 }
 function credApi(res) {
   const one = DB.pay.credits.find(c => c.n === 18);
   return apiBox([
     ['GET /api/v1/admin/payroll/credits?companyId&workerId&vacancyApplicationId&creditTypes&statuses&trial&creditDateFrom&creditDateTo&payrollMonth&page&size&sort', P('payroll.view_credits'),
-      'The credits, newest work date first (default sort ' + P('creditDate,DESC') + '; also ' + P('createdAt') + ', ' + P('creditType') + ', ' + P('netAmount') + ', ' + P('payrollMonth') + ', ' + P('status') + '). ' + P('creditTypes') + ' and ' + P('statuses') + ' repeat (' + P(esc('&statuses=HELD&statuses=OPEN')) + '); ' + P('trial') + ' is true or false; ' + P('creditDateFrom') + ' and ' + P('creditDateTo') + ' work alone too; ' + P('payrollMonth') + ' is yyyy-MM. 100 a page by default, at most 500.'],
+      'The credits, newest work date first (default sort ' + P('creditDate,DESC') + '; also ' + P('createdAt') + ', ' + P('creditType') + ', ' + P('netAmount') + ', ' + P('payrollMonth') + ', ' + P('status') + '). ' + P('creditTypes') + ' and ' + P('statuses') + ' repeat (' + P(esc('&statuses=HELD&statuses=PENDING')) + '); ' + P('trial') + ' is true or false; ' + P('creditDateFrom') + ' and ' + P('creditDateTo') + ' work alone too; ' + P('payrollMonth') + ' is yyyy-MM. 100 a page by default, at most 500.'],
     ['GET /api/v1/admin/payroll/credits/{id}', P('payroll.view_credits'), 'One credit with everything saved with it: ' + P('versions') + ', ' + P('earnings') + ', ' + P('statutory') + ', ' + P('deductions') + ' and the ' + P('snapshot') + '.'],
     ['GET /api/v1/admin/workers/{id} · GET /api/v1/admin/companies/{id}', P('workers.view') + ' · ' + P('company.view'), 'The names: the list sends ids only. Resolve each distinct id once per page and keep it; never one call per row.']],
     [quote(400, VE, "Cannot sort by 'workerName'. Allowed fields: createdAt, creditDate, creditType, netAmount, payrollMonth, status"),
@@ -2025,7 +2109,8 @@ function credApi(res) {
     [['GET /api/v1/admin/payroll/credits (the filters above)', res.body, creditScale], ['GET /api/v1/admin/payroll/credits/{id} (Meena, 22 Dec)', ok(creditDetailJson(one)).body, creditScale]],
     ['Money comes with 6 decimals (' + P('"netAmount": 886.250000') + ') and ' + P('ratePercent') + ' with 4. Show 2 decimals and never add rows up: each credit’s totals are fields of the credit.',
       'Work date (' + P('creditDate') + ') is the day worked; ' + P('payrollMonth') + ' is the month it is paid in. When they differ, show “paid later”: a day credited after its month was fully closed counts in the next month that isn’t fully closed.',
-      'Statuses: ' + P('HELD') + ' (pending trial), ' + P('OPEN') + ', ' + P('EARNINGS_CLOSED') + ', ' + P('PENDING_WALLET_CREDIT') + ', ' + P('FORFEITED') + ' (not paid: trial failed). The wallet isn’t built, so nothing moves past ' + P('PENDING_WALLET_CREDIT') + ' yet.',
+      'Statuses, the money state (step 1i): ' + P('HELD') + ' Held (trial), ' + P('PENDING') + ' Pending (Salary pay waiting for its month’s release or the worker’s exit), ' + P('RELEASED') + ' Released (officially credited; it moves no money until the wallet exists), ' + P('FORFEITED') + ' Forfeited (the unpaid trial failed). Any other value answers 400.',
+      'Each row sends ' + P('vacancyType') + ' (' + P('SALARY') + ', ' + P('DAILY') + ', ' + P('HOURLY') + ', ' + P('PIECE_RATE') + ': only Salary pay waits) and, once ' + P('RELEASED') + ', ' + P('releaseKind') + ' (' + RELEASE_KINDS.map(k => P(k) + ' ' + RELEASE_KIND_LABEL[k]).join(', ') + ') and ' + P('releasedAt') + '.',
       'Rows with the same sort value (the same work date) come in no fixed order. For a steady order send a second sort: ' + P(esc('sort=creditDate,DESC&sort=createdAt,DESC')) + '.',
       P('FESTIVAL_WORK') + ' and ' + P('CORRECTION') + ' are valid filter values, but nothing makes them yet (Phase 2): hide them. A Coming-later item gets no button or placeholder, not even a disabled one.',
       'Backend follow-up (not built): the worker’s and company’s names on each row. Until then, resolve them once per page.']);
@@ -2039,7 +2124,8 @@ function renderCredDetail() {
   const c = res.body.data, k = keyByWorkerId(c.workerId), coK = companyKeyById(c.companyId), dayRow = c.attendanceId && attById(c.attendanceId);
   h += '<div class="card" id="cr_head"><div class="row"><h3 style="margin:0">' + esc(workerText(k)) + ' · ' + CREDIT_TYPE_LABEL[c.creditType] + ' · ' + weekday(c.creditDate) + ' ' + fmtDate(c.creditDate) + '</h3>' + credBadge(c.status) +
     (c.trial ? '<span class="badge b-grey">trial day</span>' : '') + (paidLater(c) ? PAID_LATER : '') + '</div><div class="small muted" style="margin-top:4px">' + esc(CREDIT_STATUS_HELP[c.status]) + '</div></div>';
-  if (c.status === 'HELD') h += '<div class="box b-warn" id="cr_trial">Held: made before the worker passed an unpaid trial. It is paid once the worker passes the trial; if the assignment finishes first (it ends, or its vacancy reaches its end date), it becomes “Not paid (trial failed)”. Until then the pay slip, the salary sheet and the ECR leave it out.</div>';
+  if (c.status === 'HELD') h += '<div class="box b-warn" id="cr_trial">Held: made before the worker passed an unpaid trial. It is paid once the worker passes the trial; if the assignment finishes first (it ends, or its vacancy reaches its end date), it becomes “Forfeited”. Until then the pay slip, the salary sheet and the ECR leave it out.</div>';
+  if (c.status === 'PENDING') h += '<div class="box b-warn" id="cr_pending">Pending: Salary pay waits for its month’s release (“Release last month” on the Month close screen, from the 1st; if nobody does it, the nightly job releases it on billing day). If the worker leaves first, it is released at exit. The pay slip, the salary sheet and the ECR count it already.</div>';
   if (c.status === 'FORFEITED') h += '<div class="box b-err" id="cr_trial">Not paid: the assignment finished (it ended, or its vacancy reached its end date) before the trial was passed (the payroll sweep forfeits it when it settles the assignment: the nightly run, or “Retry now”). The credit stays for the record; the reports leave it out.</div>';
   const kv = [
     ['Work date <span class="small muted">creditDate</span>', weekday(c.creditDate) + ' ' + fmtDate(c.creditDate)],
@@ -2051,7 +2137,8 @@ function renderCredDetail() {
       : dayRow ? '<button class="btn sm" data-act="openday" data-id="' + c.attendanceId + '">Open the attendance day</button>' : '<code>' + c.attendanceId + '</code> <span class="small muted">(not in this mockup)</span>']];
   if (c.overtimeMinutes) kv.push(['Overtime <span class="small muted">overtimeMinutes</span>', c.overtimeMinutes + ' min approved']);
   kv.push(['Made <span class="small muted">createdAt</span>', whenText(c.createdAt)]);
-  kv.push(['Month close <span class="small muted">payrollMonthCloseId</span>', c.payrollMonthCloseId ? 'Moved by the ' + monthLong(c.payrollMonth) + ' close of ' + esc(COMPANIES[coK].name) : '—']);
+  kv.push(['Job type <span class="small muted">vacancyType</span>', TYPE_LABEL[c.vacancyType] + (c.vacancyType === 'SALARY' ? ' <span class="small muted">(its pay waits as Pending until its month is released or the worker leaves)</span>' : ' <span class="small muted">(released when credited)</span>')]);
+  kv.push(['Released <span class="small muted">releaseKind · releasedAt</span>', c.releaseKind ? releaseText(c) + '<div class="small muted">' + esc(RELEASE_KIND_HELP[c.releaseKind]) + '</div>' : '— <span class="small muted">(not released yet)</span>']);
   kv.push(['Corrects <span class="small muted">correctsCreditId</span>', '— ' + LATER('Phase 2')]);
   h += '<div class="grid2"><div class="card"><h3>The credit</h3><div class="kv" id="cr_kv">' + kv.map(r => '<div>' + r[0] + '</div><div>' + r[1] + '</div>').join('') + '</div></div>' +
     '<div class="card"><h3>Money</h3><table id="cr_money"><tbody>' +
@@ -2095,7 +2182,7 @@ function credDetailApi(res) {
       P('deductions[{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason?}]') + ' and ' + P('snapshot{facts, settings, monthDays, eligibility, structureNotes, statutoryVersions}') + '.']],
     [quote(404, NF, 'Payroll credit not found'), quote(403, 'ACCESS_DENIED', 'You do not have permission to perform this action')],
     [['GET /api/v1/admin/payroll/credits/{id}', res.body, creditScale]],
-    ['A null field is left out (no ' + P('attendanceId') + ' on a Salary week-off paid as a day off; ' + P('overtimeMinutes') + ' only on an overtime credit; ' + P('payrollMonthCloseId') + ' once a close moved it).',
+    ['A null field is left out (no ' + P('attendanceId') + ' on a Salary week-off paid as a day off; ' + P('overtimeMinutes') + ' only on an overtime credit; ' + P('releaseKind') + ' and ' + P('releasedAt') + ' only once it is ' + P('RELEASED') + ').',
       P('lineKind') + ' is ' + P('COMPONENT') + ' today; ' + P('MONTH_END_ADJUSTMENT') + ' and ' + P('ARREARS') + ' come in Phase 2.',
       'ESIC eligibility is decided for everyone for now (' + P('"provisional": true') + ' in the snapshot), until the eligibility rule is confirmed.']);
 }
@@ -2136,7 +2223,7 @@ function renderSweep() {
     .map(x => '<button class="chip' + (f.answer === x[0] ? ' on' : '') + '" data-act="swanswer" data-k="' + x[0] + '">' + x[1] + '</button>').join('') +
     '<span class="spacer"></span><button class="chip' + (f.running ? ' on' : '') + '" data-act="swrunning">Running</button></div>';
   h += '<div class="box b-note" id="sw_daily"><b>The nightly job does this every night at 01:00 (India time).</b> Past absences (working days with no attendance) are recorded, Salary week-offs are paid as days off, credits that failed are retried, unpaid trials not passed are forfeited once the assignment has finished (it ended, or its vacancy reached its end date), and finished assignments are settled. ' +
-    'Before that, the same run marks leave nobody answered (dated yesterday or earlier) <code>SILENTLY_APPROVED</code> and, on Billing day, approves the attendance requests still pending from earlier months. It never closes a month. Nobody needs to press this button daily: press it only to see the result sooner, for example right after fixing a missing Payroll Setting or minimum wage that a problem named.</div>';
+    'Before that, the same run marks leave nobody answered (dated yesterday or earlier) <code>SILENTLY_APPROVED</code> and, on Billing day, approves the attendance requests still pending from earlier months. After the sweep, once billing day has come, it releases last month’s Salary pay for every company that hasn’t released it (and any older month still holding Pending pay); it never fully closes a month. Nobody needs to press this button daily: press it only to see the result sooner, for example right after fixing a missing Payroll Setting or minimum wage that a problem named.</div>';
   h += '<div class="box b-note"><b>The first run after the deploy</b> (an admin’s press, or else the first nightly run) credits the attendance already recorded, on the new engine. It also records every missed past working day as an absence, and those absences end the assignments whose workers stopped coming: ' + P('AUTO_EXIT_ABSENCE') + ' after ' + P('AUTO_EXIT_ABSENCE_DAYS') + ' unexcused absences in a row (a Payroll Setting, 3 as seeded), and ' + P('DAY1_NO_SHOW') + ' when the worker never came on day 1. That is the rule working, not an error.</div>';
   h += '<div class="card" id="sw_card"><div class="row"><h3 style="margin:0">Retry crediting now</h3><span class="spacer"></span>' +
     (f.running ? '<button class="btn primary" id="sw_btn" disabled>Running…</button>' : '<button class="btn primary" data-act="swpress" id="sw_btn">Retry now</button>') + '</div>' +
@@ -2179,77 +2266,145 @@ function sweepApi() {
 }
 
 /* =====================================================================================
-   SCREEN: Month close (S7)
+   SCREEN: Month close (S7): release a payroll month, fully close it, record the challan (step 1i)
    ===================================================================================== */
-const MC_LABEL = {OPEN: 'Open', EARNINGS_CLOSED: 'Earnings closed', FULLY_CLOSED: 'Fully closed'};
+const MC_STATES = ['OPEN', 'EARNINGS_CLOSED', 'FULLY_CLOSED']; // the API's codes (unchanged); the labels are new
+const MC_LABEL = {OPEN: 'Open', EARNINGS_CLOSED: 'Released (earnings closed)', FULLY_CLOSED: 'Fully closed'};
 const MC_BADGE = {OPEN: 'b-grey', EARNINGS_CLOSED: 'b-blue', FULLY_CLOSED: 'b-green'};
-const mcBadge = row => row ? '<span class="badge ' + MC_BADGE[row.state] + '">' + MC_LABEL[row.state] + '</span>' : '<span class="badge b-grey">Open (nothing closed yet)</span>';
-const nextMonthStart = ym => ym.slice(5, 7) === '12' ? (+ym.slice(0, 4) + 1) + '-01-01' : ym.slice(0, 5) + String(+ym.slice(5, 7) + 1).padStart(2, '0') + '-01';
+const mcBadge = s => '<span class="badge ' + MC_BADGE[s] + '">' + MC_LABEL[s] + '</span>';
+const actorText = a => !a ? '—' : a.userType === 'SYSTEM' ? '<span title="Released by the nightly job on billing day (or a month released before step 1i)">System</span>' : esc(a.name);
+const RELEASE_ALL_CONFIRM = ym => 'Release ' + monthLong(ym) + " for every company that hasn't released it? Each company's Salary pay becomes Released.";
+const MC_TODAYS = [[TODAY, '23 Dec 2026 (the mockup’s now)'], ['2027-01-03', '3 Jan 2027 (December has ended; its billing day is 5 Jan)']];
+const MC_DEMOS = [['early', 'Release a month that hasn’t ended'], ['twice', 'Release again'], ['unreleased', 'Close fully before releasing'], ['failall', 'Release all with a failure'], ['long', 'A 51-character TRRN']];
+const lastMonthOf = d => { const y = +d.slice(0, 4), m = +d.slice(5, 7); return m === 1 ? (y - 1) + '-12' : y + '-' + String(m - 1).padStart(2, '0'); };
 function renderClose() {
   const f = state.close, co = COMPANIES[f.coK];
-  let h = head('Month close', 'Close a company’s payroll month in two stages once the month has ended (IST). Stage 1, close earnings: the month’s open credits become “Earnings closed”. Stage 2, close fully: they become “Pending wallet credit”, and a day of this month credited later counts in the next month that isn’t fully closed. Then record the PF challan details.',
-    'Permission: <code>payroll.close_month</code> (to see the state too)', ['GET /payroll/month-close/{companyId}/{yearMonth}', 'POST …/close-earnings', 'POST …/close-fully', 'POST …/challan-details']);
-  if (!can('payroll.close_month')) return h + noPermCard('payroll.close_month', 'see or close payroll months') + closeApi();
-  h += '<div class="mockbar"><b>Mockup only:</b> Server answers: <button class="chip' + (f.demo === 'early' ? ' on' : '') + '" data-act="mcdemo" data-k="early">Close a month that hasn’t ended</button>' +
-    '<button class="chip' + (f.demo === 'twice' ? ' on' : '') + '" data-act="mcdemo" data-k="twice">Close earnings twice</button><button class="chip' + (f.demo === 'long' ? ' on' : '') + '" data-act="mcdemo" data-k="long">A 51-character TRRN</button></div>';
-  h += '<div class="vbar small" id="mc_pick"><label class="inline">Company <select data-chg="mcf" data-k="coK">' + Object.keys(COMPANIES).map(k => opt(k, COMPANIES[k].name, f.coK)).join('') + '</select></label>' +
-    '<label class="inline">Payroll month <input type="month" data-chg="mcf" data-k="month" value="' + f.month + '"></label>' +
-    '<span class="small muted">Try Sunrise Packaging Co. in Nov 2026 (fully closed), Oct 2026 (nothing closed) or Dec 2026 (not ended); Lakeview Hospitality in Nov 2026 (earnings closed).</span></div>';
-  const res = payApi.closeGet(co.id, f.month), ended = monthEnded(f.month), row = res.status === 200 ? res.body.data : null;
-  if (res.status !== 200 && res.status !== 404) return h + errBox(res, 'The month answered:') + closeApi();
-  h += f.result || '';
-  const kv = [['State', mcBadge(row)],
-    ['Earnings closed <span class="small muted">earningsClosedAt</span>', row && row.earningsClosedAt ? whenText(row.earningsClosedAt) : '—'],
-    ['Fully closed <span class="small muted">fullyClosedAt</span>', row && row.fullyClosedAt ? whenText(row.fullyClosedAt) : '—'],
-    ['TRRN', row && row.trrn ? esc(row.trrn) : '—'], ['Challan number <span class="small muted">challanNumber</span>', row && row.challanNumber ? esc(row.challanNumber) : '—'],
-    ['Challan filed on <span class="small muted">challanFiledAt</span>', row && row.challanFiledAt ? fmtDate(row.challanFiledAt) : '—']];
-  const canEarn = ended && (!row || row.state === 'OPEN'), canFull = ended && !!row && row.state === 'EARNINGS_CLOSED';
-  const hint = !row ? 'Nothing closed yet: close the earnings first.' : row.state === 'EARNINGS_CLOSED' ? 'Earnings are closed: the next step is to close fully.' : row.state === 'FULLY_CLOSED' ? 'Fully closed: nothing more to close. The challan details can still be recorded or corrected.' : 'Open: close the earnings first.';
-  h += '<div class="grid2"><div class="card" id="mc_state"><h3>' + esc(co.name) + ' · ' + monthLong(f.month) + '</h3><div class="kv">' + kv.map(r => '<div>' + r[0] + '</div><div>' + r[1] + '</div>').join('') + '</div>' +
-    (!row ? '<div class="small muted" style="margin-top:8px">The API answers 404 “No month-close record yet for this company and month - nothing has been closed.” Show it as this state, not as an error.</div>' : '') + '</div>' +
-    '<div class="card" id="mc_stages"><h3>Close the month</h3>' + (!ended ? '<div class="box b-note" id="mc_notended">' + monthLong(f.month) + ' hasn’t ended yet (IST). Its earnings can be closed from ' + dText(nextMonthStart(f.month)) + '; until then both buttons stay disabled.</div>' : '') +
-    '<div class="statline"><b>1. Close earnings</b> <span class="small muted">Every open credit of the month becomes “Earnings closed”. Pending-trial credits are not touched.</span></div>' +
-    '<button class="btn primary" data-act="mcearn" id="mc_earn"' + (canEarn ? '' : ' disabled') + '>Close earnings</button>' +
-    '<div class="statline" style="margin-top:14px"><b>2. Close fully</b> <span class="small muted">Open and earnings-closed credits become “Pending wallet credit”. Final: there is no reopen.</span></div>' +
-    '<button class="btn danger" data-act="mcfull" id="mc_full"' + (canFull ? '' : ' disabled') + '>Close fully</button>' +
-    '<div class="small muted" style="margin-top:12px" id="mc_hint">' + hint + '</div></div></div>';
-  const dis = row ? '' : ' disabled';
-  h += '<div class="card" id="mc_challan"><h3>PF challan details</h3><p class="desc">Typed in by an admin once the PF challan is filed (the spec’s ECR “last page carries TRRN and challan details”); never worked out by the app, and the ECR file data doesn’t send them. Saving replaces all three every time, so the form sends the other two as they are (an empty field is sent as <code>null</code>).</p>' +
-    '<div class="fieldgrid"><div><label class="f" for="mc_trrn">TRRN</label><input id="mc_trrn" maxlength="50" value="' + esc(row && row.trrn || '') + '"' + dis + '></div>' +
-    '<div><label class="f" for="mc_chn">Challan number</label><input id="mc_chn" maxlength="50" value="' + esc(row && row.challanNumber || '') + '"' + dis + '></div>' +
-    '<div><label class="f" for="mc_filed">Filed on</label><input type="date" id="mc_filed" value="' + (row && row.challanFiledAt || '') + '"' + dis + '></div></div>' +
-    '<div class="row" style="margin-top:10px"><button class="btn primary" data-act="mcchallan" id="mc_csave"' + dis + '>Save challan details</button><span class="small muted">' + (row ? 'Up to 50 characters each; at least one of the three.' : 'Available once the month has a close record (after closing its earnings).') + '</span></div>' + (f.challanResult || '') + '</div>';
-  h += '<div class="card"><h3>Salary money and the wallet ' + LATER('1i') + '</h3><p class="desc" style="margin:0">Designed, not built: Salary workers’ Pending and Released amounts, “Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a Payroll Setting since step 1h-4, default the 5th) and paying closed months into the wallet. Build no button for them yet.</p></div>';
-  return h + closeApi(row);
-}
-function mcRun(stage) {
-  const f = state.close, res = payApi.closeStage(COMPANIES[f.coK].id, f.month, stage);
-  closeModal();
-  if (res.status === 200) {
-    const t = pl(res.body.data.creditsAdvanced, 'credit moved.', 'credits moved.');
-    f.result = '<div class="box b-ok" id="mc_result">' + (stage === 1 ? 'Earnings closed. ' : 'Fully closed. ') + t + '</div>';
-    toast((stage === 1 ? 'Earnings closed: ' : 'Fully closed: ') + t);
-  } else {
-    f.result = '<div id="mc_result">' + errBox(res, (stage === 1 ? 'Close earnings' : 'Close fully') + ' answered:') + (res.status === 500 ? '<div class="small muted">Today a close in the wrong state (for example pressed twice) answers 500. Re-fetch the month’s state after any error; a backend follow-up will make it a 422 with a clear message.</div>' : '') + '</div>';
+  let h = head('Month close', 'Release a payroll month once it has ended (IST): releasing closes the month’s earnings and makes its Pending Salary pay Released (Daily, Hourly and Piece Rate pay is released the moment it is credited). If nobody releases a month, the nightly job releases it on billing day (a Payroll Setting, the 5th as seeded). From billing day a released month can be fully closed: a day of it credited after that counts in the next month that isn’t fully closed. Then record the PF challan details.',
+    'Permission: <code>payroll.close_month</code> (to see the months too)', ['GET /payroll/month-close', 'GET /payroll/month-close/{companyId}/{yearMonth}', 'POST …/{companyId}/{yearMonth}/close-earnings', 'POST …/all-companies/{yearMonth}/close-earnings', 'POST …/close-fully', 'POST …/challan-details']);
+  if (!can('payroll.close_month')) return h + noPermCard('payroll.close_month', 'see, release or close payroll months') + closeApi();
+  h += '<div class="mockbar"><b>Mockup only:</b> pretend today is ' + MC_TODAYS.map(x => '<button class="chip' + (f.today === x[0] ? ' on' : '') + '" data-act="mctoday" data-k="' + x[0] + '">' + x[1] + '</button>').join('') +
+    ' <span class="small">(changing it starts the payroll data again)</span><span class="spacer"></span>Server answers: ' +
+    MC_DEMOS.map(x => '<button class="chip' + (f.demo === x[0] ? ' on' : '') + '" data-act="mcdemo" data-k="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>';
+  const ended = monthEnded(f.month);
+  h += '<div class="vbar small" id="mc_pick"><label class="inline">Payroll month <input type="month" data-chg="mcf" data-k="month" value="' + f.month + '"></label>' +
+    '<label class="inline">State <select data-chg="mcf" data-k="stateFilter">' + opt('', 'All', f.stateFilter) + MC_STATES.map(s => opt(s, MC_LABEL[s], f.stateFilter)).join('') + '</select></label>' +
+    '<span class="small muted">Try Nov 2026 (Sunrise fully closed; Lakeview released by the nightly job), Oct 2026 (no pay) or Dec 2026 (not ended: pretend today is 3 Jan 2027 to release it).</span>' +
+    '<span class="spacer"></span><button class="btn primary" data-act="mcrelall" id="mc_relall"' + (ended ? '' : ' disabled') + '>Release all…</button></div>';
+  if (!ended) h += '<div class="box b-note" id="mc_notended">' + monthLong(f.month) + ' hasn’t ended yet (IST). It can be released from ' + dText(nextMonthStart(f.month)) + '; until then Release and Release all stay disabled. The Pending pay so far shows below.</div>';
+  h += f.allResult || '';
+  const lres = payApi.closeList({yearMonth: f.month, state: f.stateFilter, page: 0, size: 100});
+  if (lres.status !== 200) h += errBox(lres, 'The month overview answered:');
+  else {
+    const pg = lres.body.data;
+    h += '<div class="card" id="mc_over"><h3>' + monthLong(f.month) + ': the companies with pay in it</h3>' + (!pg.content.length ? '<div class="muted" id="mc_none">No company has Pending or Released pay in ' + monthLong(f.month) + (f.stateFilter ? ' in this state' : '') + '. A company can still be opened below.</div>' :
+      '<div class="tablewrap"><table id="mc_table"><tr><th>Company</th><th>State</th><th class="r">Pending</th><th class="r">Released</th><th>Released by · at</th><th>Fully closed</th><th></th></tr>' +
+      pg.content.map(r => {
+        const k = companyKeyById(r.companyId);
+        return '<tr class="click' + (k === f.coK ? ' sel' : '') + '" data-act="mcpick" data-k="' + k + '" data-co="' + k + '"><td>' + esc(r.companyName) + '</td><td>' + mcBadge(r.state) + '</td><td class="money">' + inr(r.pendingNet) +
+          '<div class="small muted">' + pl(r.pendingCredits, 'credit', 'credits') + '</div></td><td class="money">' + inr(r.releasedNet) + '</td><td>' + (r.earningsClosedAt ? actorText(r.earningsClosedBy) + '<div class="small muted">' + whenText(r.earningsClosedAt) + '</div>' : '—') +
+          '</td><td>' + (r.fullyClosedAt ? whenText(r.fullyClosedAt) : '—') + '</td><td>' + (r.state === 'OPEN' ? '<button class="btn sm primary" data-act="mcrelease" data-k="' + k + '"' + (ended ? '' : ' disabled') + '>Release…</button>' : '') + '</td></tr>';
+      }).join('') + '</table></div>' + pager(pg)) +
+      '<div class="small muted" style="margin-top:6px">A fixed order: most Pending first (the server refuses a sort). Each total is the sum of every worker’s month total (net), rounded up to the paisa: show it as sent. Click a row to open its card.</div></div>';
   }
+  const res = payApi.closeGet(co.id, f.month), v = res.status === 200 ? res.body.data : null;
+  if (!v) return h + errBox(res, 'The month answered:') + closeApi();
+  h += f.result || '';
+  const kv = [['State <span class="small muted">state</span>', mcBadge(v.state)],
+    ['Pending <span class="small muted">pendingNet · pendingCredits</span>', inr(v.pendingNet) + ' <span class="small muted">· ' + pl(v.pendingCredits, 'credit', 'credits') + '</span>'],
+    ['Released <span class="small muted">releasedNet</span>', inr(v.releasedNet)],
+    ['Released (earnings closed) <span class="small muted">earningsClosedAt · earningsClosedBy</span>', v.earningsClosedAt ? whenText(v.earningsClosedAt) + ' · ' + actorText(v.earningsClosedBy) : '—'],
+    ['Fully closed <span class="small muted">fullyClosedAt · fullyClosedBy</span>', v.fullyClosedAt ? whenText(v.fullyClosedAt) + ' · ' + actorText(v.fullyClosedBy) : '—'],
+    ['TRRN', v.trrn ? esc(v.trrn) : '—'], ['Challan number <span class="small muted">challanNumber</span>', v.challanNumber ? esc(v.challanNumber) : '—'],
+    ['Challan filed on <span class="small muted">challanFiledAt</span>', v.challanFiledAt ? fmtDate(v.challanFiledAt) : '—']];
+  const canRel = ended && v.state === 'OPEN', canFull = v.state === 'EARNINGS_CLOSED';
+  const hint = {OPEN: ended ? 'Open: release it (if nobody does, the nightly job releases it on billing day).' : 'Open: it can be released once the month has ended.',
+    EARNINGS_CLOSED: 'Released: its Salary pay is Released. From its billing day it can be fully closed (before then the server refuses and says when).',
+    FULLY_CLOSED: 'Fully closed: nothing more to do. The challan details can still be recorded or corrected.'}[v.state];
+  h += '<div class="grid2"><div class="card" id="mc_state"><div class="row"><h3 style="margin:0">' + esc(co.name) + ' · ' + monthLong(f.month) + '</h3><span class="spacer"></span><label class="inline small">Company <select data-chg="mcf" data-k="coK">' +
+    Object.keys(COMPANIES).map(k => opt(k, COMPANIES[k].name, f.coK)).join('') + '</select></label></div><div class="kv" style="margin-top:8px">' + kv.map(r => '<div>' + r[0] + '</div><div>' + r[1] + '</div>').join('') + '</div>' +
+    (!v.id ? '<div class="small muted" style="margin-top:8px">No close record yet: the API answers 200 with an Open view (no <code>id</code>) and the month’s totals so far. Show it as this state, not as an error.</div>' : '') + '</div>' +
+    '<div class="card" id="mc_stages"><h3>Release and close</h3>' +
+    '<div class="statline"><b>1. Release last month</b> <span class="small muted">Closes the month’s earnings and makes its Pending Salary pay Released. Safe to repeat. From the 1st; if nobody does it, the nightly job does it on billing day.</span></div>' +
+    '<button class="btn primary" data-act="mcrelease" data-k="' + f.coK + '" id="mc_release"' + (canRel ? '' : ' disabled') + '>Release…</button>' +
+    '<div class="statline" style="margin-top:14px"><b>2. Close fully</b> <span class="small muted">Once released, from the month’s billing day. Touches no credit: a day of this month credited later counts in the next month that isn’t fully closed. Final: there is no reopen.</span></div>' +
+    '<button class="btn danger" data-act="mcfull" id="mc_full"' + (canFull ? '' : ' disabled') + '>Close fully…</button>' +
+    '<div class="small muted" style="margin-top:12px" id="mc_hint">' + hint + '</div></div></div>';
+  const dis = v.id ? '' : ' disabled';
+  h += '<div class="card" id="mc_challan"><h3>PF challan details</h3><p class="desc">Typed in by an admin once the PF challan is filed (the spec’s ECR “last page carries TRRN and challan details”); never worked out by the app, and the ECR file data doesn’t send them. Saving replaces all three every time, so the form sends the other two as they are (an empty field is sent as <code>null</code>).</p>' +
+    '<div class="fieldgrid"><div><label class="f" for="mc_trrn">TRRN</label><input id="mc_trrn" maxlength="50" value="' + esc(v.trrn || '') + '"' + dis + '></div>' +
+    '<div><label class="f" for="mc_chn">Challan number</label><input id="mc_chn" maxlength="50" value="' + esc(v.challanNumber || '') + '"' + dis + '></div>' +
+    '<div><label class="f" for="mc_filed">Filed on</label><input type="date" id="mc_filed" value="' + (v.challanFiledAt || '') + '"' + dis + '></div></div>' +
+    '<div class="row" style="margin-top:10px"><button class="btn primary" data-act="mcchallan" id="mc_csave"' + dis + '>Save challan details</button><span class="small muted">' + (v.id ? 'Up to 50 characters each; at least one of the three.' : 'Available once the month has a close record (after it is released).') + '</span></div>' + (f.challanResult || '') + '</div>';
+  h += '<div class="card"><h3>Paying Released pay into the wallet ' + LATER('wallet') + '</h3><p class="desc" style="margin:0">Designed, not built: “Released” is the official credit, but it moves no money yet. The wallet will pay Released credits out. Build no button for it.</p></div>';
+  return h + closeApi(v);
+}
+function mcRelease(coK) {
+  const f = state.close, res = payApi.release(COMPANIES[coK].id, f.month);
+  closeModal();
+  f.coK = coK;
+  if (res.status === 200) {
+    const d = res.body.data, n = d.creditsReleased;
+    const t = d.changed ? 'Released. ' + (n ? pl(n, 'Pending credit is', 'Pending credits are') + ' now Released.' : 'No Pending pay to release.')
+      : 'Already released: nothing changed.';
+    f.result = '<div class="box b-ok" id="mc_result">' + esc(t) + '</div>';
+    toast(t);
+  } else f.result = '<div id="mc_result">' + errBox(res, 'Release answered:') + '</div>';
   render();
 }
-function closeApi(row) {
-  const sample = DB.pay.closes['CO1|2026-11'];
+function mcFully() {
+  const f = state.close, res = payApi.closeFully(COMPANIES[f.coK].id, f.month);
+  closeModal();
+  if (res.status === 200) {
+    const t = res.body.data.changed ? 'Fully closed.' : 'Already fully closed: nothing changed.';
+    f.result = '<div class="box b-ok" id="mc_result">' + t + '</div>';
+    toast(t);
+  } else f.result = '<div id="mc_result">' + errBox(res, 'Close fully answered:') + '</div>';
+  render();
+}
+function releaseAllSummary(r) {
+  const parts = [r.companiesReleased ? pl(r.companiesReleased, 'company released', 'companies released') : 'No company released'];
+  if (r.creditsReleased) parts.push(pl(r.creditsReleased, 'Pending credit is', 'Pending credits are') + ' now Released');
+  if (r.companiesAlreadyReleased) parts.push(pl(r.companiesAlreadyReleased, 'company had', 'companies had') + ' already released it');
+  if (r.failures.length) parts.push(pl(r.failures.length, 'company failed', 'companies failed') + ': see below');
+  return parts.join('. ') + '.';
+}
+function mcReleaseAll() {
+  const f = state.close, res = payApi.releaseAll(f.month);
+  closeModal();
+  if (res.status !== 200) { f.allResult = '<div id="mc_allres">' + errBox(res, 'Release all answered:') + '</div>'; render(); return; }
+  const r = res.body.data, s = releaseAllSummary(r);
+  f.allResult = '<div class="card" id="mc_allres"><div class="box ' + (r.failures.length ? 'b-warn' : 'b-ok') + '" id="mc_allsum">' + esc(s) + '</div>' +
+    (r.failures.length ? '<table id="mc_fail"><tr><th>Company</th><th>Reason, as sent</th></tr>' + r.failures.map(x => {
+      const k = companyKeyById(x.id);
+      return '<tr><td>' + (k ? esc(COMPANIES[k].name) : '<code>' + x.id + '</code> <span class="small muted">(not in this mockup)</span>') + '</td><td>' + esc(x.reason) + '</td></tr>';
+    }).join('') + '</table><div class="small muted">Each company runs on its own, so the others are released. Fix the cause, then press Release all again: it is safe to repeat.</div>' : '') + '</div>';
+  toast(s);
+  render();
+}
+function closeApi(v) {
+  const f = state.close, sampleList = ok(pageOf(overviewRows(f.month, ''), 0, 100)).body;
   return apiBox([
-    ['GET /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}', P('payroll.close_month'), 'The month’s close record. 404 when nothing was closed yet: show it as “Open (nothing closed yet)”, not as an error.'],
-    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/close-earnings', P('payroll.close_month'), 'No body. Stage 1: every ' + P('OPEN') + ' credit of the company and payroll month becomes ' + P('EARNINGS_CLOSED') + '; ' + P('HELD') + ' credits are not touched. Answers the record with ' + P('creditsAdvanced') + '.'],
-    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/close-fully', P('payroll.close_month'), 'No body. Stage 2, only after stage 1: every ' + P('OPEN') + ' and ' + P('EARNINGS_CLOSED') + ' credit becomes ' + P('PENDING_WALLET_CREDIT') + ' (' + P('HELD') + ' and ' + P('FORFEITED') + ' are skipped). Final.'],
-    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/challan-details', P('payroll.close_month'), P('{"trrn": "…", "challanNumber": "…", "challanFiledAt": "yyyy-MM-dd"}') + ': at least one; each text at most 50 characters. Replaces all three every time (send ' + P('null') + ' for a blank); no state check.']],
-    [quote(404, NF, 'No month-close record yet for this company and month - nothing has been closed.') + ' (GET; a plain hyphen, as sent)', quote(404, NF, 'Company not found'),
-      quote(422, BRV, "December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027.") + ' (both stages; the month and date change)',
-      quote(500, 'INTERNAL_ERROR', 'An unexpected error occurred') + ' when a stage is called in the wrong state (close earnings twice, close fully before stage 1). Backend follow-up: a 422 with a clear message.',
-      quote(400, VE, 'At least one of trrn/challanNumber/challanFiledAt must be given.'), quote(404, NF, 'No month-close record yet for this company and month.') + ' (challan details)',
+    ['GET /api/v1/admin/payroll/month-close?yearMonth&state&page&size', P('payroll.close_month'), 'The month overview: one row per company with Pending or Released pay in the payroll month (' + P('yearMonth') + ', yyyy-MM, required): ' + P('{companyId, companyName, state, earningsClosedAt?, earningsClosedBy?, fullyClosedAt?, pendingNet, releasedNet, pendingCredits}') + '. ' + P('state') + ' (' + MC_STATES.map(P).join(', ') + ') filters; ' + P('OPEN') + ' also matches a company with no close record. A fixed order: highest ' + P('pendingNet') + ' first, then ' + P('companyId') + ' (a sort is refused). 100 a page by default, at most 500.'],
+    ['GET /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}', P('payroll.close_month'), 'One company’s month: ' + P('{id?, companyId, yearMonth, state, earningsClosedAt?, earningsClosedBy?, fullyClosedAt?, fullyClosedBy?, trrn?, challanNumber?, challanFiledAt?, pendingNet, releasedNet, pendingCredits, changed, creditsReleased}') + '. Always 200 for a known company: with no close record it is an Open view without an ' + P('id') + '.'],
+    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/close-earnings', P('payroll.close_month'), 'No body. “Release last month”: an ' + P('OPEN') + ' month becomes ' + P('EARNINGS_CLOSED') + ' (released, by the caller) and every ' + P('PENDING') + ' credit of the company and payroll month becomes ' + P('RELEASED') + ' (' + P('releaseKind') + ' ' + P('MONTH_RELEASE') + '). Answers the month view with ' + P('changed') + ' and ' + P('creditsReleased') + '. Safe to repeat: 200 with ' + P('changed: false') + '.'],
+    ['POST /api/v1/admin/payroll/month-close/all-companies/{yearMonth}/close-earnings', P('payroll.close_month'), 'No body. Release all: every company with credits in the month whose month isn’t released yet, each on its own. Answers ' + P('{yearMonth, companiesReleased, companiesAlreadyReleased, creditsReleased, failures[{id, reason}]}') + ' (' + P('id') + ' is the company’s id). Safe to repeat.'],
+    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/close-fully', P('payroll.close_month'), 'No body. A released month (' + P('EARNINGS_CLOSED') + ') becomes ' + P('FULLY_CLOSED') + ', from the month’s billing day. Touches no credit (' + P('creditsReleased: 0') + '). Already fully closed: 200 with ' + P('changed: false') + '. Final: there is no reopen.'],
+    ['POST /api/v1/admin/payroll/month-close/{companyId}/{yearMonth}/challan-details', P('payroll.close_month'), P('{"trrn": "…", "challanNumber": "…", "challanFiledAt": "yyyy-MM-dd"}') + ': at least one; each text at most 50 characters. Replaces all three every time (send ' + P('null') + ' for a blank); no state check, but the month needs a close record. Answers the month view.']],
+    [quote(404, NF, 'Company not found') + ' (every call with a company in its path: an unknown or deleted company)',
+      quote(422, BRV, "December 2026 hasn't ended yet, so it can't be released or closed. It can be released from 1 Jan 2027.") + ' (release, Release all and close fully; the month and date change)',
+      quote(422, BRV, "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then companies can still approve its attendance, and on billing day the system approves what is left.") + ' (close fully; the billing day is the Payroll Setting in force today)',
+      quote(422, BRV, 'December 2026 can\'t be fully closed yet: it hasn\'t been released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay.') + ' (close fully)',
+      quote(400, VE, "The month overview has a fixed order (most Pending first) and can't be sorted.") + ' · ' + quote(400, VE, "Invalid value for parameter 'yearMonth'") + ' (or ' + P('state') + ')',
+      'Release all: a company that fails is listed in ' + P('failures') + ' with the server’s message, or “Unexpected error; see the server log.”; the others are released.',
+      quote(400, VE, 'At least one of trrn/challanNumber/challanFiledAt must be given.') + ' · ' + quote(404, NF, 'No month-close record yet for this company and month.') + ' (challan details)',
       quote(400, VE, 'Request validation failed') + ' with ' + P('trrn: size must be between 0 and 50') + ' (or ' + P('challanNumber') + ')'],
-    [['GET /api/v1/admin/payroll/month-close/{companyId}/' + (row ? row.yearMonth : '2026-11'), ok(closeJson(row ? DB.pay.closes[companyKeyById(row.companyId) + '|' + row.yearMonth] : sample, 0)).body],
-      ['POST …/close-earnings (Sunrise Packaging Co., October 2026: nothing to move)', ok({id: uid('mc', 3), companyId: COMPANIES.CO1.id, yearMonth: '2026-10', state: 'EARNINGS_CLOSED', earningsClosedAt: NOW, creditsAdvanced: 0}).body]],
-    ['“The month has ended” is in IST: the buttons stay disabled until then (the server checks again). ' + P('creditsAdvanced') + ' is 0 on the GET and on the challan answer.',
-      'Fully closing is final: no reopen exists, so ask first (“Fully closing is final: no reopen exists.”).']);
+    [['GET /api/v1/admin/payroll/month-close?yearMonth=' + f.month, sampleList, CLOSE_MONEY],
+      ['GET /api/v1/admin/payroll/month-close/{companyId}/' + f.month + ' (' + COMPANIES[f.coK].name + ')', ok(v || closeJson(f.coK, f.month)).body, CLOSE_MONEY],
+      ['POST …/all-companies/2026-11/close-earnings (both companies had released it)', ok({yearMonth: '2026-11', companiesReleased: 0, companiesAlreadyReleased: 2, creditsReleased: 0, failures: []}).body]],
+    ['“The month has ended” is in IST: Release and Release all stay disabled until then (the server checks again). Close fully is enabled once the month is released; before its billing day the server refuses and says when: show its text.',
+      'Actors: ' + P('earningsClosedBy') + ' and ' + P('fullyClosedBy') + ' are ' + P('{id, name, userType}') + '; “System” (no ' + P('id') + ', ' + P('userType') + ' ' + P('SYSTEM') + ') when the nightly job released the month, and for a month released before step 1i. Left out until that step happens.',
+      'Pending and Released are net (after worker statutory, funds and deductions): each the sum of every worker’s month total, rounded up to the paisa. Released moves no money yet: the wallet comes later.',
+      'Ask first: Release (“Release {month} for {company}?”), Release all (“' + esc(RELEASE_ALL_CONFIRM('2026-12')) + '”) and Close fully (“Fully closing is final: no reopen exists.”).']);
 }
 
 /* =====================================================================================
@@ -2277,7 +2432,7 @@ function renderRep() {
       : '<label class="inline">Company <select data-chg="rpf" data-k="coK">' + Object.keys(COMPANIES).map(k => opt(k, COMPANIES[k].name, f.coK)).join('') + '</select></label>') +
     '<label class="inline">' + (f.tab === 'cal' ? 'Work month (days worked)' : 'Payroll month (credits paid in it)') + ' <input type="month" data-chg="rpf" data-k="' + mk + '" value="' + f[mk] + '"></label>' +
     '<span class="small muted">' + (f.tab === 'cal' ? 'By work date: every credit for a day worked in this month, whatever month it is paid in and whatever its status.'
-      : 'By payroll month: the payable credits paid in this month (open, earnings closed, pending wallet credit), a late day of an earlier month included. Pending-trial and not-paid credits are left out.') + '</span></div>';
+      : 'By payroll month: the payable credits paid in this month (Pending and Released), a late day of an earlier month included. Held (trial) and Forfeited credits are left out.') + '</span></div>';
   const call = repCall(f), res = payApi.report(call.kind, call.id, call.month);
   const pv = previewHtml('rep', REP_EMPTY[f.tab], 'Couldn’t load the report:');
   if (pv) return h + pv + repApi(res, call);
@@ -2303,7 +2458,10 @@ function repSlip(p) {
   p.workerStatutory.forEach(s => { h += '<tr><td>' + esc(s.name) + '</td><td class="money">' + less(s.amount, 2) + '</td></tr>'; });
   h += '<tr><td>Total deductions <span class="small muted">totalDeductions</span></td><td class="money">' + less(p.totalDeductions, 2) + '</td></tr><tr><td>Total worker statutory <span class="small muted">totalWorkerStatutory</span></td><td class="money">' + less(p.totalWorkerStatutory, 2) + '</td></tr>';
   if (p.totalToFunds) h += '<tr><td>Into the Bonus and EL funds <span class="small muted">totalToFunds</span></td><td class="money">' + less(p.totalToFunds, 2) + '</td></tr>';
-  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + inr(p.totalNet) + '</td></tr></tbody></table>';
+  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + inr(p.totalNet) + '</td></tr>' +
+    '<tr><td class="small">of which Pending <span class="small muted">totalPendingNet (Salary pay waiting for its month’s release)</span></td><td class="money" id="slip_pending">' + inr(p.totalPendingNet) + '</td></tr>' +
+    '<tr><td class="small">of which Released <span class="small muted">totalReleasedNet</span></td><td class="money" id="slip_released">' + inr(p.totalReleasedNet) + '</td></tr></tbody></table>';
+  h += '<div class="small muted">Pending and Released are each their own month figure, rounded up to the paisa, so together they can differ from <code>totalNet</code> by a paisa: show them as sent. Released moves no money yet: the wallet comes later.</div>';
   h += '<div class="minihead">Paid by the company, for information</div><table><tbody>' + p.companyStatutory.map(s => '<tr><td>' + esc(s.name) + (s.categoryCode === 'GRATUITY' ? '<div class="formula">Gratuity (वफ़ादारी बोनस): accrued for the worker, paid only on exit after eligibility (§3.4, §11)</div>' : '') + '</td><td class="money">' + inr(s.amount) + '</td></tr>').join('') +
     '<tr class="total"><td>Total <span class="small muted">totalCompanyStatutory</span></td><td class="money">' + inr(p.totalCompanyStatutory) + '</td></tr></tbody></table><div class="small muted"><code>companyStatutory</code> is billed to the company and never taken from the worker. The admin payslip shows this block for information (decided 24 Dec): it never changes the worker’s totals.</div>';
   h += '<details style="margin-top:12px" id="slip_items"><summary><b>Credits in this payslip</b> (' + p.lineItems.length + ' lineItems)</summary><div class="tablewrap"><table><tr><th>Work date</th><th>Payroll month</th><th>Company</th><th>Type</th><th>Status</th><th class="r">Gross</th><th class="r">Net</th></tr>' +
@@ -2328,10 +2486,10 @@ function repSheet(rows) {
   const cell = (list, match) => { const x = list.find(match); return x ? inr(x.amount) : '<span class="muted">—</span>'; };
   const who = r => '<td style="white-space:nowrap">' + esc(r.workerName) + '<div class="small muted">' + esc(r.workerCode) + '</div></td>';
   let h = '<div class="card"><h3>Salary sheet</h3><p class="desc">One row per worker, by worker code: the company’s payable credits paid in this payroll month.</p><div class="tablewrap"><table id="sheet_table"><tr><th>Worker</th><th class="r">Days</th>' +
-    '<th class="r">Gross</th><th class="r">To funds</th><th class="r">Worker statutory</th><th class="r">Company statutory</th><th class="r">Deductions</th><th class="r">Net</th></tr>' +
+    '<th class="r">Gross</th><th class="r">To funds</th><th class="r">Worker statutory</th><th class="r">Company statutory</th><th class="r">Deductions</th><th class="r">Net</th><th class="r">Pending</th><th class="r">Released</th></tr>' +
     rows.map(r => '<tr>' + who(r) + '<td class="r">' + r.creditDaysCount + '</td><td class="money">' + inr(r.totalGross) + '</td><td class="money">' + inr(r.totalToFunds) + '</td><td class="money">' + inr(r.totalWorkerStatutory) + '</td><td class="money">' +
-      inr(r.totalCompanyStatutory) + '</td><td class="money">' + inr(r.totalDeductions) + '</td><td class="money"><b>' + inr(r.totalNet) + '</b></td></tr>').join('') + '</table></div>' +
-    '<div class="small muted" style="margin-top:6px">Days = <code>creditDaysCount</code>, the distinct work dates (a late day of an earlier month counts too). Every figure is its own month figure, rounded up to the paisa: a row may not add up to the paisa; show it as sent. No column totals: the API sends none.</div></div>';
+      inr(r.totalCompanyStatutory) + '</td><td class="money">' + inr(r.totalDeductions) + '</td><td class="money"><b>' + inr(r.totalNet) + '</b></td><td class="money">' + inr(r.pendingNet) + '</td><td class="money">' + inr(r.releasedNet) + '</td></tr>').join('') + '</table></div>' +
+    '<div class="small muted" style="margin-top:6px">Days = <code>creditDaysCount</code>, the distinct work dates (a late day of an earlier month counts too). Every figure is its own month figure, rounded up to the paisa: a row may not add up to the paisa; show it as sent. No column totals: the API sends none. Pending and Released (<code>pendingNet</code>, <code>releasedNet</code>) split the net by money state, each rounded up on its own.</div></div>';
   h += '<div class="card"><h3>Earnings per worker</h3><p class="desc">A column for every earning line name the rows have, and where it is paid (with the credit, or into the fund).</p><div class="tablewrap"><table id="sheet_earn"><tr><th>Worker</th>' +
     cols.map(e => '<th class="r">' + esc(e.name) + (e.goesTo === 'FUND' ? ' → fund' : '') + '</th>').join('') + '</tr>' +
     rows.map(r => '<tr>' + who(r) + cols.map(c => '<td class="money">' + cell(r.earnings, e => e.name === c.name && e.goesTo === c.goesTo) + '</td>').join('') + '</tr>').join('') + '</table></div>' +
@@ -2358,14 +2516,15 @@ function repApi(res, call) {
     call.kind === 'calendar' ? calScale : reportScale]);
   if (!res || call.kind !== 'payslip') samples.push(['GET /api/v1/admin/payroll/reports/payslip?workerId=…&month=2026-12 (Meena)', ok(payslipJson(k, '2026-12')).body, reportScale]);
   return apiBox([
-    ['GET /api/v1/admin/payroll/reports/payslip?workerId&month', P('payroll.view_reports'), 'One worker’s pay slip for a payroll month (yyyy-MM), across every company: the payable credits paid in it. ' + P('{workerId, workerCode, workerName, yearMonth, earnings[], workerStatutory[], companyStatutory[], deductions[], totalGross, totalWorkerStatutory, totalCompanyStatutory, totalDeductions, totalToFunds, totalNet, lineItems[]}') + '. A month with nothing answers 200 with every total 0.00.'],
+    ['GET /api/v1/admin/payroll/reports/payslip?workerId&month', P('payroll.view_reports'), 'One worker’s pay slip for a payroll month (yyyy-MM), across every company: the payable credits paid in it. ' + P('{workerId, workerCode, workerName, yearMonth, earnings[], workerStatutory[], companyStatutory[], deductions[], totalGross, totalWorkerStatutory, totalCompanyStatutory, totalDeductions, totalToFunds, totalNet, totalPendingNet, totalReleasedNet, lineItems[]}') + '. A month with nothing answers 200 with every total 0.00.'],
     ['GET /api/v1/admin/payroll/reports/earning-calendar?workerId&month', P('payroll.view_reports'), 'One row per credit for a day worked in the work month, any status, by date then type: ' + P('{creditId, creditDate, payrollMonth, companyId, companyName, jobType, trial, status, gross, workerStatutory[], workerStatutoryTotal, fundTotal, deductions[], totalDeductionsApplied, net}') + ' (6 decimals). An unknown worker answers an empty list.'],
-    ['GET /api/v1/admin/payroll/reports/salary-sheet?companyId&month', P('payroll.view_reports'), 'One row per worker over the company’s payable credits paid in the month, by worker code: ' + P('{workerId, workerCode, workerName, creditDaysCount, totalGross, earnings[{payComponentId, name, kind, section, goesTo, amount}], totalToFunds, totalWorkerStatutory, totalCompanyStatutory, statutory[{statutoryComponentId, categoryCode, name, paidBy, amount}], totalDeductions, totalNet}') + '.'],
+    ['GET /api/v1/admin/payroll/reports/salary-sheet?companyId&month', P('payroll.view_reports'), 'One row per worker over the company’s payable credits paid in the month, by worker code: ' + P('{workerId, workerCode, workerName, creditDaysCount, totalGross, earnings[{payComponentId, name, kind, section, goesTo, amount}], totalToFunds, totalWorkerStatutory, totalCompanyStatutory, statutory[{statutoryComponentId, categoryCode, name, paidBy, amount}], totalDeductions, totalNet, pendingNet, releasedNet}') + '.'],
     ['GET /api/v1/admin/payroll/reports/ecr-esic-file?companyId&month', P('payroll.view_reports'), 'One row per worker with EPF or ESIC lines: ' + P('{workerId, workerCode, workerName, uanNumber?, esicNumber?, fields[{reportField, categoryCode, paidBy, wages, amount}]}') + '. The numbers come in full: mask them on screen.']],
     [quote(404, NF, 'Worker not found') + ' (pay slip)', quote(404, NF, 'Company not found') + ' (salary sheet, ECR)', quote(400, VE, "Missing parameter 'month'") + ' · ' + quote(400, VE, "Invalid value for parameter 'month'"),
       quote(403, 'ACCESS_DENIED', 'You do not have permission to perform this action')],
     samples,
     ['Month figures (pay slip, salary sheet, ECR) are rounded up to the paisa, each on its own, so lines may not add up to a total exactly: show them as sent. The earning calendar and the pay slip’s ' + P('lineItems') + ' keep 6 decimals.',
+      'Payable credits are ' + P('PENDING') + ' and ' + P('RELEASED') + ' (step 1i); ' + P('HELD') + ' and ' + P('FORFEITED') + ' are left out. The earning calendar lists every status. The pay slip’s ' + P('totalPendingNet') + ' and ' + P('totalReleasedNet') + ' and the salary sheet’s ' + P('pendingNet') + ' and ' + P('releasedNet') + ' split the net by money state.',
       'Pay slip names: each line carries the pay slip name of the newest Pay Structure version used (“Advance bonus” for a Daily worker’s Bonus). Salary sheet: the component names.',
       'A missing worker or company in a sheet row is named “Unknown worker” (code “Unknown”); in the calendar, “Unknown company”.']);
 }
@@ -2573,8 +2732,20 @@ function saveEntry() { // keep what was typed before the screen is drawn again
   if ($('#f_day')) e.flag.att = g('#f_day');
 }
 
+/* "What changed in v1.1": opened from the dark bar and from the nav. */
+function openWhatsNew() {
+  const items = [
+    ['Credit statuses', 'A credit’s status is now its money state: <code>HELD</code> Held (trial), <code>PENDING</code> Pending, <code>RELEASED</code> Released, <code>FORFEITED</code> Forfeited. <code>OPEN</code>, <code>EARNINGS_CLOSED</code> and <code>PENDING_WALLET_CREDIT</code> are gone: the filter answers 400 for them. Each credit also sends <code>vacancyType</code>, and once Released its <code>releaseKind</code> (At once, With the month, At exit) and <code>releasedAt</code>; <code>payrollMonthCloseId</code> is gone.'],
+    ['Month close', 'Rebuilt: an overview of the companies with pay in a month (state, Pending, Released, who released it and when), Release per company, Release all (with a confirm), a card per company with its totals and actors, and Close fully, refused before the month’s billing day. The GET answers 200 for a month with no record (an Open view, no more 404); a repeat release answers 200 with nothing changed (no more 500).'],
+    ['Reports', 'The pay slip, the salary sheet and the ECR count Pending and Released credits. The pay slip adds <code>totalPendingNet</code> and <code>totalReleasedNet</code>; each salary sheet row adds <code>pendingNet</code> and <code>releasedNet</code>.'],
+    ['Retry now', 'The nightly job also releases last month’s Salary pay once billing day has come, for every company that hasn’t released it; it never fully closes a month.']];
+  openModal('<h3>What changed in v1.1 (24 Dec 2026)</h3><p class="desc">v1.0 matched step 1h-4. v1.1 matches step 1i (Flyway V82): Salary pay is Pending until its month is released or the worker leaves. “Released” moves no money yet: the wallet comes later.</p><table id="m_whatsnew"><tbody>' +
+    items.map(x => '<tr><td style="white-space:nowrap;vertical-align:top"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>').join('') + '</tbody></table><div class="foot"><button class="btn primary" data-act="mclose">Close</button></div>');
+}
+
 const ACTIONS = {
   mclose: () => closeModal(),
+  whatsnew: (d, n, ev) => { if (ev) ev.preventDefault(); openWhatsNew(); },
   mconfirm: () => { const f = state._confirm; if (f) f(); },
   preview: d => { state.preview[d.s] = d.k === 'data' ? '' : d.k; render(); },
   /* approvals queue */
@@ -2732,10 +2903,16 @@ Object.assign(ACTIONS, {
   swqueue: d => { Object.assign(state.aq, {subject: '', status: 'PENDING', companyId: '', vacancyId: '', vacancyApplicationId: d.id, from: '', to: '', overdue: false, sel: [], fakeSel: 0, result: ''}); go('aq'); window.scrollTo(0, 0); },
   swflag: d => { state.entry.tab = 'flag'; state.entry.flag = {att: d.id, result: ''}; go('entry'); window.scrollTo(0, 0); },
   /* month close */
-  mcearn: () => { const f = state.close; openConfirm('Close the earnings of ' + COMPANIES[f.coK].name + ', ' + monthLong(f.month) + '?', 'Every open credit of the month becomes “Earnings closed”. Pending-trial credits are not touched.', 'Close earnings', () => mcRun(1)); },
+  mctoday: d => { paySeed(); Object.assign(state.close, {today: d.k, month: lastMonthOf(d.k), stateFilter: '', result: '', allResult: '', challanResult: '', demo: ''}); render(); },
+  mcpick: d => { Object.assign(state.close, {coK: d.k, result: '', challanResult: ''}); render(); },
+  mcrelease: d => {
+    const f = state.close, k = d.k || f.coK;
+    openConfirm('Release ' + monthLong(f.month) + ' for ' + COMPANIES[k].name + '?', 'Its earnings close and its Pending Salary pay becomes Released. Safe to repeat. Released moves no money yet: the wallet comes later.', 'Release', () => mcRelease(k));
+  },
+  mcrelall: () => openConfirm('Release all', esc(RELEASE_ALL_CONFIRM(state.close.month)), 'Release all', () => mcReleaseAll()),
   mcfull: () => {
     const f = state.close;
-    openConfirm('Fully close ' + COMPANIES[f.coK].name + ', ' + monthLong(f.month) + '?', 'Fully closing is final: no reopen exists. Open and earnings-closed credits become “Pending wallet credit”; a day of this month credited later counts in the next month that isn’t fully closed.', 'Close fully', () => mcRun(2));
+    openConfirm('Fully close ' + COMPANIES[f.coK].name + ', ' + monthLong(f.month) + '?', 'Fully closing is final: no reopen exists. No credit changes; a day of this month credited later counts in the next month that isn’t fully closed.', 'Close fully', () => mcFully());
   },
   mcchallan: () => {
     const f = state.close, val = id => { const v = $(id).value.trim(); return v || null; };
@@ -2745,17 +2922,19 @@ Object.assign(ACTIONS, {
     render();
   },
   mcdemo: d => {
-    const f = state.close, ym = TODAY.slice(0, 7);
-    Object.assign(f, {demo: d.k, result: '', challanResult: ''});
+    const f = state.close;
+    Object.assign(f, {demo: d.k, result: '', allResult: '', challanResult: ''});
     if (d.k === 'early') {
-      f.month = ym; // the month that hasn't ended: its buttons are disabled, so the app never sends this; the server checks anyway
-      f.result = '<div id="mc_result">' + errBox(payApi.closeStage(COMPANIES[f.coK].id, ym, 1), 'Close earnings for ' + monthLong(ym) + ' (sent anyway) answered:') + '</div>';
+      const ym = f.today.slice(0, 7);
+      f.month = ym; // the month that hasn't ended: Release is disabled, so the app never sends this; the server checks anyway
+      f.result = '<div id="mc_result">' + errBox(payApi.release(COMPANIES[f.coK].id, ym), 'Release ' + monthLong(ym) + ' (sent anyway) answered:') + '</div>';
     }
-    if (d.k === 'twice') {
-      Object.assign(f, {coK: 'CO1', month: '2026-11'});
-      f.result = '<div id="mc_result">' + errBox(payApi.closeStage(COMPANIES.CO1.id, '2026-11', 1), 'Close earnings again (Sunrise Packaging Co., November 2026) answered:') +
-        '<div class="small muted">Today a close in the wrong state answers 500. Re-fetch the month’s state after any error; a backend follow-up will make it a 422 with a clear message.</div></div>';
+    if (d.k === 'twice') { Object.assign(f, {month: '2026-11'}); mcRelease('CO1'); return; } // Sunrise's November, released long ago
+    if (d.k === 'unreleased') { // Close fully is disabled while a month is Open; the server checks anyway
+      Object.assign(f, {coK: 'CO1', month: '2026-10'});
+      f.result = '<div id="mc_result">' + errBox(payApi.closeFully(COMPANIES.CO1.id, '2026-10'), 'Close fully for October 2026 (sent anyway: the button is disabled while the month is Open) answered:') + '</div>';
     }
+    if (d.k === 'failall') { mcReleaseAll(); return; } // Release all for the month shown, with one company failing
     if (d.k === 'long') f.challanResult = '<div id="mc_cres">' + errBox(payApi.challan(COMPANIES[f.coK].id, f.month, {trrn: '9'.repeat(51), challanNumber: null, challanFiledAt: null}), 'A 51-character TRRN answered:') + '</div>';
     render();
   },
@@ -2795,7 +2974,7 @@ Object.assign(ACTIONS, {
 });
 Object.assign(CHANGES, {
   crf: n => { state.cred[n.dataset.k] = n.value; state.cred.demo = ''; render(); },
-  mcf: n => { if (!n.value) return; Object.assign(state.close, {[n.dataset.k]: n.value, result: '', challanResult: '', demo: ''}); render(); },
+  mcf: n => { const k = n.dataset.k; if (k !== 'stateFilter' && !n.value) return; Object.assign(state.close, {[k]: n.value, result: '', allResult: '', challanResult: '', demo: ''}); render(); },
   rpf: n => { state.rep[n.dataset.k] = n.value; state.rep.demo = ''; render(); },
   dgf: n => { Object.assign(state.desig, {[n.dataset.k]: n.value || (n.dataset.k === 'asOf' ? TODAY : state.desig.dk), result: '', capResult: '', capTyped: null}); render(); }
 });
@@ -2862,7 +3041,8 @@ const SHOTS = {
   'view-only': () => { state.role = 'view'; $('#role').value = 'view'; go('aq'); },
   /* payroll and masterdata */
   'cred': () => go('cred'),
-  'cred-filtered': () => { state.cred.statuses = ['HELD', 'FORFEITED', 'PENDING_WALLET_CREDIT']; go('cred'); },
+  'cred-filtered': () => { state.cred.statuses = ['HELD', 'FORFEITED', 'PENDING']; go('cred'); },
+  'cred-released': () => { state.cred.statuses = ['RELEASED']; go('cred'); },
   'cred-detail': () => { state.cred.open = uid('cr', 18); go('cred'); },
   'cred-detail-part': () => { state.cred.open = uid('cr', 15); go('cred'); },
   'cred-detail-salary': () => { state.cred.open = uid('cr', 22); go('cred'); },
@@ -2888,9 +3068,16 @@ const SHOTS = {
   'close-confirm-full': () => { state.close.coK = 'CO2'; go('close'); ACTIONS.mcfull({}); },
   'close-full-done': () => { state.close.coK = 'CO2'; go('close'); ACTIONS.mcfull({}); ACTIONS.mconfirm({}); },
   'close-open': () => { state.close.month = '2026-10'; go('close'); },
-  'close-earnings-done': () => { state.close.month = '2026-10'; go('close'); ACTIONS.mcearn({}); ACTIONS.mconfirm({}); },
-  'close-dec': () => { state.close.month = '2026-12'; go('close'); ACTIONS.mcdemo({k: 'early'}); },
+  'close-dec-open': () => { state.close.month = '2026-12'; go('close'); },
+  'close-release-confirm': () => { go('close'); ACTIONS.mctoday({k: '2027-01-03'}); ACTIONS.mcrelease({k: 'CO1'}); },
+  'close-release-done': () => { go('close'); ACTIONS.mctoday({k: '2027-01-03'}); ACTIONS.mcrelease({k: 'CO1'}); ACTIONS.mconfirm({}); },
+  'close-full-refused': () => { go('close'); ACTIONS.mctoday({k: '2027-01-03'}); ACTIONS.mcrelease({k: 'CO1'}); ACTIONS.mconfirm({}); ACTIONS.mcfull({}); ACTIONS.mconfirm({}); },
+  'close-release-all': () => { go('close'); ACTIONS.mctoday({k: '2027-01-03'}); ACTIONS.mcrelall({}); },
+  'close-release-all-done': () => { go('close'); ACTIONS.mctoday({k: '2027-01-03'}); ACTIONS.mcrelall({}); ACTIONS.mconfirm({}); },
+  'close-release-all-failure': () => { go('close'); ACTIONS.mcdemo({k: 'failall'}); },
+  'close-dec': () => { go('close'); ACTIONS.mcdemo({k: 'early'}); },
   'close-twice': () => { go('close'); ACTIONS.mcdemo({k: 'twice'}); },
+  'close-unreleased': () => { go('close'); ACTIONS.mcdemo({k: 'unreleased'}); },
   'close-challan-error': () => { go('close'); ACTIONS.mcdemo({k: 'long'}); },
   'close-api': () => { go('close'); openApi(); },
   'rep': () => go('rep'),
@@ -3275,6 +3462,25 @@ function selftest() {
     const b = T('#main .box.b-err'), c = msgOf(payApi.credit(uid('cr', 999)));
     return a.indexOf("400 VALIDATION_ERROR · Cannot sort by 'workerName'. Allowed fields: createdAt, creditDate, creditType, netAmount, payrollMonth, status") >= 0 && b.indexOf("Invalid value for parameter 'payrollMonth'") >= 0 && c === 'Payroll credit not found' ? true : [a, b, c].join(' | ');
   });
+  flow('Credits (step 1i): the status chips are the money states; Anita’s 9 Salary days are Pending; 36 credits are Released', () => {
+    fresh(); go('cred');
+    const chips = $$('#cr_chips .chip[data-act="crstatus"]').map(c => c.textContent).join();
+    state.cred.statuses = ['PENDING']; render();
+    const p = $$('#cr_table tr[data-cr]'), pOk = p.length === 9 && p.every(tr => tr.textContent.indexOf('Anita Rao') >= 0);
+    state.cred.statuses = ['RELEASED']; render();
+    const r = $$('#cr_table tr[data-cr]').length, q = T('#cr_query');
+    return chips === 'Held (trial),Pending,Released,Forfeited' && pOk && r === 36 && q.indexOf('statuses=RELEASED') >= 0 ? true : [chips, p.length, r].join(' | ');
+  });
+  flow('Credit detail (step 1i): the job type and how and when it was released (Meena: Daily, At once); Anita’s Salary week-off is Pending with no release yet; Sameer’s held trial days were released when their day 4 was made; the old month-close id is gone', () => {
+    fresh(); state.cred.open = uid('cr', 18); go('cred');
+    const kv = T('#cr_kv'), j = JSON.stringify(payApi.credit(uid('cr', 18)).body.data);
+    state.cred.open = uid('cr', 22); render();
+    const kv2 = T('#cr_kv'), box = T('#cr_pending'), j2 = payApi.credit(uid('cr', 22)).body.data;
+    const trial = [38, 39, 40, 41].map(n => payApi.credit(uid('cr', n)).body.data), made41 = trial[3].createdAt;
+    const trialOk = trial.every(c => c.status === 'RELEASED' && c.releaseKind === 'AT_ONCE' && c.releasedAt === made41);
+    return kv.indexOf('Daily') >= 0 && kv.indexOf('At once · 22-Dec-2026 18:03') >= 0 && j.indexOf('"vacancyType":"DAILY"') >= 0 && j.indexOf('"releaseKind":"AT_ONCE"') >= 0 && j.indexOf('payrollMonth' + 'CloseId') < 0 &&
+      kv2.indexOf('Salary') >= 0 && j2.status === 'PENDING' && j2.vacancyType === 'SALARY' && !('releaseKind' in j2) && !('releasedAt' in j2) && box.indexOf('Pending: Salary pay waits for its month’s release') === 0 && trialOk ? true : [kv, kv2, box, trialOk].join(' | ');
+  });
   flow('Credit detail: Meena’s 22 Dec shows the API’s totals and lines (Food ₹50.00, net ₹886.25)', () => {
     fresh(); state.cred.open = uid('cr', 18); go('cred');
     const net = T('#cr_net'), ded = T('#cr_ded'), stat = $$('#cr_stat tr').slice(1).map(tr => tr.cells[0].textContent);
@@ -3327,31 +3533,96 @@ function selftest() {
     $('#sw_waiting button[data-act="swflag"]').click();
     return q && state.screen === 'entry' && state.entry.tab === 'flag' && state.entry.flag.att === att(40) ? true : q + ' ' + state.screen;
   });
-  flow('Month close: Sunrise’s November is fully closed, with its challan; both buttons disabled', () => {
+  flow('Month close: November’s overview: Sunrise fully closed (released by Harsh Gupta), Lakeview released by System (the nightly job); nothing Pending; Sunrise’s card has its challan and actors; Release and Close fully disabled', () => {
     fresh(); go('close');
-    const s = T('#mc_state');
-    return s.indexOf('Fully closed') >= 0 && s.indexOf('9990012345678') >= 0 && s.indexOf('CHN-2026-11-0042') >= 0 && s.indexOf('05-Dec-2026') >= 0 && $('#mc_earn').disabled && $('#mc_full').disabled ? true : s;
+    const rows = $$('#mc_table tr[data-co]'), s = T('#mc_state');
+    if (rows.length !== 2 || rows[0].dataset.co !== 'CO1' || rows[1].dataset.co !== 'CO2') return 'rows: ' + rows.map(r => r.dataset.co).join();
+    const r1 = rows[0].textContent, r2 = rows[1].textContent;
+    return r1.indexOf('Fully closed') >= 0 && r1.indexOf('Harsh Gupta') >= 0 && r1.indexOf('₹3,745.00') >= 0 && r2.indexOf('Released (earnings closed)') >= 0 && r2.indexOf('System') >= 0 && r2.indexOf('05-Dec-2026 01:00') >= 0 && r2.indexOf('₹4,681.25') >= 0 &&
+      !$('#mc_table button[data-act="mcrelease"]') && s.indexOf('9990012345678') >= 0 && s.indexOf('CHN-2026-11-0042') >= 0 && s.indexOf('05-Dec-2026 11:20 · Nisha Bhatt') >= 0 && $('#mc_release').disabled && $('#mc_full').disabled ? true : [r1, r2, s].join(' | ');
   });
-  flow('Month close: Lakeview’s November closes fully after asking; 5 credits moved; Neha’s credits wait for the wallet', () => {
+  flow('Month close: Lakeview’s November (released, past its billing day 5 Dec 2026) closes fully after asking; no credit is touched; a repeat is safe', () => {
     fresh(); state.close.coK = 'CO2'; go('close');
-    if ($('#mc_full').disabled || !$('#mc_earn').disabled) return 'buttons';
+    if ($('#mc_full').disabled || !$('#mc_release').disabled) return 'buttons';
+    const before = JSON.stringify(DB.pay.credits);
     ACTIONS.mcfull({});
     const ask = T('#modal');
     ACTIONS.mconfirm({});
-    const neha = DB.pay.credits.filter(c => c.k === 'x2').every(c => c.status === 'PENDING_WALLET_CREDIT' && c.close === 'CO2|2026-11');
-    return ask.indexOf('Fully closing is final: no reopen exists.') >= 0 && T('#mc_result') === 'Fully closed. 5 credits moved.' && neha && T('#mc_state').indexOf('Fully closed') >= 0 ? true : [ask, T('#mc_result'), neha].join(' | ');
+    const again = payApi.closeFully(COMPANIES.CO2.id, '2026-11').body.data;
+    return ask.indexOf('Fully closing is final: no reopen exists.') >= 0 && T('#mc_result') === 'Fully closed.' && JSON.stringify(DB.pay.credits) === before && T('#mc_state').indexOf('Fully closed') >= 0 &&
+      T('#mc_state').indexOf('Nisha Bhatt') >= 0 && again.changed === false && again.creditsReleased === 0 ? true : [ask, T('#mc_result')].join(' | ');
   });
-  flow('Month close: October has no record (the 404 shown as a state); closing its earnings moves 0 credits', () => {
+  flow('Month close: a month with no record answers 200 (an Open view without an id); an unknown company 404; October has no pay, so its overview is empty', () => {
     fresh(); state.close.month = '2026-10'; go('close');
-    const s = T('#mc_state'), m = msgOf(payApi.closeGet(COMPANIES.CO1.id, '2026-10'));
-    ACTIONS.mcearn({}); ACTIONS.mconfirm({});
-    return s.indexOf('Open (nothing closed yet)') >= 0 && m === 'No month-close record yet for this company and month - nothing has been closed.' && T('#mc_result') === 'Earnings closed. 0 credits moved.' && T('#mc_state').indexOf('Earnings closed') >= 0 ? true : [s, m, T('#mc_result')].join(' | ');
+    const v = payApi.closeGet(COMPANIES.CO1.id, '2026-10'), m = msgOf(payApi.closeGet(uid('co', 999), '2026-10'));
+    return v.status === 200 && !('id' in v.body.data) && v.body.data.state === 'OPEN' && v.body.data.pendingNet === 0 && !('earningsClosedBy' in v.body.data) && v.body.data.changed === false && m === 'Company not found' &&
+      T('#mc_none').indexOf('No company has Pending or Released pay in October 2026.') >= 0 && T('#mc_state').indexOf('Open') >= 0 ? true : [JSON.stringify(v.body), m, T('#mc_none')].join(' | ');
   });
-  flow('Month close: December can’t close yet (disabled; the server’s 422 as sent); a wrong-state close answers 500', () => {
+  flow('Month close: releasing October (no pay) makes its record (0 credits); then its challan can be saved; “Release again” on Sunrise’s November answers 200 with nothing changed (no 500)', () => {
+    fresh(); state.close.month = '2026-10'; go('close');
+    ACTIONS.mcrelease({k: 'CO1'}); ACTIONS.mconfirm({});
+    const a = T('#mc_result'), row = DB.pay.closes['CO1|2026-10'], csave = !$('#mc_csave').disabled;
+    ACTIONS.mcdemo({k: 'twice'});
+    const b = T('#mc_result');
+    return a === 'Released. No Pending pay to release.' && row && row.state === 'EARNINGS_CLOSED' && row.earningsClosedBy === 'ME' && csave && b === 'Already released: nothing changed.' ? true : [a, csave, b].join(' | ');
+  });
+  flow('Month close: December can’t be released yet (Release and Release all disabled, its Pending so far shown); release, Release all and close fully answer the server’s 422 as sent', () => {
     fresh(); state.close.month = '2026-12'; go('close');
-    const dis = $('#mc_earn').disabled && $('#mc_full').disabled && T('#mc_notended').indexOf('1 Jan 2027') >= 0;
-    const m = msgOf(payApi.closeStage(COMPANIES.CO1.id, '2026-12', 2)), twice = payApi.closeStage(COMPANIES.CO1.id, '2026-11', 1), full = payApi.closeStage(COMPANIES.CO1.id, '2026-10', 2);
-    return dis && m === "December 2026 hasn't ended yet, so it can't be closed. Its earnings can be closed from 1 Jan 2027." && twice.status === 500 && msgOf(twice) === 'An unexpected error occurred' && full.status === 500 && !DB.pay.closes['CO1|2026-10'] ? true : [dis, m, twice.status, full.status].join(' | ');
+    const dis = $('#mc_release').disabled && $('#mc_relall').disabled && T('#mc_notended').indexOf('It can be released from 1 Jan 2027') >= 0 && $('#mc_table button[data-act="mcrelease"]').disabled;
+    const want = "December 2026 hasn't ended yet, so it can't be released or closed. It can be released from 1 Jan 2027.";
+    const a = msgOf(payApi.release(COMPANIES.CO1.id, '2026-12')), b = msgOf(payApi.releaseAll('2026-12')), c = msgOf(payApi.closeFully(COMPANIES.CO1.id, '2026-12'));
+    ACTIONS.mcdemo({k: 'early'});
+    const d = T('#mc_result'), pend = T('#mc_state').indexOf('₹8,379.22') >= 0;
+    return dis && a === want && b === want && c === want && d.indexOf('422 BUSINESS_RULE_VIOLATION · ' + want) >= 0 && pend && !DB.pay.closes['CO1|2026-12'] ? true : [dis, a, b, c, d, pend].join(' | ');
+  });
+  flow('Month close (pretend today is 3 Jan 2027): Sunrise’s December: Release asks first, then Anita’s 9 Salary days (₹8,379.22) become Released with the month; a repeat answers 200 with nothing changed', () => {
+    fresh(); go('close'); ACTIONS.mctoday({k: '2027-01-03'});
+    if (state.close.month !== '2026-12') return 'month ' + state.close.month;
+    const row = $('#mc_table tr[data-co="CO1"]');
+    if (!row || row.textContent.indexOf('₹8,379.22') < 0 || row.textContent.indexOf('9 credits') < 0 || !row.querySelector('button[data-act="mcrelease"]') || $('#mc_release').disabled) return 'before: ' + (row ? row.textContent : 'no row');
+    row.querySelector('button[data-act="mcrelease"]').click();
+    const ask = T('#modal');
+    ACTIONS.mconfirm({});
+    const anita = DB.pay.credits.filter(c => c.k === 'a04');
+    const relOk = anita.length === 9 && anita.every(c => c.status === 'RELEASED' && c.kind === 'MONTH_RELEASE' && c.releasedAt === at('2027-01-03', '11:00'));
+    const res = T('#mc_result'), s = T('#mc_state'), again = payApi.release(COMPANIES.CO1.id, '2026-12').body.data;
+    return ask.indexOf('Release December 2026 for Sunrise Packaging Co.?') >= 0 && relOk && res === 'Released. 9 Pending credits are now Released.' && s.indexOf('Released (earnings closed)') >= 0 && s.indexOf('Nisha Bhatt') >= 0 &&
+      s.indexOf('Pending pendingNet · pendingCredits₹0.00') >= 0 && again.changed === false && again.creditsReleased === 0 && again.state === 'EARNINGS_CLOSED' ? true : [ask, relOk, res, s.slice(0, 300), JSON.stringify(again)].join(' | ');
+  });
+  flow('Month close: Close fully is refused in the server’s words: before December’s billing day (5 Jan 2027, pretend today 3 Jan), even once released; for October, which isn’t released', () => {
+    fresh(); go('close'); ACTIONS.mctoday({k: '2027-01-03'});
+    const before = "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then companies can still approve its attendance, and on billing day the system approves what is left.";
+    const a = msgOf(payApi.closeFully(COMPANIES.CO1.id, '2026-12')); // no record yet: the billing day is checked first
+    ACTIONS.mcrelease({k: 'CO1'}); ACTIONS.mconfirm({});
+    const enabled = !$('#mc_full').disabled;
+    ACTIONS.mcfull({}); ACTIONS.mconfirm({});
+    const b = T('#mc_result');
+    fresh(); go('close');
+    const notRel = 'October 2026 can\'t be fully closed yet: it hasn\'t been released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay.';
+    const c = msgOf(payApi.closeFully(COMPANIES.CO1.id, '2026-10'));
+    ACTIONS.mcdemo({k: 'unreleased'});
+    const d = T('#mc_result');
+    return a === before && enabled && b.indexOf('422 BUSINESS_RULE_VIOLATION · ' + before) >= 0 && c === notRel && d.indexOf(notRel) >= 0 && DB.pay.closes['CO1|2026-12'] === undefined ? true : [a, enabled, b, c, d].join(' | ');
+  });
+  flow('Month close: Release all asks first with the confirm text; November releases nothing (2 already released); with one company failing it lists the failure and the server’s reason', () => {
+    fresh(); go('close');
+    ACTIONS.mcrelall({});
+    const ask = T('#modal');
+    ACTIONS.mconfirm({});
+    const a = T('#mc_allsum');
+    ACTIONS.mcdemo({k: 'failall'});
+    const b = T('#mc_allsum'), f = T('#mc_fail');
+    return ask.indexOf("Release November 2026 for every company that hasn't released it? Each company's Salary pay becomes Released.") >= 0 && a === 'No company released. 2 companies had already released it.' &&
+      b === 'No company released. 2 companies had already released it. 1 company failed: see below.' && f.indexOf('(not in this mockup)') >= 0 && f.indexOf('Unexpected error; see the server log.') >= 0 ? true : [ask, a, b, f].join(' | ');
+  });
+  flow('Month close (pretend today is 3 Jan 2027): Release all releases December for Sunrise (9 credits); a repeat is safe; the overview filters by state and refuses a sort in the server’s words', () => {
+    fresh(); go('close'); ACTIONS.mctoday({k: '2027-01-03'});
+    const open = payApi.closeList({yearMonth: '2026-12', state: 'OPEN'}).body.data.content.map(r => r.companyName).join(); // no record yet counts as Open
+    ACTIONS.mcrelall({}); ACTIONS.mconfirm({});
+    const a = T('#mc_allsum'), r = payApi.releaseAll('2026-12').body.data, s = msgOf(payApi.closeList({yearMonth: '2026-12', sort: 'pendingNet,DESC'}));
+    const full = payApi.closeList({yearMonth: '2026-11', state: 'FULLY_CLOSED'}).body.data.content.map(x => x.companyName).join(), bad = msgOf(payApi.closeList({yearMonth: '2026-13'}));
+    return open === 'Sunrise Packaging Co.' && a === '1 company released. 9 Pending credits are now Released.' && r.companiesReleased === 0 && r.companiesAlreadyReleased === 1 && r.creditsReleased === 0 && r.failures.length === 0 &&
+      s === "The month overview has a fixed order (most Pending first) and can't be sorted." && full === 'Sunrise Packaging Co.' && bad === "Invalid value for parameter 'yearMonth'" ? true : [open, a, JSON.stringify(r), s, full, bad].join(' | ');
   });
   flow('Month close: the challan details’ refusals as sent; saving replaces all three', () => {
     fresh();
@@ -3383,10 +3654,22 @@ function selftest() {
     state.rep.workerK = 'a04'; render();
     return a && (T('#slip_card').match(/into the fund/g) || []).length === 2 && T('#slip_net') === '₹8,379.22' ? true : T('#slip_card').slice(0, 200);
   });
-  flow('Earning calendar: by work date and every status (Sameer’s November: 4 pending wallet credit, 1 paid in December)', () => {
+  flow('Earning calendar: by work date and every status (Sameer’s November: 4 released, 1 paid in December)', () => {
     fresh(); Object.assign(state.rep, {tab: 'cal', workerK: 'x1', calMonth: '2026-11'}); go('rep');
     const n = $$('#cal_table tr').length - 1, t = T('#cal_table'), j = apiJson(payApi.report('calendar', PAY_ONLY.x1.worker.id, '2026-11').body, calScale);
-    return n === 5 && t.indexOf('Pending wallet credit') >= 0 && t.indexOf('paid later') >= 0 && j.indexOf('"net": 936.250000') >= 0 && j.indexOf('"jobType": "DAY"') >= 0 && payApi.report('calendar', uid('wk', 999), '2026-11').body.data.length === 0 ? true : n + ' ' + t.slice(0, 200);
+    return n === 5 && (t.match(/Released/g) || []).length === 5 && t.indexOf('paid later') >= 0 && j.indexOf('"net": 936.250000') >= 0 && j.indexOf('"jobType": "DAY"') >= 0 && payApi.report('calendar', uid('wk', 999), '2026-11').body.data.length === 0 ? true : n + ' ' + t.slice(0, 200);
+  });
+  flow('Pay slip (step 1i): “of which Pending” and “of which Released” as sent: Anita’s December is all Pending (₹8,379.22), Meena’s all Released (₹15,871.62)', () => {
+    fresh(); state.rep.workerK = 'a04'; go('rep');
+    const a = [T('#slip_pending'), T('#slip_released')].join('/');
+    state.rep.workerK = 'a01'; render();
+    const b = [T('#slip_pending'), T('#slip_released')].join('/'), j = apiJson(payApi.report('payslip', ASG.a01.worker.id, '2026-12').body, reportScale);
+    return a === '₹8,379.22/₹0.00' && b === '₹0.00/₹15,871.62' && j.indexOf('"totalPendingNet": 0.00') >= 0 && j.indexOf('"totalReleasedNet": 15871.62') >= 0 && j.indexOf('"releaseKind": "AT_ONCE"') >= 0 ? true : [a, b].join(' | ');
+  });
+  flow('Salary sheet (step 1i): each row sends pendingNet and releasedNet (Anita ₹8,379.22 Pending; Meena ₹15,871.62 Released)', () => {
+    fresh(); state.rep.tab = 'sheet'; go('rep');
+    const rows = sheetJson('CO1', '2026-12'), an = rows.find(r => r.workerName === 'Anita Rao'), me = rows.find(r => r.workerName === 'Meena Joshi');
+    return an.pendingNet === 8379.22 && an.releasedNet === 0 && me.pendingNet === 0 && me.releasedNet === 15871.62 && T('#sheet_table').indexOf('Pending') >= 0 && T('#sheet_table').indexOf('₹8,379.22') >= 0 ? true : JSON.stringify([an.pendingNet, an.releasedNet, me.pendingNet, me.releasedNet]);
   });
   flow('Salary sheet: Sunrise’s December by worker code, the union of columns; an unknown company 404', () => {
     fresh(); state.rep.tab = 'sheet'; go('rep');
@@ -3565,10 +3848,23 @@ function selftest() {
     go('daily');
     return q && T('#main').indexOf('100 a page (the server’s default; at most 500)') >= 0 ? true : 'pager';
   });
-  flow('Fix (verify 24 Dec): month close: “Release last month” from the 1st, then billing day (default the 5th)', () => {
+  flow('Step 1i: month close has no step 1i “Coming later” card; paying Released pay into the wallet is Coming later (wallet); the API box lists the overview and Release all', () => {
     fresh(); go('close');
-    const t = T('#main');
-    return t.indexOf('“Release last month” (from the 1st; if nobody presses it, the system releases on billing day, a Payroll Setting since step 1h-4, default the 5th)') >= 0 && t.indexOf('1st to 3rd') < 0 ? true : 'text';
+    const t = T('#main'), a = T('#main details.api');
+    return t.indexOf('Coming later (' + '1i)') < 0 && t.indexOf('Paying Released pay into the wallet Coming later (wallet)') >= 0 && a.indexOf('GET /api/v1/admin/payroll/month-close?yearMonth&state&page&size') >= 0 &&
+      a.indexOf('/all-companies/{yearMonth}/close-earnings') >= 0 && a.indexOf('credits' + 'Advanced') < 0 ? true : 'text'; // the old field name, split so a search for it finds no leftovers
+  });
+  flow('Step 1i: the dark bar and the nav say v1.1; “What changed in v1.1” opens from both; Retry now says the nightly job releases last month’s Salary pay and never fully closes a month', () => {
+    fresh(); go('sweep');
+    const v = T('.banner').indexOf('Mockup v1.1 (24 Dec 2026: matches what is built up to step 1i)') >= 0 && T('#nav .brand').indexOf('mockup v1.1') >= 0;
+    const sw = T('#sw_daily').indexOf('it releases last month’s Salary pay for every company that hasn’t released it (and any older month still holding Pending pay); it never fully closes a month.') >= 0;
+    $('.banner [data-act="whatsnew"]').click();
+    const a = !!$('#m_whatsnew') && $$('#m_whatsnew tr').length === 4;
+    closeModal();
+    $('#nav [data-act="whatsnew"]').click();
+    const b = !!$('#m_whatsnew');
+    closeModal();
+    return v && sw && a && b ? true : JSON.stringify({v: v, sw: sw, a: a, b: b});
   });
   flow('Fix (verify 24 Dec): the pay slip matches the setup mockup: its Gratuity note, the “for information” note and “Credits in this payslip”', () => {
     fresh(); go('rep');

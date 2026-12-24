@@ -10,12 +10,14 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.ReleaseKind;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -37,6 +39,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.HashMap;
@@ -69,6 +72,8 @@ import static org.mockito.Mockito.when;
 @SuppressWarnings({"unchecked", "rawtypes"})
 class PayrollCreditQueryServiceTest {
 
+    private static final Instant RELEASED_AT = Instant.parse("2026-11-05T18:30:00Z");
+
     private final PayrollCreditRepository credits = mock(PayrollCreditRepository.class);
     private final PayrollCreditEarningRepository earnings = mock(PayrollCreditEarningRepository.class);
     private final PayrollCreditStatutoryRepository statutoryLines = mock(PayrollCreditStatutoryRepository.class);
@@ -98,11 +103,20 @@ class PayrollCreditQueryServiceTest {
      * the credit was made.
      */
     private PayrollCredit credit(String snapshot, YearMonth payrollMonth) {
+        return credit(snapshot, payrollMonth, true, false);
+    }
+
+    /**
+     * The same credit, HELD when {@code held}; otherwise payable: RELEASED with its month when {@code monthReleased},
+     * else PENDING (a Salary credit).
+     */
+    private PayrollCredit credit(String snapshot, YearMonth payrollMonth, boolean held, boolean monthReleased) {
         PayrollCredit credit = new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 10, 5), payrollMonth, CreditType.SALARY_DAY,
                 true, vacancyPayStructureId, versionId, minimumWageRateId, snapshot, new BigDecimal("1000"),
                 new BigDecimal("120"), new BigDecimal("130"), new BigDecimal("80"), new BigDecimal("50"),
-                new BigDecimal("12.5"), true, null, true, null));
+                new BigDecimal("12.5"), true, null, PayStructureType.SALARY, held, monthReleased, false,
+                RELEASED_AT));
         ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
         return credit;
     }
@@ -180,8 +194,11 @@ class PayrollCreditQueryServiceTest {
         assertThat(header.creditDate()).isEqualTo(LocalDate.of(2026, 10, 5));
         assertThat(header.payrollMonth()).isEqualTo(YearMonth.of(2026, 10));
         assertThat(header.creditType()).isEqualTo(CreditType.SALARY_DAY);
+        assertThat(header.vacancyType()).isEqualTo(PayStructureType.SALARY);
         assertThat(header.trial()).isTrue();
         assertThat(header.status()).isEqualTo(PayrollCreditStatus.HELD);
+        assertThat(header.releaseKind()).isNull();
+        assertThat(header.releasedAt()).isNull();
         assertThat(header.grossAmount()).isEqualByComparingTo("1000");
         assertThat(header.workerStatutoryTotal()).isEqualByComparingTo("120");
         assertThat(header.companyStatutoryTotal()).isEqualByComparingTo("130");
@@ -250,6 +267,27 @@ class PayrollCreditQueryServiceTest {
 
         assertThat(header.creditDate()).isEqualTo(LocalDate.of(2026, 10, 5));
         assertThat(header.payrollMonth()).isEqualTo(YearMonth.of(2026, 11));
+    }
+
+    /** Step 1i: the money state's fields come through; a PENDING credit has no release yet. */
+    @Test
+    void get_showsTheMoneyState_releasedWithItsMonth_orPending() {
+        PayrollCredit released = credit("{}", YearMonth.of(2026, 10), false, true);
+        PayrollCredit pending = credit("{}", YearMonth.of(2026, 10), false, false);
+        when(credits.findById(released.getId())).thenReturn(Optional.of(released));
+        when(credits.findById(pending.getId())).thenReturn(Optional.of(pending));
+        when(componentNames.read(List.of(versionId))).thenReturn(PayComponentNameReader.Names.NONE);
+
+        PayrollCreditView releasedHeader = service().get(released.getId()).credit();
+        PayrollCreditView pendingHeader = service().get(pending.getId()).credit();
+
+        assertThat(releasedHeader.status()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(releasedHeader.releaseKind()).isEqualTo(ReleaseKind.MONTH_RELEASE);
+        assertThat(releasedHeader.releasedAt()).isEqualTo(RELEASED_AT);
+        assertThat(releasedHeader.vacancyType()).isEqualTo(PayStructureType.SALARY);
+        assertThat(pendingHeader.status()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(pendingHeader.releaseKind()).isNull();
+        assertThat(pendingHeader.releasedAt()).isNull();
     }
 
     @Test

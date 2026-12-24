@@ -1084,7 +1084,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
         // Paid like a Salary week-off with no row: one Salary day, which keeps the row's id.
         assertThat(creditsOn(fixture, sunday))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", sunday.withDayOfMonth(1),
+                .containsExactly(tuple("SALARY_DAY", "PENDING", sunday.withDayOfMonth(1),
                         rejected.approval().attendanceId()));
         // AP-6: paid as a day off, the week-off is locked. It can't be entered as worked any more.
         assertThatThrownBy(() -> recordPlainDay(maker, fixture, sunday))

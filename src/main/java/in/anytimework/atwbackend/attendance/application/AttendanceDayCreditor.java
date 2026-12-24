@@ -79,7 +79,7 @@ import java.util.function.Supplier;
  *
  * <p><b>Why a release never passes the PF ceiling.</b> A HELD credit is added to its month's running totals only when it
  * is released, as saved (plan §18 AI-14). So a day of a trial that is already passed is credited after the trial's held
- * credits are released (the walk releases them before it walks, the event before its day), and payroll caps an OPEN
+ * credits are released (the walk releases them before it walks, the event before its day), and payroll caps a payable
  * credit against the trial's credits still HELD in its payroll month as well (one saved by a routine racing the pass,
  * plan §18 AP-2).</p>
  */

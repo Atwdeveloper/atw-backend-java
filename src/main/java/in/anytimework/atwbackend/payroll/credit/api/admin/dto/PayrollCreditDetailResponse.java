@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditDetailV
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.ReleaseKind;
+import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -33,7 +35,13 @@ public record PayrollCreditDetailResponse(
                 + "month that isn't fully closed.", example = "2026-12")
         YearMonth payrollMonth,
         CreditType creditType,
+        @Schema(description = "The vacancy type the credit was paid under: SALARY, DAILY, HOURLY or PIECE_RATE. Only "
+                + "Salary pay waits (PENDING) for its month's release or the worker's exit.", example = "SALARY")
+        PayStructureType vacancyType,
         boolean trial,
+        @Schema(description = "The credit's money state: HELD (unpaid trial, not payable yet), PENDING (Salary, waits "
+                + "for its month's release or the exit), RELEASED (officially credited; the future wallet reads "
+                + "these) or FORFEITED (the unpaid trial failed).", example = "RELEASED")
         PayrollCreditStatus status,
         BigDecimal grossAmount,
         BigDecimal workerStatutoryTotal,
@@ -44,7 +52,12 @@ public record PayrollCreditDetailResponse(
         BigDecimal minWageTopUp,
         boolean belowMinimumWage,
         @Schema(nullable = true) Integer overtimeMinutes,
-        @Schema(nullable = true) UUID payrollMonthCloseId,
+        @Schema(description = "Why a RELEASED credit was released: AT_ONCE (Daily, Hourly or Piece Rate pay), "
+                + "MONTH_RELEASE (Salary pay, with its payroll month) or EXIT (Salary pay, at the worker's exit). "
+                + "Empty unless the status is RELEASED.", nullable = true, example = "EXIT")
+        ReleaseKind releaseKind,
+        @Schema(description = "When the credit was released. Empty unless the status is RELEASED.", nullable = true)
+        Instant releasedAt,
         @Schema(nullable = true) UUID correctsCreditId,
         Instant createdAt,
         @Schema(description = "The vacancy lock period, Pay Structure version (id and number) and minimum wage rate "
@@ -69,10 +82,10 @@ public record PayrollCreditDetailResponse(
     public static PayrollCreditDetailResponse from(PayrollCreditDetailView d) {
         PayrollCreditView v = d.credit();
         return new PayrollCreditDetailResponse(v.id(), v.vacancyApplicationId(), v.workerId(), v.companyId(),
-                v.attendanceId(), v.creditDate(), v.payrollMonth(), v.creditType(), v.trial(), v.status(),
-                v.grossAmount(), v.workerStatutoryTotal(), v.companyStatutoryTotal(), v.fundTotal(),
+                v.attendanceId(), v.creditDate(), v.payrollMonth(), v.creditType(), v.vacancyType(), v.trial(),
+                v.status(), v.grossAmount(), v.workerStatutoryTotal(), v.companyStatutoryTotal(), v.fundTotal(),
                 v.totalDeductionsApplied(), v.netAmount(), v.minWageTopUp(), v.belowMinimumWage(), v.overtimeMinutes(),
-                v.payrollMonthCloseId(), v.correctsCreditId(), v.createdAt(), d.versions(), d.earnings(), d.statutory(),
-                d.deductions(), d.snapshot());
+                v.releaseKind(), v.releasedAt(), v.correctsCreditId(), v.createdAt(), d.versions(), d.earnings(),
+                d.statutory(), d.deductions(), d.snapshot());
     }
 }

@@ -374,6 +374,15 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         return anAssignmentFixture(actor, SHIFT_START, SHIFT_END, DayOfWeek.SUNDAY);
     }
 
+    /**
+     * A day the everyday fixture works, {@code days} from today (the Monday after, when that is its Sunday off): a
+     * leave on a week-off draws no Earned Leave (plan §18 AQ-11), so a test that counts EL days must not land on one.
+     */
+    private LocalDate aWorkingDayIn(int days) {
+        LocalDate day = LocalDate.now(clock).plusDays(days);
+        return day.getDayOfWeek() == DayOfWeek.SUNDAY ? day.plusDays(1) : day;
+    }
+
     /** The everyday shift and week-off on a PIECE_RATE vacancy paying 25.00 a unit. */
     private AssignmentFixture aPieceRateAssignmentFixture(UUID actor) {
         return anAssignmentFixture(actor, VacancyType.PIECE_RATE, new BigDecimal("25.00"), SHIFT_START, SHIFT_END,
@@ -846,7 +855,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         awaitTheCredits(fixture);
         assertThat(creditsOn(fixture, day))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", day.withDayOfMonth(1), recorded.row().id()));
+                .containsExactly(tuple("SALARY_DAY", "PENDING", day.withDayOfMonth(1), recorded.row().id()));
 
         // AP-6: a credited day is locked. Entering it again is refused with its own code, and changes nothing.
         assertThatThrownBy(() -> recordEntry(maker, fixture, day, at(day, SHIFT_START), at(day, SHIFT_END)))
@@ -889,7 +898,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         sweepService.sweepOne(fixture.vacancyApplicationId());
         assertThat(creditsOn(fixture, sunday))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", sunday.withDayOfMonth(1), null));
+                .containsExactly(tuple("SALARY_DAY", "PENDING", sunday.withDayOfMonth(1), null));
 
         // AP-6: the week-off paid as a day off is locked. It can't be entered as worked any more, and nothing is saved.
         assertThatThrownBy(() -> recordPlainDay(maker, fixture, sunday))
@@ -915,7 +924,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
                 new ApproveAttendanceRequest(null, new BigDecimal("30"), null)));
         awaitTheCredits(fixture);
         assertThat(creditsOn(fixture, day)).extracting(Credit::type, Credit::status, Credit::attendanceId)
-                .containsExactly(tuple("DAY", "OPEN", entered.row().id()));
+                .containsExactly(tuple("DAY", "RELEASED", entered.row().id()));
 
         // AP-6: the units were credited with the day, so they can't be recorded again; the day keeps its count.
         assertThatThrownBy(() -> actingAs(maker, () -> attendanceController.recordUnitsCompleted(entered.row().id(),
@@ -971,7 +980,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         AssignmentFixture fixture = anAssignmentFixture(actor);
         actingAs(actor, () -> leaveController.adjustElBalance(new AdjustElBalanceRequest(fixture.workerId(), fixture.companyId(), new BigDecimal("5"))));
         LeaveApplicationResponse applied = actingAs(actor, () -> leaveController.apply(
-                new ApplyLeaveRequest(fixture.vacancyApplicationId(), LocalDate.now(clock).plusDays(15))).data());
+                new ApplyLeaveRequest(fixture.vacancyApplicationId(), aWorkingDayIn(15))).data());
 
         LeaveApplicationResponse decided = actingAs(actor, () -> leaveController.decide(applied.id(), new DecideLeaveRequest(true)).data());
 
@@ -1004,7 +1013,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         AssignmentFixture fixture = anAssignmentFixture(actor);
         actingAs(actor, () -> leaveController.adjustElBalance(new AdjustElBalanceRequest(fixture.workerId(), fixture.companyId(), new BigDecimal("3"))));
         LeaveApplicationResponse applied = actingAs(actor, () -> leaveController.apply(
-                new ApplyLeaveRequest(fixture.vacancyApplicationId(), LocalDate.now(clock).plusDays(16))).data());
+                new ApplyLeaveRequest(fixture.vacancyApplicationId(), aWorkingDayIn(16))).data());
         actingAs(actor, () -> leaveController.decide(applied.id(), new DecideLeaveRequest(true))); // consumes 1, leaving 1 used / 2 available
 
         assertThatThrownBy(() -> actingAs(actor, () ->
