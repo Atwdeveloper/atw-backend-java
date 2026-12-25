@@ -90,9 +90,9 @@ public record PayslipView(
      * @param payrollCorrectionId   the correction it was posted under
      * @param workDate              the corrected day (it can be in an earlier month than the slip's)
      * @param correctedCreditType   the type of the credit it corrects (e.g. SALARY_DAY, OVERTIME)
-     * @param changeSummary         what changed, as attendance wrote it (times in IST); empty when the correction has
-     *                              none
-     * @param reason                why the day was corrected
+     * @param changeSummary         what changed, as attendance wrote it (times in IST; a late government notice's
+     *                              arrears: the rate changes, step 2a-3); empty when the correction has none
+     * @param reason                why the day was corrected (arrears: the notice and its reason)
      * @param grossChange           the change in gross (either sign)
      * @param workerStatutoryChange the change in the worker's statutory deductions (the sum of its worker-paid
      *                              statutory lines, either sign)

@@ -30,6 +30,14 @@ package in.anytimework.atwbackend.payroll.domain;
  *       running totals, which stay at zero (plan §18 AS-63, the lasting record of AS-39). Raised on the first
  *       credit released into that month, naming the components and amounts; an admin checks that month's
  *       PF/ESIC figures and resolves it by hand.</li>
+ *   <li>{@link #ARREARS_NOT_AUTOMATIC} - a late government notice changed rates for this credit's dates, but
+ *       payroll couldn't work out this credit's arrears automatically (plan §18 AS-22, AT-2): a statutory line
+ *       wasn't simply base × rate (capped at a ceiling, moved at an age, or cut by an earlier correction), the
+ *       law the credit was last priced under differs from the notice in more than rates, or what the credit saved
+ *       can't be read. Raised on the original credit naming the notice (its own column) and the rows, at most once per
+ *       notice and credit, resolved or not; the credit then gets no automatic arrears on any row. Staff settle the
+ *       arrears of that credit by hand and resolve it, like {@link #DEDUCTION_OVER_WALL}; it never resolves by
+ *       itself.</li>
  * </ul>
  * Every kind but the three worker-level ones names its credit: the table's
  * {@code chk_payroll_anomaly_credit_required_for_type} refuses one without.
@@ -38,7 +46,7 @@ package in.anytimework.atwbackend.payroll.domain;
  * phase: ESIC is modeled as UNCAPPED per this codebase's own already-reviewed precedent (see
  * {@code PayrollCreditService}'s own Javadoc) - there is no ceiling to "breach". Purely internal to the
  * payroll module - no {@code @NamedInterface}. Stored as text in {@code payroll_anomaly.anomaly_type}
- * (VARCHAR(20), no list of values in the database), so a name is at most 20 characters.</p>
+ * (VARCHAR(30) since V85, no list of values in the database), so a name is at most 30 characters.</p>
  */
 public enum PayrollAnomalyType {
     MISSING_UAN,
@@ -54,5 +62,7 @@ public enum PayrollAnomalyType {
     /** The worker's payable net for a payroll month is below zero; resolves by itself (see the class Javadoc). */
     MONTH_NET_NEGATIVE,
     /** A trial release couldn't take part of its lines off a month's running totals (see the class Javadoc). */
-    RELEASE_SHORTFALL
+    RELEASE_SHORTFALL,
+    /** A late notice's arrears for this credit couldn't be worked out automatically; staff settle them by hand. */
+    ARREARS_NOT_AUTOMATIC
 }

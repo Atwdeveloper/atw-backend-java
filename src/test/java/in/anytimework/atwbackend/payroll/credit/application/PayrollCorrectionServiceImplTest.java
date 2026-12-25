@@ -41,6 +41,7 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.settings.domain.MonthDays;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryVersionReader;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -163,7 +164,8 @@ class PayrollCorrectionServiceImplTest {
     private final EntityManager entityManager = mock(EntityManager.class);
     private final PayrollCorrectionServiceImpl service = new PayrollCorrectionServiceImpl(credits, earnings,
             statutoryLines, corrections, exitReleases, anomalies, monthNetCheck, replayLoader, payrollMonths,
-            runningTotals, deductions, json, entityManager, Clock.fixed(NOW, ZoneOffset.UTC));
+            runningTotals, deductions, json, entityManager, Clock.fixed(NOW, ZoneOffset.UTC),
+            mock(StatutoryVersionReader.class));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();
@@ -486,7 +488,7 @@ class PayrollCorrectionServiceImplTest {
         lines.add(PayrollCreditStatutory.correction(FIRST_CORRECTION, EMPLOYER_EPF, RATE_IDS.get(EMPLOYER_EPF),
                 PaidBy.COMPANY, new BigDecimal("-350"), new BigDecimal("-12.845"), null));
         when(statutoryLines.findByPayrollCreditIdIn(List.of(ORIGINAL, FIRST_CORRECTION))).thenReturn(lines);
-        when(replayLoader.load(any(), any())).thenReturn(rules(original, BigDecimal.ONE));
+        when(replayLoader.load(any(), any(), any())).thenReturn(rules(original, BigDecimal.ONE));
         engineAnswersByShare();
         PayrollExitRelease marker = PayrollExitRelease.of(APPLICATION, null);
         ReflectionTestUtils.setField(marker, "id", id("exit marker"));
@@ -669,7 +671,7 @@ class PayrollCorrectionServiceImplTest {
         when(earnings.findByPayrollCreditIdIn(List.of(ORIGINAL))).thenReturn(List.of(PayrollCreditEarning.component(
                 ORIGINAL, basic("699"))));
         when(statutoryLines.findByPayrollCreditIdIn(List.of(ORIGINAL))).thenReturn(statutoryLinesOf(saved));
-        when(replayLoader.load(any(), any())).thenReturn(rules(original, BigDecimal.ONE));
+        when(replayLoader.load(any(), any(), any())).thenReturn(rules(original, BigDecimal.ONE));
         engineAnswersByShare();
 
         assertThatThrownBy(() -> service.correctDay(daily(halfDay()), meta(SOME_OTHER_FINGERPRINT)))
@@ -832,7 +834,7 @@ class PayrollCorrectionServiceImplTest {
                 .map(l -> PayrollCreditEarning.component(ORIGINAL, l))
                 .toList());
         when(statutoryLines.findByPayrollCreditIdIn(List.of(ORIGINAL))).thenReturn(statutoryLinesOf(saved));
-        when(replayLoader.load(any(), any())).thenReturn(rules(original, share));
+        when(replayLoader.load(any(), any(), any())).thenReturn(rules(original, share));
         engineAnswersByShare();
     }
 
@@ -847,8 +849,9 @@ class PayrollCorrectionServiceImplTest {
                 true, true, share.compareTo(BigDecimal.ONE) == 0 ? 540 : 270, share);
         CreditSnapshot snapshot = new CreditSnapshot(EngineFixtures.settings(), MonthDays.CALENDAR, facts, List.of(),
                 List.of(), List.of());
+        PreparedLaw law = new PreparedLaw(SPEC, List.of(), LAW, List.of(), RATE_IDS, List.of());
         return new ReplayRules(new LockedTerms(VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION, 1, SPEC, List.of(),
-                Map.of()), new PreparedLaw(SPEC, List.of(), LAW, List.of(), RATE_IDS, List.of()),
+                Map.of()), Map.of(original.getId(), new ReplayRules.Laws(law, law, List.of())),
                 Map.of(original.getId(), snapshot));
     }
 

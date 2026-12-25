@@ -65,7 +65,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  *       correction per header and original, and the four sign CHECKs that now let only a correction be negative (the
  *       other credit CHECKs unchanged).</li>
  *   <li>The lines: an arrears earning line always names its component; a statutory line has a kind (no default), and
- *       only an engine-worked (CALCULATED) line must be non-negative.</li>
+ *       only an engine-worked (CALCULATED) line must be non-negative. V85 (step 2a-3) adds the statutory kind ARREARS,
+ *       always with a base of 0.</li>
  * </ul>
  *
  * <p>A correction is posted the way the correction engine posts it: the header through
@@ -406,7 +407,8 @@ class CorrectionMigrationIntegrationTest {
 
     /**
      * An arrears line always names its component and only a component line must be non-negative; a statutory line
-     * always has a kind, from the two allowed, and only a CALCULATED one must be non-negative.
+     * always has a kind, from the three allowed (V85 added ARREARS), and only a CALCULATED one must be non-negative; a
+     * statutory ARREARS line (a late notice's rate difference, step 2a-3) always has a base of 0 and may be negative.
      */
     @Test
     void theLineRules_refuseAnArrearsLineWithoutItsComponent_andALineWithoutAKindIsCalculated() {
@@ -421,7 +423,15 @@ class CorrectionMigrationIntegrationTest {
         assertRefusedBy("chk_payroll_credit_statutory_amounts_non_negative",
                 "UPDATE payroll_credit_statutory SET line_kind = 'CALCULATED' WHERE id = ?", statutoryLine);
         assertRefusedBy("chk_payroll_credit_statutory_line_kind",
+                "UPDATE payroll_credit_statutory SET line_kind = 'MANUAL' WHERE id = ?", statutoryLine);
+        // V85: ARREARS is a kind now, but an arrears line pays no new wages, so its base is always 0 (the correction
+        // line's base here is -87.50)...
+        assertRefusedBy("chk_payroll_credit_statutory_arrears_base",
                 "UPDATE payroll_credit_statutory SET line_kind = 'ARREARS' WHERE id = ?", statutoryLine);
+        // ...and with a base of 0 its amount may be below zero (a rate that went down is a refund).
+        assertAllowed("an ARREARS line with a base of 0 and a negative amount",
+                "UPDATE payroll_credit_statutory SET line_kind = 'ARREARS', base_amount = 0 WHERE id = ?",
+                statutoryLine);
         assertAllowed("a correction's larger negative statutory change",
                 "UPDATE payroll_credit_statutory SET amount = amount - 1, base_amount = base_amount - 1 WHERE id = ?",
                 statutoryLine);

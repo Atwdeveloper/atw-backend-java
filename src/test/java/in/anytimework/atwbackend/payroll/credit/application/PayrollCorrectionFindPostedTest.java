@@ -10,6 +10,7 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollExitReleaseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryVersionReader;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -88,7 +89,8 @@ class PayrollCorrectionFindPostedTest {
     private final EntityManager entityManager = mock(EntityManager.class);
     private final PayrollCorrectionServiceImpl service = new PayrollCorrectionServiceImpl(credits, earnings,
             statutoryLines, corrections, exitReleases, anomalies, monthNetCheck, replayLoader, payrollMonths,
-            runningTotals, deductions, new JsonMapper(), entityManager, Clock.fixed(NOW, ZoneOffset.UTC));
+            runningTotals, deductions, new JsonMapper(), entityManager, Clock.fixed(NOW, ZoneOffset.UTC),
+            mock(StatutoryVersionReader.class));
 
     @Test
     void twoPostedCorrections_areReadInTwoRepositoryCalls_withTheirCreditsSumsAndWhatIsToRecover() {

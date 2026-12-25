@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollLateNoticeArrearsService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
@@ -28,10 +29,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
- * The attendance background jobs (payroll redesign step 1h-4; plan §18 AJ-13, AJ-15, AJ-18, AL-7): what each job
- * does. {@code AttendanceJobTimers} fires them on their schedule, through {@link ScheduledJobRunner} so only one app
- * copy runs each; tests call these methods directly. Neither method has a transaction: each item has its own (a day,
- * a request, an assignment), so one failure never undoes the others' work.
+ * The attendance background jobs (payroll redesign steps 1h-4 and 2a-3; plan §18 AJ-13, AJ-15, AJ-18, AL-7, AT-5):
+ * what each job does. {@code AttendanceJobTimers} fires them on their schedule, through {@link ScheduledJobRunner} so
+ * only one app copy runs each; tests call these methods directly. Neither method has a transaction: each item has its
+ * own (a day, a request, an assignment), so one failure never undoes the others' work.
  *
  * <ul>
  *   <li><b>Hourly</b> ({@link #flagClosedCheckOuts}): flags every open day whose check-out has closed as a forgotten
@@ -43,11 +44,14 @@ import java.util.function.Supplier;
  *       Salary worker's pay, crediting what the events left behind, settling. That is everything "retry now" did by
  *       hand. Then the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
  *       {@link PayrollSalaryReleaseService#releaseDue}): from billing day on, last month is released for every
- *       company whose month nobody has released yet, and any older month still holding Pending pay too. Last, the
+ *       company whose month nobody has released yet, and any older month still holding Pending pay too. Then the
  *       month-net re-check (payroll redesign step 2a-2, plan §18 AS-62; {@link PayrollMonthNetCheckService#recheck}):
  *       every open MONTH_NET_NEGATIVE anomaly and every worker-month credited or changed in the last two days is
  *       checked again,
- *       so an anomaly two postings at the same moment left out of date is raised or resolved.</li>
+ *       so an anomaly two postings at the same moment left out of date is raised or resolved. Last, the late-notice
+ *       arrears (payroll redesign step 2a-3, plan §18 AT-5; {@link PayrollLateNoticeArrearsService#runPending}):
+ *       every late government notice payroll hasn't finished with gets a pass, so the arrears of a notice saved before
+ *       2a-3, or of a day that failed, are posted; last, so a long arrears run never delays the Salary release.</li>
  * </ul>
  *
  * <p>The nightly job never fully closes a month: a full close can't be undone, so it stays an admin action. It
@@ -93,6 +97,7 @@ public class AttendanceJobs {
     private final PayrollCreditSweepService sweepService;
     private final PayrollSalaryReleaseService salaryReleaseService;
     private final PayrollMonthNetCheckService monthNetCheckService;
+    private final PayrollLateNoticeArrearsService lateNoticeArrears;
     private final PayrollSettingLookup payrollSettingLookup;
     private final ScheduledJobRunner runner;
     private final Clock clock;
@@ -100,7 +105,8 @@ public class AttendanceJobs {
     public AttendanceJobs(AttendanceRepository attendances, AttendanceService attendanceService,
                           LeaveApplicationService leaveService, AttendanceApprovalService approvalService,
                           PayrollCreditSweepService sweepService, PayrollSalaryReleaseService salaryReleaseService,
-                          PayrollMonthNetCheckService monthNetCheckService, PayrollSettingLookup payrollSettingLookup,
+                          PayrollMonthNetCheckService monthNetCheckService,
+                          PayrollLateNoticeArrearsService lateNoticeArrears, PayrollSettingLookup payrollSettingLookup,
                           ScheduledJobRunner runner, Clock clock) {
         this.attendances = attendances;
         this.attendanceService = attendanceService;
@@ -109,6 +115,7 @@ public class AttendanceJobs {
         this.sweepService = sweepService;
         this.salaryReleaseService = salaryReleaseService;
         this.monthNetCheckService = monthNetCheckService;
+        this.lateNoticeArrears = lateNoticeArrears;
         this.payrollSettingLookup = payrollSettingLookup;
         this.runner = runner;
         this.clock = clock;
@@ -142,9 +149,10 @@ public class AttendanceJobs {
     }
 
     /**
-     * The nightly job, five steps in this order: silent leave approvals for the days that have passed, the billing-day
-     * approvals when they are due, the payroll walk, the Salary release, and the month-net re-check (see the class
-     * Javadoc). It never fully closes a month; it releases last month on billing day when nobody did (plan §18 AR-8).
+     * The nightly job, six steps in this order: silent leave approvals for the days that have passed, the billing-day
+     * approvals when they are due, the payroll walk, the Salary release, the month-net re-check, and the late-notice
+     * arrears (see the class Javadoc). It never fully closes a month; it releases last month on billing day when nobody
+     * did (plan §18 AR-8).
      *
      * <p>The steps are isolated (plan §18 AR-9): a step that throws is logged at ERROR and shown in the summary as
      * {@code <step>: failed (<message>)}, and the steps after it still run, so a broken walk never stops the Salary
@@ -154,7 +162,7 @@ public class AttendanceJobs {
      *
      * @return the summary line saved on the job's row, for example
      *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Salary release: ...
-     *         Month net: ...}
+     *         Month net: ... Arrears: no late notice waiting}
      * @throws IllegalStateException when a step failed; the other steps have run
      */
     public String runNightly() {
@@ -166,7 +174,9 @@ public class AttendanceJobs {
         String walk = runStep("Walk", failures, () -> walkSummary(sweepService.runSweep()));
         String release = runStep("Salary release", failures, () -> salaryRelease(today));
         String monthNet = runStep("Month net", failures, () -> monthNet(clock.instant()));
-        String summary = leave + " " + billing + " " + walk + " " + release + " " + monthNet;
+        // Last (plan §18 AT-5): a long arrears run never delays the Salary release.
+        String arrears = runStep("Arrears", failures, lateNoticeArrears::runPending);
+        String summary = leave + " " + billing + " " + walk + " " + release + " " + monthNet + " " + arrears;
         if (!failures.isEmpty()) {
             IllegalStateException failure = new IllegalStateException(summary);
             failures.forEach(failure::addSuppressed);

@@ -9,8 +9,10 @@ import java.util.UUID;
 /**
  * One anomaly of the worklist.
  *
- * @param periodMonth the payroll month a {@link PayrollAnomalyType#MONTH_NET_NEGATIVE} is about (plan §18 AS-62);
- *                    {@code null} on every other kind
+ * @param periodMonth                the payroll month a {@link PayrollAnomalyType#MONTH_NET_NEGATIVE} is about (plan
+ *                                   §18 AS-62); {@code null} on every other kind
+ * @param statutoryCategoryVersionId the late notice an {@link PayrollAnomalyType#ARREARS_NOT_AUTOMATIC} is about (plan
+ *                                   §18 AT-2); {@code null} on every other kind
  */
 public record PayrollAnomalyView(
         UUID id,
@@ -24,6 +26,7 @@ public record PayrollAnomalyView(
         Instant resolvedAt,
         UUID resolvedByAdminId,
         String resolutionNote,
-        YearMonth periodMonth
+        YearMonth periodMonth,
+        UUID statutoryCategoryVersionId
 ) {
 }

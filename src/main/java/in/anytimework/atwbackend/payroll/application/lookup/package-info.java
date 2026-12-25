@@ -18,6 +18,9 @@
  *   <li><b>Month net</b> ({@link PayrollMonthNetCheckService}): the nightly re-check of the MONTH_NET_NEGATIVE
  *       anomaly, one open per worker and payroll month while the month's payable net is below zero (step 2a-2, plan
  *       §18 AS-62). Attendance's nightly job runs it.</li>
+ *   <li><b>Late-notice arrears</b> ({@link PayrollLateNoticeArrearsService}): the nightly catch-up of the arrears a
+ *       late government notice owes the credits already made for its dates (step 2a-3, plan §18 AS-22, AT-5), the
+ *       night's last step. Attendance's nightly job runs it.</li>
  *   <li><b>Salary release</b> ({@link PayrollSalaryReleaseService}, {@link SalaryReleaseRun}): the nightly job
  *       releases last month's Salary pay on billing day for every company whose month nobody released, and catches
  *       up older months still holding Pending pay (step 1i, plan §18 AJ-20, AR-8).</li>

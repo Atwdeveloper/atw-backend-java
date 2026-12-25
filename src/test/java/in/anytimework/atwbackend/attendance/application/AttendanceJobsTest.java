@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollLateNoticeArrearsService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
@@ -40,13 +41,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link AttendanceJobs} with its collaborators mocked (payroll redesign steps 1h-4, 1i and 2a-2; plan §18 AJ-13,
- * AJ-15, AJ-20, AL-7, AR-8, AR-9, AS-62): the hourly job checks every assignment with an open day and goes on past a
- * failure; the nightly job resolves the leave, then the billing-day approvals when due, then the payroll walk, then the
- * Salary release, then the month-net re-check, each step isolated (a step that throws is summarised as failed, the
- * steps after it still run, and the night fails at the end); the billing-day approvals run once per month, from the
- * Billing day setting on, for the requests of the earlier months; the Salary release and month-net steps' texts say
- * what their runs did.
+ * {@link AttendanceJobs} with its collaborators mocked (payroll redesign steps 1h-4, 1i, 2a-2 and 2a-3; plan §18 AJ-13,
+ * AJ-15, AJ-20, AL-7, AR-8, AR-9, AS-62, AT-5): the hourly job checks every assignment with an open day and goes on
+ * past a failure; the nightly job resolves the leave, then the billing-day approvals when due, then the payroll walk,
+ * then the Salary release, then the month-net re-check, and last the late-notice arrears, each step isolated (a step
+ * that throws is summarised as failed, the steps after it still run, and the night fails at the end); the billing-day
+ * approvals run once per month, from the Billing day setting on, for the requests of the earlier months; the Salary
+ * release, month-net and arrears steps' texts say what their runs did.
  */
 class AttendanceJobsTest {
 
@@ -59,6 +60,7 @@ class AttendanceJobsTest {
     private final PayrollCreditSweepService sweepService = mock(PayrollCreditSweepService.class);
     private final PayrollSalaryReleaseService salaryRelease = mock(PayrollSalaryReleaseService.class);
     private final PayrollMonthNetCheckService monthNet = mock(PayrollMonthNetCheckService.class);
+    private final PayrollLateNoticeArrearsService lateNoticeArrears = mock(PayrollLateNoticeArrearsService.class);
     private final PayrollSettingLookup settings = mock(PayrollSettingLookup.class);
     private final ScheduledJobRunner runner = mock(ScheduledJobRunner.class);
 
@@ -66,14 +68,21 @@ class AttendanceJobsTest {
     private static final String MONTH_NET = "Month net: 12 worker-month(s) checked, 1 raised, 0 resolved.";
 
     /**
-     * The walk, the Salary release and the month-net re-check answer something unless a test says otherwise (a mock's
-     * null would fail them).
+     * The late-notice arrears step's text (payroll redesign step 2a-3, plan §18 AT-5) for the run every test gets
+     * unless it says otherwise: the night's summary ends with it, after the month-net step's.
+     */
+    private static final String ARREARS = "Arrears: no late notice waiting";
+
+    /**
+     * The walk, the Salary release, the month-net re-check and the late-notice arrears answer something unless a test
+     * says otherwise (a mock's null would fail them).
      */
     @BeforeEach
     void eachStepAnswers() {
         when(sweepService.runSweep()).thenReturn(sweep());
         when(salaryRelease.releaseDue(any())).thenReturn(nothingToReleaseThrough(YearMonth.of(2026, 10)));
         when(monthNet.recheck(any())).thenReturn(new MonthNetRecheck(12, 1, 0));
+        when(lateNoticeArrears.runPending()).thenReturn("no late notice waiting");
     }
 
     // ========================================================================================================= hourly
@@ -111,8 +120,8 @@ class AttendanceJobsTest {
 
     /**
      * Before billing day: the leave applications dated up to yesterday are resolved, the billing-day approvals don't
-     * run, the payroll walk does, then the Salary release, then the month-net re-check of the last two days; the
-     * summary says each, in that order.
+     * run, the payroll walk does, then the Salary release, then the month-net re-check of the last two days, then the
+     * late-notice arrears; the summary says each, in that order.
      */
     @Test
     void nightly_beforeBillingDay_resolvesTheLeave_walks_andReleases_withoutTheBillingDayApprovals() {
@@ -123,14 +132,16 @@ class AttendanceJobsTest {
 
         assertThat(summary).isEqualTo("Leave: 2 silently approved. Billing day: not yet (day 5). Walk: 3 absence(s) "
                 + "recorded, 40 assignment(s) visited, 12 credit(s) created, 1 settled, 0 with a problem, 2 waiting. "
-                + "Salary release: nothing to release (months up to October 2026 are released). " + MONTH_NET);
+                + "Salary release: nothing to release (months up to October 2026 are released). " + MONTH_NET + " "
+                + ARREARS);
         verifyNoInteractions(runner, approvalService);
-        InOrder order = inOrder(leaveService, sweepService, salaryRelease, monthNet);
+        InOrder order = inOrder(leaveService, sweepService, salaryRelease, monthNet, lateNoticeArrears);
         order.verify(leaveService).resolveSilentApprovals(LocalDate.of(2026, 12, 3));
         order.verify(sweepService).runSweep();
         order.verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
         // 01:00 IST on 4 Dec is 19:30 UTC on 3 Dec; two days earlier:
         order.verify(monthNet).recheck(Instant.parse("2026-12-01T19:30:00Z"));
+        order.verify(lateNoticeArrears).runPending();
     }
 
     /**
@@ -151,8 +162,9 @@ class AttendanceJobsTest {
         assertThat(summary).isEqualTo("Leave: 0 silently approved. Billing day: approved 4 of 5 request(s) pending "
                 + "before 2026-12-01 (1 skipped). Walk: 3 absence(s) recorded, 40 assignment(s) visited, 12 credit(s) "
                 + "created, 1 settled, 0 with a problem, 2 waiting. Salary release: released 3 company-month(s) up to "
-                + "November 2026 (42 credit(s)), 0 failed. " + MONTH_NET);
-        InOrder order = inOrder(leaveService, runner, approvalService, sweepService, salaryRelease, monthNet);
+                + "November 2026 (42 credit(s)), 0 failed. " + MONTH_NET + " " + ARREARS);
+        InOrder order = inOrder(leaveService, runner, approvalService, sweepService, salaryRelease, monthNet,
+                lateNoticeArrears);
         order.verify(leaveService).resolveSilentApprovals(LocalDate.of(2026, 12, 4));
         order.verify(runner).runOnce(eq(AttendanceJobs.BILLING_DAY_APPROVALS_JOB), eq("2026-12"),
                 eq(AttendanceJobs.BILLING_DAY_APPROVALS_LEASE), any());
@@ -160,6 +172,7 @@ class AttendanceJobsTest {
         order.verify(sweepService).runSweep();
         order.verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 5));
         order.verify(monthNet).recheck(any());
+        order.verify(lateNoticeArrears).runPending();
     }
 
     /** A night after billing day catches the approvals up when they haven't run this month; else they are done. */
@@ -230,7 +243,7 @@ class AttendanceJobsTest {
         String summary = jobsAt("2026-12-05T01:00").runNightly();
 
         assertThat(summary).contains("Billing day: skipped, no Billing day setting in force.")
-                .endsWith("Salary release: skipped, no Billing day setting in force. " + MONTH_NET);
+                .endsWith("Salary release: skipped, no Billing day setting in force. " + MONTH_NET + " " + ARREARS);
         verifyNoInteractions(runner, approvalService);
         verify(sweepService).runSweep();
         verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 5));
@@ -280,7 +293,7 @@ class AttendanceJobsTest {
         String summary = jobsAt("2026-12-06T01:00").runNightly();
 
         assertThat(summary).endsWith("Salary release: released 2 company-month(s) up to November 2026 (40 credit(s)), "
-                + "1 failed, see the log; retried at the next run. " + MONTH_NET);
+                + "1 failed, see the log; retried at the next run. " + MONTH_NET + " " + ARREARS);
     }
 
     // ===================================================================================================== month net
@@ -300,8 +313,9 @@ class AttendanceJobsTest {
     }
 
     /**
-     * A month-net re-check that throws is isolated like every step: the steps before it ran and kept their text, and
-     * the night fails at the end with its exception attached, so the next timer runs the night again.
+     * A month-net re-check that throws is isolated like every step: the steps before it ran and kept their text, the
+     * late-notice arrears after it still run, and the night fails at the end with its exception attached, so the next
+     * timer runs the night again.
      */
     @Test
     void nightly_aMonthNetRecheckThatThrows_failsTheNightAfterTheOtherSteps() {
@@ -313,11 +327,60 @@ class AttendanceJobsTest {
                 .isInstanceOfSatisfying(IllegalStateException.class, night -> {
                     assertThat(night.getMessage()).contains("Walk: 3 absence(s)")
                             .contains("Salary release: nothing to release")
-                            .endsWith("Month net: failed (anomaly query timed out)");
+                            .endsWith("Month net: failed (anomaly query timed out) " + ARREARS);
                     assertThat(night.getSuppressed()).containsExactly(monthNetFailure);
                 });
         verify(sweepService).runSweep();
         verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
+        verify(lateNoticeArrears).runPending();
+    }
+
+    // ===================================================================================================== arrears
+
+    /**
+     * The late-notice arrears (payroll redesign step 2a-3, plan §18 AT-5) are the night's last step, after the
+     * month-net re-check, so a long arrears run never delays the Salary release; the summary ends with the step's own
+     * text.
+     */
+    @Test
+    void nightly_runsTheLateNoticeArrearsLast_andEndsTheSummaryWithTheirText() {
+        billingDayIs(5);
+        when(lateNoticeArrears.runPending())
+                .thenReturn("2 notice(s): 12 day(s) posted, 1 line(s) not automatic, 0 failed");
+
+        String summary = jobsAt("2026-12-04T01:00").runNightly();
+
+        assertThat(summary).endsWith(MONTH_NET + " Arrears: 2 notice(s): 12 day(s) posted, 1 line(s) not automatic, "
+                + "0 failed");
+        InOrder order = inOrder(sweepService, salaryRelease, monthNet, lateNoticeArrears);
+        order.verify(sweepService).runSweep();
+        order.verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
+        order.verify(monthNet).recheck(any());
+        order.verify(lateNoticeArrears).runPending();
+    }
+
+    /**
+     * An arrears step that throws (the statutory versions can't be read, say) is isolated like every step: every other
+     * step ran and kept its text, and the night fails at the end with the step's exception attached, so the next timer
+     * runs the night again (every notice still pending gets its pass then).
+     */
+    @Test
+    void nightly_anArrearsStepThatThrows_failsTheNightAfterEveryOtherStepRan() {
+        billingDayIs(5);
+        IllegalStateException arrearsFailure = new IllegalStateException("statutory versions unreadable");
+        when(lateNoticeArrears.runPending()).thenThrow(arrearsFailure);
+
+        assertThatThrownBy(() -> jobsAt("2026-12-04T01:00").runNightly())
+                .isInstanceOfSatisfying(IllegalStateException.class, night -> {
+                    assertThat(night.getMessage())
+                            .startsWith("Leave: 0 silently approved. Billing day: not yet (day 5).")
+                            .contains("Salary release: nothing to release")
+                            .endsWith(MONTH_NET + " Arrears: failed (statutory versions unreadable)");
+                    assertThat(night.getSuppressed()).containsExactly(arrearsFailure);
+                });
+        verify(sweepService).runSweep();
+        verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
+        verify(monthNet).recheck(any());
     }
 
     // ============================================================================================== step isolation
@@ -340,7 +403,7 @@ class AttendanceJobsTest {
                     assertThat(night).isNotSameAs(walkFailure);
                     assertThat(night.getMessage()).isEqualTo("Leave: 0 silently approved. Billing day: not yet (day 5). "
                             + "Walk: failed (database down) Salary release: released 1 company-month(s) up to "
-                            + "October 2026 (7 credit(s)), 0 failed. " + MONTH_NET);
+                            + "October 2026 (7 credit(s)), 0 failed. " + MONTH_NET + " " + ARREARS);
                     assertThat(night.getSuppressed()).containsExactly(walkFailure);
                 });
         verify(salaryRelease).releaseDue(LocalDate.of(2026, 12, 4));
@@ -375,14 +438,14 @@ class AttendanceJobsTest {
                 .isInstanceOfSatisfying(IllegalStateException.class, night -> {
                     assertThat(night.getMessage()).startsWith("Leave: failed (IllegalStateException) Billing day: "
                                     + "not yet (day 5). Walk: 3 absence(s)")
-                            .endsWith("Salary release: failed (release query timed out) " + MONTH_NET);
+                            .endsWith("Salary release: failed (release query timed out) " + MONTH_NET + " " + ARREARS);
                     assertThat(night.getSuppressed()).containsExactly(leaveFailure, releaseFailure);
                 });
         verify(sweepService).runSweep();
     }
 
     /**
-     * Even when every step fails with a very long message, the night's summary stays within the job row's 2,000
+     * Even when all six steps fail with a very long message, the night's summary stays within the job row's 2,000
      * characters (with the runner's {@code IllegalStateException: } prefix too): each step's message is cut at
      * {@value AttendanceJobs#MAX_FAILURE_MESSAGE} characters, ending in an ellipsis.
      */
@@ -395,6 +458,7 @@ class AttendanceJobsTest {
         when(sweepService.runSweep()).thenThrow(new IllegalStateException(huge));
         when(salaryRelease.releaseDue(any())).thenThrow(new IllegalStateException(huge));
         when(monthNet.recheck(any())).thenThrow(new IllegalStateException(huge));
+        when(lateNoticeArrears.runPending()).thenThrow(new IllegalStateException(huge));
 
         assertThatThrownBy(() -> jobsAt("2026-12-05T01:00").runNightly())
                 .isInstanceOfSatisfying(IllegalStateException.class, night -> {
@@ -403,8 +467,8 @@ class AttendanceJobsTest {
                     String cut = "x".repeat(AttendanceJobs.MAX_FAILURE_MESSAGE - 1) + "…";
                     assertThat(night.getMessage()).isEqualTo("Leave: failed (" + cut + ") Billing day: failed (" + cut
                             + ") Walk: failed (" + cut + ") Salary release: failed (" + cut + ") Month net: failed ("
-                            + cut + ")");
-                    assertThat(night.getSuppressed()).hasSize(5);
+                            + cut + ") Arrears: failed (" + cut + ")");
+                    assertThat(night.getSuppressed()).hasSize(6);
                 });
     }
 
@@ -414,7 +478,7 @@ class AttendanceJobsTest {
     private AttendanceJobs jobsAt(String time) {
         Clock clock = Clock.fixed(LocalDateTime.parse(time).atZone(IST).toInstant(), IST);
         return new AttendanceJobs(attendances, attendanceService, leaveService, approvalService, sweepService,
-                salaryRelease, monthNet, settings, runner, clock);
+                salaryRelease, monthNet, lateNoticeArrears, settings, runner, clock);
     }
 
     private void billingDayIs(int day) {

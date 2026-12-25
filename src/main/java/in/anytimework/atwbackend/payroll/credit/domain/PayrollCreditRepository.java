@@ -372,12 +372,19 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      * 'CORRECTION'} so the partial {@code idx_payroll_credit_correction_company_month} (company_id, payroll_month)
      * serves it.</p>
      *
+     * <p>Step 2a-3 (plan §18 AT-6): a row says what asked for its correction ({@code source}): an approved attendance
+     * correction, or a late government notice's arrears, which name the notice ({@code statutoryCategoryVersionId}) and
+     * no maker or checker (the system posts them). {@code source} filters by it.</p>
+     *
      * @param companyId    only this company's corrections, or {@code null} for every company
      * @param payrollMonth only the correction credits paid in this month (its 1st day), or {@code null} for every month
+     * @param source       only the corrections of this {@link CorrectionSource} (its name), or {@code null} for both
      * @param pageable     the page; pass it unsorted (the order is fixed by the query)
      */
     @Query(value = """
             SELECT h.id AS payrollCorrectionId,
+                   h.source AS source,
+                   h.statutory_category_version_id AS statutoryCategoryVersionId,
                    c.payroll_month AS payrollMonth,
                    c.company_id AS companyId,
                    h.vacancy_application_id AS vacancyApplicationId,
@@ -400,6 +407,7 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             WHERE c.credit_type = 'CORRECTION'
               AND (CAST(:companyId AS uuid) IS NULL OR c.company_id = CAST(:companyId AS uuid))
               AND (CAST(:payrollMonth AS date) IS NULL OR c.payroll_month = CAST(:payrollMonth AS date))
+              AND (CAST(:source AS varchar) IS NULL OR h.source = CAST(:source AS varchar))
             GROUP BY h.id, c.payroll_month, c.company_id, c.worker_id
             ORDER BY h.created_at DESC, h.id, c.payroll_month
             """,
@@ -408,15 +416,18 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             FROM (
                 SELECT c.payroll_correction_id, c.payroll_month
                 FROM payroll_credit c
+                JOIN payroll_correction h ON h.id = c.payroll_correction_id
                 WHERE c.credit_type = 'CORRECTION'
                   AND (CAST(:companyId AS uuid) IS NULL OR c.company_id = CAST(:companyId AS uuid))
                   AND (CAST(:payrollMonth AS date) IS NULL OR c.payroll_month = CAST(:payrollMonth AS date))
+                  AND (CAST(:source AS varchar) IS NULL OR h.source = CAST(:source AS varchar))
                 GROUP BY c.payroll_correction_id, c.payroll_month
             ) g
             """,
             nativeQuery = true)
     Page<CorrectionRow> findCorrectionRows(@Param("companyId") UUID companyId,
-                                           @Param("payrollMonth") LocalDate payrollMonth, Pageable pageable);
+                                           @Param("payrollMonth") LocalDate payrollMonth,
+                                           @Param("source") String source, Pageable pageable);
 
     /**
      * One worker's summed credit totals ({@link #sumByWorker}); amounts are the exact 6-decimal sums.
@@ -481,6 +492,12 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     interface CorrectionRow {
 
         UUID getPayrollCorrectionId();
+
+        /** What asked for the correction: an attendance correction, or a late government notice's arrears (V85). */
+        CorrectionSource getSource();
+
+        /** The late notice an arrears correction was posted for; {@code null} for an attendance correction. */
+        UUID getStatutoryCategoryVersionId();
 
         /** The month the row's correction credits are paid in (its 1st day). */
         LocalDate getPayrollMonth();

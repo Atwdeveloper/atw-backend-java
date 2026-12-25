@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
+import in.anytimework.atwbackend.payroll.credit.domain.CorrectionSource;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.CorrectionRow;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
@@ -19,18 +20,25 @@ import java.util.UUID;
  * moves at its trial's release, AS-27), and then the header has a row in each. Amounts are the exact 6-decimal sums
  * of signed changes, as on the credits list (never rounded: these are not a worker's month figures).
  *
+ * <p>A late government notice's arrears (source LATE_NOTICE, step 2a-3) are corrections too, one header per
+ * (notice, assignment, day): payroll posts them itself, so they have no maker, checker or approval.</p>
+ *
  * @param payrollCorrectionId  the correction header (open a credit of it for the full chain)
+ * @param source               what asked for the correction: ATTENDANCE (an approved attendance correction) or
+ *                             LATE_NOTICE (a late government notice's arrears)
+ * @param statutoryCategoryVersionId the late notice (statutory version) the arrears are for; empty for ATTENDANCE
  * @param payrollMonth         the month this row's correction credits are paid in
  * @param companyId            the company of the corrected assignment
  * @param vacancyApplicationId the corrected assignment
  * @param workerId             the assignment's worker
  * @param workDate             the corrected day
- * @param reason               why the day was corrected, as the maker wrote it
- * @param changeSummary        what changed, as attendance wrote it (times in IST); empty for a header written without
- *                             one
- * @param requestedByAdminId   the maker (empty only when that admin was deleted)
+ * @param reason               why the day was corrected, as the maker wrote it (LATE_NOTICE: the notice and its
+ *                             reason)
+ * @param changeSummary        what changed, as attendance wrote it (times in IST; LATE_NOTICE: the rate changes);
+ *                             empty for a header written without one
+ * @param requestedByAdminId   the maker (empty when that admin was deleted, and for LATE_NOTICE)
  * @param requestedBy          the maker, resolved for display; empty when {@code requestedByAdminId} is
- * @param approvedByAdminId    the checker (the maker too for a self-approval)
+ * @param approvedByAdminId    the checker (the maker too for a self-approval; empty for LATE_NOTICE)
  * @param approvedBy           the checker, resolved for display; empty when {@code approvedByAdminId} is
  * @param selfApproved         the maker approved it themselves when submitting (allowed only when no other admin
  *                             could approve and the change was small, plan §18 AS-55)
@@ -47,6 +55,8 @@ import java.util.UUID;
  */
 public record PayrollCorrectionRowView(
         UUID payrollCorrectionId,
+        CorrectionSource source,
+        UUID statutoryCategoryVersionId,
         YearMonth payrollMonth,
         UUID companyId,
         UUID vacancyApplicationId,
@@ -72,8 +82,9 @@ public record PayrollCorrectionRowView(
      * {@code namesById} (one batched lookup for the whole page).
      */
     static PayrollCorrectionRowView from(CorrectionRow row, Map<UUID, String> namesById) {
-        return new PayrollCorrectionRowView(row.getPayrollCorrectionId(), YearMonth.from(row.getPayrollMonth()),
-                row.getCompanyId(), row.getVacancyApplicationId(), row.getWorkerId(), row.getWorkDate(),
+        return new PayrollCorrectionRowView(row.getPayrollCorrectionId(), row.getSource(),
+                row.getStatutoryCategoryVersionId(), YearMonth.from(row.getPayrollMonth()), row.getCompanyId(),
+                row.getVacancyApplicationId(), row.getWorkerId(), row.getWorkDate(),
                 row.getReason(), row.getChangeSummary(), row.getRequestedByAdminId(),
                 actor(row.getRequestedByAdminId(), namesById), row.getApprovedByAdminId(),
                 actor(row.getApprovedByAdminId(), namesById), Boolean.TRUE.equals(row.getSelfApproved()),

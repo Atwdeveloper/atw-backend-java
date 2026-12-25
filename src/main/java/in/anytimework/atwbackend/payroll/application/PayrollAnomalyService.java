@@ -90,6 +90,6 @@ public class PayrollAnomalyService {
     private static PayrollAnomalyView toView(PayrollAnomaly a) {
         return new PayrollAnomalyView(a.getId(), a.getWorkerId(), a.getCompanyId(), a.getPayrollCreditId(), a.getAnomalyType(),
                 a.getDetectedAt(), a.getDetails(), a.isResolved(), a.getResolvedAt(), a.getResolvedByAdminId(), a.getResolutionNote(),
-                a.getPeriodYearMonth());
+                a.getPeriodYearMonth(), a.getStatutoryCategoryVersionId());
     }
 }

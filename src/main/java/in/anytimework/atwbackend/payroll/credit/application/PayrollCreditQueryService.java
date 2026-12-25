@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.credit.domain.CorrectionSource;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrection;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
@@ -146,10 +147,23 @@ public class PayrollCreditQueryService {
      * @param month     only the correction credits paid in this payroll month, or {@code null} for every month
      */
     public PageResponse<PayrollCorrectionRowView> listCorrections(UUID companyId, YearMonth month, Pageable pageable) {
+        return listCorrections(companyId, month, null, pageable);
+    }
+
+    /**
+     * The corrections list, optionally only one kind of correction (step 2a-3): attendance corrections, or a late
+     * government notice's arrears. Otherwise as {@link #listCorrections(UUID, YearMonth, Pageable)}.
+     *
+     * @param companyId only this company's corrections, or {@code null} for every company
+     * @param month     only the correction credits paid in this payroll month, or {@code null} for every month
+     * @param source    only the corrections of this source, or {@code null} for both
+     */
+    public PageResponse<PayrollCorrectionRowView> listCorrections(UUID companyId, YearMonth month,
+                                                                  CorrectionSource source, Pageable pageable) {
         Pageable unsorted = pageable.isPaged() ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize())
                 : Pageable.unpaged();
         Page<CorrectionRow> page = credits.findCorrectionRows(companyId, month == null ? null : month.atDay(1),
-                unsorted);
+                source == null ? null : source.name(), unsorted);
         List<CorrectionRow> rows = page.getContent();
         Set<UUID> adminIds = new HashSet<>();
         for (CorrectionRow row : rows) {
@@ -257,8 +271,8 @@ public class PayrollCreditQueryService {
         addIfPresent(adminIds, h.getRequestedByAdminId());
         addIfPresent(adminIds, h.getApprovedByAdminId());
         Map<UUID, String> adminNames = adminIds.isEmpty() ? Map.of() : adminActors.findNames(adminIds);
-        return new PayrollCreditDetailView.CorrectionHeader(h.getId(), h.getAttendanceApprovalId(), h.getReason(),
-                h.getChangeSummary(), h.getRequestedByAdminId(),
+        return new PayrollCreditDetailView.CorrectionHeader(h.getId(), h.getSource(), h.getAttendanceApprovalId(),
+                h.getStatutoryCategoryVersionId(), h.getReason(), h.getChangeSummary(), h.getRequestedByAdminId(),
                 PayrollCorrectionRowView.actor(h.getRequestedByAdminId(), adminNames), h.getApprovedByAdminId(),
                 PayrollCorrectionRowView.actor(h.getApprovedByAdminId(), adminNames), h.isSelfApproved(),
                 h.getCreatedAt());

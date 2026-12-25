@@ -1,11 +1,12 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 25 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 and 2a-2. Phase 1
+**Updated 26 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3. Phase 1
 has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
 (V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
 screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), followed on 25 Dec
-2026, ahead of its `atw-admin` changes: ship them soon (1.3).
+2026, ahead of its `atw-admin` changes: ship them soon (1.3). Step 2a-3, late-notice arrears (V85), is built in step
+2a-3 (V85), not yet on Azure dev (1.4).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -28,7 +29,8 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 ## 1. Start here: what changed on 24 and 25 Dec 2026
 
-The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 and 2a-2:
+The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 and 2a-2, and has
+built step 2a-3 (not yet on Azure dev):
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -54,6 +56,9 @@ The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase
   approval posts `CORRECTION` credits, positive or negative, for the difference: nothing saved before changes. The
   pay slip gets a Corrections block, payroll gets a corrections list, and a worker whose month's net pay goes below
   zero is flagged until it is back at zero or more (1.3).
+- **Late-notice arrears (step 2a-3, built, not yet on Azure dev).** When a Super Admin saves a back-dated statutory
+  rate change (a late government notice), payroll posts an arrears correction for every credit already made for its
+  dates, by itself, and a new read-only view lists the notices and what was posted (1.4).
 
 **On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
 2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
@@ -73,7 +78,9 @@ and with step 2a-2 (V84), `GET /api/v1/admin/payroll/corrections` (the correctio
 Step 1i adds 2 more endpoints, the month overview and "Release all", and changes the credits and month close
 answers (1.2). Step 2a-2 adds 4 more: the correction preview and the correction request, the approver's preview,
 and the corrections list. It also changes the approvals queue, the credit detail, the pay slip, the salary sheet and
-the anomalies (1.3). The admin API now has 272 operations (268 before step 2a-2).
+the anomalies (1.3). The admin API now has 272 operations (268 before step 2a-2). Step 2a-3, not yet on Azure dev,
+adds 1 more, the late-notices list (273), and changes the corrections list, the credit detail and the anomalies
+(1.4).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
 edits (since step 2a-2 the refusal points to a correction request). Every removed, added and changed endpoint, with
@@ -109,7 +116,8 @@ like the two clickable mockups (section 3). Each mockup screen carries a badge. 
 and on Azure dev. "Coming later (<step>)" means do not build it yet. Steps 1h-4 and 1i are built, so a part still badged "Coming
 later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built and on Azure dev too (1.3): the operations
 mockup v1.2 shows its correction parts with a blue "New in step 2a-2" badge, which means live like the green one.
-Arrears for a late-notice statutory change stay "Coming later" (step 2a-3).
+Arrears for a late-notice statutory change are built in step 2a-3 (V85), not yet on Azure dev, and no mockup shows
+them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text.
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
 `companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
@@ -357,6 +365,87 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.9,
 [docs/attendance-api.md](docs/attendance-api.md) §4.8, and [docs/payroll-api.md](docs/payroll-api.md) ("Changes in
 step 2a-2").
 
+### 1.4 What changes with step 2a-3: late-notice arrears (V85)
+
+Step 2a-3 (database version V85) is **built in step 2a-3 (V85), not yet on Azure dev**. It posts arrears when a
+Super Admin saves a late government notice: a statutory change with `lateNotice: true` for a date that has already
+started. Nothing is removed or renamed, but the anomaly list gets one more type, the statutory lines one more kind,
+and there is one new read-only screen, which has **no mockup yet**.
+
+The rule:
+- When the notice only changes rates (for example Employee ESIC 0.75% → 1.00% from 1 April, saved on 20 May), every
+  credit already made for its dates gets one **arrears correction**: a `CORRECTION` credit whose statutory lines have
+  the new `lineKind` `ARREARS` (base 0; the amount is the saved base × the rate difference). It has no earning lines,
+  so its gross is 0 and its net is minus the worker's statutory change. Nothing saved before changes.
+- It is paid in the first month that isn't released, and starts like any correction: Daily, Hourly and Piece Rate
+  pay Released at once, Salary pay Pending (Released, as at exit, when the worker has already left), and Held with an
+  unpaid trial. A Released one that lowers pay is "to recover".
+- Payroll does it by itself, in the background, right after the save, and checks once more every night (the nightly
+  job's new sixth step, Arrears). Nobody presses anything, and there is no button for it.
+- A notice that changes more than rates (a wage ceiling, an age rule, who is eligible, a row added or removed, and so
+  on) gets no arrears: it is marked "settle by hand" (`NOT_AUTOMATIC`). A credit with a line payroll can't work out
+  exactly (capped at a ceiling, moved at an age or cut by an earlier correction) gets no arrears on any row, and the
+  anomaly `ARREARS_NOT_AUTOMATIC` instead (once per notice and credit).
+- A correction request on a day whose rates a late notice changed is no longer refused: the day is worked out again
+  under the rules it was last paid under.
+
+**Every change:**
+
+| What | Before (V84) | After (V85) |
+|---|---|---|
+| New endpoint | None | `GET /api/v1/admin/payroll/late-notices` (`payroll.view_credits`): the late notices, their status (`NOT_STARTED`, `PENDING`, `DONE`, `NOT_AUTOMATIC`), their rate changes and what was posted. A plain list, not a page |
+| Corrections list | Attendance corrections only | The arrears too. New `source` filter (`ATTENDANCE` or `LATE_NOTICE`; anything else gives 400). Rows gain `source` and `statutoryCategoryVersionId`; a `LATE_NOTICE` row has no maker or checker fields (`selfApproved` false) |
+| Credit detail | `correction` is an approval record | `correction` gains `source` and `statutoryCategoryVersionId`; on `LATE_NOTICE` the maker and checker fields are left out. A statutory `lineKind` can be `ARREARS` |
+| Anomalies | 9 types | 10: also `ARREARS_NOT_AUTOMATIC`, raised at most once per notice and credit. New field `statutoryCategoryVersionId` (that type only) |
+| Statutory save and preview warnings | A late notice: "… will be corrected with arrears lines, which arrive in Phase 2." | One of three texts: arrears for the rate change, nothing for names only, or settle by hand (below) |
+| Correction refusals | "The statutory rules for … changed after the day was paid (a late government notice), so it can't be corrected until arrears for that notice exist." | Gone. A day for which a category started or stopped applying still can't be corrected (new text below) |
+| Pay slip | The Corrections block lists approved corrections | It lists the arrears too, with the rate change as what changed. No field changes |
+| The nightly job (01:00) | Five steps | A sixth step, Arrears, picks up any late notice not finished |
+
+**What to build:**
+
+1. **Label maps** (`docs/frontend-atw-admin-changes.md` P0-4): `ARREARS_NOT_AUTOMATIC`, the statutory `lineKind`
+   `ARREARS`, the correction source and the late-notice status.
+2. **Late notices (new, no mockup yet).** A read-only table, as a tab next to the corrections list (a
+   recommendation): the category, its dates, the reason, who saved it and when, the status, the rate changes, the
+   days and credits posted, the worker and company statutory totals, and the last run. No run, retry or done button.
+   UI guide S5c.
+3. **Corrections list:** a Source column and filter. A `LATE_NOTICE` row shows "Payroll (late notice)" for the maker
+   and the checker.
+4. **Credit detail:** the correction's source, "Posted by payroll" on a `LATE_NOTICE` correction, and "Arrears" for
+   its statutory lines, with their `note`.
+5. **Statutory Components:** show the new warnings as sent (as today), and after saving a late notice point to the
+   late-notices view. The setup mockup v3.4 still shows the old warning: follow the server.
+6. **Anomalies:** the new type, resolved by hand once the credit's arrears are settled.
+
+**Texts the server now sends** (examples):
+
+- Save warning, rates only: "Back-dated change (late government notice): credits already made from 01-Apr-2026 get
+  arrears for the rate change (Employee ESIC 0.75% → 1.00%), one correction credit per credit, paid in the first
+  month that isn't released. Payroll posts them right after you save and checks again every night."
+- Names only: "Back-dated change (late government notice): only names or report fields change, so no credit already
+  made changes."
+- More than rates: "Back-dated change (late government notice) that isn't only a rate change (the wage ceiling of
+  Employee PF changed): payroll works out no arrears for credits already made from 01-Apr-2026. Settle what they owe
+  by hand (CA list item 16)."
+- Correction refusal: "The statutory rules for 05-Dec-2026 changed after the day was paid in a way a correction can't
+  follow (a category started or stopped applying), so it can't be corrected."
+
+**On Azure dev, once it is deployed:**
+
+- V85 adds columns, checks, a unique key, a unique index and a table, and widens a column; it changes no data.
+- Nothing is posted until a Super Admin saves a late notice. Saving one posts arrears on the credits already made,
+  and they can't be undone: try it only on data you created for the test.
+- A rate notice stays `PENDING` until a nightly run at least 10 minutes after the save, even when its arrears were
+  posted at once: payroll checks once more for days credited while the notice was being saved.
+- During the few minutes of the deploy, a screen served by the old version may fail on the new anomaly type or line
+  kind. Reload once the new version serves.
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.10,
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) S5c, S5b, S5, P2 and the anomaly worklist,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.6, and
+[docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2a-3", §6.14).
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -406,7 +495,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | `ATW-Worker-FaceAuth.postman_collection.json` | Face enrollment and Identify Face |
 | `ATW-Vacancy.postman_collection.json` | Vacancies, publish, cost preview, status history, type rules, assigning and removing workers, refill signals |
 | `ATW-Attendance.postman_collection.json` | Check-in and check-out, company attendance settings, manual entry, forgotten check-out, day history, units, reports, the approvals queue, correction requests, leave, and the payroll sweep (Retry now) |
-| `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, the corrections list, Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions, anomalies, month close, reports |
+| `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, the corrections list, the late notices (arrears, step 2a-3), Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions, anomalies, month close, reports |
 | `ATW-Uniform.postman_collection.json` | Dress types, catalogue items, uniform settings, orders |
 
 **Logging in to Azure dev from Postman:**
@@ -426,7 +515,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8 and step 2a-2 (V84) in its §1.9, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9 and step 2a-3 (V85) in its §1.10, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -719,7 +808,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
-| Statutory change impact counts and notices, arrears for a late-notice statutory change (step 2a-3), payslip rounding lines, the Fixed month-days adjustment | Phase 2 |
+| Statutory change impact counts and notices, payslip rounding lines, the Fixed month-days adjustment | Phase 2. (Arrears for a late-notice statutory change are built in step 2a-3, not yet on Azure dev: 1.4) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |

@@ -38,7 +38,8 @@ import java.util.UUID;
 @Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, missing date of "
         + "birth, negative net, deduction-wall capping, a correction limited by the wage ceiling, deductions over "
         + "the wall after a correction, a worker's month net below zero, a trial release the running totals "
-        + "couldn't take) - inline fixes and ageing, never a reason payroll itself stops.")
+        + "couldn't take, a late notice's arrears payroll couldn't work out automatically) - inline fixes and "
+        + "ageing, never a reason payroll itself stops.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/anomalies")
 public class AdminPayrollAnomalyController {
@@ -61,7 +62,14 @@ public class AdminPayrollAnomalyController {
             A `MONTH_NET_NEGATIVE` row is about one worker's payroll month (`periodMonth`, e.g. `2026-10`) whose \
             payable net (their Pending and Released credits of that month, at every company) is below zero; it \
             names the credit that took the month below zero and resolves by itself, with no admin, once the \
-            month's net is back at zero or more. `periodMonth` is left out for every other kind.""")
+            month's net is back at zero or more. `periodMonth` is left out for every other kind.
+
+            An `ARREARS_NOT_AUTOMATIC` row names a credit whose late-notice arrears payroll couldn't work out by \
+            itself (a statutory line capped at a ceiling, moved at an age or cut by an earlier correction, a \
+            notice that changes more than rates for that credit, or a saved calculation that can't be read; the \
+            credit then gets no arrears on any row): staff settle that credit's arrears by hand, then \
+            resolve the row. `statutoryCategoryVersionId` names the late notice (left out for every other kind); \
+            a notice raises it at most once per credit, even after it was resolved.""")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.manage_anomalies')")
     public ApiResponse<PageResponse<PayrollAnomalyResponse>> list(
