@@ -1,11 +1,11 @@
 # Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V84)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there from its deploy. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), reaches Azure dev with its deploy. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
 - Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
-- Updated on 24 Dec 2026 for step 1i, Salary money Pending and Released (V82). What it changes for the frontend is in §1.8: **it breaks the credits screen and the month close screen**, so release those changes with the V82 deploy.
-- Updated on 25 Dec 2026 for step 2a-2, attendance corrections (V84, on top of step 2a-1's V83). What it changes for the frontend is in §1.9: **a credited day can now be corrected through a correction request**, with 4 new endpoints, new fields on the approvals queue, the credit detail and the pay slip, and new codes. Deploy the atw-admin changes with the V84 deploy.
+- Updated on 24 Dec 2026 for step 1i, Salary money Pending and Released (V82). What it changes for the frontend is in §1.8: **it breaks the credits screen and the month close screen**, so release those changes as soon as you can (V82 runs on Azure dev since 25 Dec 2026).
+- Updated on 25 Dec 2026 for step 2a-2, attendance corrections (V84, on top of step 2a-1's V83). What it changes for the frontend is in §1.9: **a credited day can now be corrected through a correction request**, with 4 new endpoints, new fields on the approvals queue, the credit detail and the pay slip, and new codes. V84 runs on Azure dev since 25 Dec 2026, ahead of the atw-admin changes: ship them soon.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -16,7 +16,7 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md) | The file-by-file change list for atw-admin (branch dev-test) |
 | [docs/payroll-ui-guide.md](payroll-ui-guide.md) | Screens, routes, API bindings, states, errors, permissions and the design kit |
 | [docs/payroll-redesign-mockup.html](payroll-redesign-mockup.html) | Clickable mockup: Payroll Setup, the vacancy form's pay part, vacancy pay terms and the payslip |
-| [docs/payroll-operations-mockup.html](payroll-operations-mockup.html) | Clickable mockup: approvals queue, attendance day, daily report, monthly register, manual entry, credits, Retry now, month close, reports, designation pay settings |
+| [docs/payroll-operations-mockup.html](payroll-operations-mockup.html) | Clickable mockup (v1.2): approvals queue, attendance day, daily report, monthly register, manual entry, credits, payroll corrections, Retry now, month close, reports, designation pay settings |
 | [postman/ATW-Payroll.postman_collection.json](../postman/ATW-Payroll.postman_collection.json) | Payroll requests, with the "Payroll Setup" folder (Pay Structures, Statutory) |
 | [postman/ATW-Masterdata.postman_collection.json](../postman/ATW-Masterdata.postman_collection.json) | Designations and the other masterdata requests |
 | [postman/ATW-Azure-Dev.postman_environment.json](../postman/ATW-Azure-Dev.postman_environment.json) | The Azure dev environment for Postman |
@@ -52,7 +52,7 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 2a-1, the payroll correction engine (no new endpoint or field) | `feature-rahul` | Flyway V83 |
 | Then: step 2a-2, attendance corrections (§1.9) | `feature-rahul` | Flyway V84 |
 
-- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there from its deploy: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) reaches Azure dev with its deploy (deploy the atw-admin changes with it): it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9).
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
 - Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
@@ -182,9 +182,9 @@ Step 1i (§1.8) adds one more step to the nightly job: from billing day, it rele
 
 ### 1.8 Step 1i (V82): Salary money Pending and Released
 
-Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds month close around "Release last month". Azure dev gets it with the V82 deploy.
+Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds month close around "Release last month". It runs on Azure dev since 25 Dec 2026.
 
-**It breaks two screens of the deployed atw-admin:** the credits list and detail (old status values, `payrollMonthCloseId`) and month close (the 404 it expects, `creditsAdvanced`). Release the frontend changes below together with the V82 deploy, and agree the date with the backend.
+**It broke two screens of the deployed atw-admin:** the credits list and detail (old status values, `payrollMonthCloseId`) and month close (the 404 it expects, `creditsAdvanced`). They stay broken until the frontend changes below are released: release them as soon as you can.
 
 **The rule** (spec §9.1 step 5; plan §18 AJ-19 to AJ-22):
 - Daily, Hourly and Piece Rate pay is **Released** the moment it is credited (release kind `AT_ONCE`).
@@ -234,9 +234,9 @@ Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds
 
 ### 1.9 Step 2a-2 (V84): attendance corrections
 
-Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to payroll. Until now a credited day was locked for good (`DAY_CREDITED`). Now a maker previews and submits a correction request, a different admin reviews and approves it, and payroll posts the pay difference as `CORRECTION` credits. Step 2a-1 (Flyway V83) built that payroll part, with no endpoint or field of its own. V84 reaches Azure dev with its deploy (deploy the atw-admin changes with it).
+Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to payroll. Until now a credited day was locked for good (`DAY_CREDITED`). Now a maker previews and submits a correction request, a different admin reviews and approves it, and payroll posts the pay difference as `CORRECTION` credits. Step 2a-1 (Flyway V83) built that payroll part, with no endpoint or field of its own. V84 runs on Azure dev since 25 Dec 2026, ahead of the atw-admin changes.
 
-**It removes and renames nothing.** It adds 4 endpoints, and the responses gain fields and values. Before the deploy, add the new codes to every label map that looks a code up (atw-admin P0-4): the subject `CORRECTION` and the anomaly types `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL`. A code with no label shows blank, or throws in a filter.
+**It removes and renames nothing.** It adds 4 endpoints, and the responses gain fields and values. V84 already runs on Azure dev, so add the new codes now to every label map that looks a code up (atw-admin P0-4): the subject `CORRECTION` and the anomaly types `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL`. A code with no label shows blank, or throws in a filter.
 
 **The rule** (spec §0.4 and §9.5; plan `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66):
 - A correction changes one credited day of one assignment. It may change a worked day's check-in and check-out (both are sent), a Piece Rate day's units (left out: the approved units are kept) and, in Manual overtime mode, the overtime minutes (left out: 0). Or it marks the day absent: an absence (excused when leave covers the day), or an unworked week-off on a week-off date. A reason is always required.
@@ -1585,7 +1585,7 @@ The statutory figures above are the seeds from 01-Jan-2026, all rounded UP. The 
 
 ## 7. Payroll credits, Retry now, anomalies, reports and month close
 
-Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), screens `cred`, `sweep`, `close` and `rep`.
+Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), screens `cred`, `corr`, `sweep`, `close` and `rep`.
 
 ### 7.1 Retry now
 

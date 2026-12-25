@@ -4,8 +4,8 @@
 has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
 (V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
-screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), reaches Azure dev with
-its deploy (deploy the `atw-admin` changes with it, 1.3).
+screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), followed on 25 Dec
+2026, ahead of its `atw-admin` changes: ship them soon (1.3).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -60,7 +60,7 @@ The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase
 the same day. To check, open Swagger on Azure dev (section 2): it lists `/api/v1/admin/payroll/pay-structures`,
 and `/api/v1/admin/payroll-rates` is gone. With step 1h-4, `GET /api/v1/admin/payroll/settings` also lists
 `BILLING_DAY`. With step 1i (V82), Swagger also lists `GET /api/v1/admin/payroll/month-close` (the month overview),
-and once step 2a-2 (V84) is deployed, `GET /api/v1/admin/payroll/corrections` (the corrections list).
+and with step 2a-2 (V84), `GET /api/v1/admin/payroll/corrections` (the corrections list).
 
 **How much changed, compared with the old API (V66):**
 
@@ -107,8 +107,8 @@ and never port them: every amount comes from the API.
 **Make the screens look like the mockups.** The new and changed payroll and attendance screens must look and behave
 like the two clickable mockups (section 3). Each mockup screen carries a badge. "Live on Azure dev" means it is built
 and on Azure dev. "Coming later (<step>)" means do not build it yet. Steps 1h-4 and 1i are built, so a part still badged "Coming
-later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built too: the correction parts still badged
-"Coming later (Phase 2)" (correcting a credited day, `CORRECTION` credits) are built now, with the V84 deploy (1.3).
+later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built and on Azure dev too (1.3): the operations
+mockup v1.2 shows its correction parts with a blue "New in step 2a-2" badge, which means live like the green one.
 Arrears for a late-notice statutory change stay "Coming later" (step 2a-3).
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
@@ -172,9 +172,9 @@ leave, §4.6 Retry now).
 ### 1.2 What changes with step 1i: Salary money Pending and Released (V82)
 
 Step 1i (database version V82) makes a credit's status its money state, and rebuilds month close around "Release
-last month". It reaches Azure dev with the V82 deploy. **It breaks the credits screen and the month close screen of
-the deployed `atw-admin`** (the Vercel deployment too), so release the frontend changes below together with the V82
-deploy: agree the date with the backend lead.
+last month". It reached Azure dev with the V82 deploy on 25 Dec 2026, so **the credits screen and the month close
+screen of the deployed `atw-admin` are broken** (the Vercel deployment too) until the frontend changes below are
+released: release them as soon as you can.
 
 The rule:
 
@@ -242,8 +242,9 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.8 and 
 ### 1.3 What changes with step 2a-2: attendance correction requests (V84)
 
 Step 2a-2 (database version V84) lets admins correct a day that is already credited to payroll. It uses step
-2a-1's correction engine (V83), which had no endpoint of its own. Step 2a-2 reaches Azure dev with its V84 deploy:
-deploy the `atw-admin` changes with it. Nothing is removed or renamed, but the approvals queue can now hold an
+2a-1's correction engine (V83), which had no endpoint of its own. Step 2a-2 runs on Azure dev since its V84 deploy of
+25 Dec 2026, ahead of these `atw-admin` changes: ship them soon (until then the deployed `atw-admin` shows the new
+codes blank, `docs/frontend-atw-admin-changes.md` P0-4). Nothing is removed or renamed, but the approvals queue can now hold an
 eighth subject and the anomaly list four new types, and some refusal texts changed (below).
 
 The rule:
@@ -429,7 +430,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
-| [docs/payroll-operations-mockup.html](docs/payroll-operations-mockup.html) | Companion clickable mockup (v1.1): approvals queue, attendance day, daily report, monthly register, manual entry, payroll credits, Retry now, month close, reports, designation pay settings | The visual target for those screens |
+| [docs/payroll-operations-mockup.html](docs/payroll-operations-mockup.html) | Companion clickable mockup (v1.2): approvals queue, attendance day, daily report, monthly register, manual entry, payroll credits, payroll corrections, Retry now, month close, reports, designation pay settings | The visual target for those screens |
 | [docs/vacancy-api.md](docs/vacancy-api.md), [docs/attendance-api.md](docs/attendance-api.md), [docs/payroll-api.md](docs/payroll-api.md) | The endpoint references: every field, rule and error text | When you wire an API call |
 | [docs/admin-auth-api.md](docs/admin-auth-api.md) | Auth, account, permission catalogue, staff and roles | Login, staff and roles screens |
 | [docs/uniform-module-guide.md](docs/uniform-module-guide.md) | The uniform module | Uniform screens |

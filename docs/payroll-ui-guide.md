@@ -9,9 +9,8 @@ every number, label and message comes from the API.
 starts each backfilled pay terms period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the
 Billing day setting, V82 is step 1i: Salary money Pending and Released, V83 is step 2a-1: the correction engine, and
 V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly). Azure dev runs
-the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy. V84 reaches Azure dev
-with its deploy (deploy the atw-admin changes with it): until then, build the correction screens against a local
-backend on V84. Everything else: build against Azure dev; a local backend on V84 works too.
+the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to step 2a-2 (V84) since 25 Dec 2026.
+Build against Azure dev; a local backend on V84 works too.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -75,7 +74,7 @@ guide is the UI part of it.
 | File | Title | Screens (ids) |
 |---|---|---|
 | `docs/payroll-redesign-mockup.html` | The setup mockup (v3.4) | `ps` Pay Structures, `stat` Statutory Components, `ded` Deduction Types, `set` Payroll Settings, `vac` Company vacancy form: pay part (S10 sits inside it), `terms` Vacancy pay terms, `slip` Payslip |
-| `docs/payroll-operations-mockup.html` | "ATW Attendance and Payroll Operations: Clickable Mockup" | `aq` Approvals queue, `day` Attendance day, `daily` Daily attendance report, `reg` Monthly register, `entry` Manual entry, `cred` Payroll credits, `sweep` Retry now, `close` Month close, `rep` Reports, `desig` Designation pay settings |
+| `docs/payroll-operations-mockup.html` | "ATW Attendance and Payroll Operations: Clickable Mockup" (v1.2) | `aq` Approvals queue, `day` Attendance day, `daily` Daily attendance report, `reg` Monthly register, `entry` Manual entry, `cred` Payroll credits, `corr` Payroll corrections (step 2a-2), `sweep` Retry now, `close` Month close, `rep` Reports, `desig` Designation pay settings |
 
 Both files use the same CSS (the operations mockup copies it from the setup mockup), and each links to the other.
 
@@ -121,18 +120,22 @@ Both mockups have this self-test, with the same `?selftest` switch and the same 
   `ded-edit`, `terms-quote`, `vac-blocked`, `law-400`, `vac-400`.
 - Operations mockup: its own names, for example `aq-approve-ot`, `aq-reject-error`, `aq-bulk-result`, `day-fco`,
   `entry-credited`, `entry-bulk`, `view-only`, `cred-detail`, `sweep-result`, `close-confirm-full`, `rep-ecr` and
-  `desig-change`.
+  `desig-change`. Step 2a-2's corrections: `day-correct`, `day-correct-preview`, `aq-correction`,
+  `aq-check-correction`, `corr`, `corr-posted`, `cred-detail-correction`, `rep-slip-correction` and
+  `rep-cal-correction`.
 
 The `SHOTS` list near the end of each file is the full, current list.
 
 ### 1.5 The badges: "Live on Azure dev" and "Coming later (step)"
 
 Every mockup screen, and every element inside a screen that isn't built yet, carries one badge: a green
-"Live on Azure dev" or an amber "Coming later (step)".
+"Live on Azure dev" or an amber "Coming later (step)". The operations mockup v1.2 marks step 2a-2's parts with a
+blue "New in step 2a-2" instead: they are live on Azure dev too.
 
 | Badge | Meaning | What you do |
 |---|---|---|
-| **Live on Azure dev** | Built in the backend (V84) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) from its deploy, and step 2a-2 (V84) from its deploy (deploy the atw-admin changes with it) | Build it now |
+| **Live on Azure dev** | Built in the backend (V84) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026 | Build it now |
+| **New in step 2a-2** (blue, operations mockup only) | Built in step 2a-2 (V84) and running on Azure dev since 25 Dec 2026, like "Live on Azure dev": the badge only marks what is new | Build it now |
 | **Coming later (wallet)** | Paying Released pay into the worker's wallet, and recovering "to recover" amounts (the wallet isn't built) | Don't build it |
 | **Coming later (Phase 2)** | Pay terms Move and Break a lock, statutory impact counts and notices, arrears for a late notice (step 2a-3), payslip rounding lines, festival calendar, Cancellation Compensation charges | Don't build it |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
@@ -148,10 +151,11 @@ Every mockup screen, and every element inside a screen that isn't built yet, car
   later". What it changes on screen: the credit statuses (2.6, S5), the month close screen (S7, rebuilt), the
   Pending and Released totals of the reports (P7, S8) and the Billing day range, 2 to 7 (P4).
 - Step 2a-2 (attendance correction requests, 25 Dec 2026) is built, so corrections are no longer "Coming later"
-  (plan `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66). V84 reaches Azure dev with its deploy (deploy the
-  atw-admin changes with it). Where a mockup still marks corrections "Coming later" or has no correction screen,
-  build them from this guide: it wins where the two differ. What it changes on screen: the "Correct this day" dialog
-  (S2), `CORRECTION` requests in the queue with their own review and approve flow (S1), the new credited-day texts
+  (plan `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66). V84 runs on Azure dev since 25 Dec 2026. The
+  operations mockup v1.2 has the correction screens (badge "New in step 2a-2"), the pay slip's Corrections block
+  included; the setup mockup v3.4 doesn't. Where a mockup and this guide differ, this guide wins. What it changes on
+  screen: the "Correct this day" dialog (S2), `CORRECTION` requests in the queue with their own review and approve
+  flow (S1), the new credited-day texts
   (S1, S2, S4), `CORRECTION` credits and the correction chain (2.6, S5), the new corrections list (S5b), the
   Corrections block and "To recover" on the pay slip (P7), the correction rows of the earning calendar and the
   salary sheet's day rule (S8), and four more anomaly types (section 7). Arrears for a late notice stay "Coming
@@ -638,7 +642,7 @@ the API sends no `message` (each one is named in section 5).
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
 | 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
-| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide since the deploy of 24 Dec 2026, except the four endpoints of step 2a-2: they arrive with the V84 deploy |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, and the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026 |
 | 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time; since step 2a-2, a correction whose amounts changed after the preview its `fingerprint` came from | `message`, then reload (3.7). For a correction: show `message` and preview again (S1, S2) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
@@ -871,12 +875,12 @@ Page and component names are suggestions **(recommendation)**. If
 | `slip` | P7 Payslip | `/admin/payroll/reports`, tab "Pay slip" (existing) | `payrollV1/PayrollReports.jsx` (existing) |
 | `aq` | S1 Approvals queue | `/admin/attendance/approvals` (new) | `attendanceV1/AttendanceApprovals.jsx` (new) |
 | `day` | S2 Attendance day | `/admin/attendance/day/[attendanceId]` (new), or a drawer over S1 and S3 | `attendanceV1/AttendanceDay.jsx` (new) |
-| - | S2 "Correct this day" dialog (no mockup; step 2a-2) | a dialog from S2, also from S3a, S3b and the S5 detail **(recommendation)** | `components/attendanceV1/CorrectDayDialog.jsx` (new) |
+| `day` | S2 "Correct this day" dialog (step 2a-2; `?shot=day-correct`) | a dialog from S2, also from S3a, S3b and the S5 detail **(recommendation)** | `components/attendanceV1/CorrectDayDialog.jsx` (new) |
 | `daily` | S3a Daily attendance report | `/admin/attendance/daily` (existing) | `attendanceV1/DailyAttendance.jsx` (existing) |
 | `reg` | S3b Monthly register | `/admin/attendance/monthly` (existing) | `attendanceV1/MonthlyRegister.jsx` (existing) |
 | `entry` | S4 Manual entry | a dialog from S2 and S3, plus `/admin/attendance/manual-entry` (new) for bulk | `components/attendanceV1/ManualEntryDialog.jsx`, `attendanceV1/ManualEntryBulk.jsx` (new) |
 | `cred` | S5 Payroll credits | `/admin/payroll/credits` (existing) | `payrollV1/PayrollCredits.jsx` (existing) |
-| - | S5b Payroll corrections (no mockup; step 2a-2) | a "Corrections" tab on `/admin/payroll/credits` **(recommendation)**, or `/admin/payroll/corrections` (new) | in `PayrollCredits.jsx`, or `payrollV1/PayrollCorrections.jsx` (new) |
+| `corr` | S5b Payroll corrections (step 2a-2) | a "Corrections" tab on `/admin/payroll/credits` **(recommendation)**, or `/admin/payroll/corrections` (new) | in `PayrollCredits.jsx`, or `payrollV1/PayrollCorrections.jsx` (new) |
 | `sweep` | S6 Retry now | a button on the S5 toolbar | in `PayrollCredits.jsx` |
 | `close` | S7 Month close | `/admin/payroll/month-close` (existing) | `payrollV1/MonthClose.jsx` (existing) |
 | `rep` | S8 Reports | `/admin/payroll/reports` (existing), 4 tabs | `payrollV1/PayrollReports.jsx` (existing) |
@@ -1581,8 +1585,9 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 
 #### Differs from the mockup
 
-The setup mockup v3.4 has no "Corrections" block and no "To recover" row (step 2a-2): add them as above. Keep these
-as the mockup has them:
+The setup mockup v3.4 has no "Corrections" block and no "To recover" row (step 2a-2): add them as above. The
+operations mockup v1.2 has both on its pay slip tab, the same screen (`?shot=rep-slip-correction`). Keep these as the
+setup mockup has them:
 
 - No UAN, vacancy type or Pay Structure version: a payslip spans every company and type the worker had credits under.
 - No "Days at each company" block: the API has no per-company summary, and summing in the browser is not allowed
@@ -1766,8 +1771,9 @@ subject leaves out.
 
 #### Differs from the mockup
 
-- The operations mockup (v1.1) has no `CORRECTION` tab, rows or review dialog, and its credited-day texts are the
-  old ones. Build them as above, with the new texts.
+- The operations mockup v1.2 has the `CORRECTION` tab, rows and review dialog (`?shot=aq-correction`,
+  `?shot=aq-check-correction`) and the new credited-day texts. Where it and this section differ, follow this
+  section.
 
 #### Do not
 
@@ -1958,8 +1964,8 @@ self-approved corrections are added, with their signs), and `newCreditTypes` is 
 
 #### Differs from the mockup
 
-- The operations mockup (v1.1) says a credited day can't be changed and has no "Correct this day" action. Build the
-  action and the dialog as above, and use the new server texts.
+- The operations mockup v1.2 has the "Correct this day" action and dialog (`?shot=day-correct`,
+  `?shot=day-correct-preview`) and the new server texts. Where it and this section differ, follow this section.
 
 #### Do not
 
@@ -2207,8 +2213,8 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 - The mockup's table is narrower: it puts the worker and the company in one cell, shows `overtimeMinutes` and the
   trial badge inside the Type cell, the job type under the type and the release kind and time under the status
   badge, and leaves out Company statutory, Min-wage top-up and Below minimum wage. Follow the column table above.
-- The mockup hides the `CORRECTION` type and marks the detail's "Corrections" card "Coming later (Phase 2)". Both
-  are built since step 2a-2: offer the type in the filter and show the chain (detail item 2).
+- Since v1.2 the mockup offers the `CORRECTION` type in the filter and shows the detail's correction chain
+  (`?shot=cred-detail-correction`). Where it and detail item 2 differ, follow detail item 2.
 
 #### Do not
 
@@ -2219,9 +2225,10 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 
 ---
 
-### S5b. Payroll corrections (no mockup; new in step 2a-2)
+### S5b. Payroll corrections (`corr`; new in step 2a-2)
 
-**Badge:** Live on Azure dev (step 2a-2: from the V84 deploy). No mockup has this screen: use the design kit.
+**Badge:** Live on Azure dev since 25 Dec 2026 (the operations mockup v1.2 marks it "New in step 2a-2"). The mockup
+shows it as its own screen (`corr`, `?shot=corr-posted`).
 **Route:** a "Corrections" tab on `/admin/payroll/credits` (S5) **(recommendation)**, or its own page
 `/admin/payroll/corrections` under Payroll.
 **Permission:** `payroll.view_credits` (read-only, like S5).
@@ -2681,7 +2688,6 @@ Use the design kit for these too.
   `GET /api/v1/admin/payroll/deduction-types?status=ACTIVE` (show `name`); the old `DEDUCTION_TYPES` list (FOOD,
   ACCOMMODATION, TRAVEL, CUSTOM) is gone. List filters include `deductionTypeIds` and `approvalStatuses`. The
   deduction's own `approvalStatus` is unchanged. Contract: [`docs/payroll-api.md`](payroll-api.md) §6.2.
-- **Payroll corrections** (new in step 2a-2): specified in section 5 as S5b.
 - **Anomalies** (`/admin/payroll/anomalies`, existing, `payroll.manage_anomalies`). Types: `MISSING_UAN`,
   `MISSING_ESIC`, `MISSING_DOB` (new), `NEGATIVE_NET`, `DEDUCTION_CAPPED`, and four types new in step 2a (labels in
   4.3). Show each row's `details` as sent. Contract: §6.3.
@@ -2729,7 +2735,7 @@ Build the workaround until each one is decided.
 | 8 | The grace range hint on Company attendance settings needs `payroll.setup_view` | Hide the hint without that code |
 | 9 | A per-company block and UAN on the payslip | Leave them out |
 | 10 | Should the cost preview carry the gross pay cap result? | Show the publish warning or 422 |
-| 11 | Neither mockup has the step 2a-2 screens: the "Correct this day" dialog (S2), the correction rows and review dialog (S1), the corrections list (S5b), the pay slip's Corrections block (P7) | Build them from this guide with the design kit |
+| 11 | Neither mockup has the step 2a-2 screens: the "Correct this day" dialog (S2), the correction rows and review dialog (S1), the corrections list (S5b), the pay slip's Corrections block (P7) | **Done 25 Dec:** the operations mockup v1.2 has them all, the Corrections block on its pay slip tab (the same screen as P7). The setup mockup v3.4's payslip still has none |
 | 12 | The queue item has no paid-in months and no `newCreditTypes` for a correction | Show them from the checker's preview in the review dialog (S1) |
 | 13 | A credited Salary week-off with no attendance row has no S2 page and no S3b cell | Offer "Correct this day" on the S5 detail of its credit, with `vacancyApplicationId` and `creditDate` **(recommendation)** |
 | 14 | The corrections list (S5b) has no worker or assignment filter, and its order is fixed | Filter by company and month; for one worker, use S5 with `workerId` and `creditTypes=CORRECTION` |
