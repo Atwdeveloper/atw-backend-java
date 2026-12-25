@@ -127,7 +127,7 @@ pending on billing day except correction requests (§2.5), and the **correction 
 > `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66; migration `V84`). Three new endpoints in this module (the
 > admin API gains four in all and now has 272 operations; it had 268), one new subject (`CORRECTION`), one new
 > field on a queue item (`correction`) and one on the approve body (`fingerprint`); no endpoint was removed or
-> renamed. V84 reaches Azure dev with its deploy (deploy the atw-admin changes with it). While it deploys, the
+> renamed. V84 runs on Azure dev since 25 Dec 2026. While V84 deploys, the
 > previous app version, still serving until it stops, may fail to read a day that has a correction request (its
 > approvals queue, say): it doesn't know the subject (plan §18 AS-66; not tested).
 > - **Correct a credited day (§4.8, AS-44, AS-45):** a day already credited to payroll changes only through a

@@ -31,8 +31,8 @@ ECR/ESIC file; a worker's month whose net falls below zero is flagged (`V84`). R
 - **Base URL (local):** `http://localhost:8080`
 - **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
   (it runs the payroll redesign, migration `V80`, since 24 Dec 2026, and step 1h-4, migration `V81`, since the
-  same day; step 1i, migration `V82`, and step 2a-1's correction engine, migration `V83`, run there too, `V83`
-  since 25 Dec 2026; step 2a-2, migration `V84`, gets there with its deploy: deploy the atw-admin changes with it).
+  same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
+  `V84`, since 25 Dec 2026).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -45,7 +45,8 @@ ECR/ESIC file; a worker's month whose net falls below zero is flagged (`V84`). R
 > ## Changes in step 2a-2 (25 Dec 2026)
 >
 > Corrections of a day already credited (plan `docs/payroll-redesign-plan.md` §18 AS-1 to AS-66; migrations `V83`,
-> step 2a-1's engine, already on Azure dev, and `V84`). **Deploy the atw-admin changes together with `V84`.** One
+> step 2a-1's engine, and `V84`, both on Azure dev since 25 Dec 2026). **Ship the atw-admin changes soon:** until
+> then the deployed atw-admin shows the new codes blank. One
 > payroll endpoint is new, the corrections list. The other three new endpoints are attendance's correction request
 > (`docs/attendance-api.md`): `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview`
 > and `POST .../corrections` (`attendance.manual_entry`), and the approver's fresh preview,
@@ -99,7 +100,7 @@ ECR/ESIC file; a worker's month whose net falls below zero is flagged (`V84`). R
 > ## Breaking changes in step 1i (24 Dec 2026)
 >
 > Salary money: Pending and Released (plan `docs/payroll-redesign-plan.md` §18 AJ-19 to AJ-22 and AR; migration
-> `V82`). **Deploy the atw-admin frontend together with `V82`:** the credit status values, the month-close
+> `V82`, on Azure dev since 25 Dec 2026). **The atw-admin frontend must follow it:** the credit status values, the month-close
 > responses and one response field name change. Two endpoints are new; none was removed or renamed, and no request
 > body changed.
 >

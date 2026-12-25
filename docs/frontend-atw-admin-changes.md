@@ -9,8 +9,9 @@ that commit and may shift.** If a line has moved, search for the quoted code.
 background jobs (Flyway V81, section 1.3), step 1i, Salary money Pending and Released (Flyway V82, section 1.4), and
 step 2a-2, attendance corrections (Flyway V84 on top of step 2a-1's V83, section 1.5). The payroll redesign deploy
 landed on Azure dev on 24 Dec 2026 (V80), so Azure dev runs the **new** API. Step 1h-4 (V81) has run there since the
-same day; step 1i (V82) runs there from its deploy. Step 2a-1 (V83) adds no endpoint or field; step 2a-2 (V84)
-reaches Azure dev with its deploy (deploy the atw-admin changes of section 1.5 with it).
+same day, and step 1i (V82) since 25 Dec 2026. Step 2a-1 (V83) adds no endpoint or field; step 2a-2 (V84) runs there
+since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon (section 1.5 says what the deployed
+atw-admin shows until then).
 
 Read this list together with:
 
@@ -20,7 +21,7 @@ Read this list together with:
 | `docs/frontend-api-changes.md` | Every removed, changed and new endpoint (old V66 → new V80); step 1h-4 (V81) in its §1.7; step 1i (V82) in its §1.8; step 2a-2 (V84) in its §1.9 |
 | `docs/payroll-ui-guide.md` | Screen by screen: route, API binding, states, errors, permissions, design kit |
 | `docs/payroll-redesign-mockup.html` | Setup mockup. Screens `ps`, `stat`, `ded`, `set`, `vac`, `terms`, `slip` |
-| `docs/payroll-operations-mockup.html` | Operations mockup. Screens `aq` (S1), `day` (S2), `daily` (S3a), `reg` (S3b), `entry` (S4), `cred` (S5), `sweep` (S6), `close` (S7), `rep` (S8), `desig` (S9) |
+| `docs/payroll-operations-mockup.html` | Operations mockup (v1.2). Screens `aq` (S1), `day` (S2), `daily` (S3a), `reg` (S3b), `entry` (S4), `cred` (S5), `corr` (S5b), `sweep` (S6), `close` (S7), `rep` (S8), `desig` (S9) |
 | `docs/attendance-api.md`, `docs/payroll-api.md`, `docs/vacancy-api.md` | The full API references, with every error text |
 
 A screen id is the mockup's `data-screen` value. Each P1 item names its section in the UI guide (section 5, "Screen
@@ -143,9 +144,9 @@ guide still mark one of these items "Coming later (1h-4)", it is built now.
 ### 1.4 Step 1i: Salary money Pending and Released (V82)
 
 Step 1i (Flyway V82) makes a credit's `status` its money state, and rebuilds month close around "Release last month"
-(`docs/frontend-api-changes.md` §1.8 has the full before and after). **It breaks the credits screen and the month
-close screen of the deployed atw-admin, so release these changes together with the V82 deploy** (agree the date with
-the backend).
+(`docs/frontend-api-changes.md` §1.8 has the full before and after). **V82 runs on Azure dev since 25 Dec 2026, so
+the credits screen and the month close screen of the deployed atw-admin are broken until these changes ship: ship
+them as soon as you can.**
 
 - Daily, Hourly and Piece Rate pay is **Released** the moment it is credited. Salary pay waits as **Pending** until
   its payroll month is released ("Release last month", from the 1st; if nobody does, the nightly job does on billing
@@ -171,8 +172,9 @@ Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to p
 §1.9 has the full before and after; the endpoints are in its §3.4 and §7.2). A maker previews and submits a correction
 request, a different admin reviews and approves it, and payroll then posts the pay difference as `CORRECTION`
 credits. Step 2a-1 (Flyway V83) built that payroll part, with no endpoint or field of its own. **Nothing is removed or
-renamed, but the label maps need the new codes before the V84 deploy** (a code without meta shows blank, or throws in
-a filter: P0-4). Deploy these changes with the V84 deploy.
+renamed, but the label maps need the new codes** (a code without meta shows blank, or throws in a filter: P0-4).
+V84 runs on Azure dev since 25 Dec 2026, ahead of these changes: until they ship, the deployed atw-admin shows a new
+code blank and titles a new anomaly type's resolve dialog "Resolve undefined" (P0-4). Ship them soon.
 
 - **Maker-checker.** The maker needs `attendance.manual_entry`. The checker needs `attendance.approve` and must be a
   different admin. The submit approves it at once (`SELF_APPROVED`) only when no other active admin holds
@@ -235,8 +237,8 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-10 | "Retry now" (the sweep) | `PayrollCredits.jsx` | `sweep` | [ ] |
 | P1-11 | Month close: rebuilt for Release and Release all (step 1i) | `MonthClose.jsx` | `close` | [ ] |
 | P1-12 | Reports and the payslip, with the Corrections block (step 2a-2) | `PayrollReports.jsx` | `rep`, `slip` | [ ] |
-| P1-13 | Correct a credited day: the correction dialog (step 2a-2) | new dialog, `api/attendanceAPI.js` | — | [ ] |
-| P1-14 | Corrections list (step 2a-2) | new page or a tab on `PayrollCredits.jsx`, `api/payrollAPI.js` | — | [ ] |
+| P1-13 | Correct a credited day: the correction dialog (step 2a-2) | new dialog, `api/attendanceAPI.js` | `day` | [ ] |
+| P1-14 | Corrections list (step 2a-2) | new page or a tab on `PayrollCredits.jsx`, `api/payrollAPI.js` | `corr` | [ ] |
 | P1-15 | Payroll anomalies: the four new types, and the one that resolves by itself (step 2a-2) | `PayrollAnomalies.jsx` | — | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
@@ -1107,7 +1109,7 @@ prepares the ground is named where there is one.
 ### P1-11. Month close: rebuilt for Release and Release all (step 1i)
 
 - **UI guide:** "S7. Month close (`close`)". **Mockup:** `close`.
-- **File:** `admin/pages/payrollV1/MonthClose.jsx`. Release it with the V82 deploy (section 1.4).
+- **File:** `admin/pages/payrollV1/MonthClose.jsx`. Release it as soon as it is ready: V82 is already on Azure dev (section 1.4).
 - **What breaks at the V82 deploy**
   - The read no longer answers 404 for a month never closed: it answers 200 with `state: "OPEN"` and no `id`. A 404
     now means "Company not found". The 404 path (:38, :61, :163) is dead code.
@@ -1186,8 +1188,8 @@ prepares the ground is named where there is one.
 
 ### P1-13. Correct a credited day: the correction dialog (step 2a-2)
 
-- **UI guide:** "S2. Attendance day: history and the credited lock (`day`)", its correction dialog. **Mockup:** none
-  yet.
+- **UI guide:** "S2. Attendance day: history and the credited lock (`day`)", its correction dialog. **Mockup:** `day` in
+  `docs/payroll-operations-mockup.html` (`?shot=day-correct`, `?shot=day-correct-preview`).
 - **Builds on:** P1-2 (the day view opens it). The API is in `docs/frontend-api-changes.md` §3.4 ("Correction
   requests") and §1.9.
 - **Wrappers** (add them to `api/attendanceAPI.js`; the names are a recommendation):
@@ -1243,7 +1245,8 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 
 ### P1-14. Corrections list (step 2a-2)
 
-- **UI guide:** the corrections list, as its own screen or a tab on S5 (a recommendation). **Mockup:** none yet.
+- **UI guide:** the corrections list, as its own screen or a tab on S5 (a recommendation). **Mockup:** `corr` in
+  `docs/payroll-operations-mockup.html` (`?shot=corr-posted`).
 - **Wrapper:** add `getPayrollCorrectionsAPI(params)` to `api/payrollAPI.js`: `GET /admin/payroll/corrections`, with
   `{ companyId?, month? (yyyy-MM, the payroll month), page, size }`, answering a page of rows.
 - **Columns** (row `{payrollCorrectionId, payrollMonth, companyId, vacancyApplicationId, workerId, workDate, reason,
@@ -1536,7 +1539,8 @@ belongs in that release. The P1 items can ship one by one.
 - **The companion documents** were written in parallel. The UI guide's section names were checked against its draft;
   `docs/frontend-api-changes.md` was not final when this list was written. The screen ids and the labels quoted from
   `docs/payroll-operations-mockup.html` were re-checked against its final v1.0 (all ten screens) on 24 Dec, and
-  against v1.1 (step 1i: credits, month close and reports) the same day.
+  against v1.1 (step 1i: credits, month close and reports) the same day. v1.2 (step 2a-2, 25 Dec) adds the
+  correction screens that P1-13 and P1-14 point to; the labels of this list were not re-checked against it.
 - **Labels** (subjects, statuses, "What to do" texts, toast texts) are recommendations. The codes are the API's.
 - **Decided 23-24 Dec:** Festival Pay stays hidden on the vacancy form (P1-7); the admin payslip shows `companyStatutory` in a separate "for information" block, as the setup mockup v3.4 does.
 - **The legacy Laravel salary code** was checked for money maths with grep, not reviewed line by line.

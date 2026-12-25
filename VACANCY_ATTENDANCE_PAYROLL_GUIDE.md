@@ -237,7 +237,7 @@ those.
 >   nightly step, the month-net re-check (§1, §4.9).
 > - **Reports:** the pay slip's Corrections block and `toRecover`, the corrections list
 >   (`GET /api/v1/admin/payroll/corrections`), and the salary sheet's day count (an interim rule, §4.10).
-> - **Deploy:** `V84` only adds, so the version still serving keeps working; it reaches Azure dev with its deploy.
+> - **Deploy:** `V84` only adds, so the version still serving keeps working; it runs on Azure dev since 25 Dec 2026.
 >
 > §1, §3.3, §3.7, §4.5, §4.9, §4.10, §4.11 and §6 below are updated. API: `docs/attendance-api.md` §4.8 and
 > `docs/payroll-api.md` ("Changes in step 2a-2"). Operations: `HANDOVER.md`, "Background jobs". The decisions:
