@@ -31,9 +31,15 @@ import java.util.UUID;
  * leave a credit Pending in a released month, or pay it into a fully closed one. Such a call is refused
  * ({@link ReadCommittedGuard}).</p>
  *
- * <p>Normally two statements (one lock, one read on {@code uq_payroll_month_close_company_period}); each fully closed
- * month skipped adds two more. Only a month that has ended can be closed, so the walk stops at the current month at
- * the latest. Runs inside the caller's transaction.</p>
+ * <p><b>A correction's month</b> (plan §18 AS, Q1; AJ-22) follows a stricter rule: it is paid in the original
+ * credit's payroll month only while that month isn't released (OPEN, or no close row), else in the first later month
+ * that isn't released ({@link #lockUnreleasedMonth}; {@link #findUnreleasedMonth} for the preview). A released month
+ * keeps what it released, so a correction never lands in it, for every vacancy type alike, and a Salary correction
+ * never starts RELEASED with its month.</p>
+ *
+ * <p>Normally two statements (one lock, one read on {@code uq_payroll_month_close_company_period}); each month skipped
+ * adds two more. Only a month that has ended can be released or closed, so the walk stops at the current month at the
+ * latest. Runs inside the caller's transaction.</p>
  */
 @Component
 class PayrollMonths {
@@ -55,14 +61,59 @@ class PayrollMonths {
         YearMonth month = workMonth;
         while (true) {
             monthCloses.lockMonthForCredit(companyId, month);
-            Optional<MonthCloseStatus> close = monthCloses.findStatusByCompanyIdAndPeriodMonth(companyId,
-                    month.atDay(1));
-            PayrollMonthCloseState state = close.map(MonthCloseStatus::getState).orElse(PayrollMonthCloseState.OPEN);
+            PayrollMonthCloseState state = stateOf(companyId, month);
             if (state != PayrollMonthCloseState.FULLY_CLOSED) {
                 return new OpenMonth(month, state == PayrollMonthCloseState.EARNINGS_CLOSED);
             }
             month = month.plusMonths(1);
         }
+    }
+
+    /**
+     * The payroll month for a correction of a credit paid in {@code fromMonth} (plan §18 AS, Q1; AJ-22): that month
+     * while it isn't released (OPEN, or no close row), else the first later month that isn't. Unlike a new credit's
+     * month ({@link #lockOpenMonth}), a released month (EARNINGS_CLOSED) is skipped too: what it released stays as it
+     * was released, so the correction goes into a month that is still being built, whatever the vacancy type.
+     *
+     * <p>Each month looked at is locked in shared mode before its state is read, oldest first, and stays locked until
+     * the transaction ends, exactly like {@link #lockOpenMonth}: the month found can't be released while the correction
+     * is written, and a release that had to wait sees the committed correction (and releases a PENDING one with the
+     * rest). So a PENDING correction never sits in a released month.</p>
+     *
+     * @throws IllegalStateException when called inside a REPEATABLE READ or SERIALIZABLE transaction, before any lock
+     */
+    YearMonth lockUnreleasedMonth(UUID companyId, YearMonth fromMonth) {
+        ReadCommittedGuard.requireAtMostReadCommitted("Picking a correction's payroll month");
+        return firstUnreleasedMonth(companyId, fromMonth, true);
+    }
+
+    /**
+     * The same month as {@link #lockUnreleasedMonth}, found by the same walk without taking any lock: for a correction's
+     * preview, which writes nothing. The answer can change before the correction is posted (a month release may commit
+     * meanwhile); posting works the month out again under its locks, and the fingerprint catches the difference.
+     */
+    YearMonth findUnreleasedMonth(UUID companyId, YearMonth fromMonth) {
+        return firstUnreleasedMonth(companyId, fromMonth, false);
+    }
+
+    /** The first month from {@code fromMonth} on that is OPEN or has no close row, each locked first when asked. */
+    private YearMonth firstUnreleasedMonth(UUID companyId, YearMonth fromMonth, boolean lock) {
+        YearMonth month = fromMonth;
+        while (true) {
+            if (lock) {
+                monthCloses.lockMonthForCredit(companyId, month);
+            }
+            if (stateOf(companyId, month) == PayrollMonthCloseState.OPEN) {
+                return month;
+            }
+            month = month.plusMonths(1);
+        }
+    }
+
+    /** The month's state, read as a plain value; a month with no close row is OPEN. */
+    private PayrollMonthCloseState stateOf(UUID companyId, YearMonth month) {
+        Optional<MonthCloseStatus> close = monthCloses.findStatusByCompanyIdAndPeriodMonth(companyId, month.atDay(1));
+        return close.map(MonthCloseStatus::getState).orElse(PayrollMonthCloseState.OPEN);
     }
 
     /**

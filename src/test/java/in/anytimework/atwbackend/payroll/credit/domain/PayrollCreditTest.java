@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -22,10 +23,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The rules {@link PayrollCredit} keeps by itself (plan §5, §9.5, §18 AJ-17, AJ-19 to AJ-21, AR-1 to AR-3): the net is
- * worked out from the totals (never passed in), every amount is kept to 6 decimals like its column, a credit is never
- * paid in a month before its work month, a new credit starts by the start rule (HELD, RELEASED at once / with its month
- * / at the exit, or PENDING), and only a HELD credit can be released or forfeited. Pure Java: no Spring, no database.
+ * The rules {@link PayrollCredit} keeps by itself (plan §5, §9.5, §18 AJ-17, AJ-19 to AJ-21, AR-1 to AR-3, AS): the net
+ * is worked out from the totals (never passed in), every amount is kept to 6 decimals like its column, a credit is
+ * never paid in a month before its work month, a new credit starts by the start rule (HELD, RELEASED at once / with its
+ * month / at the exit, or PENDING), and only a HELD credit can be released or forfeited. A correction copies its
+ * original's day and versions, links to it and to its header, carries signed changes without deductions, and starts by
+ * the same rule (HELD exactly when its original is). Pure Java: no Spring, no database.
  */
 class PayrollCreditTest {
 
@@ -35,6 +38,13 @@ class PayrollCreditTest {
     private static final YearMonth DECEMBER = YearMonth.of(2026, 12);
     private static final Instant WRITTEN_AT = Instant.parse("2026-11-11T04:30:00Z");
     private static final Instant RELEASED_AT = Instant.parse("2026-12-02T20:00:00Z");
+    private static final Instant CORRECTED_AT = Instant.parse("2026-11-20T06:00:00Z");
+    private static final UUID HEADER_ID = UUID.randomUUID();
+
+    /** A corrected day that pays less: ₹87.50 less gross, ₹10.50 less worker PF, ₹3.2112 less company PF. */
+    private static final PayrollCredit.CorrectionAmounts LESS = new PayrollCredit.CorrectionAmounts(
+            new BigDecimal("-87.5"), new BigDecimal("-10.5"), new BigDecimal("-3.2112"), BigDecimal.ZERO,
+            BigDecimal.ZERO, false);
 
     /** The parts of a draft that decide its money state. */
     private record Start(PayStructureType vacancyType, boolean held, boolean monthEarningsClosed, boolean exitReleased,
@@ -143,7 +153,9 @@ class PayrollCreditTest {
         assertThat(credit.getSettingsSnapshot()).isEqualTo("{\"facts\":{}}");
         assertThat(credit.getOvertimeMinutes()).isEqualTo(60);
         assertThat(credit.isBelowMinimumWage()).isFalse();
+        assertThat(credit.isCorrection()).isFalse();
         assertThat(credit.getCorrectsCreditId()).isNull();
+        assertThat(credit.getPayrollCorrectionId()).isNull();
     }
 
     @Test
@@ -376,6 +388,227 @@ class PayrollCreditTest {
         assertThatThrownBy(credit::forfeit).isInstanceOf(IllegalStateException.class);
         assertThat(credit.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
         assertThat(credit.getReleaseKind()).isEqualTo(ReleaseKind.EXIT);
+    }
+
+    // ---- corrections (plan §18 AS) ------------------------------------------------------------------------------
+
+    /** The credit as it is once saved: with its id. */
+    private static PayrollCredit saved(PayrollCredit credit) {
+        ReflectionTestUtils.setField(credit, "id", UUID.randomUUID());
+        return credit;
+    }
+
+    /** A correction of {@code original} that pays {@link #LESS}, paid in November, HELD exactly when it is, no exit. */
+    private static PayrollCredit correctionOf(PayrollCredit original) {
+        return PayrollCredit.correction(original, HEADER_ID, NOVEMBER, LESS, "{\"correction\":{}}",
+                original.getStatus() == PayrollCreditStatus.HELD, false, CORRECTED_AT);
+    }
+
+    @Test
+    void correction_copiesTheOriginalsDayAndVersions_andLinksToTheOriginalAndItsHeader() {
+        // A paid-trial Hourly overtime credit that took a deduction. The correction keeps what says which day and
+        // which inputs; it takes no deduction and has no overtime minutes of its own (they are in its snapshot).
+        PayrollCredit original = saved(new PayrollCredit(new PayrollCredit.Draft(UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), DATE, NOVEMBER, CreditType.OVERTIME, true,
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "{\"facts\":{}}", new BigDecimal("150"),
+                new BigDecimal("18"), new BigDecimal("5"), BigDecimal.ZERO, new BigDecimal("12"), BigDecimal.ZERO,
+                false, 120, PayStructureType.HOURLY, false, false, false, WRITTEN_AT)));
+
+        PayrollCredit correction = PayrollCredit.correction(original, HEADER_ID, NOVEMBER,
+                new PayrollCredit.CorrectionAmounts(new BigDecimal("25"), new BigDecimal("3"),
+                        new BigDecimal("0.8125"), BigDecimal.ZERO, BigDecimal.ZERO, false),
+                "{\"correction\":{}}", false, false, CORRECTED_AT);
+
+        assertThat(correction.getVacancyApplicationId()).isEqualTo(original.getVacancyApplicationId());
+        assertThat(correction.getWorkerId()).isEqualTo(original.getWorkerId());
+        assertThat(correction.getCompanyId()).isEqualTo(original.getCompanyId());
+        assertThat(correction.getAttendanceId()).isEqualTo(original.getAttendanceId()).isNotNull();
+        assertThat(correction.getCreditDate()).isEqualTo(DATE);
+        assertThat(correction.isTrial()).isTrue();
+        assertThat(correction.getVacancyPayStructureId()).isEqualTo(original.getVacancyPayStructureId());
+        assertThat(correction.getPayStructureVersionId()).isEqualTo(original.getPayStructureVersionId());
+        assertThat(correction.getMinimumWageRateId()).isEqualTo(original.getMinimumWageRateId());
+        assertThat(correction.getVacancyType()).isEqualTo(PayStructureType.HOURLY);
+        assertThat(correction.getCreditType()).isEqualTo(CreditType.CORRECTION);
+        assertThat(correction.isCorrection()).isTrue();
+        assertThat(correction.getCorrectsCreditId()).isEqualTo(original.getId());
+        assertThat(correction.getPayrollCorrectionId()).isEqualTo(HEADER_ID);
+        assertThat(correction.getSettingsSnapshot()).isEqualTo("{\"correction\":{}}");
+        assertThat(correction.getPayrollYearMonth()).isEqualTo(NOVEMBER);
+        assertThat(correction.getTotalDeductionsApplied().toPlainString()).isEqualTo("0.000000");
+        assertThat(correction.getOvertimeMinutes()).isNull();
+        assertThat(correction.getNetAmount()).isEqualByComparingTo("22");
+        assertThat(correction.getId()).isNull();
+        // The original is left as it was.
+        assertThat(original.isCorrection()).isFalse();
+        assertThat(original.getCorrectsCreditId()).isNull();
+        assertThat(original.getPayrollCorrectionId()).isNull();
+        assertThat(original.getTotalDeductionsApplied()).isEqualByComparingTo("12");
+        assertThat(original.getOvertimeMinutes()).isEqualTo(120);
+    }
+
+    @Test
+    void correction_amountsAreSignedChanges_keptToSixDecimals_andTheNetIsWorkedOutFromThem() {
+        PayrollCredit original = saved(credit(Start.daily()));
+
+        PayrollCredit correction = PayrollCredit.correction(original, HEADER_ID, NOVEMBER,
+                new PayrollCredit.CorrectionAmounts(new BigDecimal("-87.5000004"), new BigDecimal("-10.5"),
+                        new BigDecimal("-3.2112"), new BigDecimal("-12.0000005"), new BigDecimal("-4.25"), true),
+                "{}", false, false, CORRECTED_AT);
+
+        assertThat(correction.getGrossAmount().toPlainString()).isEqualTo("-87.500000");
+        assertThat(correction.getWorkerStatutoryTotal().toPlainString()).isEqualTo("-10.500000");
+        assertThat(correction.getCompanyStatutoryTotal().toPlainString()).isEqualTo("-3.211200");
+        // A tie rounds away from zero, as PostgreSQL rounds a numeric.
+        assertThat(correction.getFundTotal().toPlainString()).isEqualTo("-12.000001");
+        assertThat(correction.getMinWageTopUp().toPlainString()).isEqualTo("-4.250000");
+        assertThat(correction.isBelowMinimumWage()).isTrue();
+        // Gross - worker statutory - funds, from the rounded values (no deductions): -87.5 + 10.5 + 12.000001.
+        assertThat(correction.getNetAmount().toPlainString()).isEqualTo("-64.999999");
+    }
+
+    /** A payable correction starts by the start rule, whatever its original's money state. */
+    @ParameterizedTest(name = "{0}, exit covers the day {1} -> {2}")
+    @CsvSource({
+            "DAILY,      false, AT_ONCE",
+            "HOURLY,     true,  AT_ONCE",
+            "PIECE_RATE, false, AT_ONCE",
+            "SALARY,     false, PENDING",
+            "SALARY,     true,  EXIT"
+    })
+    void aPayableCorrection_startsByTheStartRule(PayStructureType vacancyType, boolean exitReleased,
+                                                 String expected) {
+        PayrollCredit original = saved(credit(new Start(vacancyType, false, false, false, WRITTEN_AT)));
+
+        PayrollCredit correction = PayrollCredit.correction(original, HEADER_ID, NOVEMBER, LESS, "{}", false,
+                exitReleased, CORRECTED_AT);
+
+        if (expected.equals("PENDING")) {
+            assertThat(correction.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+            assertThat(correction.getReleaseKind()).isNull();
+            assertThat(correction.getReleasedAt()).isNull();
+        } else {
+            assertThat(correction.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+            assertThat(correction.getReleaseKind()).isEqualTo(ReleaseKind.valueOf(expected));
+            assertThat(correction.getReleasedAt()).isEqualTo(CORRECTED_AT);
+        }
+        assertThat(correction.getVacancyType()).isEqualTo(vacancyType);
+    }
+
+    @Test
+    void aCorrectionOfSalaryPayReleasedWithItsMonth_waitsInALaterMonth_andIsNeverReleasedWithItsMonth() {
+        // November was released, and the original went out with it; the correction is paid in December, not released.
+        PayrollCredit original = saved(credit(Start.salary(true, false)));
+        assertThat(original.getReleaseKind()).isEqualTo(ReleaseKind.MONTH_RELEASE);
+
+        PayrollCredit correction = PayrollCredit.correction(original, HEADER_ID, DECEMBER, LESS, "{}", false, false,
+                CORRECTED_AT);
+
+        assertThat(correction.getStatus()).isEqualTo(PayrollCreditStatus.PENDING);
+        assertThat(correction.getReleaseKind()).isNull();
+        assertThat(correction.getPayrollYearMonth()).isEqualTo(DECEMBER);
+        assertThat(correction.getCreditDate()).isEqualTo(DATE);
+    }
+
+    @Test
+    void aCorrectionOfAHeldCredit_isHeld_andIsReleasedOrForfeitedWithTheTrial() {
+        PayrollCredit original = saved(credit(Start.held(PayStructureType.DAILY)));
+
+        PayrollCredit kept = correctionOf(original);
+        PayrollCredit lost = correctionOf(original);
+
+        assertThat(kept.getStatus()).isEqualTo(PayrollCreditStatus.HELD);
+        assertThat(kept.getReleaseKind()).isNull();
+        assertThat(kept.getReleasedAt()).isNull();
+        kept.release(NOVEMBER, false, false, RELEASED_AT);
+        lost.forfeit();
+        assertThat(kept.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        assertThat(kept.getReleaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
+        assertThat(kept.getReleasedAt()).isEqualTo(RELEASED_AT);
+        assertThat(lost.getStatus()).isEqualTo(PayrollCreditStatus.FORFEITED);
+    }
+
+    @Test
+    void correction_isHeldExactlyWhenTheOriginalIs() {
+        PayrollCredit released = saved(credit(Start.daily()));
+        PayrollCredit held = saved(credit(Start.held(PayStructureType.DAILY)));
+
+        assertThatThrownBy(() -> PayrollCredit.correction(released, HEADER_ID, NOVEMBER, LESS, "{}", true, false,
+                CORRECTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A correction is HELD exactly when the credit it corrects is: credit " + released.getId()
+                        + " is RELEASED");
+        assertThatThrownBy(() -> PayrollCredit.correction(held, HEADER_ID, NOVEMBER, LESS, "{}", false, false,
+                CORRECTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A correction is HELD exactly when the credit it corrects is: credit " + held.getId()
+                        + " is HELD");
+    }
+
+    @Test
+    void onlyASavedOriginalThatIsntForfeited_canBeCorrected() {
+        PayrollCredit unsaved = credit(Start.daily());
+        PayrollCredit correction = saved(correctionOf(saved(credit(Start.daily()))));
+        PayrollCredit forfeited = saved(credit(Start.held(PayStructureType.DAILY)));
+        forfeited.forfeit();
+
+        assertThatThrownBy(() -> correctionOf(unsaved)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Only a saved credit can be corrected: the original has no id yet");
+        assertThatThrownBy(() -> correctionOf(correction)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A correction corrects an original credit, never another correction: credit "
+                        + correction.getId() + " is a correction");
+        assertThatThrownBy(() -> correctionOf(forfeited)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A forfeited credit is never corrected: credit " + forfeited.getId()
+                        + " belongs to a failed unpaid trial");
+    }
+
+    @Test
+    void correction_inAMonthBeforeTheWorkMonth_isRefused() {
+        PayrollCredit original = saved(credit(Start.daily()));
+
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, OCTOBER, LESS, "{}", false, false,
+                CORRECTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A credit can't count in a month before the day was worked: credit date 2026-11-10,"
+                        + " payroll month 2026-10");
+    }
+
+    @Test
+    void correction_withAMissingValue_isRefused_namingIt() {
+        PayrollCredit original = saved(credit(Start.daily()));
+        PayrollCredit.CorrectionAmounts noGross = new PayrollCredit.CorrectionAmounts(null, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false);
+
+        assertThatThrownBy(() -> PayrollCredit.correction(null, HEADER_ID, NOVEMBER, LESS, "{}", false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("original");
+        assertThatThrownBy(() -> PayrollCredit.correction(original, null, NOVEMBER, LESS, "{}", false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("payrollCorrectionId");
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, null, LESS, "{}", false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("payrollMonth");
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, NOVEMBER, null, "{}", false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("amounts");
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, NOVEMBER, noGross, "{}", false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("grossAmount");
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, NOVEMBER, LESS, null, false, false,
+                CORRECTED_AT)).isInstanceOf(NullPointerException.class).hasMessage("settingsSnapshot");
+        // A Daily correction is released at once, so it needs its release time.
+        assertThatThrownBy(() -> PayrollCredit.correction(original, HEADER_ID, NOVEMBER, LESS, "{}", false, false,
+                null)).isInstanceOf(NullPointerException.class).hasMessage("at");
+    }
+
+    @Test
+    void theConstructor_makesOriginalCreditsOnly() {
+        PayrollCredit.Draft correctionDraft = new PayrollCredit.Draft(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), null, DATE, NOVEMBER, CreditType.CORRECTION, false, UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(), "{}", BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, null, PayStructureType.DAILY, false, false,
+                false, WRITTEN_AT);
+
+        assertThatThrownBy(() -> new PayrollCredit(correctionDraft)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A correction credit is made with PayrollCredit.correction, which links it to the credit it"
+                        + " corrects and to its correction header");
+        assertThatThrownBy(() -> new PayrollCredit(null)).isInstanceOf(NullPointerException.class)
+                .hasMessage("draft");
     }
 
     // ---- what step 1i removed -----------------------------------------------------------------------------------

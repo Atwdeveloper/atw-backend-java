@@ -646,6 +646,45 @@ class PayrollCreditServiceTest {
         verifyNoInteractions(credits, rulesLoader, monthCloses);
     }
 
+    @Test
+    void plan_anAbsence_getsNoCredit_onEveryVacancyType() {
+        // Only a correction sends an absence (plan §18 AS): the day pays nothing, so every credit it had is reversed.
+        PayrollIngestionRequest.Day absent = PayrollIngestionRequest.Day.absent(DATE, false, ATTENDANCE);
+
+        assertThat(PayrollCreditService.plan(daily(absent))).isEmpty();
+        assertThat(PayrollCreditService.plan(salary(absent))).isEmpty();
+        assertThat(PayrollCreditService.plan(request(PayStructureType.PIECE_RATE, PayrollIngestionRequest.Trial.NONE,
+                absent, true))).isEmpty();
+        assertThat(PayrollCreditService.plan(request(PayStructureType.HOURLY, PayrollIngestionRequest.Trial.NONE,
+                absent, true))).isEmpty();
+        // A Daily week-off the worker didn't come on pays nothing either (its attendance row is optional).
+        assertThat(PayrollCreditService.plan(daily(PayrollIngestionRequest.Day.absent(DATE, true, null)))).isEmpty();
+    }
+
+    @Test
+    void plan_anAbsenceOnASalaryWeekOff_isRefused_becauseTheWeekOffIsPaidAnyway() {
+        // AI-3: a Salary week-off is paid whether or not the worker came, so its corrected facts are a paid day off.
+        PayrollIngestionRequest request = salary(PayrollIngestionRequest.Day.absent(DATE, true, ATTENDANCE));
+
+        assertThatThrownBy(() -> PayrollCreditService.plan(request)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A Salary week-off is paid whether or not the worker came: send it as a paid day off, not"
+                        + " as an absence");
+        assertThatThrownBy(() -> service.ingestDay(request)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(credits, rulesLoader, monthCloses);
+    }
+
+    @Test
+    void ingestDay_anAbsence_makesNothing() {
+        PayrollIngestionRequest request = daily(PayrollIngestionRequest.Day.absent(DATE, false, ATTENDANCE));
+
+        assertThat(service.ingestDay(request)).isZero();
+
+        // Checked under the assignment's lock like any day; nothing is planned, so nothing else is read or written.
+        verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
+        verify(credits, never()).save(any(PayrollCredit.class));
+        verifyNoInteractions(rulesLoader, monthCloses, exitReleases, totalsRepository, anomalies);
+    }
+
     // =================================================================================================================
     // The lock, and credits that already exist
     // =================================================================================================================
@@ -1584,6 +1623,37 @@ class PayrollCreditServiceTest {
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses, exitReleases);
+    }
+
+    @Test
+    void release_ofAHeldCorrection_appliesItsNegativeLinesNettedWithItsOriginals() {
+        // A HELD correction (plan §18 AS) is released with its original, and its lines may be negative. They are netted
+        // per row, so the order of the credits never matters: −24 and +84 make +60 on a zero total, never "stay at 0,
+        // then +84".
+        PayrollCredit original = heldCredit(DATE);
+        PayrollCredit correction = PayrollCredit.correction(original, id("correction header"), NOVEMBER,
+                new PayrollCredit.CorrectionAmounts(new BigDecimal("-200"), new BigDecimal("-24"),
+                        new BigDecimal("-7.34"), BigDecimal.ZERO, BigDecimal.ZERO, false),
+                "{}", true, false, NOW.minusSeconds(3_600));
+        ReflectionTestUtils.setField(correction, "id", id("held correction"));
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(correction, original));
+        when(statutoryLines.findByPayrollCreditIdIn(any())).thenReturn(List.of(
+                PayrollCreditStatutory.correction(correction.getId(), EMPLOYEE_PF, RATE_IDS.get(EMPLOYEE_PF),
+                        PaidBy.WORKER, new BigDecimal("-200"), new BigDecimal("-24"), null),
+                statutoryLine(original, EMPLOYEE_PF, PaidBy.WORKER, "700", "84")));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of(EMPLOYEE_PF));
+        PayrollRunningTotal novemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "0", "0");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(novemberPf));
+
+        service.releaseHeldCredits(APPLICATION);
+
+        assertThat(novemberPf.getAmountUsed()).isEqualByComparingTo("60");
+        assertThat(novemberPf.getBaseUsed()).isEqualByComparingTo("500");
+        assertThat(List.of(original, correction)).extracting(PayrollCredit::getStatus)
+                .containsOnly(PayrollCreditStatus.RELEASED);
+        assertThat(correction.getReleaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
+        assertThat(correction.getPayrollYearMonth()).isEqualTo(NOVEMBER);
     }
 
     @Test

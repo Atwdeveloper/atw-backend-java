@@ -25,6 +25,9 @@ import java.util.UUID;
  * once it is decided. Payroll then makes only the credits the day doesn't have yet and never works out the day's own
  * credit again (spec §3.3).</p>
  *
+ * <p>The same record carries a day's corrected facts to {@link PayrollCorrectionService} (plan §18 AS, step 2a): the
+ * day as it should have been, which may be an absence ({@link DayKind#ABSENT}) that reverses the day's credits.</p>
+ *
  * @param vacancyId        the vacancy: the key of its locked pay terms ({@code vacancy_pay_structure})
  * @param designationId    decides the minimum wage (skill category) and the statutory switches
  * @param companyAddressId the work site: its state decides the minimum wage
@@ -179,18 +182,22 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
     /**
      * The day itself.
      *
-     * @param kind              a worked day, or a Salary week-off the worker didn't work (paid, plan §5 Salary month)
+     * @param kind              a worked day, a Salary week-off the worker didn't work (paid, plan §5 Salary month), or
+     *                          an absence that pays nothing (only a correction sends one, {@link DayKind#ABSENT})
      * @param weekOff           whether the date is one of the vacancy's week-off days
      * @param attendanceId      the attendance row: a worked day's; for a paid day off, empty when the date has no row,
      *                          or the row of a manual entry on that week-off that was rejected (its status is
-     *                          {@code WEEK_OFF}, plan §18 AP-3)
+     *                          {@code WEEK_OFF}, plan §18 AP-3); for an absence, the row if the date still has one
+     *                          (optional)
      * @param checkInAt         worked days only
      * @param checkOutAt        worked days only
      * @param overtimeMinutes   approved overtime minutes (empty or 0 for none, and while the overtime still waits for
-     *                          its decision)
-     * @param unitsCompleted    Piece Rate: the approved units for the day (0 when they were rejected)
+     *                          its decision); always empty for an absence
+     * @param unitsCompleted    Piece Rate: the approved units for the day (0 when they were rejected); always empty for
+     *                          an absence
      * @param minutesInShift    worked days only: the minutes present inside the shift (0 or more), which decide the
      *                          day's {@link Shift#share share} (plan §18 AJ-8). Empty for a paid day off (a whole day)
+     *                          and for an absence
      * @param weekOffWorkPayable whether to make the day's Week-off Work credit now (plan §18 AJ-14, AL-3): true for a
      *                          worked week-off whose week-off decision was approved, or that needs none (the company's
      *                          week-off mode is Auto); false while that decision waits (the day is sent again once it
@@ -213,11 +220,32 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             if (weekOffWorkPayable && (kind != DayKind.WORKED || !weekOff)) {
                 throw new IllegalArgumentException("Only a worked week-off can have Week-off Work pay");
             }
+            // An absence pays nothing, so it carries nothing that could be paid: a time, minutes, overtime or units
+            // would contradict it (and a correction that reverses the day must not quietly keep one of them).
+            if (kind == DayKind.ABSENT && (checkInAt != null || checkOutAt != null || minutesInShift != null
+                    || overtimeMinutes != null || unitsCompleted != null)) {
+                throw new IllegalArgumentException("An absent day has no check-in, check-out, minutes inside the shift,"
+                        + " overtime or units");
+            }
         }
 
         /** A Salary week-off with no attendance row. */
         public static Day paidDayOff(LocalDate date) {
             return paidDayOff(date, null);
+        }
+
+        /**
+         * A day the worker didn't come, which pays nothing (plan §18 AS, step 2a). Only a correction sends one: an
+         * approved attendance change that turns a credited day into an absence, so the day's credits are reversed.
+         * Normal crediting never sends it ({@code ingestDay} makes nothing for it). A Salary week-off is never absent:
+         * it is paid whether or not the worker came (AI-3), so its corrected facts are a
+         * {@link #paidDayOff(LocalDate, UUID) paid day off}.
+         *
+         * @param weekOff      whether the date is one of the vacancy's week-off days
+         * @param attendanceId the attendance row if the date still has one, else {@code null}
+         */
+        public static Day absent(LocalDate date, boolean weekOff, UUID attendanceId) {
+            return new Day(date, DayKind.ABSENT, weekOff, attendanceId, null, null, null, null, null, false);
         }
 
         /**
@@ -232,9 +260,16 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             return new Day(date, DayKind.PAID_DAY_OFF, true, attendanceId, null, null, null, null, null, false);
         }
 
-        /** Whether the worker was present for at least one minute of the shift; a paid day off is a whole day. */
+        /**
+         * Whether the worker was present for at least one minute of the shift; a paid day off is a whole day and an
+         * absence has none.
+         */
         public boolean anyTimeInShift() {
-            return kind == DayKind.PAID_DAY_OFF || minutesInShift > 0;
+            return switch (kind) {
+                case WORKED -> minutesInShift > 0;
+                case PAID_DAY_OFF -> true;
+                case ABSENT -> false;
+            };
         }
     }
 
@@ -246,6 +281,12 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
          * A Salary week-off the worker didn't work (no row, or a rejected manual entry's row): still paid, so the month
          * pays the whole salary.
          */
-        PAID_DAY_OFF
+        PAID_DAY_OFF,
+        /**
+         * The worker didn't come, and the day pays nothing (plan §18 AS, step 2a). Only a correction sends it: an
+         * approved attendance change turned a credited day into an absence, so the day's credits are reversed. Normal
+         * crediting never sends it, and {@code ingestDay} makes nothing for it.
+         */
+        ABSENT
     }
 }

@@ -8,7 +8,8 @@ package in.anytimework.atwbackend.payroll.credit.domain;
  * locks it already holds: an unpaid trial's credit is {@link #HELD}; a Daily, Hourly or Piece Rate credit is
  * {@link #RELEASED} at once; a Salary credit is {@link #RELEASED} when its payroll month is already released or the
  * worker's exit already covers its day, and otherwise {@link #PENDING}. So a PENDING credit only ever sits in a month
- * that hasn't been released (plan §18 AR-3).</p>
+ * that hasn't been released (plan §18 AR-3). A correction credit starts by the same rule, HELD exactly when the credit
+ * it corrects is; it is only ever written into a month that isn't released yet (plan §18 AS).</p>
  *
  * <ul>
  *   <li>{@link #HELD} - saved with its real amounts but not payable yet: it belongs to an unpaid trial whose outcome is

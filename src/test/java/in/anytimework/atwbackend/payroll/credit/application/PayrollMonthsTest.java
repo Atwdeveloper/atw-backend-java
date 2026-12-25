@@ -27,10 +27,12 @@ import static org.mockito.Mockito.when;
 /**
  * {@link PayrollMonths}: the month a credit is paid in (plan §18 AJ-17, AL-9) is the work month, or the first later
  * month the company hasn't fully closed; each month looked at is locked for the credit before its state is read, and
- * whether its earnings are closed (it was released, step 1i) comes back with it. {@link PayrollMonths#lockShared} locks
- * months a change has already found, oldest first. A REPEATABLE READ or SERIALIZABLE transaction is refused before any
- * lock. Also the one (company, month) lock key that the credits and the month close share. The repository is a Mockito
- * mock, where a month with no stubbed close row is open. No Spring, no database.
+ * whether its earnings are closed (it was released, step 1i) comes back with it. A correction's month (plan §18 AS,
+ * Q1) skips released months too ({@link PayrollMonths#lockUnreleasedMonth}, and {@code findUnreleasedMonth} without
+ * locks for the preview). {@link PayrollMonths#lockShared} locks months a change has already found, oldest first. A
+ * REPEATABLE READ or SERIALIZABLE transaction is refused before any lock. Also the one (company, month) lock key that
+ * the credits and the month close share. The repository is a Mockito mock, where a month with no stubbed close row is
+ * open. No Spring, no database.
  */
 class PayrollMonthsTest {
 
@@ -149,6 +151,91 @@ class PayrollMonthsTest {
 
         assertThat(payrollMonths.lockOpenMonth(COMPANY, NOVEMBER))
                 .isEqualTo(new PayrollMonths.OpenMonth(NOVEMBER, false));
+    }
+
+    // =================================================================================================================
+    // lockUnreleasedMonth / findUnreleasedMonth: a correction's month (plan §18 AS, Q1)
+    // =================================================================================================================
+
+    @Test
+    void lockUnreleasedMonth_withNoCloseRow_isTheOriginalsMonth_lockedBeforeItsStateIsRead() {
+        assertThat(payrollMonths.lockUnreleasedMonth(COMPANY, NOVEMBER)).isEqualTo(NOVEMBER);
+
+        InOrder order = inOrder(monthCloses);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, NOVEMBER.atDay(1));
+        verify(monthCloses, never()).lockMonthForCredit(COMPANY, DECEMBER);
+        verify(monthCloses, never()).lockMonthForClose(any(), any());
+    }
+
+    @Test
+    void lockUnreleasedMonth_withAnOpenCloseRow_isTheOriginalsMonth() {
+        monthIs(NOVEMBER, PayrollMonthCloseState.OPEN);
+
+        assertThat(payrollMonths.lockUnreleasedMonth(COMPANY, NOVEMBER)).isEqualTo(NOVEMBER);
+    }
+
+    @Test
+    void lockUnreleasedMonth_skipsAReleasedMonth_unlikeANewCredit_lockingEachMonthInTurn() {
+        // A released month keeps what it released: the correction goes into the next month still being built, while a
+        // new credit of the same day would still count in the released month (lockOpenMonth).
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED);
+
+        assertThat(payrollMonths.lockUnreleasedMonth(COMPANY, NOVEMBER)).isEqualTo(DECEMBER);
+
+        InOrder order = inOrder(monthCloses);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, NOVEMBER.atDay(1));
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, DECEMBER);
+        order.verify(monthCloses).findStatusByCompanyIdAndPeriodMonth(COMPANY, DECEMBER.atDay(1));
+        assertThat(payrollMonths.lockOpenMonth(COMPANY, NOVEMBER))
+                .isEqualTo(new PayrollMonths.OpenMonth(NOVEMBER, true));
+    }
+
+    @Test
+    void lockUnreleasedMonth_skipsFullyClosedAndReleasedMonths_toTheFirstOpenOne() {
+        monthIs(SEPTEMBER, PayrollMonthCloseState.FULLY_CLOSED);
+        monthIs(OCTOBER, PayrollMonthCloseState.FULLY_CLOSED);
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED);
+
+        assertThat(payrollMonths.lockUnreleasedMonth(COMPANY, SEPTEMBER)).isEqualTo(DECEMBER);
+
+        InOrder order = inOrder(monthCloses);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, SEPTEMBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, OCTOBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
+        order.verify(monthCloses).lockMonthForCredit(COMPANY, DECEMBER);
+    }
+
+    @Test
+    void lockUnreleasedMonth_insideARepeatableReadTransaction_isRefused_beforeAnyLock() {
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ);
+
+        assertThatThrownBy(() -> payrollMonths.lockUnreleasedMonth(COMPANY, NOVEMBER))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageStartingWith("Picking a correction's payroll month")
+                .hasMessageContaining("READ COMMITTED");
+        verifyNoInteractions(monthCloses);
+    }
+
+    @Test
+    void findUnreleasedMonth_walksTheSameWay_withoutTakingAnyLock() {
+        monthIs(OCTOBER, PayrollMonthCloseState.FULLY_CLOSED);
+        monthIs(NOVEMBER, PayrollMonthCloseState.EARNINGS_CLOSED);
+
+        assertThat(payrollMonths.findUnreleasedMonth(COMPANY, OCTOBER)).isEqualTo(DECEMBER);
+        assertThat(payrollMonths.findUnreleasedMonth(COMPANY, DECEMBER)).isEqualTo(DECEMBER);
+
+        verify(monthCloses, never()).lockMonthForCredit(any(), any());
+        verify(monthCloses, never()).lockMonthForClose(any(), any());
+    }
+
+    @Test
+    void findUnreleasedMonth_insideARepeatableReadTransaction_stillWorks_asItTakesNoLock() {
+        // The preview only reads: a snapshot is fine for it (posting picks the month again under its locks).
+        TransactionSynchronizationManager.setCurrentTransactionIsolationLevel(Connection.TRANSACTION_REPEATABLE_READ);
+
+        assertThat(payrollMonths.findUnreleasedMonth(COMPANY, NOVEMBER)).isEqualTo(NOVEMBER);
     }
 
     // =================================================================================================================

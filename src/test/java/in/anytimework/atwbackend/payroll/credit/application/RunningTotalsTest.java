@@ -14,6 +14,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,9 +32,10 @@ import static org.mockito.Mockito.when;
 /**
  * {@link RunningTotals}: a worker's running totals for one month (plan §9.5, §18 AI-13/AI-14). {@code lock} creates the
  * missing rows and locks them, always in the same order, so two credits of the same worker and month queue up instead
- * of both using the same headroom; {@code peek} only reads (a HELD trial credit); only locked totals can grow. The
- * repository is a Mockito mock and the rows are real {@link PayrollRunningTotal} entities, so the tests see exactly what
- * the transaction would save. No Spring, no database.
+ * of both using the same headroom; {@code peek} only reads (a HELD trial credit); only locked totals can grow, and
+ * only locked totals take a correction's signed lines ({@code applySigned}, plan §18 AS: netted per row, never below
+ * zero). The repository is a Mockito mock and the rows are real {@link PayrollRunningTotal} entities, so the tests see
+ * exactly what the transaction would save. No Spring, no database.
  */
 class RunningTotalsTest {
 
@@ -188,6 +190,81 @@ class RunningTotalsTest {
 
         // The day's next credit (e.g. its week-off work credit) is capped against 1,780, not 1,750.
         assertThat(month.already().get(LOW)).isEqualByComparingTo("1780");
+    }
+
+    // ---- applySigned (a correction, and a release from HELD: plan §18 AS) -----------------------------------------
+
+    private static RunningTotals.Month.Line line(UUID componentId, String base, String amount) {
+        return new RunningTotals.Month.Line(componentId, new BigDecimal(base), new BigDecimal(amount));
+    }
+
+    @Test
+    void applySigned_isRefusedOnTotalsThatWereOnlyPeekedAt() {
+        PayrollRunningTotal pf = row(LOW, "1000", "120");
+        when(repository.findByWorkerIdAndPeriodMonthAndStatutoryComponentIdIn(any(), any(), any()))
+                .thenReturn(List.of(pf));
+        RunningTotals.Month peeked = runningTotals.peek(WORKER, NOVEMBER, List.of(LOW));
+
+        assertThatThrownBy(() -> peeked.applySigned(List.of(line(LOW, "-100", "-12"))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Only locked totals can change");
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("120");
+    }
+
+    @Test
+    void applySigned_addsAnIncrease_andTakesADecreaseOff_onTheLockedRowsOnly() {
+        PayrollRunningTotal pf = row(LOW, "10000", "1200");
+        when(repository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(LOW))).thenReturn(List.of(pf));
+        RunningTotals.Month month = runningTotals.lock(WORKER, NOVEMBER, List.of(LOW));
+
+        assertThat(month.applySigned(List.of(line(LOW, "250", "30"), line(EMPLOYER_EPF, "250", "9.175")))).isEmpty();
+        assertThat(pf.getBaseUsed()).isEqualByComparingTo("10250");
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("1230");
+
+        assertThat(month.applySigned(List.of(line(LOW, "-500", "-60")))).isEmpty();
+        assertThat(pf.getBaseUsed()).isEqualByComparingTo("9750");
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("1170");
+        assertThat(month.already()).containsOnlyKeys(LOW);
+        assertThat(month.already().get(LOW)).as("the day's next correction sees the lower total")
+                .isEqualByComparingTo("1170");
+    }
+
+    @Test
+    void applySigned_neverTakesARowBelowZero_andReturnsWhatItCouldNotTakeOff() {
+        PayrollRunningTotal pf = row(LOW, "100", "12");
+        when(repository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(LOW))).thenReturn(List.of(pf));
+        RunningTotals.Month month = runningTotals.lock(WORKER, NOVEMBER, List.of(LOW));
+
+        Map<UUID, PayrollRunningTotal.Shortfall> shortfalls = month.applySigned(List.of(line(LOW, "-250", "-30")));
+
+        assertThat(pf.getBaseUsed()).isEqualByComparingTo("0");
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("0");
+        assertThat(shortfalls).containsOnlyKeys(LOW);
+        assertThat(shortfalls.get(LOW).base()).isEqualByComparingTo("150");
+        assertThat(shortfalls.get(LOW).amount()).isEqualByComparingTo("18");
+    }
+
+    @Test
+    void applySigned_netsEachRowsLinesFirst_soTheOrderOfTheCreditsNeverMatters() {
+        // A release from HELD: a correction's −20 may come before its original's +60 (same day, any order). Netted,
+        // the month gains 40; applied one by one, the −20 would first stop at zero and the month would gain 60.
+        PayrollRunningTotal pf = row(LOW, "0", "0");
+        when(repository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(LOW))).thenReturn(List.of(pf));
+        RunningTotals.Month month = runningTotals.lock(WORKER, NOVEMBER, List.of(LOW));
+
+        assertThat(month.applySigned(List.of(line(LOW, "-166.666667", "-20"), line(LOW, "500", "60")))).isEmpty();
+
+        assertThat(pf.getBaseUsed()).isEqualByComparingTo("333.333333");
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("40");
+    }
+
+    @Test
+    void applySigned_ofNoLine_changesNothing() {
+        PayrollRunningTotal pf = row(LOW, "100", "12");
+        when(repository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(LOW))).thenReturn(List.of(pf));
+
+        assertThat(runningTotals.lock(WORKER, NOVEMBER, List.of(LOW)).applySigned(List.of())).isEmpty();
+        assertThat(pf.getAmountUsed()).isEqualByComparingTo("12");
     }
 
     @Test
