@@ -152,6 +152,7 @@ class PayrollCorrectionServiceImplTest {
     private final PayrollCorrectionRepository corrections = mock(PayrollCorrectionRepository.class);
     private final PayrollExitReleaseRepository exitReleases = mock(PayrollExitReleaseRepository.class);
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
+    private final MonthNetCheck monthNetCheck = mock(MonthNetCheck.class);
     private final CreditReplayLoader replayLoader = mock(CreditReplayLoader.class);
     private final PayrollMonthCloseRepository monthCloses = mock(PayrollMonthCloseRepository.class);
     private final PayrollMonths payrollMonths = spy(new PayrollMonths(monthCloses));
@@ -161,8 +162,8 @@ class PayrollCorrectionServiceImplTest {
     private final JsonMapper json = new JsonMapper();
     private final EntityManager entityManager = mock(EntityManager.class);
     private final PayrollCorrectionServiceImpl service = new PayrollCorrectionServiceImpl(credits, earnings,
-            statutoryLines, corrections, exitReleases, anomalies, replayLoader, payrollMonths, runningTotals,
-            deductions, json, entityManager, Clock.fixed(NOW, ZoneOffset.UTC));
+            statutoryLines, corrections, exitReleases, anomalies, monthNetCheck, replayLoader, payrollMonths,
+            runningTotals, deductions, json, entityManager, Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();
@@ -276,6 +277,7 @@ class PayrollCorrectionServiceImplTest {
         assertThat(header.getValue().getCreditDate()).isEqualTo(DATE);
         assertThat(header.getValue().getReason()).isEqualTo("Left at 13:30, not 18:00");
         assertThat(header.getValue().getFingerprint()).isEqualTo(preview.fingerprint());
+        assertThat(header.getValue().getChangeSummary()).as("this meta has no change summary").isNull();
 
         // One correction credit: signed amounts, no deductions, released at once (Daily), linked both ways.
         assertThat(savedCredits).singleElement().satisfies(credit -> {
@@ -321,12 +323,14 @@ class PayrollCorrectionServiceImplTest {
         assertThat(snapshot.targetFacts().minutesInShift()).isEqualTo(270);
         assertThat(snapshot.limitedChange()).isEmpty();
         assertThat(snapshot.runningTotalShortfall()).isEmpty();
-        // A negative correction is normal: no NEGATIVE_NET (or any) anomaly.
+        // A negative correction is normal: no NEGATIVE_NET (or any) anomaly on the credit. Its month's net is checked
+        // instead (plan §18 AS-62), with the credit it posted.
         verifyNoInteractions(anomalies);
+        verify(monthNetCheck).checkPosted(savedCredits);
 
         // The lock order: the assignment, then (under it) the repeat check and the day's chain, then the month's
-        // shared lock, then the month's running totals; the writes come last.
-        InOrder order = inOrder(credits, corrections, monthCloses, totalsRepository);
+        // shared lock, then the month's running totals; the writes come last, and the month-net check after them.
+        InOrder order = inOrder(credits, corrections, monthCloses, totalsRepository, monthNetCheck);
         order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         order.verify(corrections).findByAttendanceApprovalId(APPROVAL);
         order.verify(credits).findDayChain(APPLICATION, DATE);
@@ -334,6 +338,7 @@ class PayrollCorrectionServiceImplTest {
         order.verify(totalsRepository).lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF));
         order.verify(corrections).save(any(PayrollCorrection.class));
         order.verify(credits).save(any(PayrollCredit.class));
+        order.verify(monthNetCheck).checkPosted(savedCredits);
     }
 
     @Test
@@ -559,7 +564,8 @@ class PayrollCorrectionServiceImplTest {
         order.verify(corrections).findByAttendanceApprovalId(APPROVAL);
         verify(corrections, never()).save(any(PayrollCorrection.class));
         verify(credits, never()).save(any(PayrollCredit.class));
-        verifyNoInteractions(replayLoader, earnings, statutoryLines, monthCloses, totalsRepository, anomalies);
+        verifyNoInteractions(replayLoader, earnings, statutoryLines, monthCloses, totalsRepository, anomalies,
+                monthNetCheck);
     }
 
     @Test

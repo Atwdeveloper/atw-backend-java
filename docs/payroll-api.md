@@ -19,15 +19,21 @@ the background jobs: every night at 01:00 (India time) the payroll sweep runs on
 a daily duty, and Payroll Settings has a new key, Billing day. **Step 1i (24 Dec 2026)** gives every credit a
 **money state**: Daily, Hourly and Piece Rate pay is Released as soon as it is credited, and Salary pay stays
 Pending until its month is released ("Release last month", for one company or all, or the nightly job on billing
-day) or the worker leaves. Read the "Breaking changes in step 1i", "Changes in step 1h-4", "Changes in step 1h-3",
-"Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking
-changes in step 1f" boxes below first.
+day) or the worker leaves. **Step 2a-1 (25 Dec 2026)** builds the engine that corrects a day already credited
+(`V83`); nothing called it until step 2a-2. **Step 2a-2 (25 Dec 2026)** lets an admin correct such a day: a
+correction request is previewed, submitted and approved by a second admin (or, within limits, by the maker) in
+attendance (`docs/attendance-api.md`), and payroll posts the pay difference as new `CORRECTION` credits, shown on
+the credit detail, a new corrections list (§6.13), the pay slip, the earning calendar, the salary sheet and the
+ECR/ESIC file; a worker's month whose net falls below zero is flagged (`V84`). Read the "Changes in step 2a-2",
+"Breaking changes in step 1i", "Changes in step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step
+1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 
 - **Base URL (local):** `http://localhost:8080`
 - **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
   (it runs the payroll redesign, migration `V80`, since 24 Dec 2026, and step 1h-4, migration `V81`, since the
-  same day; step 1i, migration `V82`, gets there with its deploy). Start at
-  [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
+  same day; step 1i, migration `V82`, and step 2a-1's correction engine, migration `V83`, run there too, `V83`
+  since 25 Dec 2026; step 2a-2, migration `V84`, gets there with its deploy: deploy the atw-admin changes with it).
+  Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
 - **Content type:** `application/json` for all requests/responses
@@ -35,6 +41,60 @@ changes in step 1f" boxes below first.
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Changes in step 2a-2 (25 Dec 2026)
+>
+> Corrections of a day already credited (plan `docs/payroll-redesign-plan.md` §18 AS-1 to AS-66; migrations `V83`,
+> step 2a-1's engine, already on Azure dev, and `V84`). **Deploy the atw-admin changes together with `V84`.** One
+> payroll endpoint is new, the corrections list. The other three new endpoints are attendance's correction request
+> (`docs/attendance-api.md`): `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview`
+> and `POST .../corrections` (`attendance.manual_entry`), and the approver's fresh preview,
+> `GET /api/v1/admin/attendance/approvals/{approvalId}/correction-preview` (`attendance.approve`). The admin API has
+> 272 operations (it had 268). No endpoint was removed or renamed and no payroll request body changed. The payroll
+> responses only gain fields and values (the `CORRECTION` credit type is now produced, four anomaly types are new);
+> one count follows a new rule (item 7) and one resolve is refused (item 9).
+>
+> 1. **`CORRECTION` credits are produced** (AS-2, AS-3, AS-28): an approved correction posts the pay difference of
+>    the corrected day as new `CORRECTION` credits, one per credit of the day whose pay changes, each pointing at it
+>    (`correctsCreditId`). A saved credit never changes. A correction's amounts are **signed changes**, so its gross
+>    and net can be negative; it has `ARREARS` earning lines, `CORRECTION` statutory lines and no deductions, and it
+>    never raises `NEGATIVE_NET`. (§5, §6.1)
+> 2. **The month it is paid in** (AS-6): the payroll month of the credit it corrects while that month isn't
+>    released, else the company's first later month that isn't. So a correction is never written into a released
+>    or fully closed month; a held one moves at its trial's release like any held credit (AS-27). (§4, §6.4)
+> 3. **Its money state** (AS-7, AS-10, AS-27): the start rule, when it is written. The correction of a `HELD` credit
+>    is `HELD` and moves with the trial's release; a Daily, Hourly or Piece Rate correction is `RELEASED`
+>    (`AT_ONCE`) at once, a negative one too; a Salary correction is `RELEASED` (`EXIT`) when the worker's exit
+>    already released the day, else `PENDING`. A `RELEASED` correction with a net below zero is **to recover**: pay
+>    already released that is owed back. No money moves until the wallet exists. (§4)
+> 4. **The credit detail shows the chain** (AS-65): a `CORRECTION` credit gains `payrollCorrectionId`, `correction`
+>    (the approval record, with the maker's and the checker's names) and `original` (the credit it corrects); every
+>    other credit gains `corrections` (those posted against it, oldest first); every credit gains `toRecover`. Each
+>    statutory line gains `lineKind` (`CALCULATED` or `CORRECTION`). (§6.1)
+> 5. **New: the corrections list** (AS-65): `GET /api/v1/admin/payroll/corrections?companyId=&month=`, one row per
+>    correction and payroll month, newest first, permission `payroll.view_credits`. (§6.13)
+> 6. **Pay slip and earning calendar** (AS-23, AS-65): the pay slip gains `corrections` (one entry per correction
+>    credit of the month: the corrected day, what changed, the signed changes) and `toRecover`; every total already
+>    includes the corrections. Each earning calendar row gains `correction` and `correctsCreditId`; a correction is
+>    a row of its own on the day it corrects, after that day's own rows. (§6.5)
+> 7. **Salary sheet: `creditDaysCount` follows a new rule** (AS-64): a date counts only when its `DAY` or
+>    `SALARY_DAY` credit paid this month, with its corrections paid this month, nets above zero in gross. A day
+>    corrected to Absent drops out, and a date paid only extra pay this month no longer counts. Interim, for the CA
+>    to confirm. (§6.5)
+> 8. **ECR/ESIC file:** a correction's statutory lines count in the month it is paid in: their signed base and
+>    amount differences are added to that month's `wages` and `amount`. (§6.5)
+> 9. **Anomalies: four new types and `periodMonth`** (AS-20, AS-21, AS-62, AS-63): `CORRECTION_LIMITED`,
+>    `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL`. A `MONTH_NET_NEGATIVE` is about one
+>    worker's payroll month (`periodMonth`, new on the response, only on that type) and resolves by itself;
+>    resolving it by hand answers `422`. (§6.3)
+> 10. **Billing day never approves a correction request** (AS-17, AS-57): a person reviews its amounts, so the
+>     nightly billing-day approvals leave it waiting. (§6.4; `docs/attendance-api.md`)
+> 11. **Permissions unchanged:** no new code; `payroll.view_credits` also covers the corrections list. (§8)
+> 12. **`V84` changes no data** (AS-66): it adds columns, CHECKs and indexes, lets an attendance request be a
+>     `CORRECTION` and lets a `MONTH_NET_NEGATIVE` be resolved with no admin. The running revision keeps working
+>     while the new one starts (its anomaly list doesn't know the new types until it stops). Rolling back to an
+>     image from before `V84` is safe only while no correction request and no anomaly of the two new types exists:
+>     that image can't read them (`HANDOVER.md`, "Deploying V84 and rolling back past it").
 
 > ## Breaking changes in step 1i (24 Dec 2026)
 >
@@ -115,6 +175,7 @@ changes in step 1f" boxes below first.
 >    *(2 to 7 since step 1i)*,
 >    shown as `5 of the month`; seeded 5 from 01-Jan-2026 by `V81`). Once a month, on the first night on or after
 >    that day, the system approves every attendance request still pending on a day before the 1st of that month
+>    *(since step 2a-2 except a correction request, which a person always decides, plan §18 AS-17)*
 >    (status `SYSTEM_APPROVED`, badge "System-approved"; `decidedBy` `{"name": "System", "userType": "SYSTEM"}`
 >    with no `id`: overtime for the full minutes requested, Piece Rate units as recorded, a forgotten check-out at
 >    its pre-filled time), and a day each approval leaves final is credited at once, as after an admin's approval.
@@ -166,8 +227,10 @@ changes in step 1f" boxes below first.
 > 6. **Credits on events** (AP-4). Attendance days are credited in the background as soon as they become final
 >    (a check-out, an approval or a rejection, a self-approved entry or units), not by the sweep; the sweep
 >    (`POST /api/v1/admin/payroll/credits/sweep`) is the "retry now" behind that. On the attendance side a
->    credited day is locked (`422 DAY_CREDITED`, AP-6). A `SALARY_DAY` paid day off for a rejected manual entry's
->    `WEEK_OFF` row carries that row's `attendanceId` (AP-3, §5). (`docs/attendance-api.md` §2.4, §4.6)
+>    credited day is locked (`422 DAY_CREDITED`, AP-6). *(Since step 2a-2 a credited day is changed only with a
+>    correction request, which payroll posts as `CORRECTION` credits, §5; the other changes still answer
+>    `DAY_CREDITED`.)* A `SALARY_DAY` paid day off for a rejected manual entry's `WEEK_OFF` row carries that row's
+>    `attendanceId` (AP-3, §5). (`docs/attendance-api.md` §2.4, §4.6)
 > 7. **Existing data (`V79`):** every existing credit got its work month as payroll month. An `OPEN` credit made
 >    in an already fully closed month before this change (plan §18 AI-24) stays in that month; re-seed to clear
 >    it. The AI-24 note in §6.4 is superseded.
@@ -268,7 +331,7 @@ changes in step 1f" boxes below first.
 > 3. **`grossEarning` → `grossAmount`.** New on every credit: `workerStatutoryTotal`, `companyStatutoryTotal`,
 >    **`fundTotal`** (the part of the gross paid into a fund instead of the wallet, e.g. Salary Bonus and EL),
 >    `minWageTopUp`, `belowMinimumWage`, `trial` and `correctsCreditId` (Phase 2). The detail also has
->    `versions` and `snapshot`.
+>    `versions` and `snapshot`. *(`correctsCreditId` is filled since step 2a-2, on `CORRECTION` credits, §6.1.)*
 > 4. **`netAmount` = `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied`**, exactly (a
 >    database rule checks it). It used to be gross − PF − ESIC − deductions.
 > 5. **`OVERTIME` credits are no longer "all nulls":** like every credit they have totals and earning lines;
@@ -279,7 +342,8 @@ changes in step 1f" boxes below first.
 >    overtime is an `earnings[]` line). Earning calendar: **`employeePf` / `employeeEsic` → `workerStatutory[]`**
 >    lines + `workerStatutoryTotal`; new `creditId`, `trial`, `status`, `fundTotal`. Salary sheet: the fixed
 >    totals → `earnings[]`, `statutory[]`, `totalGross`, `totalToFunds`, `totalWorkerStatutory`,
->    `totalCompanyStatutory`; `creditDaysCount` now counts **distinct dates**. ECR/ESIC: the four fixed PF/ESIC
+>    `totalCompanyStatutory`; `creditDaysCount` now counts **distinct dates** *(since step 2a-2 only the dates whose
+>    day pay paid that month nets above zero, plan §18 AS-64, §6.5)*. ECR/ESIC: the four fixed PF/ESIC
 >    totals → `fields[]` (one per report field and payer, EPF and ESIC only).
 > 7. **Payslip, salary sheet and ECR/ESIC leave out `HELD` and `FORFEITED` credits** (they used to sum every
 >    status). The earning calendar still lists every credit, now with its `status`.
@@ -403,8 +467,8 @@ deliberately departs from that in several places, confirmed directly in the enti
 | Data | Column precision | Rounding | Why |
 |---|---|---|---|
 | `PayrollCreditResponse` — every money field (`grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal`, `totalDeductionsApplied`, `netAmount`, `minWageTopUp`), and every credit line (`earnings[].amount`, `statutory[].baseAmount` / `.amount`, `deductions[].amount` on the detail) | `NUMERIC(14,6)` — 6dp | Each line is kept to 6dp; each credit total is the **sum of its saved 6dp lines** (step 1f, plan §18 AI-26), so `netAmount = grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` holds exactly on every credit (a database CHECK). **Never** collapsed to 2dp per credit | Sec 9.1: "Daily figures are kept to the paisa and rounded once at month end, per worker, upward." Collapsing per-credit would reintroduce drift the spec forbids. |
-| `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row | Same 6dp, unrounded | Same as above | A single day is never "month end". |
-| `PayslipResponse` top-level `totalXxx` fields (`totalPendingNet` and `totalReleasedNet` too, since step 1i), every `SalarySheetRowResponse` month total (`pendingNet` and `releasedNet` too), every `EcrEsicRowResponse` field amount; the month close's and the month overview's `pendingNet` / `releasedNet` (§6.4: the sum over workers of each worker's month total, rounded like the salary sheet) | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field**, after first rounding the month figure to 3dp (`HALF_UP`) so the tiny leftovers of the 6dp day lines never round a whole paisa up (a ₹15,000 Salary over 31 days sums to 15000.000008 and shows `15000.00`; step 1f). Per-line month-end rounding is Phase 2, plan §18 P | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
+| `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row; since step 2a-2 also the pay slip's `corrections[]` and the corrections list's `grossChange`, `netChange` and `toRecover` (§6.13) | Same 6dp, unrounded | Same as above | A single day is never "month end". |
+| `PayslipResponse` top-level `totalXxx` fields (`totalPendingNet` and `totalReleasedNet` too, since step 1i), every `SalarySheetRowResponse` month total (`pendingNet` and `releasedNet` too), every `EcrEsicRowResponse` field amount; the pay slip's `toRecover` (since step 2a-2: rounded like the negative net it is, toward zero, then shown as a positive amount); the month close's and the month overview's `pendingNet` / `releasedNet` (§6.4: the sum over workers of each worker's month total, rounded like the salary sheet) | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field**, after first rounding the month figure to 3dp (`HALF_UP`) so the tiny leftovers of the 6dp day lines never round a whole paisa up (a ₹15,000 Salary over 31 days sums to 15000.000008 and shows `15000.00`; step 1f). Per-line month-end rounding is Phase 2, plan §18 P | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
 | `DeductionResponse.amount` | `NUMERIC(10,2)` — this codebase's ordinary 2dp money convention | Admin-entered directly, not computed | A deduction is a flat, admin-entered rupee figure, not a derived payroll output. |
 | A Payroll Setting's number (`value` of a `NUMBER` key, §6.6) | `NUMERIC(14,4)` — 4dp, **not** 2dp | Admin-entered directly | One column serves percentages (e.g. `8.3300`), rupee amounts (e.g. `7000.0000`), and plain counts (e.g. `26.0000`) — see §7. `displayValue` prints it without trailing zeros. |
 
@@ -449,6 +513,24 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
 | `MONTH_RELEASE` | Salary pay released with its payroll month: by "Release last month" (`POST .../close-earnings`), the release for all companies, or the nightly job on billing day (§6.4). Also a Salary credit saved while its payroll month is already released (a day approved from the 1st to billing day, a trial passed late): it starts `RELEASED` at once. |
 | `EXIT` | Salary pay released at the worker's exit: their assignment ended (every day), or their vacancy's end date passed (the days up to that date; an extension makes the later days `PENDING` again, until the new end date passes or the assignment ends). Only that assignment's pay is released, not the worker's other assignments' (plan §18 AR-22). |
 
+**A correction's money state, and "to recover"** (since step 2a-2, plan `docs/payroll-redesign-plan.md` §18 AS-7,
+AS-10, AS-27, AS-65): a `CORRECTION` credit (§5) gets its state from the same start rule, once, when it is
+written. The correction of a `HELD` credit is `HELD`: it is released or forfeited with the trial, and at the
+release it moves like any held credit, into the first month from its own payroll month that isn't fully closed,
+with the start rule there (so a Salary one released into a released month starts `RELEASED` with `MONTH_RELEASE`,
+plan §18 AS-27). A Daily, Hourly or Piece Rate correction is
+`RELEASED` (`AT_ONCE`) at once, a negative one too. A Salary correction is `RELEASED` (`EXIT`) when the worker's
+exit already released the day, else `PENDING` until its month's release or the exit. When it is written, a
+correction is never `MONTH_RELEASE`: it is only paid in a month that isn't released (§6.4). A forfeited credit is
+never corrected.
+
+- **"To recover"**: a `RELEASED` correction whose net is below zero is pay already released that is owed back
+  (`toRecover: true` on the credit detail, §6.1; summed on the pay slip, §6.5, and on the corrections list, §6.13).
+  It is already inside the released totals (`totalReleasedNet`, `releasedNet`). No money moves: there is no wallet
+  yet, and how the wallet may recover it from later pay is a question for the lawyer (plan §17 item 35). Show it
+  as "to recover", never as money taken back.
+- A negative `PENDING` correction (Salary pay) just lowers the month's Pending pay; it isn't "to recover".
+
 **When the Salary pay is released** (plan §18 AR-4, AR-5, AR-8, AR-10, AR-11):
 - **"Release last month"**: from 00:00 India time on the 1st, an admin with `payroll.close_month` can release a
   month that has ended, for one company (`POST .../month-close/{companyId}/{yearMonth}/close-earnings`) or for
@@ -477,7 +559,12 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
   credit of an assignment whose unpaid trial still has `HELD` credits in its payroll month (the trial was passed
   a moment ago, and their release follows) is worked out against those too, so the release still fits under the
   cap (plan §18 AP-2). Known limit: a release can push a month over the cap if another assignment's credits used
-  the headroom in the meantime (Phase 2 corrections can fix it).
+  the headroom in the meantime (Phase 2 corrections can fix it). *(Step 2a-2 doesn't change this: a correction
+  posts the pay difference of a day whose attendance facts changed.)* *(Since step 2a-2 a correction's statutory
+  change counts in the month it is paid in: an increase is cut by the wage ceiling (the cut in that month is
+  flagged `CORRECTION_LIMITED`; Open Questions item 18), a decrease lowers that month's total, never below zero,
+  and a held correction's lines are netted per row when its trial is released, which raises `RELEASE_SHORTFALL`
+  when a total can't take them, §6.3; plan §18 AS-20, AS-26, AS-35, AS-63.)*
 - **The month close** (§6.4): "Release last month" (`close-earnings`) turns the company-month's `PENDING`
   credits into `RELEASED`; `close-fully` moves no credit (since step 1i). Both go by the credit's **payroll
   month**. **`HELD` credits are left alone by both**: a month can be released and fully closed while credits for
@@ -504,11 +591,12 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
 | `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). Overtime is recorded only at a check-out, and a day takes its check-out only until its closing time (the earlier of the shift end + the cut-off and the next date's check-in opening, `docs/attendance-api.md` §2.1); a forgotten check-out records none. Since the follow-up to step 1h-2, publish refuses a vacancy whose overtime could never be recorded before that time (§6.12). | Yes |
 | `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
 | `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
-| `CORRECTION` | A later fix of an earlier credit (`correctsCreditId` points at it). | **No** — Phase 2 |
+| `CORRECTION` | **Produced since step 2a-2** (plan §18 AS-2 to AS-4, AS-12): the pay difference of an approved attendance correction of a day already credited (the correction request, `docs/attendance-api.md`). One `CORRECTION` credit per credit of the day whose pay changes: `correctsCreditId` = that credit (always an original, never another correction) and `payrollCorrectionId` = the correction it was posted under (§6.1, §6.13). Its amounts are **signed changes**: what the corrected day should pay for that credit's type (worked out with the credit's own saved inputs and pay rate; only the corrected facts differ) minus what is already posted for it (the credit plus its earlier corrections), so they can be negative; `ARREARS` earning lines, `CORRECTION` statutory lines, no deductions. It keeps the corrected credit's `creditDate` and is paid in that credit's payroll month while that month isn't released, else in the first later month that isn't (§6.4; a held one moves at its trial's release, §4). A credit type the corrected day newly needs (say overtime it didn't have) is made afterwards by the normal crediting, as an ordinary credit. A forfeited credit is never corrected, and a day whose statutory rules or locked pay terms changed after it was paid can't be corrected until step 2a-3 (AS-29). | Yes, since step 2a-2 |
 
 **Rules that hold for every credit type:**
 - **One day can make up to three credits:** the day's own (`DAY` or `SALARY_DAY`), `WEEK_OFF_WORK` on a worked
-  week-off, and `OVERTIME`. An Extra Pay credit whose total comes to ₹0 is not saved.
+  week-off, and `OVERTIME`. An Extra Pay credit whose total comes to ₹0 is not saved. *(Since step 2a-2 a corrected
+  day also has its `CORRECTION` credits: one per correction and credit whose pay it changed.)*
 - **A worked day is credited as soon as it is final** (since step 1h-3, plan §18 AP-4): in the background,
   moments after the check-out, approval, rejection, or self-approved entry or units that makes it final — once
   nothing that holds the day is pending (a manual entry, forgotten check-out, late arrival or normal day
@@ -523,6 +611,8 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
   Whether the money is payable is the `status` (§4): `HELD` while an unpaid trial is not yet passed.
 - **Deductions only on the day credit of a worked day** — never on an Extra Pay credit and never on a Salary
   week-off (plan §18 AI-9). So an `OVERTIME` or `WEEK_OFF_WORK` credit always has `totalDeductionsApplied: 0`.
+  A `CORRECTION` credit takes and refunds no deductions either (since step 2a-2, plan §18 AS-21): when a correction
+  leaves the day's deductions over the walls, `DEDUCTION_OVER_WALL` asks for a settlement by hand (§6.3).
 - **Extra Pay credits are never split** into Basic/HRA/...: their earning lines are the event's own Extra Pay
   items, plus the Extra Pay part of any Included benefit whose base holds that Extra Pay. An overtime credit gets
   no 50% add-back (plan §18 N, AG).
@@ -533,7 +623,12 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
 `vacancyApplicationId` + `creditDate` + `creditType` together form this row's idempotency/uniqueness key (DB
 unique index `uq_payroll_credit_app_date_type`) — a day credit, its `WEEK_OFF_WORK` and its `OVERTIME` sibling
 for the same date are separate rows, each unique, so neither running the sweep again nor a day reaching payroll
-from both the background credit and the sweep ever pays a day twice.
+from both the background credit and the sweep ever pays a day twice. **Since `V83`** that index is partial
+(`WHERE credit_type <> 'CORRECTION'`): every original still has one credit per type and date, and a day can have
+any number of `CORRECTION` credits (plan §18 AS-25). Theirs is `payrollCorrectionId` + `correctsCreditId`
+(`uq_payroll_credit_correction_original`): one correction corrects each credit of its day at most once. One
+approved request makes at most one correction (`payroll_correction.attendance_approval_id` is unique), so an
+approval repeated or retried never posts twice (AS-8).
 
 ---
 
@@ -546,7 +641,9 @@ here. A credit is only ever produced by payroll's credit writer — in the backg
 becomes final (since step 1h-3), and by the attendance module's sweep, which the nightly job runs every night at
 01:00 (since step 1h-4) and an admin can run sooner with "retry now" (a different controller,
 `AdminPayrollSweepController.sweep`) — and only moved on by the trial's release or forfeit, the month's release
-(§6.4) and the release at the worker's exit (§4). This is the per-credit
+(§6.4) and the release at the worker's exit (§4). Since step 2a-2 an approved attendance correction also adds
+credits: new `CORRECTION` credits that carry the pay difference of a day already credited (§5); a saved credit's
+amounts never change. This is the per-credit
 audit trail behind every report in §6.5 — this table "grows without bound over time (one row per worked day
 per assignment)", per the service's own comment, so pagination here is a genuine scalability control.
 
@@ -565,7 +662,7 @@ Request — all query params optional except pagination:
 | `companyId` | UUID | |
 | `workerId` | UUID | |
 | `vacancyApplicationId` | UUID | |
-| `creditTypes` | `Set<CreditType>` | repeatable, multiselect (§5). `TRIAL` / `FESTIVAL` no longer exist → 400 `VALIDATION_ERROR` |
+| `creditTypes` | `Set<CreditType>` | repeatable, multiselect (§5). `TRIAL` / `FESTIVAL` no longer exist → 400 `VALIDATION_ERROR`. `CORRECTION` lists the correction credits (since step 2a-2); the corrections list (§6.13) shows them per correction |
 | `statuses` | `Set<PayrollCreditStatus>` | repeatable, multiselect (§4): `HELD`, `PENDING`, `RELEASED`, `FORFEITED` since step 1i. The old `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` → 400 `VALIDATION_ERROR` |
 | `trial` | boolean | **New in step 1f.** `true` = only credits inside a trial window, `false` = only the others, absent = both. (Replaces filtering on the old `TRIAL` type.) |
 | `creditDateFrom` | ISO-8601 date | first work date to include |
@@ -606,16 +703,23 @@ the payslip's `lineItems`):
 | `companyStatutoryTotal` | decimal, 6dp | the company's statutory lines (Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity) — billed on top of the wage, never taken from the worker |
 | `fundTotal` | decimal, 6dp | the part of the gross paid into a fund instead of the wallet (a Benefit set to "Into the fund": by default Salary Bonus and EL; Daily/Hourly/Piece Rate Bonus and EL are paid with each credit, so `0` there) |
 | `totalDeductionsApplied` | decimal, 6dp | what the deduction walls let through (§6.2); `0` on every credit except the day credit of a worked day |
-| `netAmount` | decimal, 6dp | to the wallet: `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` (exact; can be negative → `NEGATIVE_NET` anomaly) |
+| `netAmount` | decimal, 6dp | to the wallet: `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` (exact; can be negative → `NEGATIVE_NET` anomaly; a `CORRECTION` credit's net is a signed change and never raises it, §6.3) |
 | `minWageTopUp` | decimal, 6dp | what the engine added to reach the minimum wage — **already inside the earning lines**, never add it again |
 | `belowMinimumWage` | boolean | the day earned less than the minimum wage before the top-up |
 | `overtimeMinutes` | int, omitted when empty | only on `OVERTIME` credits: the minutes paid |
 | `releaseKind` | `AT_ONCE` / `MONTH_RELEASE` / `EXIT`, omitted when empty | **New in step 1i.** Why a `RELEASED` credit was released (§4): `AT_ONCE` (Daily, Hourly or Piece Rate pay, released when credited), `MONTH_RELEASE` (Salary pay, released with its payroll month) or `EXIT` (Salary pay, released at the worker's exit). Only on a `RELEASED` credit |
 | `releasedAt` | timestamp, omitted when empty | **New in step 1i.** When the credit was released. Only on a `RELEASED` credit. (For credits released from `HELD` before `V82` it is approximate: the credit's creation time) |
-| `correctsCreditId` | UUID, omitted when empty | Phase 2 (`CORRECTION` credits) |
+| `correctsCreditId` | UUID, omitted when empty | **Filled since step 2a-2.** Only on a `CORRECTION` credit: the credit it corrects (always an original credit, never another correction); left out on every other type |
 | `createdAt` | timestamp | |
 
 `payrollMonthCloseId` was removed in step 1i: a credit's company and `payrollMonth` name its month close (§6.4).
+
+**A `CORRECTION` row** (since step 2a-2, §5): `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`,
+`fundTotal`, `netAmount` and `minWageTopUp` are signed changes to the credit it corrects; `totalDeductionsApplied`
+is always `0`; `attendanceId`, `creditDate`, `trial` and `vacancyType` are the corrected credit's;
+`belowMinimumWage` says whether the corrected day earns less than the minimum wage before any top-up;
+`overtimeMinutes` is left out, also on the correction of an `OVERTIME` credit. Its `payrollMonth` can be later than
+the corrected credit's (§6.4) and its `status` follows §4. The detail below shows the chain.
 
 Example list row — plan Example 1, a Daily ₹1,000 vacancy (8 paid hours), one worked day with a ₹50 Food
 deduction, released when it was credited. Empty fields are left out of the JSON (the API omits nulls everywhere):
@@ -666,15 +770,21 @@ permission for "get one" vs "list".
 
 Request: path variable `id` (UUID).
 
-Response: `ApiResponse<PayrollCreditDetailResponse>` — every list-row field above, plus:
+Response: `ApiResponse<PayrollCreditDetailResponse>` — every list-row field above, plus (the five step 2a-2 fields
+come right after `createdAt`, in this order):
 
 | Field | Shape | Notes |
 |---|---|---|
-| `versions` | `{vacancyPayStructureId, payStructureVersionId, payStructureVersionNo, minimumWageRateId}` | the rule versions this credit used (spec §0.2: every amount can be explained later) |
-| `earnings[]` | `{payComponentId, name, payslipName, kind, section, lineKind, insidePayRate, extraPayPart, goesTo, amount}` | one line per Pay Structure component paid, in screen order (section, then the version's order). Names are the credit's own Pay Structure version's. `section` = `PAY_RATE_BREAKUP` / `BENEFITS` / `EXTRA_PAY`; `lineKind` = `COMPONENT` (step 1f writes only these; `MONTH_END_ADJUSTMENT` and `ARREARS` are Phase 2); `insidePayRate` = part of the pay rate (e.g. Included Bonus) vs paid on top; `extraPayPart` = the Extra Pay part of a component, on an Extra Pay credit; `goesTo` = `WALLET`, or `FUND` for a Benefit paid into its fund (which fund = the component `kind`) |
-| `statutory[]` | `{statutoryComponentId, statutoryComponentRateId, categoryCode, name, paidBy, reportField, ratePercent, baseAmount, amount, note}` | one line per statutory row worked out, sorted by category, worker before company, then name. `name`, `reportField` and `ratePercent` come from the rate row used (it never changes once in force). `baseAmount` = the wages the rate was applied to. A ₹0 line is kept when its `note` explains it (e.g. "capped: ₹1,800 already this month (all companies), max ₹1,800 a month", "worker is 58+: moved to Employer EPF"); rows with no base, no amount and no note are not saved. `note` is left out when empty |
-| `deductions[]` | `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}` | what each worker deduction actually took from this credit after the walls (stored per credit since `V66`); `reason` is left out when empty |
-| `snapshot` | JSON object | the settings and facts the engine used, saved with the credit: `settings`, `monthDays`, `facts` (pay rate, hours of one whole shift, units, days in month, night shift, minimum daily wage, worker age, date of birth missing, overtime hours, already this month, trial flags; since step 1h `minutesInShift`, the worked day's minutes present inside the shift, and `share`, the share of the shift the credit paid: 1 for a whole day, a paid day off and every overtime credit), `statutoryVersions`, `eligibility`, `structureNotes`. For support/audit screens; show it as read-only JSON, don't build business logic on its inner keys |
+| `payrollCorrectionId` | UUID, omitted when empty | **New in step 2a-2.** Only on a `CORRECTION` credit: the correction it was posted under (its row on the corrections list, §6.13) |
+| `toRecover` | boolean, always present | **New in step 2a-2.** `true` for a `RELEASED` correction whose net is below zero: pay already released that is owed back (§4). It is already inside the released totals; no money moves until the wallet exists. Always `false` for a credit that isn't a correction |
+| `correction` | `{id, attendanceApprovalId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}`, omitted when empty | **New in step 2a-2.** Only on a `CORRECTION` credit: the approval record. `id` = `payrollCorrectionId`; `attendanceApprovalId` = the attendance correction request that was approved (`docs/attendance-api.md`); `reason` as the maker wrote it; `changeSummary` = what changed, times in India time (e.g. "Marked absent (was 09:00–18:00)" or "Check-out 17:00 → 18:00; overtime 0 → 60 min"), left out when empty; the maker (`requestedByAdminId`, `requestedBy`) and the checker (`approvedByAdminId`, `approvedBy`; the maker again for a self-approval), each name as `{id, name, userType}` ("Unknown admin" when that admin is no longer found); `selfApproved` = the maker approved it when submitting; `postedAt` = when payroll posted it |
+| `original` | `{id, creditType, creditDate, payrollMonth, status, grossAmount, netAmount}`, omitted when empty | **New in step 2a-2.** Only on a `CORRECTION` credit: the credit it corrects, with its own status and amounts |
+| `corrections[]` | `{id, payrollCorrectionId, payrollMonth, status, grossAmount, netAmount, toRecover, createdAt}` | **New in step 2a-2.** On every credit except a `CORRECTION` (left out there): the corrections posted against it, in any status, oldest first; an empty list when none. Each amount is a signed change (6dp); the credit's own amounts never change. Open one with `GET /{id}` for its lines |
+| `versions` | `{vacancyPayStructureId, payStructureVersionId, payStructureVersionNo, minimumWageRateId}` | the rule versions this credit used (spec §0.2: every amount can be explained later); a `CORRECTION` credit's are the corrected credit's |
+| `earnings[]` | `{payComponentId, name, payslipName, kind, section, lineKind, insidePayRate, extraPayPart, goesTo, amount}` | one line per Pay Structure component paid, in screen order (section, then the version's order). Names are the credit's own Pay Structure version's. `section` = `PAY_RATE_BREAKUP` / `BENEFITS` / `EXTRA_PAY`; `lineKind` = `COMPONENT` (a component the engine paid) or, on a `CORRECTION` credit, `ARREARS` (since step 2a-2: the change on that component, either sign); `MONTH_END_ADJUSTMENT` is Phase 2; `insidePayRate` = part of the pay rate (e.g. Included Bonus) vs paid on top; `extraPayPart` = the Extra Pay part of a component, on an Extra Pay credit; `goesTo` = `WALLET`, or `FUND` for a Benefit paid into its fund (which fund = the component `kind`) |
+| `statutory[]` | `{statutoryComponentId, statutoryComponentRateId, categoryCode, name, lineKind, paidBy, reportField, ratePercent, baseAmount, amount, note}` | one line per statutory row worked out, sorted by category, worker before company, then name. `name`, `reportField` and `ratePercent` come from the rate row used (it never changes once in force). `baseAmount` = the wages the rate was applied to. A ₹0 line is kept when its `note` explains it (e.g. "capped: ₹1,800 already this month (all companies), max ₹1,800 a month", "worker is 58+: moved to Employer EPF"); rows with no base, no amount and no note are not saved. `note` is left out when empty. **`lineKind` is new in step 2a-2:** `CALCULATED` (worked out by the engine: every line of an original credit, never negative) or `CORRECTION` (a correction's change on that statutory row, either sign; its `baseAmount` is the change in the base; when the wage ceiling cut part of an increase, its `note` says how much wasn't deducted and why, e.g. "₹20.00 not deducted: the worker's Employee PF for December 2026 is at its ceiling (₹1,800.00 a month)") |
+| `deductions[]` | `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}` | what each worker deduction actually took from this credit after the walls (stored per credit since `V66`); `reason` is left out when empty. Always empty on a `CORRECTION` credit |
+| `snapshot` | JSON object | the settings and facts the engine used, saved with the credit: `settings`, `monthDays`, `facts` (pay rate, hours of one whole shift, units, days in month, night shift, minimum daily wage, worker age, date of birth missing, overtime hours, already this month, trial flags; since step 1h `minutesInShift`, the worked day's minutes present inside the shift, and `share`, the share of the shift the credit paid: 1 for a whole day, a paid day off and every overtime credit), `statutoryVersions`, `eligibility`, `structureNotes`. For support/audit screens; show it as read-only JSON, don't build business logic on its inner keys. A `CORRECTION` credit's snapshot (since step 2a-2) has its own shape: `originalCreditId`, the corrected day (`dayKind`, `checkInAt`, `checkOutAt`, `minutesInShift`, `overtimeMinutes`, `unitsCompleted`, `weekOffWorkPayable`), `targetFacts` (empty when the corrected day no longer pays that type), `statutoryVersions`, `limitedChange` and `runningTotalShortfall` |
 
 Example `GET /{id}` for the Example 1 day credit above (the list-row fields are shortened to `...`;
 fictional ids):
@@ -685,6 +795,8 @@ fictional ids):
   "data": {
     "id": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd",
     "...": "every list-row field, as in the example above",
+    "toRecover": false,
+    "corrections": [],
     "versions": {
       "vacancyPayStructureId": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
       "payStructureVersionId": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
@@ -699,14 +811,14 @@ fictional ids):
       {"payComponentId": "c0000001-0000-4000-8000-000000000005", "name": "Earned Leave", "payslipName": "EL", "kind": "EARNED_LEAVE", "section": "BENEFITS", "lineKind": "COMPONENT", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": 25.000000}
     ],
     "statutory": [
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "paidBy": "WORKER", "reportField": "ECR: employee share", "ratePercent": 12.0000, "baseAmount": 500.000000, "amount": 60.000000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000005", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000005", "categoryCode": "EPF", "name": "Admin Charges", "paidBy": "COMPANY", "reportField": "ECR: admin charges", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000004", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000004", "categoryCode": "EPF", "name": "EDLI", "paidBy": "COMPANY", "reportField": "ECR: EDLI", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000002", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000002", "categoryCode": "EPF", "name": "Employer EPF", "paidBy": "COMPANY", "reportField": "ECR: employer EPF", "ratePercent": 3.6700, "baseAmount": 500.000000, "amount": 18.350000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000003", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000003", "categoryCode": "EPF", "name": "Employer EPS", "paidBy": "COMPANY", "reportField": "ECR: EPS", "ratePercent": 8.3300, "baseAmount": 500.000000, "amount": 41.650000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000006", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000006", "categoryCode": "ESIC", "name": "Employee ESIC", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "ratePercent": 0.7500, "baseAmount": 500.000000, "amount": 3.750000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000007", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000007", "categoryCode": "ESIC", "name": "Employer ESIC", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "ratePercent": 3.2500, "baseAmount": 500.000000, "amount": 16.250000},
-      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000008", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000008", "categoryCode": "GRATUITY", "name": "Gratuity", "paidBy": "COMPANY", "reportField": "Gratuity pool", "ratePercent": 4.8100, "baseAmount": 500.000000, "amount": 24.050000}
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "lineKind": "CALCULATED", "paidBy": "WORKER", "reportField": "ECR: employee share", "ratePercent": 12.0000, "baseAmount": 500.000000, "amount": 60.000000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000005", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000005", "categoryCode": "EPF", "name": "Admin Charges", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "ECR: admin charges", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000004", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000004", "categoryCode": "EPF", "name": "EDLI", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "ECR: EDLI", "ratePercent": 0.5000, "baseAmount": 500.000000, "amount": 2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000002", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000002", "categoryCode": "EPF", "name": "Employer EPF", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "ECR: employer EPF", "ratePercent": 3.6700, "baseAmount": 500.000000, "amount": 18.350000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000003", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000003", "categoryCode": "EPF", "name": "Employer EPS", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "ECR: EPS", "ratePercent": 8.3300, "baseAmount": 500.000000, "amount": 41.650000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000006", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000006", "categoryCode": "ESIC", "name": "Employee ESIC", "lineKind": "CALCULATED", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "ratePercent": 0.7500, "baseAmount": 500.000000, "amount": 3.750000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000007", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000007", "categoryCode": "ESIC", "name": "Employer ESIC", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "ratePercent": 3.2500, "baseAmount": 500.000000, "amount": 16.250000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000008", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000008", "categoryCode": "GRATUITY", "name": "Gratuity", "lineKind": "CALCULATED", "paidBy": "COMPANY", "reportField": "Gratuity pool", "ratePercent": 4.8100, "baseAmount": 500.000000, "amount": 24.050000}
     ],
     "deductions": [
       {"deductionId": "91be1373-7e04-5446-9763-40bb55a8e2d3", "deductionTypeId": "83126812-9aa0-4c77-b80e-9551e49cd45f", "deductionTypeName": "Food", "amount": 50.000000, "recurring": true, "reason": "Site canteen"}
@@ -727,8 +839,114 @@ Reading it: worker statutory `60.00 + 3.75 = 63.75`, company statutory `105.30`,
 minus the ₹50 Food deduction = net `886.25` — the backend sends all of these; the frontend only displays them.
 The `snapshot` contents above are abbreviated (`"..."`); the real object holds every value listed in the table.
 
+**Example: a `CORRECTION` credit** (since step 2a-2). On 10 Dec 2026 an admin marked the Example 1 day (5 Oct
+2026, a manual entry: a day with a face-verified punch can't be marked absent) absent, and a second admin approved
+it. October was already released, so the correction is paid in December 2026 (§6.4). Daily pay is released at
+once, so it starts `RELEASED`, and with a net below zero it is "to recover" (§4). It takes back the whole day:
+every line is the negative of the original's. The ₹50 Food deduction isn't refunded, so this credit also raised
+`DEDUCTION_OVER_WALL` (§6.3). The day's overtime credit got a second `CORRECTION` credit under the same correction
+(−₹125.00). Fictional ids and names:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "1f0e9d8c-7b6a-4c5d-8e4f-3a2b1c0d9e8f",
+    "vacancyApplicationId": "a1111111-1111-4111-8111-111111111111",
+    "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+    "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+    "attendanceId": "b2222222-2222-4222-8222-222222222222",
+    "creditDate": "2026-10-05",
+    "payrollMonth": "2026-12",
+    "creditType": "CORRECTION",
+    "vacancyType": "DAILY",
+    "trial": false,
+    "status": "RELEASED",
+    "grossAmount": -1000.000000,
+    "workerStatutoryTotal": -63.750000,
+    "companyStatutoryTotal": -105.300000,
+    "fundTotal": 0.000000,
+    "totalDeductionsApplied": 0.000000,
+    "netAmount": -936.250000,
+    "minWageTopUp": 0.000000,
+    "belowMinimumWage": false,
+    "releaseKind": "AT_ONCE",
+    "releasedAt": "2026-12-10T06:15:00Z",
+    "correctsCreditId": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd",
+    "createdAt": "2026-12-10T06:15:00Z",
+    "payrollCorrectionId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f",
+    "toRecover": true,
+    "correction": {
+      "id": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f",
+      "attendanceApprovalId": "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a",
+      "reason": "Manual entry made for the wrong day; the worker didn't work on 5 Oct",
+      "changeSummary": "Marked absent (was 09:00–18:00)",
+      "requestedByAdminId": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+      "requestedBy": {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "name": "Asha Verma", "userType": "ADMIN"},
+      "approvedByAdminId": "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c",
+      "approvedBy": {"id": "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c", "name": "Ravi Menon", "userType": "ADMIN"},
+      "selfApproved": false,
+      "postedAt": "2026-12-10T06:15:00Z"
+    },
+    "original": {
+      "id": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd",
+      "creditType": "DAY",
+      "creditDate": "2026-10-05",
+      "payrollMonth": "2026-10",
+      "status": "RELEASED",
+      "grossAmount": 1000.000000,
+      "netAmount": 886.250000
+    },
+    "versions": {
+      "vacancyPayStructureId": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "payStructureVersionId": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "payStructureVersionNo": 1,
+      "minimumWageRateId": "7c8d9e0f-3a4b-4c5d-9e6f-7a8b9c0d1e2f"
+    },
+    "earnings": [
+      {"payComponentId": "c0000001-0000-4000-8000-000000000001", "name": "Basic Pay", "payslipName": "Basic", "kind": "BASIC_PAY", "section": "PAY_RATE_BREAKUP", "lineKind": "ARREARS", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": -500.000000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000002", "name": "House Rent Allowance", "payslipName": "HRA", "kind": "ALLOWANCE", "section": "PAY_RATE_BREAKUP", "lineKind": "ARREARS", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": -250.000000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000003", "name": "Conveyance Allowance", "payslipName": "Conveyance", "kind": "BALANCE_OF_PAY_RATE", "section": "PAY_RATE_BREAKUP", "lineKind": "ARREARS", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": -183.350000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000004", "name": "Bonus", "payslipName": "Advance bonus", "kind": "STATUTORY_BONUS", "section": "BENEFITS", "lineKind": "ARREARS", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": -41.650000},
+      {"payComponentId": "c0000001-0000-4000-8000-000000000005", "name": "Earned Leave", "payslipName": "EL", "kind": "EARNED_LEAVE", "section": "BENEFITS", "lineKind": "ARREARS", "insidePayRate": true, "extraPayPart": false, "goesTo": "WALLET", "amount": -25.000000}
+    ],
+    "statutory": [
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000001", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000001", "categoryCode": "EPF", "name": "Employee PF", "lineKind": "CORRECTION", "paidBy": "WORKER", "reportField": "ECR: employee share", "ratePercent": 12.0000, "baseAmount": -500.000000, "amount": -60.000000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000005", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000005", "categoryCode": "EPF", "name": "Admin Charges", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "ECR: admin charges", "ratePercent": 0.5000, "baseAmount": -500.000000, "amount": -2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000004", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000004", "categoryCode": "EPF", "name": "EDLI", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "ECR: EDLI", "ratePercent": 0.5000, "baseAmount": -500.000000, "amount": -2.500000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000002", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000002", "categoryCode": "EPF", "name": "Employer EPF", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "ECR: employer EPF", "ratePercent": 3.6700, "baseAmount": -500.000000, "amount": -18.350000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000003", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000003", "categoryCode": "EPF", "name": "Employer EPS", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "ECR: EPS", "ratePercent": 8.3300, "baseAmount": -500.000000, "amount": -41.650000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000006", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000006", "categoryCode": "ESIC", "name": "Employee ESIC", "lineKind": "CORRECTION", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "ratePercent": 0.7500, "baseAmount": -500.000000, "amount": -3.750000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000007", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000007", "categoryCode": "ESIC", "name": "Employer ESIC", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "ratePercent": 3.2500, "baseAmount": -500.000000, "amount": -16.250000},
+      {"statutoryComponentId": "d0000001-0000-4000-8000-000000000008", "statutoryComponentRateId": "e0000001-0000-4000-8000-000000000008", "categoryCode": "GRATUITY", "name": "Gratuity", "lineKind": "CORRECTION", "paidBy": "COMPANY", "reportField": "Gratuity pool", "ratePercent": 4.8100, "baseAmount": -500.000000, "amount": -24.050000}
+    ],
+    "deductions": [],
+    "snapshot": {"originalCreditId": "6dcc7439-6fe3-5457-8579-ac53ef8c03fd", "dayKind": "ABSENT", "...": "..."}
+  }
+}
+```
+
+Reading it: net = gross − worker statutory − fund total = −1,000 + 63.75 − 0 = −936.25 (a correction takes and
+refunds no deductions, so the ₹50 stays taken). The backend sends all of these; the frontend only displays them.
+
+The Example 1 day credit itself never changes; its detail now lists the correction:
+
+```jsonc
+{
+  // ...every field as in the first example, then:
+  "toRecover": false,
+  "corrections": [
+    {"id": "1f0e9d8c-7b6a-4c5d-8e4f-3a2b1c0d9e8f", "payrollCorrectionId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f", "payrollMonth": "2026-12", "status": "RELEASED", "grossAmount": -1000.000000, "netAmount": -936.250000, "toRecover": true, "createdAt": "2026-12-10T06:15:00Z"}
+  ]
+  // ...then versions, earnings, statutory, deductions and snapshot, unchanged
+}
+```
+
 **No ownership check of any kind** — `PayrollCreditQueryService.get()` is a plain lookup by id; any admin
 holding `payroll.view_credits` (or super-admin) can fetch any credit, for any company or worker, by id.
+
+**Queries** (since step 2a-2): a `CORRECTION` credit's chain costs at most three more queries (its correction, its
+original, one batch of admin names); any other credit's `corrections` costs one.
 
 Errors: `RESOURCE_NOT_FOUND` ("Payroll credit not found" — no credit with this id), `VALIDATION_ERROR` (id
 not a parseable UUID).
@@ -886,8 +1104,9 @@ Errors: `VALIDATION_ERROR` (bad sort field, or a query param that fails type con
 
 The Sec 9.5 live worklist: *"Anomalies (missing UAN, ESIC breach, negative net) go to a live worklist with
 inline fixes and ageing; payroll never stops."* Every row here is raised **automatically** by the credit
-engine (§6.1) at the moment it computes a credit — this controller only **lists** and **resolves**; it never
-creates or deletes a row. A single permission, `payroll.manage_anomalies`, gates both actions.
+engine (§6.1) at the moment it computes a credit (since step 2a-2 also when it posts a correction or releases a
+trial, and the nightly job re-checks `MONTH_NET_NEGATIVE`) — this controller only **lists** and **resolves**; it
+never creates or deletes a row. A single permission, `payroll.manage_anomalies`, gates both actions.
 
 **An anomaly never blocks, delays, or rolls back anything.** The credit engine
 (`payroll/credit/application/PayrollCreditService`, step 1f) saves the credit and raises its anomalies in the
@@ -909,7 +1128,27 @@ Request — all optional: `companyId`, `workerId` (UUID), `anomalyType` (single 
 
 Response: `ApiResponse<PageResponse<PayrollAnomalyResponse>>` — `{id, workerId, companyId,
 payrollCreditId, anomalyType, detectedAt, details, resolved, resolvedAt, resolvedByAdminId,
-resolutionNote}`.
+resolutionNote, periodMonth}`. **`periodMonth` is new in step 2a-2:** `yyyy-MM`, the payroll month a
+`MONTH_NET_NEGATIVE` is about; left out on every other type. There is no `periodMonth` filter: list with
+`anomalyType=MONTH_NET_NEGATIVE` and read it from each row. Empty fields are left out (e.g. `resolvedByAdminId` on
+a `MONTH_NET_NEGATIVE` that resolved by itself).
+
+Example — the `MONTH_NET_NEGATIVE` raised by §6.1's correction example when the worker had no other pay in
+December 2026 (fictional ids):
+
+```json
+{
+  "id": "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+  "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+  "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "payrollCreditId": "1f0e9d8c-7b6a-4c5d-8e4f-3a2b1c0d9e8f",
+  "anomalyType": "MONTH_NET_NEGATIVE",
+  "detectedAt": "2026-12-10T06:15:00Z",
+  "details": "The worker's net pay for December 2026 is ₹1,061.25 below zero after this credit. It resolves by itself once the month's net is back at zero or more.",
+  "resolved": false,
+  "periodMonth": "2026-12"
+}
+```
 
 Errors: `VALIDATION_ERROR` (bad sort field, or a query param that fails type conversion).
 
@@ -925,6 +1164,11 @@ Response: `ApiResponse<PayrollAnomalyResponse>` — same shape, now `resolved: t
 Business rules:
 - **One-way only**: `unresolved → resolved`. There is no "reopen"/"dismiss"/"reject" action anywhere in this
   controller, service, or entity — resolving is the *only* terminal action, for every anomaly type.
+- **Except that a `MONTH_NET_NEGATIVE` resolves by itself** (since step 2a-2, plan §18 AS-62): once the worker's
+  net for that month is back at zero or more (at the posting that brings it back, or at the nightly re-check), it
+  becomes resolved with `resolvedAt` set, no `resolvedByAdminId`, and the `resolutionNote` "Resolved automatically:
+  the month's net is back at ₹X." (e.g. "Resolved automatically: the month's net is back at ₹120.00."). Resolving
+  one by hand is refused with `422` (below), even one already resolved: offer no Resolve button on this type.
 - The row is pessimistic-write-locked for the duration, serializing two concurrent resolve attempts.
 - `resolvedAt` comes from the server clock (never client-supplied); `resolvedByAdminId` comes from the
   caller's own JWT subject.
@@ -932,8 +1176,9 @@ Business rules:
   worker's UAN is actually on file now) at resolve time.
 
 Errors: `RESOURCE_NOT_FOUND` ("Payroll anomaly not found"), `BUSINESS_RULE_VIOLATION` (already resolved —
-"This anomaly is already resolved."), `VALIDATION_ERROR` (`resolutionNote` over 500 chars, or `id` not a
-parseable UUID).
+"This anomaly is already resolved."; since step 2a-2 also a `MONTH_NET_NEGATIVE`, checked first — "This anomaly
+resolves by itself once the worker's net for the month is back at zero or more, so it can't be resolved by
+hand."), `VALIDATION_ERROR` (`resolutionNote` over 500 chars, or `id` not a parseable UUID).
 
 #### `PayrollAnomalyType` reference
 
@@ -942,14 +1187,26 @@ parseable UUID).
 | `MISSING_UAN` | The worker has no UAN number on file. Since step 1f raised only when the credit actually has EPF lines. `details`: "No UAN number on file for this worker." | No — worker-level fact; `payrollCreditId` is left out (DB-enforced) |
 | `MISSING_ESIC` | The worker has no ESIC number on file. Since step 1f raised only when the credit actually has ESIC lines. A stand-in for the spec's "ESIC breach" example. `details`: "No ESIC number on file for this worker." | No — worker-level fact |
 | `MISSING_DOB` | **New in step 1f.** The worker has no date of birth on file, so the statutory age rules (e.g. Employer EPS stops at 58) used age 0. `details`: "No date of birth on file for this worker, so the statutory age rules (e.g. EPS stops at 58) used age 0." | No — worker-level fact |
-| `NEGATIVE_NET` | One specific credit's own `netAmount` computed below zero. `details`: "Net amount for this credit is negative: ₹…". | Yes — always set |
+| `NEGATIVE_NET` | One specific credit's own `netAmount` computed below zero. `details`: "Net amount for this credit is negative: ₹…". Never raised for a `CORRECTION` credit (since step 2a-2, plan §18 AS-28): a correction that takes money back shows in its month's net instead (`MONTH_NET_NEGATIVE`). | Yes — always set |
 | `DEDUCTION_CAPPED` | This credit's requested deduction total was more than a deduction wall lets through (§6.2), so less than the full amount was taken. `details`: "Requested deductions of ₹X capped to ₹Y by the minimum-wage/50%-of-wages wall." (only "the 50%-of-wages wall" while `MIN_WAGE_WALL` is Off). | Yes — always set |
+| `CORRECTION_LIMITED` | **New in step 2a-2** (the type came with step 2a-1's engine, `V83`, and is first raised now that corrections are posted; plan §18 AS-20, AS-26). A correction's statutory increase was cut by the wage ceiling of the month it is paid in (Employee PF's ₹1,800 a month today): the part cut is not deducted, and never collected later. `details`: "A correction's statutory increase was cut by the month's wage ceiling: {notes}." with one note per row cut, joined by "; ", e.g. "A correction's statutory increase was cut by the month's wage ceiling: ₹20.00 not deducted: the worker's Employee PF for December 2026 is at its ceiling (₹1,800.00 a month)." | Yes — the correction credit |
+| `DEDUCTION_OVER_WALL` | **New in step 2a-2** (the type came with step 2a-1's engine, `V83`, and is first raised now; plan §18 AS-21). After a correction, the deductions the day credit took (a `DAY` or `SALARY_DAY` credit) no longer fit the deduction walls of the corrected day (§6.2). A correction takes and refunds no deductions, so the difference is settled by hand. Raised again by each later correction of the day while it still doesn't fit. `details`: "The day's deductions of ₹50.00 no longer fit the minimum-wage/50%-of-wages wall after this correction (₹0.00 allowed). Refunds aren't automatic yet: settle the difference by hand." (only "the 50%-of-wages wall" while `MIN_WAGE_WALL` is Off; the percent is `MAX_TOTAL_DEDUCTION_PERCENT`) | Yes — the correction credit |
+| `MONTH_NET_NEGATIVE` | **New in step 2a-2** (plan §18 AS-62). A worker's payable net for one payroll month (`periodMonth`) is below zero: the exact sum of the `netAmount` of their `PENDING` and `RELEASED` credits paid in that month, at every company (`HELD` and `FORFEITED` left out, nothing rounded). Checked after every posting that changes it (a day's new credits, a trial's release, a correction; each month it touches) and every night (the nightly job's last step, "Month net", after the Salary release: every open one, and every worker-month that got a credit, or had one changed (a trial's release), in the last 2 days). `details`: "The worker's net pay for December 2026 is ₹1,061.25 below zero after this credit. It resolves by itself once the month's net is back at zero or more." It resolves by itself and can't be resolved by hand (above). | Yes — the credit whose posting took the month below zero (the first one below zero in that posting, else its last) and that credit's company; when the nightly re-check raises it, the month's newest `PENDING` or `RELEASED` credit |
+| `RELEASE_SHORTFALL` | **New in step 2a-2** (plan §18 AS-63). Releasing an unpaid trial's held credits couldn't take part of their statutory lines' amounts off a month's running totals, which stay at zero (§4; possible only when a held correction's negative lines are among them). Raised only when an amount fell short: a row that fell short only on its wages (a capped line's refund carries wages and no amount) is only logged, as the running total's wages feed no figure. `details`: "Releasing 3 trial credit(s) into December 2026 couldn't take Employee PF: ₹12.00 off the month's running totals; they stay at zero. Check that month's PF/ESIC figures." (one "name: amount" per row, joined by ", "). A WARN log is written too. Resolve it by hand after checking. | Yes — the first credit released into that month |
 
 `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB` are raised **once while unresolved** — a new row is only raised if no
 unresolved row of that exact type exists for that worker. Since step 1f this is race-safe: a unique partial
 index (`uq_payroll_anomaly_open_worker_level`) makes two sweeps running together raise it only once. Resolve
 it after fixing the worker's profile; the next credit raises it again if the gap is still there.
-`NEGATIVE_NET`/`DEDUCTION_CAPPED` are never de-duplicated; every qualifying credit raises its own row.
+`NEGATIVE_NET`/`DEDUCTION_CAPPED` are never de-duplicated; every qualifying credit raises its own row. The same
+holds for `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL` and `RELEASE_SHORTFALL` (since step 2a-2).
+`MONTH_NET_NEGATIVE` (since step 2a-2) is open **at most once per worker and payroll month**, across companies: a
+partial unique index, `uq_payroll_anomaly_open_month_net` on `(worker_id, period_month) WHERE resolved = FALSE AND
+anomaly_type = 'MONTH_NET_NEGATIVE'` (`V84`), lets two postings that raise it together add only one, and the open
+row keeps the credit it first named. Once it has resolved, a later drop below zero raises a new row. Two postings
+of the same worker and month at the same moment can leave it out of date until the next posting or the nightly
+re-check puts it right (accepted, plan §18 AS-62). `V84`'s CHECKs: `period_month` is set exactly on a
+`MONTH_NET_NEGATIVE` (the 1st of the month), and a resolved row names its admin except a `MONTH_NET_NEGATIVE`.
 An anomaly's credit can't be deleted while the anomaly exists (the link is `RESTRICT` since `V74`).
 
 ---
@@ -1205,7 +1462,8 @@ Errors: `BUSINESS_RULE_VIOLATION` (422: the month hasn't ended), `VALIDATION_ERR
 
 Sec 9.2 stage 2 — *"3rd, billing: Full close — remaining items system-approved at billing."* Since step 1h-4 the
 "system-approved at billing" half runs on its own: on billing day the nightly job approves the attendance requests
-still pending from earlier months, and each day this leaves final is credited. The full close itself stays this
+still pending from earlier months (never a correction request, since step 2a-2: a person always decides one, plan
+§18 AS-17), and each day this leaves final is credited. The full close itself stays this
 admin action, and **since step 1i it moves no credit**: after the release no `PENDING` credit is left, and later
 credits of the month start `RELEASED`.
 
@@ -1237,8 +1495,11 @@ Business rules, in this order (since step 1i; plan §18 AR-6, AR-21):
   in the next month that isn't fully closed (its `payrollMonth`); a Salary credit is `PENDING` there until that
   month is released (plan §18 AR-20). A credit being written for this month while the close runs either
   finishes first or waits for the close and then goes to that next month.
-- `FULLY_CLOSED` is **terminal** for this company and month: no code path reverts it. A later correction is
-  designed to post as a brand-new `CORRECTION` credit in a later month, which is not wired yet (see §5).
+- `FULLY_CLOSED` is **terminal** for this company and month: no code path reverts it. Since step 2a-2 a correction
+  of one of its days posts a brand-new `CORRECTION` credit in the company's first later month that isn't released
+  (plan §18 AS-6, §5), so the month's figures never change. When it is written, a correction never goes into a
+  month that is only released (`EARNINGS_CLOSED`) either, unlike a late approval: there too it goes into the first
+  later month that isn't released. A held correction moves at its trial's release like any held credit (§4).
 - **Screen rule:** enable "Close fully" when the month is `EARNINGS_CLOSED` (shown as "Released"); before billing
   day the server answers the `422` of rule 5, so show its text. Known limit: an admin who fully closes on billing
   day before that night's 01:00 run makes the requests the night approves count in the next month (Pending
@@ -1377,7 +1638,9 @@ Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 | `totalNet` | 2dp | to the wallet |
 | `totalPendingNet` | 2dp | **New in step 1i.** The part of the net still `PENDING` (Salary pay waiting for its month's release or the worker's exit), a month total rounded up on its own |
 | `totalReleasedNet` | 2dp | **New in step 1i.** The part of the net `RELEASED`, rounded up on its own. With `totalPendingNet` it can differ from `totalNet` by a paisa (§3) |
-| `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest work date first, 6dp, unrounded; each keeps its work date (`creditDate`), shows its `payrollMonth` and, since step 1i, its `status`, `vacancyType`, `releaseKind` and `releasedAt` |
+| `toRecover` | 2dp | **New in step 2a-2.** Pay already released that is owed back: the net of this month's `RELEASED` correction credits that are below zero, rounded like the negative net it is (toward zero, §3) and shown as a positive amount; `0.00` when none. It is already inside `totalReleasedNet`; no money moves until the wallet exists (§4) |
+| `corrections[]` | `{creditId, payrollCorrectionId, workDate, correctedCreditType, changeSummary, reason, grossChange, workerStatutoryChange, netChange, status, toRecover}` | **New in step 2a-2.** One entry per correction credit paid this month (`PENDING` or `RELEASED`, from every company on the slip), by work date, then when it was posted: the corrected day (`workDate`, which can be in an earlier month), the type of the credit corrected (`correctedCreditType`, e.g. `DAY`, `OVERTIME`), what changed (`changeSummary`, times in India time; left out when empty), the `reason`, the signed changes in gross, worker statutory and net (6dp, unrounded), `status` and `toRecover` (`true` for a `RELEASED` one below zero). Every total and list above already includes them, and they are line items too; this block only shows them on their own. An empty list when none |
+| `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest work date first, 6dp, unrounded; each keeps its work date (`creditDate`), shows its `payrollMonth` and, since step 1i, its `status`, `vacancyType`, `releaseKind` and `releasedAt`. Since step 2a-2 the month's `CORRECTION` credits are line items too |
 
 Removed in step 1f: `totalGrossEarning`, `totalBasic`, `totalHra`, `totalConveyance`, `totalBonus`, `totalEl`,
 `totalEmployeePf`, `totalEmployeeEsic`, `totalEmployerPf`, `totalEmployerEsic`, `totalGratuity`,
@@ -1425,10 +1688,30 @@ hour (fictional ids; amounts are illustrative of the shape):
     "totalNet": 1011.25,
     "totalPendingNet": 0.00,
     "totalReleasedNet": 1011.25,
+    "toRecover": 0.00,
+    "corrections": [],
     "lineItems": [
       // the DAY credit and the OVERTIME credit, each a PayrollCreditResponse exactly as in §6.1 (both RELEASED, AT_ONCE)
     ]
   }
+}
+```
+
+The same worker's December 2026 slip after §6.1's correction example (5 Oct marked absent on 10 Dec; October was
+already released, so both correction credits are paid in December). Every total and list includes them; the block
+shows them on their own:
+
+```jsonc
+{
+  // ...header, earnings, statutory, deductions and totals for December, the corrections included
+  "toRecover": 1061.25,
+  "corrections": [
+    {"creditId": "1f0e9d8c-7b6a-4c5d-8e4f-3a2b1c0d9e8f", "payrollCorrectionId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f", "workDate": "2026-10-05", "correctedCreditType": "DAY", "changeSummary": "Marked absent (was 09:00–18:00)", "reason": "Manual entry made for the wrong day; the worker didn't work on 5 Oct", "grossChange": -1000.000000, "workerStatutoryChange": -63.750000, "netChange": -936.250000, "status": "RELEASED", "toRecover": true},
+    {"creditId": "2a1b0c9d-8e7f-4a6b-9c5d-4e3f2a1b0c9d", "payrollCorrectionId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f", "workDate": "2026-10-05", "correctedCreditType": "OVERTIME", "changeSummary": "Marked absent (was 09:00–18:00)", "reason": "Manual entry made for the wrong day; the worker didn't work on 5 Oct", "grossChange": -125.000000, "workerStatutoryChange": 0.000000, "netChange": -125.000000, "status": "RELEASED", "toRecover": true}
+  ],
+  "lineItems": [
+    // December's payable credits, the two CORRECTION credits among them (work date 2026-10-05)
+  ]
 }
 ```
 
@@ -1443,6 +1726,11 @@ Business rules:
   (approved late, or an unpaid trial released) is on this month's slip, with its own `creditDate`. Once a
   company fully closes a month, its credits in it never change; the slip spans every company the worker had
   credits under, so it can still change while another of them hasn't fully closed the month.
+- **Corrections** (since step 2a-2, plan §18 AS-23): the month's correction credits are in `corrections` and in
+  every total. A correction is paid in the month of the credit it corrects while that month isn't released, else
+  the first later month that isn't (§6.4), so a slip can show corrections of an earlier month's days. A correction
+  is never written into a released month; a held one moves at its trial's release like any held credit (§4). Show
+  `toRecover` as "to recover", never as money taken back (no wallet yet).
 - Every month figure is CEILING-rounded to 2dp on its own (§3); `lineItems` stays at full 6dp precision.
 - `workerId` existence **is** checked — an unknown or soft-deleted worker fails the whole request with a 404,
   rather than returning an empty payslip.
@@ -1460,7 +1748,8 @@ since step 1h-3 the other three reports take the payroll month).
 
 Response: `ApiResponse<List<EarningCalendarRowResponse>>` — one row per credit (**not** deduplicated per
 calendar date — a day with a `DAY` and an `OVERTIME` credit produces two rows for that date), **every status**,
-sorted by date, then credit type:
+sorted by date, then credit type (since step 2a-2 a `CORRECTION` row comes after the day's own rows, several
+corrections of one day by when they were posted):
 
 | Field | Notes |
 |---|---|
@@ -1469,6 +1758,8 @@ sorted by date, then credit type:
 | `payrollMonth` | **new in step 1h-3**: the month the credit is paid in (`yyyy-MM`), so its pay slip, salary sheet and ECR/ESIC file. Normally the same month; a day credited after its month was fully closed is paid in the next month that isn't |
 | `companyId`, `companyName` | |
 | `jobType` | the credit's `creditType` (name kept on purpose) |
+| `correction` | **New in step 2a-2.** `true` on a correction credit's row (`jobType` `CORRECTION`), else `false` |
+| `correctsCreditId` | **New in step 2a-2.** On a correction row only: the credit it corrects; left out otherwise |
 | `trial` | **new** |
 | `status` | **new**: the credit's money state (§4; since step 1i `HELD`, `PENDING`, `RELEASED` or `FORFEITED`): show `HELD` as "pending trial", `FORFEITED` as "not paid (trial failed)", `PENDING` as "Pending" and `RELEASED` as "Released" |
 | `gross` | the credit's `grossAmount`, 6dp |
@@ -1489,6 +1780,7 @@ Example row (the overtime hour of the Example 1 day):
   "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
   "companyName": "Acme Builders Pvt Ltd",
   "jobType": "OVERTIME",
+  "correction": false,
   "trial": false,
   "status": "RELEASED",
   "gross": 125.000000,
@@ -1498,6 +1790,31 @@ Example row (the overtime hour of the Example 1 day):
   "deductions": [],
   "totalDeductionsApplied": 0.000000,
   "net": 125.000000
+}
+```
+
+The same date's correction row of that overtime credit, after §6.1's correction example (paid in December 2026,
+because October was already released):
+
+```json
+{
+  "creditId": "2a1b0c9d-8e7f-4a6b-9c5d-4e3f2a1b0c9d",
+  "creditDate": "2026-10-05",
+  "payrollMonth": "2026-12",
+  "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "companyName": "Acme Builders Pvt Ltd",
+  "jobType": "CORRECTION",
+  "correction": true,
+  "correctsCreditId": "9e4d6ccb-eec7-559f-841e-dfefab25faa3",
+  "trial": false,
+  "status": "RELEASED",
+  "gross": -125.000000,
+  "workerStatutory": [],
+  "workerStatutoryTotal": 0.000000,
+  "fundTotal": 0.000000,
+  "deductions": [],
+  "totalDeductionsApplied": 0.000000,
+  "net": -125.000000
 }
 ```
 
@@ -1512,6 +1829,9 @@ Business rules:
   month's credits (no query per row, no recomputing).
 - **Unlike payslip, there is no `workerId` existence check** on this identical parameter — an unknown/mistyped
   worker simply yields an empty array, `200`, never a 404.
+- **Correction rows** (since step 2a-2, plan §18 AS-23): a correction credit is a row of its own on the day it
+  corrects (its `creditDate`), with signed amounts and its own `payrollMonth`, which is later than the corrected
+  day's month when that month was already released. `HELD` corrections are listed too, like every status.
 
 Errors: `VALIDATION_ERROR` (malformed or missing `workerId`/`month`, see the note above). No `RESOURCE_NOT_FOUND` case exists on this endpoint.
 
@@ -1527,7 +1847,7 @@ company this month:
 | Field | Notes |
 |---|---|
 | `workerId`, `workerCode`, `workerName` | |
-| `creditDaysCount` | **distinct work dates** among the month's payable credits (changed in step 1f: a day with a `DAY` and an `OVERTIME` credit now counts once). Since step 1h-3 the month is the payroll month, so a day of an earlier month paid this month counts too, and the count can exceed the days in the month |
+| `creditDaysCount` | **Changed in step 2a-2** (plan §18 AS-64): a date counts only when the worker has a `DAY` or `SALARY_DAY` credit for it paid this month and that credit plus its corrections paid this month nets above zero in gross. A day corrected to Absent drops out; a date whose only credit paid this month is extra pay (e.g. overtime approved a month late) doesn't count; a worked week-off is one day. A correction paid in a later month never adds or removes a day here (a closed month never changes; the later month shows the money only). Days of an earlier month paid this month (credited after that month's full close) count too, so it can exceed the days in the month. A worker whose month has money but no such date shows `0`. Interim rule, for the CA to confirm (Open Questions item 17). *(From step 1f to step 2a-1: the distinct work dates among the month's payable credits.)* |
 | `totalGross` | was `totalGrossEarning` |
 | `earnings[]` | **new**: `{payComponentId, name, kind, section, goesTo, amount}` — the earnings breakdown per component and destination (e.g. Bonus and EL, and whether they went to the wallet or a fund), in the payslip's order. Here `name` is the component's **name** (e.g. "Basic Pay"), not its payslip name |
 | `totalToFunds` | **new** |
@@ -1570,6 +1890,8 @@ Business rules:
   company+month. A worker who also worked for a second company that month gets an entirely separate row,
   visible only by calling this report again with that other `companyId`.
 - Payable credits only. Built with SQL aggregates (no per-worker loops), so it stays fast for large companies.
+- **Corrections** (since step 2a-2): the correction credits paid this month are in every amount, signed, so a
+  month that holds little more than a reversal can show negative figures for a worker (Open Questions item 16).
 - Every money figure is a month figure, CEILING-rounded to 2dp on its own (§3).
 - `companyId` must exist (`CompanyLookupService.exists`) — checked unconditionally; 404 if not.
 - Rows are sorted ascending by `workerCode` — `GET /ecr-esic-file` applies the identical sort.
@@ -1592,7 +1914,7 @@ company's payable credits of the month:
 |---|---|
 | `workerId`, `workerCode`, `workerName` | |
 | `uanNumber`, `esicNumber` | left out when missing on file (see below) |
-| `fields[]` | **new**: `{reportField, categoryCode, paidBy, wages, amount}` — one entry per report field and payer, **EPF and ESIC categories only** (Gratuity is not filed here); EPF first, then ESIC, the worker's entry before the company's, then by report field. `reportField` is the statutory row's "report field" (e.g. `ECR: employee share`, `ECR: EPS`, `ESIC file: IP share`); `wages` = the sum of the base amounts the rate was applied to; `amount` = the sum of the amounts; both month totals rounded up to the paisa (CEILING, 2dp) |
+| `fields[]` | **new**: `{reportField, categoryCode, paidBy, wages, amount}` — one entry per report field and payer, **EPF and ESIC categories only** (Gratuity is not filed here); EPF first, then ESIC, the worker's entry before the company's, then by report field. `reportField` is the statutory row's "report field" (e.g. `ECR: employee share`, `ECR: EPS`, `ESIC file: IP share`); `wages` = the sum of the base amounts the rate was applied to; `amount` = the sum of the amounts; both month totals rounded up to the paisa (CEILING, 2dp). Since step 2a-2 both include the signed base and amount differences of the month's correction credits |
 
 Removed in step 1f: `totalEmployeePf`, `totalEmployerPf`, `totalEmployeeEsic`, `totalEmployerEsic`.
 
@@ -1634,6 +1956,10 @@ Business rules:
   not generated by this endpoint.
 - Same `companyId`-must-exist precondition, same ascending-`workerCode` sort, same `"Unknown"` fallback and the
   same payable-credits-only rule as salary-sheet.
+- **Corrections** (since step 2a-2, plan §18 AS-23): a correction's statutory lines count in the month the
+  correction is paid in, not the month of the day it corrects: their signed base and amount differences are added
+  to that month's fields. What the file should show when a worker's month comes out negative is open for the CA
+  (Open Questions item 16).
 
 Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` doesn't exist),
 `VALIDATION_ERROR` (malformed or missing params).
@@ -1667,8 +1993,9 @@ Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` do
 > 01-Jan-2026 (`V81`): **`BILLING_DAY`** ("Billing day", 5 of the month, whole 2 to 28 (2 to 7 since step 1i); the spec says the 3rd,
 > AJ-20 chose the 5th, and a Super Admin can change it like any key). **27 keys** now (§7). On that day of each
 > month, at 01:00 India time, the nightly job approves the attendance requests still pending from earlier months
-> (`docs/attendance-api.md`). The preview now returns `warnings`, and scheduling a lower cut-off or a higher
-> Earliest check-in (more hours before the shift start) can warn (below).
+> *(since step 2a-2 never a correction request, plan §18 AS-17)* (`docs/attendance-api.md`). The preview now
+> returns `warnings`, and scheduling a lower cut-off or a higher Earliest check-in (more hours before the shift
+> start) can warn (below).
 >
 > **Step 1i (24 Dec, plan §18 AR-8, AR-21, AR-24):** `BILLING_DAY` takes a whole number from **2 to 7** (it was 2
 > to 28) until the lawyer answers on the Code on Wages deadlines; a value outside is refused like any other range
@@ -1916,7 +2243,7 @@ same version.
 **Rules** (save and preview run the same checker, and report every problem at once):
 
 1. **Date:** from tomorrow (IST). Today or a past date only with `lateNotice: true` (a late government notice;
-   arrears for credits already made come in Phase 2), and never before the category's first version.
+   arrears for credits already made come in Phase 2, step 2a-3), and never before the category's first version.
    `lateNotice` with a future date is refused. One live version per category per date.
 2. `reason` always required.
 3. **Eligibility:** `WAGE_LIMIT` needs `wageLimit` above 0; `EVERYONE` must not send one.
@@ -1934,7 +2261,7 @@ same version.
    stays in the history as `CANCELLED` and its date is free again.
 
 **Warnings** (never block, returned in `warnings`): a Paid by change; a later change is already scheduled
-("made from the older values, check it"); a back-dated change (arrears follow in Phase 2); nothing changes
+("made from the older values, check it"); a back-dated change (arrears follow in Phase 2, step 2a-3); nothing changes
 compared with the version before. Cancelling warns about any later change made while it was scheduled.
 
 **Impact preview** (`StatutoryPreviewResponse`): `changes` (what changes in plain words, e.g. `"Rate of EDLI:
@@ -2790,6 +3117,97 @@ period it used (`versions.vacancyPayStructureId`, §6.1).
 
 ---
 
+### 6.13 Corrections (read-only) — `/api/v1/admin/payroll/corrections`
+
+**New in step 2a-2** (plan `docs/payroll-redesign-plan.md` §18 AS-65). `AdminPayrollCorrectionController` (Swagger
+tag "Payroll - Corrections") lists the posted corrections: what an approved attendance correction changed in pay,
+per payroll month. It only reads. A correction is asked for, previewed, approved and rejected in attendance
+(`docs/attendance-api.md`); payroll posts it as `CORRECTION` credits (§5), and each credit's detail shows the whole
+chain (§6.1).
+
+#### `GET /`
+**Permission:** `payroll.view_credits` (the credits' own code; no new code)
+
+Request — all optional except pagination:
+
+| Param | Type | Notes |
+|---|---|---|
+| `companyId` | UUID | only this company's corrections; leave it out for every company. An unknown id gives an empty page, not a 404 |
+| `month` | `yyyy-MM` | only the correction credits paid in this payroll month; leave it out for every month |
+| `page`, `size` | standard Pageable | default size 100, max 500. A `sort` parameter is ignored: the order is fixed (below) |
+
+Response: `ApiResponse<PageResponse<PayrollCorrectionRowResponse>>`, one row per posted correction **and payroll
+month**. A correction's credits can be paid in different months: each goes into the month of the credit it
+corrects while that month isn't released, else the first later month that isn't (§6.4), and an unpaid trial's held
+correction moves with the trial's release (§4). The correction then has a row in each month. **Fixed order:**
+newest `postedAt` first, then `payrollCorrectionId`, then `payrollMonth`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `payrollCorrectionId` | UUID | the correction (its header): the `payrollCorrectionId` of its credits (§6.1) |
+| `payrollMonth` | `yyyy-MM` | the month this row's correction credits are paid in |
+| `companyId`, `vacancyApplicationId`, `workerId` | UUID | the corrected assignment, its company and worker |
+| `workDate` | date | the corrected day |
+| `reason` | string | why the day was corrected, as the maker wrote it |
+| `changeSummary` | string, omitted when empty | what changed, times in India time, e.g. "Check-out 17:00 → 18:00; overtime 0 → 60 min" |
+| `requestedByAdminId` | UUID | the admin who asked for it (the maker) |
+| `requestedBy` | `{id, name, userType}` | the maker, for display; `name` is "Unknown admin" when the admin is no longer found |
+| `approvedByAdminId` | UUID | the admin who approved it (the checker; the maker too for a self-approval) |
+| `approvedBy` | `{id, name, userType}` | the checker, for display ("Unknown admin" when no longer found) |
+| `selfApproved` | boolean | `true` when the maker approved it when submitting: allowed only when no other active admin holds `attendance.approve`, the gross change is at most ₹5,000.00 either way (and so is the day's self-approved change in all, with its earlier self-approved corrections) and nothing new becomes payable (`docs/attendance-api.md`) |
+| `postedAt` | timestamp | when payroll posted the correction |
+| `status` | string, omitted if mixed | the status this row's credits share (a correction's credits of one month are released, held or forfeited together): `PENDING` or `RELEASED` are payable and on the pay slip; `HELD` is an unpaid trial's, not payable until the trial's release; `FORFEITED` means the trial failed and it is never paid. So a `HELD` or `FORFEITED` row's amounts are not on that month's pay slip or salary sheet |
+| `creditCount` | int | how many of the correction's credits are paid in this month, in any status |
+| `grossChange`, `netChange` | decimal, 6dp | the signed change in gross and in net over those credits, in any status (`HELD` and `FORFEITED` included) |
+| `toRecover` | decimal, 6dp | pay already released that is owed back: the net of those credits that are `RELEASED` and below zero, as a positive amount; `0.000000` when none. It is already inside the released totals; no money moves until the wallet exists (§4) |
+
+The four admin fields are left out only when that admin's row was deleted (admins are only soft-deleted, so
+normally they are there).
+
+- A correction with no correction credits isn't listed: one that changed no money (for example one whose day's
+  credits were all forfeited, since a forfeited credit is never corrected, or whose new facts pay the same), or one
+  that only made new pay payable (for example overtime the day had none of: normal crediting pays it after the
+  approval as its own `OVERTIME` credit, on the credits list, AS-33).
+- To see a row's credits, list the credits (§6.1) with its `vacancyApplicationId`, `creditTypes=CORRECTION` and
+  `creditDateFrom` = `creditDateTo` = its `workDate` (that lists the day's correction credits of every correction),
+  and open one for the full chain.
+- One grouped query (and its count) per page, plus one batch of admin names. `V84` adds the partial index
+  `idx_payroll_credit_correction_company_month` for one company's corrections of a month (and, for the nightly
+  month-net step, `idx_payroll_credit_updated_at`).
+- **No company scoping**, like the credits list: any admin with `payroll.view_credits` sees every company's
+  corrections (§2).
+
+Example row — the correction of §6.1's example: the 5 Oct 2026 day marked absent on 10 Dec 2026, its two credits
+(the day and its overtime hour) paid in December 2026 because October was already released (fictional ids):
+
+```json
+{
+  "payrollCorrectionId": "8f1e2d3c-4b5a-4c6d-9e7f-0a1b2c3d4e5f",
+  "payrollMonth": "2026-12",
+  "companyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "vacancyApplicationId": "a1111111-1111-4111-8111-111111111111",
+  "workerId": "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+  "workDate": "2026-10-05",
+  "reason": "Manual entry made for the wrong day; the worker didn't work on 5 Oct",
+  "changeSummary": "Marked absent (was 09:00–18:00)",
+  "requestedByAdminId": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+  "requestedBy": {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "name": "Asha Verma", "userType": "ADMIN"},
+  "approvedByAdminId": "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c",
+  "approvedBy": {"id": "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c", "name": "Ravi Menon", "userType": "ADMIN"},
+  "selfApproved": false,
+  "postedAt": "2026-12-10T06:15:00Z",
+  "status": "RELEASED",
+  "creditCount": 2,
+  "grossChange": -1125.000000,
+  "netChange": -1061.250000,
+  "toRecover": 1061.250000
+}
+```
+
+Errors: `VALIDATION_ERROR` (a `companyId` that isn't a UUID, or a `month` that isn't `yyyy-MM`).
+
+---
+
 ## 7. Configuration reference
 
 ### Statutory rates read by the credit engine
@@ -2860,7 +3278,7 @@ result already computed and saved — a `PayrollCredit` row, once saved, is neve
 
 | Code | Grants |
 |---|---|
-| `payroll.view_credits` | List/get payroll credits (§6.1) |
+| `payroll.view_credits` | List/get payroll credits (§6.1); since step 2a-2 also the corrections list (§6.13) |
 | `payroll.view_reports` | All four reports (§6.5) |
 | `payroll.run_sweep` | Not covered in this document — lives on a different controller (`AdminPayrollSweepController`, attendance module) |
 | `payroll.close_month` | All six month-close endpoints, **including the two reads** (§6.4): the month overview, one company's month, "Release last month" (close-earnings) for one company or for all companies, close fully and challan details. Since step 1i its label reads "Release a company's month (close its earnings) and fully close it; record challan details" (plan §18 AR-14; no new permission) |
@@ -2876,6 +3294,11 @@ result already computed and saved — a `PayrollCredit` row, once saved, is neve
 change and preview, designation switch changes, a deduction type without approval (new, or switched off), and
 masterdata's designation gross pay cap. The six old `payroll_rate.*` / `payroll_setting.*` codes were deleted
 in step 1c (`V70`).
+
+**Step 2a-2 adds no permission code** (plan §18 AS-65). The credit chain and the corrections list use
+`payroll.view_credits`; the correction request endpoints are attendance's: `attendance.manual_entry` (preview and
+submit) and `attendance.approve` (the approver's fresh preview, and approving or rejecting the request in the
+approvals queue), see `docs/attendance-api.md`.
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).
@@ -2984,3 +3407,22 @@ because it may not be what the business actually wants.
     step 1g publish refuses a trial no worker could pass inside the vacancy's working days, see
     `docs/vacancy-api.md`); everyone is ESIC-eligible, saved as provisional, until CA item 3 decides which wage
     counts (question 8 stays with the CA). (§4, §5, §6.5)
+
+16. **Open for the CA: what the salary sheet and the ECR/ESIC file show when a worker's month comes out
+    negative** (plan §18 AS-23; §17 items 28 and 33). Since step 2a-2 a correction counts in the month it is paid
+    in, with signed amounts, and its base difference counts as wages there. So a month that holds little more than
+    a reversal (a day corrected to Absent after its month was released) can give a worker a negative `totalGross`,
+    `wages` or `amount`. The endpoints return what the credits add up to, each month figure rounded on its own (a
+    negative one toward zero, §3); whether a filing may carry a negative figure is for the CA. (§6.5)
+
+17. **Open for the CA: the salary sheet's day count** (plan §18 AS-64; §17 item 28). Since step 2a-2 a date counts
+    only when its `DAY` or `SALARY_DAY` credit paid that month, with its corrections paid that month, nets above
+    zero in **gross** (deductions never drop a day); a date paid only extra pay that month doesn't count; and a
+    correction paid in a later month never adds or removes a day in the earlier month, which never changes. This
+    is the interim register rule until the CA confirms it. (§6.5)
+
+18. **Open for the CA: the ceiling on a correction paid in a later month** (plan §17 item 36; §18 AS-20, AS-43).
+    The corrected day is worked out with the month totals of the original's moment, so an increase is limited by
+    the original month's wage ceiling as it stood then, and again by the month it is paid in; only the second cut
+    is recorded (`CORRECTION_LIMITED`, §6.3). The owner accepted this as the interim rule on 25 Dec 2026, so
+    corrections can be posted before the CA answers. Decreases and reversals are exact either way. (§6.3)

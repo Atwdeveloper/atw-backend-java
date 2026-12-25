@@ -995,7 +995,9 @@ class PayrollCorrectionIntegrationTest {
      * Q13: a whole ₹1,000 day took a ₹100 recurring deduction; corrected to half an hour, the day can't carry ₹100
      * under any wall setting (the half hour's wages are less). The correction takes and refunds no deductions (0 on it,
      * no deduction line, the original keeps its line: refunds aren't automatic yet), warns staff, and raises
-     * DEDUCTION_OVER_WALL on itself.
+     * DEDUCTION_OVER_WALL on itself. The kept deduction is more than the half hour's net, so the worker's October net
+     * (this one day) is now below zero: the correction, which took it there, also gets MONTH_NET_NEGATIVE (step 2a-2,
+     * plan §18 AS-62).
      */
     @Test
     void aDayCorrectedTooSmallForItsDeductions_warnsStaff_andTheCorrectionTakesNoDeductions() {
@@ -1018,7 +1020,8 @@ class PayrollCorrectionIntegrationTest {
         CorrectionRow correction = correctionOf(a, result, original.id());
         assertCorrection(correction, change, halfHour, List.of(original.id()));
         assertThat(deductionLines(correction.credit().id())).as("a correction claims no deduction").isZero();
-        assertThat(fx.anomaliesOn(correction.credit().id())).containsExactly("DEDUCTION_OVER_WALL");
+        assertThat(fx.anomaliesOn(correction.credit().id())).containsExactly("DEDUCTION_OVER_WALL",
+                "MONTH_NET_NEGATIVE");
         assertThat(deductionTotal(original.id())).as("the original keeps its deduction")
                 .isEqualByComparingTo(original.deductions());
     }

@@ -9,9 +9,15 @@
  *       their exit (step 1i, plan §18 AJ-21). Payroll never reads vacancy or attendance itself: they depend on
  *       payroll, not the reverse.</li>
  *   <li><b>Corrections</b> ({@link PayrollCorrectionService}, {@link CorrectionMeta}, {@link CorrectionPreview},
- *       {@link CorrectionResult}): an approved change to a credited day is previewed and then posted as new
- *       CORRECTION credits for the difference, never by changing a saved credit (step 2a, plan §18 AS). The
- *       corrected day travels as a {@link PayrollIngestionRequest}, which may be an absence.</li>
+ *       {@link CorrectionResult}, {@link PostedCorrection}, {@link PostedCorrectionCredit}): an approved change to a
+ *       credited day is previewed and then posted as new CORRECTION credits for the difference, never by changing a
+ *       saved credit (step 2a, plan §18 AS). The corrected day travels as a {@link PayrollIngestionRequest}, which may
+ *       be an absence. What was posted for an approval is read back with
+ *       {@link PayrollCorrectionService#findPosted} (step 2a-2: the approvals queue and a retried approve, plan §18
+ *       AS-58, with attendance's text of what changed, AS-61).</li>
+ *   <li><b>Month net</b> ({@link PayrollMonthNetCheckService}): the nightly re-check of the MONTH_NET_NEGATIVE
+ *       anomaly, one open per worker and payroll month while the month's payable net is below zero (step 2a-2, plan
+ *       §18 AS-62). Attendance's nightly job runs it.</li>
  *   <li><b>Salary release</b> ({@link PayrollSalaryReleaseService}, {@link SalaryReleaseRun}): the nightly job
  *       releases last month's Salary pay on billing day for every company whose month nobody released, and catches
  *       up older months still holding Pending pay (step 1i, plan §18 AJ-20, AR-8).</li>

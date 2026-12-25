@@ -1,34 +1,56 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.StatutoryLineKind;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
 import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.UUID;
 
 /**
  * One credit with everything that explains it (design §20.4, spec §0.2 "every amount can be explained later"): the
- * header ({@link PayrollCreditView}), the versions it used, its earning, statutory and deduction lines, and the
- * snapshot of the settings and facts the engine used. Only the single-credit detail builds this (one query per line
- * table); the list never does.
+ * header ({@link PayrollCreditView}), its correction chain (plan §18 AS-65), the versions it used, its earning,
+ * statutory and deduction lines, and the snapshot of the settings and facts the engine used. Only the single-credit
+ * detail builds this (one query per line table, and at most three for the chain); the list never does.
  *
- * @param credit     the header, exactly as the list shows it
- * @param versions   the rule versions the credit used
- * @param earnings   one line per Pay Structure component paid, in the version's screen order
- * @param statutory  one line per statutory row worked out (a ₹0 line is kept when its note explains it, e.g. capped)
- * @param deductions what each worker deduction actually took from this credit, with its reason (after the walls)
- * @param snapshot   the JSON saved with the credit ({@code payroll_credit.settings_snapshot}): settings, facts,
- *                   statutory versions and eligibility decisions
+ * <p><b>The chain</b> (step 2a-2). A {@link CreditType#CORRECTION} credit shows the correction it was posted under
+ * ({@code correction}: the approval record) and the credit it corrects ({@code original}); an original credit lists
+ * the corrections posted against it ({@code corrections}). Each side leaves the other side's fields empty.</p>
+ *
+ * @param credit              the header, exactly as the list shows it
+ * @param payrollCorrectionId the correction header a CORRECTION credit was posted under; empty for every other credit
+ * @param toRecover           a RELEASED correction with a negative net: pay already released that is owed back (plan
+ *                            §18 AS-10, {@link PayrollCreditView#isToRecover}); always false for an original
+ * @param correction          CORRECTION credits only: the correction's approval record; empty for an original
+ * @param original            CORRECTION credits only: the credit it corrects; empty for an original
+ * @param corrections         original credits only: the CORRECTION credits posted against it, oldest first, an empty
+ *                            list when none; empty ({@code null}) for a correction
+ * @param versions            the rule versions the credit used
+ * @param earnings            one line per Pay Structure component paid, in the version's screen order
+ * @param statutory           one line per statutory row worked out (a ₹0 line is kept when its note explains it, e.g.
+ *                            capped)
+ * @param deductions          what each worker deduction actually took from this credit, with its reason (after the
+ *                            walls)
+ * @param snapshot            the JSON saved with the credit ({@code payroll_credit.settings_snapshot}): settings,
+ *                            facts, statutory versions and eligibility decisions
  */
-public record PayrollCreditDetailView(PayrollCreditView credit, Versions versions, List<EarningLine> earnings,
-                                      List<StatutoryLine> statutory, List<DeductionAmount> deductions,
-                                      JsonNode snapshot) {
+public record PayrollCreditDetailView(PayrollCreditView credit, UUID payrollCorrectionId, boolean toRecover,
+                                      CorrectionHeader correction, OriginalCredit original,
+                                      List<CorrectionCredit> corrections, Versions versions,
+                                      List<EarningLine> earnings, List<StatutoryLine> statutory,
+                                      List<DeductionAmount> deductions, JsonNode snapshot) {
 
     /**
      * The versions a credit used (plan §18 AI-20).
@@ -59,12 +81,61 @@ public record PayrollCreditDetailView(PayrollCreditView credit, Versions version
      * One statutory line. {@code categoryCode}, {@code name}, {@code reportField} and {@code ratePercent} come from the
      * rate row the credit used ({@code statutory_component_rate}), which never changes once in force.
      *
+     * @param lineKind    CALCULATED (worked out by the engine: every line of an original credit, never negative) or
+     *                    CORRECTION (a correction's change on that statutory row, either sign; plan §18 AS)
      * @param reportField where the amount goes in the ECR / ESIC file
-     * @param baseAmount  the wages the rate was applied to
+     * @param baseAmount  the wages the rate was applied to (a CORRECTION line: the change in them)
      * @param note        why the line is what it is (e.g. capped at the ceiling, moved at age 58); usually empty
      */
     public record StatutoryLine(UUID statutoryComponentId, UUID statutoryComponentRateId, String categoryCode,
-                                String name, PaidBy paidBy, String reportField, BigDecimal ratePercent,
-                                BigDecimal baseAmount, BigDecimal amount, String note) {
+                                String name, StatutoryLineKind lineKind, PaidBy paidBy, String reportField,
+                                BigDecimal ratePercent, BigDecimal baseAmount, BigDecimal amount, String note) {
+    }
+
+    /**
+     * The correction a CORRECTION credit was posted under: its approval record ({@code payroll_correction}, plan §18
+     * AS-61, AS-65). Admin names are resolved in one batch through identity's lookup; an admin id that no longer
+     * resolves shows as "Unknown admin".
+     *
+     * @param id                   the correction header (the credit's {@code payrollCorrectionId})
+     * @param attendanceApprovalId the attendance correction request that was approved
+     * @param reason               why the day was corrected, as the maker wrote it
+     * @param changeSummary        what changed, as attendance wrote it (times in IST, e.g. "Check-out 17:00 → 18:00");
+     *                             empty for a header written without one
+     * @param requestedByAdminId   the maker (empty only when that admin was deleted)
+     * @param requestedBy          the maker, resolved for display; empty when {@code requestedByAdminId} is
+     * @param approvedByAdminId    the checker (the maker too for a self-approval)
+     * @param approvedBy           the checker, resolved for display; empty when {@code approvedByAdminId} is
+     * @param selfApproved         the maker approved it themselves when submitting (allowed only when no other admin
+     *                             could approve and the change was small, plan §18 AS-55)
+     * @param postedAt             when the correction was posted (the header's creation time)
+     */
+    public record CorrectionHeader(UUID id, UUID attendanceApprovalId, String reason, String changeSummary,
+                                   UUID requestedByAdminId, ActorRef requestedBy, UUID approvedByAdminId,
+                                   ActorRef approvedBy, boolean selfApproved, Instant postedAt) {
+    }
+
+    /**
+     * The original credit a CORRECTION credit corrects (never another correction).
+     *
+     * @param creditDate   the day worked
+     * @param payrollMonth the month the original is paid in
+     * @param status       the original's money state
+     */
+    public record OriginalCredit(UUID id, CreditType creditType, LocalDate creditDate, YearMonth payrollMonth,
+                                 PayrollCreditStatus status, BigDecimal grossAmount, BigDecimal netAmount) {
+    }
+
+    /**
+     * One CORRECTION credit posted against an original. Its amounts are the signed changes (6 decimals).
+     *
+     * @param payrollCorrectionId the correction header it was posted under
+     * @param payrollMonth        the month the correction is paid in (never before the original's)
+     * @param toRecover           a RELEASED correction with a negative net (plan §18 AS-10)
+     * @param createdAt           when it was posted
+     */
+    public record CorrectionCredit(UUID id, UUID payrollCorrectionId, YearMonth payrollMonth,
+                                   PayrollCreditStatus status, BigDecimal grossAmount, BigDecimal netAmount,
+                                   boolean toRecover, Instant createdAt) {
     }
 }

@@ -17,9 +17,14 @@ public record SalarySheetRowResponse(
         UUID workerId,
         String workerCode,
         String workerName,
-        @Schema(description = "The number of distinct work dates among the credits paid this month (a worked "
-                + "week-off's two credits are one day). Days of an earlier month paid this month (credited after that "
-                + "month's full close) count too, so it can exceed the days in the month.")
+        @Schema(description = "The days counted this month: a date counts only when the worker has a DAY or "
+                + "SALARY_DAY credit for it paid this month and that credit plus its corrections paid this month nets "
+                + "above zero in gross. A day corrected to Absent drops out; a date whose only credit paid this month "
+                + "is extra pay (e.g. overtime approved a month late) doesn't count; a worked week-off is one day. A "
+                + "correction paid in a later month never adds or removes a day here (a closed month never changes; "
+                + "the later month shows the money only). Days of an earlier month paid this month (credited after "
+                + "that month's full close) count too, so it can exceed the days in the month. Interim rule, for the "
+                + "CA to confirm.")
         int creditDaysCount,
         BigDecimal totalGross,
         @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used.")

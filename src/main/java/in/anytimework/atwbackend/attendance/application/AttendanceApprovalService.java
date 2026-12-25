@@ -11,6 +11,8 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCorrectionService;
+import in.anytimework.atwbackend.payroll.application.lookup.PostedCorrection;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -26,6 +28,7 @@ import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -41,6 +44,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -51,6 +55,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -74,11 +79,21 @@ import java.util.stream.Collectors;
  * week-off extra, units pay 0 (AN-4). A rejected manual entry on a week-off date makes it an unworked week-off: no
  * absence, a Salary paid day off (plan §18 AP-3). A forgotten check-out can't be rejected (MS §0.4).</p>
  *
- * <p><b>Credited days (step 1h-3, plan §18 AP-6).</b> On a day payroll has already credited, only overtime and week-off
- * work ({@link ApprovalSubject#extraPayOnly()}) can still be decided: each pays only its own extra credit, or none, and
- * changes no attendance fact. Any other request is refused with 422 {@value DayCreditedException#DAY_CREDITED},
- * checked after locking the day and then the request (approve, reject and each bulk item alike). A decision that leaves
- * the day final has payroll credit it right after the commit (AP-4).</p>
+ * <p><b>Credited days (step 1h-3, plan §18 AP-6).</b> On a day payroll has already credited, only overtime, week-off
+ * work and correction requests ({@link ApprovalSubject#decidableOnCreditedDay()}) can still be decided: overtime and
+ * week-off work pay only their own extra credit, or none, and change no attendance fact. Any other request is refused
+ * with 422 {@value DayCreditedException#DAY_CREDITED}, checked after locking the day and then the request (approve,
+ * reject and each bulk item alike). A decision that leaves the day final has payroll credit it right after the commit
+ * (AP-4).</p>
+ *
+ * <p><b>Correction requests (step 2a-2, plan §18 AS-44, AS-57, AS-58).</b> A {@link ApprovalSubject#CORRECTION} is
+ * opened by {@link AttendanceCorrectionService} and decided here, by a DIFFERENT admin than its maker. Approving it
+ * needs the fingerprint of the preview the checker reviewed; {@link AttendanceCorrectionService#approveLocked} then
+ * writes the facts, posts the CORRECTION credits through payroll, marks it approved, sends the day event and moves the
+ * settled mark back, all in this transaction (a 409 when the amounts changed since that preview rolls everything back).
+ * Approving one that is already approved answers with what was posted and writes nothing (AS-58). Rejecting one only
+ * records the rejection and its reason (AS-13). Bulk approval refuses every correction request item by item, and billing
+ * day never approves one (AS-17).</p>
  *
  * <p><b>Locking.</b> Approve and reject lock the day's {@code attendance} row first, then the decision - the order every
  * writer uses, so two admins deciding the same day queue up instead of racing.</p>
@@ -99,6 +114,16 @@ public class AttendanceApprovalService {
 
     static final String UNEXPECTED_ERROR = "Unexpected error; see the server logs.";
 
+    /** The 400 for a correction request approved without the fingerprint of the preview reviewed (AS-56, AS-57). */
+    static final String CORRECTION_FINGERPRINT_REQUIRED = "A correction is approved with the fingerprint of the preview "
+            + "you reviewed (fingerprint).";
+
+    /** Bulk approval's item error for a correction request (AS-57): each is approved after reviewing its amounts. */
+    static final String CORRECTION_NOT_IN_BULK = "A correction request is approved on its own, after reviewing its "
+            + "amounts: open it and approve it.";
+
+    private static final Pattern FINGERPRINT = Pattern.compile(AttendanceApproval.FINGERPRINT_PATTERN);
+
     private static final Sort OLDEST_FIRST = Sort.by(Sort.Order.asc("requestedAt"), Sort.Order.asc("id"));
 
     private final AttendanceApprovalRepository approvalRepository;
@@ -110,6 +135,13 @@ public class AttendanceApprovalService {
     private final VacancyAssignmentLookupService assignmentLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
+    /** Payroll's posted corrections, read once per page of the queue (AS-58). */
+    private final PayrollCorrectionService payrollCorrections;
+    /**
+     * Applies an approved correction request. Looked up when first needed rather than injected, because the correction
+     * service answers its submit with this service's queue item: the two depend on each other.
+     */
+    private final ObjectProvider<AttendanceCorrectionService> correctionService;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
@@ -118,6 +150,8 @@ public class AttendanceApprovalService {
                                      AttendanceService attendanceService, CreditedDayLock creditedDayLock,
                                      VacancyAssignmentLookupService assignmentLookup,
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
+                                     PayrollCorrectionService payrollCorrections,
+                                     ObjectProvider<AttendanceCorrectionService> correctionService,
                                      Clock clock, PlatformTransactionManager transactionManager) {
         this.approvalRepository = approvalRepository;
         this.approvals = approvals;
@@ -128,6 +162,8 @@ public class AttendanceApprovalService {
         this.assignmentLookup = assignmentLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
+        this.payrollCorrections = payrollCorrections;
+        this.correctionService = correctionService;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -204,18 +240,37 @@ public class AttendanceApprovalService {
     }
 
     /**
+     * {@link #approve(UUID, UUID, Integer, BigDecimal, Instant, String)} without a fingerprint: every request but a
+     * correction request, which is approved only with the fingerprint of the preview reviewed (400 without it).
+     */
+    @Transactional
+    public AttendanceApprovalQueueItem approve(UUID approvalId, UUID adminId, Integer approvedMinutes,
+                                               BigDecimal approvedUnits, Instant checkOutAt) {
+        return approve(approvalId, adminId, approvedMinutes, approvedUnits, checkOutAt, null);
+    }
+
+    /**
      * Approves a pending request. The optional figures must match its subject (anything else is refused with 400):
      * {@code approvedMinutes} for overtime (1 to the minutes recorded; default all of them - reject it to pay none),
      * {@code approvedUnits} for units (0 to the units recorded; default all of them), and {@code checkOutAt} for a
      * forgotten check-out (between the check-in and its limit - the shift end, or the moment the assignment ended when
      * that came earlier, plan §18 AO-Q3; default the check-out as pre-filled; a change is logged). On a day payroll has
-     * already credited only overtime (for fewer minutes too) and week-off work can be approved; any other request is
-     * refused with 422 {@value DayCreditedException#DAY_CREDITED} (plan §18 AP-6).
+     * already credited only overtime (for fewer minutes too), week-off work and correction requests can be approved; any
+     * other request is refused with 422 {@value DayCreditedException#DAY_CREDITED} (plan §18 AP-6).
+     *
+     * <p>A correction request (step 2a-2) is approved as it was submitted, so it takes none of the figures, and
+     * {@code fingerprint} is required: the fingerprint of the preview the checker reviewed (400 without it, AS-56).
+     * {@link AttendanceCorrectionService#approveLocked} applies it in this transaction; payroll refuses with 409 when the
+     * amounts changed since that preview, and nothing is written. Approving a correction request already APPROVED or
+     * SELF_APPROVED answers with the same queue item, what was posted read back from payroll, and writes nothing
+     * (AS-58); one rejected, cancelled or replaced by a newer correction of the day gets the usual 422.
+     * {@code fingerprint} on any other subject is refused with 400.</p>
      */
     @Transactional
     public AttendanceApprovalQueueItem approve(UUID approvalId, UUID adminId, Integer approvedMinutes,
-                                               BigDecimal approvedUnits, Instant checkOutAt) {
-        Decided decided = approveLocked(approvalId, adminId, approvedMinutes, approvedUnits, checkOutAt);
+                                               BigDecimal approvedUnits, Instant checkOutAt, String fingerprint) {
+        Decided decided = approveLocked(approvalId, adminId, approvedMinutes, approvedUnits, checkOutAt, fingerprint,
+                Purpose.APPROVE);
         return queueItem(decided);
     }
 
@@ -226,9 +281,10 @@ public class AttendanceApprovalService {
      * toward the auto-exit run of unexcused absences; on one of the assignment's week-off dates it makes the day an
      * unworked week-off instead ({@code WEEK_OFF}: no absence, nothing toward the auto-exit run, a Salary paid day off,
      * plan §18 AP-3). A manual entry whose day has a face-verified check-out can't be rejected: the worker was there
-     * (correct it with a new entry instead, plan §18 AO-17). On a day payroll has already credited only overtime and
-     * week-off work can be rejected; any other request is refused with 422
-     * {@value DayCreditedException#DAY_CREDITED} (AP-6).
+     * (correct it with a new entry instead, plan §18 AO-17). A rejected correction request changes nothing: the day
+     * keeps its credited facts and pay, and the request keeps the reason (step 2a-2, AS-13); the day isn't offered to
+     * payroll again. On a day payroll has already credited only overtime, week-off work and correction requests can be
+     * rejected; any other request is refused with 422 {@value DayCreditedException#DAY_CREDITED} (AP-6).
      */
     @Transactional
     public AttendanceApprovalQueueItem reject(UUID approvalId, UUID adminId, String reason) {
@@ -239,7 +295,7 @@ public class AttendanceApprovalService {
         if (stripped.length() > MAX_REASON_LENGTH) {
             throw new ValidationException("The reason can be at most " + MAX_REASON_LENGTH + " characters.");
         }
-        Decided locked = lockForDecision(approvalId, Decider.admin(adminId));
+        Decided locked = lockForDecision(approvalId, Decider.admin(adminId), Purpose.REJECT);
         AttendanceApproval decision = locked.decision();
         if (!decision.getSubject().rejectable()) {
             throw new BusinessRuleException("A forgotten check-out can't be rejected: approve it, moving the check-out "
@@ -257,6 +313,10 @@ public class AttendanceApprovalService {
         Instant now = clock.instant();
         decision.reject(adminId, now, stripped);
         approvalRepository.save(decision);
+        if (decision.isCorrection()) {
+            // AS-13: the day keeps its credited facts and pay; nothing follows a rejected correction.
+            return queueItem(locked);
+        }
         if (decision.getSubject() == ApprovalSubject.MANUAL_ENTRY) {
             rejectManualEntry(day, locked.assignment(), now);
         }
@@ -267,7 +327,8 @@ public class AttendanceApprovalService {
     /**
      * Approves several requests as they stand (overtime and units in full, a forgotten check-out as pre-filled), each
      * in its own transaction: one that fails (already decided, the admin's own request, a day already credited to
-     * payroll, ...) is reported with its message and the others still go through.
+     * payroll, ...) is reported with its message and the others still go through. A correction request always fails
+     * with {@value #CORRECTION_NOT_IN_BULK} (AS-57): each is approved with the fingerprint of the amounts reviewed.
      */
     public BulkActionResult bulkApprove(List<UUID> approvalIds, UUID adminId) {
         if (approvalIds == null || approvalIds.isEmpty()) {
@@ -281,7 +342,7 @@ public class AttendanceApprovalService {
         for (UUID approvalId : new LinkedHashSet<>(approvalIds)) {
             try {
                 requiresNewTransaction.executeWithoutResult(status ->
-                        approveLocked(approvalId, adminId, null, null, null));
+                        approveLocked(approvalId, adminId, null, null, null, null, Purpose.BULK_APPROVE));
                 successCount++;
             } catch (ApplicationException e) {
                 failures.add(new BulkActionFailure(approvalId, e.getMessage()));
@@ -294,11 +355,23 @@ public class AttendanceApprovalService {
     }
 
     private Decided approveLocked(UUID approvalId, UUID adminId, Integer approvedMinutes, BigDecimal approvedUnits,
-                                  Instant checkOutAt) {
-        Decided locked = lockForDecision(approvalId, Decider.admin(adminId));
+                                  Instant checkOutAt, String fingerprint, Purpose purpose) {
+        Decided locked = lockForDecision(approvalId, Decider.admin(adminId), purpose);
+        if (locked.alreadyApproved()) {
+            return locked; // AS-58: a retried approval of a correction request; nothing is written
+        }
         AttendanceApproval decision = locked.decision();
+        if (fingerprint != null && !decision.isCorrection()) {
+            throw new ValidationException(doesNotApply("fingerprint", decision));
+        }
         Instant now = clock.instant();
         switch (decision.getSubject()) {
+            case CORRECTION -> {
+                approveCorrection(locked, adminId, approvedMinutes, approvedUnits, checkOutAt, fingerprint);
+                // The correction service saved the decision, sent the day event when it may (AS-33, AS-54) and
+                // followed up; nothing more to do here.
+                return locked;
+            }
             case OVERTIME -> {
                 requireNone(decision, approvedUnits, "approvedUnits", checkOutAt, "checkOutAt");
                 int requested = decision.getRequestedMinutes();
@@ -328,10 +401,7 @@ public class AttendanceApprovalService {
                 decision.approve(adminId, now, null, null);
             }
             default -> {
-                if (approvedMinutes != null || approvedUnits != null || checkOutAt != null) {
-                    throw new ValidationException("A " + decision.getSubject() + " request is approved as it is: "
-                            + "approvedMinutes, approvedUnits and checkOutAt don't apply.");
-                }
+                requireAsItIs(decision, approvedMinutes, approvedUnits, checkOutAt);
                 decision.approve(adminId, now, null, null);
             }
         }
@@ -341,13 +411,41 @@ public class AttendanceApprovalService {
     }
 
     /**
-     * Locks the request's day, then the request (the order every writer uses), and checks it may be decided now: it must
-     * still be pending, the day must not be credited to payroll yet unless the request is overtime or week-off work
-     * (plan §18 AP-6, read under both locks), and a maker never decides their own request (except a forgotten check-out
-     * flag). The system (billing day) passes every check an admin passes except the last two that are about a person:
-     * it needs no signed-in admin and is nobody's maker.
+     * A pending correction request approved by a checker (step 2a-2, plan §18 AS-56, AS-57): exactly as it was
+     * submitted, so it takes no figures, and only with the fingerprint of the preview the checker reviewed (both 400).
+     * {@link AttendanceCorrectionService#approveLocked} does the rest under the locks already held: it checks the day
+     * again, writes the facts, posts the CORRECTION credits (409 when the amounts changed since that preview), marks the
+     * request approved, sends the day event and follows up, in this transaction.
      */
-    private Decided lockForDecision(UUID approvalId, Decider decider) {
+    private void approveCorrection(Decided locked, UUID adminId, Integer approvedMinutes, BigDecimal approvedUnits,
+                                   Instant checkOutAt, String fingerprint) {
+        AttendanceApproval decision = locked.decision();
+        requireAsItIs(decision, approvedMinutes, approvedUnits, checkOutAt);
+        if (fingerprint == null) {
+            throw new ValidationException(CORRECTION_FINGERPRINT_REQUIRED);
+        }
+        if (!FINGERPRINT.matcher(fingerprint).matches()) {
+            // The request's own @Pattern, checked here too: payroll would refuse a malformed one with a 500.
+            throw new ValidationException("fingerprint must be the 64 lower-case hexadecimal characters of the "
+                    + "preview you reviewed.");
+        }
+        correctionService.getObject().approveLocked(decision, locked.day(), locked.assignment(), adminId, fingerprint,
+                false);
+    }
+
+    /**
+     * Locks the request's day, then the request (the order every writer uses), and checks it may be decided now: it must
+     * still be pending, the day must not be credited to payroll yet unless the request may be decided on a credited day
+     * (overtime, week-off work and correction requests, plan §18 AP-6, AS-57; read under both locks), and a maker never
+     * decides their own request (except a forgotten check-out flag). The system (billing day) passes every check an
+     * admin passes except the last two that are about a person: it needs no signed-in admin and is nobody's maker.
+     *
+     * <p>A correction request (step 2a-2) has two rules of its own, checked first, right after the locks: bulk approval
+     * refuses it (AS-57), and approving the day's current one when it is already APPROVED or SELF_APPROVED returns it
+     * marked {@link Decided#alreadyApproved()} instead of refusing it (AS-58). No day lock is taken: deciding inserts no
+     * attendance row, and the global order allows the row, then the request, then payroll's locks.</p>
+     */
+    private Decided lockForDecision(UUID approvalId, Decider decider, Purpose purpose) {
         if (!decider.system() && decider.adminId() == null) {
             throw new BusinessRuleException("Only a signed-in admin can decide attendance requests.");
         }
@@ -357,12 +455,22 @@ public class AttendanceApprovalService {
                 .orElseThrow(() -> new ResourceNotFoundException("Attendance record not found"));
         AttendanceApproval decision = approvalRepository.findByIdForUpdate(approvalId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attendance request not found"));
+        if (decision.isCorrection() && purpose == Purpose.BULK_APPROVE) {
+            throw new BusinessRuleException(CORRECTION_NOT_IN_BULK);
+        }
+        if (decision.isCorrection() && purpose == Purpose.APPROVE && decision.isCurrent()
+                && approvedByAPerson(decision)) {
+            // A retried approval answers with what was posted (AS-58); a rejected, cancelled or replaced (superseded by
+            // a newer correction of the day) one still gets the refusal below.
+            return new Decided(decision, day, assignmentLookup.get(day.getVacancyApplicationId()), true);
+        }
         if (!decision.isPending()) {
             throw new BusinessRuleException("This request is no longer waiting for a decision (it is "
                     + decision.getStatus() + ").");
         }
-        if (!decision.getSubject().extraPayOnly()) {
-            // Overtime and week-off work pay only their own extra credit: they can still be decided on a credited day.
+        if (!decision.getSubject().decidableOnCreditedDay()) {
+            // Overtime and week-off work pay only their own extra credit, and a correction exists only for a credited
+            // day: they can still be decided on one.
             creditedDayLock.requireNotCredited(day.getVacancyApplicationId(), day.getAttendanceDate(),
                     LockedEdit.DECISION);
         }
@@ -371,7 +479,12 @@ public class AttendanceApprovalService {
             throw new BusinessRuleException("You made this request, so a different admin must decide it.");
         }
         VacancyAssignmentSummary assignment = assignmentLookup.get(day.getVacancyApplicationId());
-        return new Decided(decision, day, assignment);
+        return new Decided(decision, day, assignment, false);
+    }
+
+    /** Approved by an admin, or by its maker at submit: the two ways a correction request is approved (AS-58). */
+    private static boolean approvedByAPerson(AttendanceApproval decision) {
+        return decision.getStatus() == ApprovalStatus.APPROVED || decision.getStatus() == ApprovalStatus.SELF_APPROVED;
     }
 
     /**
@@ -382,7 +495,8 @@ public class AttendanceApprovalService {
      * saved as {@code SYSTEM_APPROVED}. Each request goes the way an admin's approval goes, with the system as the
      * decider ({@link #lockForDecision}): its day and then the request are locked, it must still be pending, a day
      * already credited to payroll refuses all but overtime and week-off work (AP-6), and a day left final is credited
-     * right after the commit (AP-4). Never a bulk UPDATE.
+     * right after the commit (AP-4). Never a bulk UPDATE. Correction requests are never on the list (AS-17): their day
+     * is already paid, and a person approves them after reviewing their amounts.
      *
      * <p>Each request in its own transaction: one that can't be approved any more (decided after the list was read, a
      * credited day) is skipped and logged, one that fails unexpectedly is logged with its error, and the others still
@@ -412,7 +526,12 @@ public class AttendanceApprovalService {
     /** One request approved by the system, in its own transaction (see {@link #systemApprovePending}). */
     void systemApprove(UUID approvalId) {
         requiresNewTransaction.executeWithoutResult(status -> {
-            Decided locked = lockForDecision(approvalId, Decider.SYSTEM);
+            Decided locked = lockForDecision(approvalId, Decider.SYSTEM, Purpose.SYSTEM_APPROVE);
+            if (!locked.decision().getSubject().systemApprovable()) {
+                // Never on the work list (AS-17); refused here too, as the entity and V84's CHECK do.
+                throw new IllegalStateException("A " + locked.decision().getSubject()
+                        + " request is never approved by the system");
+            }
             locked.decision().systemApprove(clock.instant());
             approvalRepository.save(locked.decision());
             attendanceService.publishIfFinal(locked.day(), locked.assignment()); // plan §18 AP-4
@@ -462,20 +581,45 @@ public class AttendanceApprovalService {
     private static void requireNone(AttendanceApproval decision, Object first, String firstName, Object second,
                                     String secondName) {
         if (first != null || second != null) {
-            throw new ValidationException((first != null ? firstName : secondName) + " doesn't apply to "
-                    + (decision.getSubject() == ApprovalSubject.OVERTIME ? "an " : "a ") + decision.getSubject()
-                    + " request.");
+            throw new ValidationException(doesNotApply(first != null ? firstName : secondName, decision));
         }
+    }
+
+    /** A request approved exactly as it stands takes none of the figures (400 otherwise). */
+    private static void requireAsItIs(AttendanceApproval decision, Integer approvedMinutes, BigDecimal approvedUnits,
+                                      Instant checkOutAt) {
+        if (approvedMinutes != null || approvedUnits != null || checkOutAt != null) {
+            throw new ValidationException("A " + decision.getSubject() + " request is approved as it is: "
+                    + "approvedMinutes, approvedUnits and checkOutAt don't apply.");
+        }
+    }
+
+    /** The 400 for a field sent with a request of another subject: "field doesn't apply to a SUBJECT request." */
+    private static String doesNotApply(String field, AttendanceApproval decision) {
+        return field + " doesn't apply to " + (decision.getSubject() == ApprovalSubject.OVERTIME ? "an " : "a ")
+                + decision.getSubject() + " request.";
     }
 
     // --------------------------------------------------------------------------------------------- queue items
 
     private AttendanceApprovalQueueItem queueItem(Decided decided) {
-        return queueItems(List.of(decided.decision()), Map.of(decided.day().getId(), decided.day()),
-                Map.of(decided.assignment().vacancyApplicationId(), decided.assignment())).getFirst();
+        return queueItem(decided.decision(), decided.day(), decided.assignment());
     }
 
-    /** Queue items for a page of decisions: the days, assignments, workers and admin names read once per page. */
+    /**
+     * One request's queue item, from its day and assignment already read (under the caller's locks). Package-private
+     * for {@link AttendanceCorrectionService}, which answers a submitted correction request with it (step 2a-2).
+     */
+    AttendanceApprovalQueueItem queueItem(AttendanceApproval decision, Attendance day,
+                                          VacancyAssignmentSummary assignment) {
+        return queueItems(List.of(decision), Map.of(day.getId(), day),
+                Map.of(assignment.vacancyApplicationId(), assignment)).getFirst();
+    }
+
+    /**
+     * Queue items for a page of decisions: the days, assignments, workers, admin names and posted corrections read
+     * once per page.
+     */
     private List<AttendanceApprovalQueueItem> queueItems(List<AttendanceApproval> decisions) {
         if (decisions.isEmpty()) {
             return List.of();
@@ -494,7 +638,9 @@ public class AttendanceApprovalService {
                 assignments.values().stream().map(VacancyAssignmentSummary::workerId).distinct().toList());
         Set<UUID> adminIds = AttendanceApprovals.adminIds(decisions);
         Map<UUID, String> names = adminIds.isEmpty() ? Map.of() : adminActorLookup.findNames(adminIds);
+        Map<UUID, PostedCorrection> posted = postedCorrections(decisions);
         Instant now = clock.instant();
+        LocalDate today = LocalDate.now(clock);
         return decisions.stream().map(d -> {
             Attendance day = days.get(d.getAttendanceId());
             VacancyAssignmentSummary assignment = day != null ? assignments.get(day.getVacancyApplicationId()) : null;
@@ -513,12 +659,57 @@ public class AttendanceApprovalService {
                     day != null ? day.getCheckOutAt() : null,
                     day != null && day.isCheckOutPrefilled(),
                     day != null ? day.getOvertimeMinutes() : null,
-                    day != null ? day.getUnitsCompleted() : null);
+                    day != null ? day.getUnitsCompleted() : null,
+                    correctionView(d, day, today, posted));
         }).toList();
     }
 
-    /** A request locked for its decision, with its day and the day's assignment. */
-    private record Decided(AttendanceApproval decision, Attendance day, VacancyAssignmentSummary assignment) {
+    /**
+     * What payroll posted for the approved correction requests among {@code decisions} (AS-58), read in ONE call for the
+     * whole page, and not at all when the page has none.
+     */
+    private Map<UUID, PostedCorrection> postedCorrections(List<AttendanceApproval> decisions) {
+        List<UUID> approvedCorrectionIds = decisions.stream()
+                .filter(d -> d.isCorrection() && approvedByAPerson(d))
+                .map(AttendanceApproval::getId)
+                .toList();
+        return approvedCorrectionIds.isEmpty() ? Map.of() : payrollCorrections.findPosted(approvedCorrectionIds);
+    }
+
+    /**
+     * A correction request's details for its queue item: its stored facts and amounts, how old its day is (whole days
+     * from the day to today, in IST, AS-19), and what payroll posted for it once approved. Null for every other
+     * subject, and for a day no longer found (as the item's other day fields are).
+     */
+    private static CorrectionRequestView correctionView(AttendanceApproval decision, Attendance day, LocalDate today,
+                                                        Map<UUID, PostedCorrection> posted) {
+        if (!decision.isCorrection() || day == null) {
+            return null;
+        }
+        return CorrectionRequestView.of(decision, ChronoUnit.DAYS.between(day.getAttendanceDate(), today),
+                posted.get(decision.getId()));
+    }
+
+    /**
+     * A request locked for its decision, with its day and the day's assignment.
+     *
+     * @param alreadyApproved a correction request approved before (a retried approval, AS-58): answered as it stands,
+     *                        nothing written
+     */
+    private record Decided(AttendanceApproval decision, Attendance day, VacancyAssignmentSummary assignment,
+                           boolean alreadyApproved) {
+    }
+
+    /**
+     * What a request is locked for: each has its own rules for a correction request (step 2a-2) - only
+     * {@link #APPROVE} may answer one already approved (AS-58), {@link #BULK_APPROVE} refuses it (AS-57), and
+     * {@link #SYSTEM_APPROVE} never gets one (AS-17).
+     */
+    private enum Purpose {
+        APPROVE,
+        BULK_APPROVE,
+        REJECT,
+        SYSTEM_APPROVE
     }
 
     /** Who decides a request: a signed-in admin, or the system on billing day (plan §18 AL-7). */

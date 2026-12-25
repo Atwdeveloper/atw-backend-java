@@ -667,9 +667,18 @@ public class AttendanceService {
      * Package-private: {@link AttendanceDayCreditor} hands it to payroll with each worked day.
      */
     long minutesInShift(VacancyAssignmentSummary assignment, Attendance row) {
-        int graceMinutes = settingService.getEffective(assignment.companyId(), row.getAttendanceDate()).graceMinutes();
-        return ShiftPresence.minutesInShift(row.getCheckInAt(), row.getCheckOutAt(), row.getAttendanceDate(),
-                assignment.shiftStartTime(), assignment.shiftEndTime(), graceMinutes, clock.getZone());
+        return minutesInShift(assignment, row.getAttendanceDate(), row.getCheckInAt(), row.getCheckOutAt());
+    }
+
+    /**
+     * {@link #minutesInShift(VacancyAssignmentSummary, Attendance)} for the shift of {@code date} worked from
+     * {@code checkIn} to {@code checkOut}, given as times rather than a row (payroll redesign step 2a-2, plan §18 AS-50):
+     * the row version reads its times and asks this, so a day's corrected times are measured exactly as its saved ones.
+     */
+    long minutesInShift(VacancyAssignmentSummary assignment, LocalDate date, Instant checkIn, Instant checkOut) {
+        int graceMinutes = settingService.getEffective(assignment.companyId(), date).graceMinutes();
+        return ShiftPresence.minutesInShift(checkIn, checkOut, date, assignment.shiftStartTime(),
+                assignment.shiftEndTime(), graceMinutes, clock.getZone());
     }
 
     /**
@@ -927,6 +936,18 @@ public class AttendanceService {
                                       ZoneId zone) {
         Instant scheduledEnd = ShiftWindow.endAt(attendanceDate, assignment.shiftStartTime(), assignment.shiftEndTime(), zone);
         return checkInAt != null && checkInAt.isAfter(scheduledEnd) ? checkInAt : scheduledEnd;
+    }
+
+    /**
+     * The whole minutes from where overtime starts counting ({@link #overtimeCountsFrom}) to {@code checkOutAt}, 0 when
+     * the check-out is earlier: the most overtime a day worked from {@code checkInAt} to {@code checkOutAt} can pay.
+     * Package-private and static: {@link AttendanceDayCreditor} caps paid overtime with it, and a correction's overtime
+     * minutes may be no more than it (payroll redesign step 2a-2, plan §18 AS-50).
+     */
+    static long minutesAfterShiftEnd(Instant checkInAt, Instant checkOutAt, LocalDate attendanceDate,
+                                     VacancyAssignmentSummary assignment, ZoneId zone) {
+        Instant overtimeFrom = overtimeCountsFrom(checkInAt, attendanceDate, assignment, zone);
+        return Math.max(0, Duration.between(overtimeFrom, checkOutAt).toMinutes());
     }
 
     /**

@@ -4,6 +4,8 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorType;
@@ -68,6 +70,13 @@ class AttendanceApprovalsTest {
                     Instant.parse("2026-12-01T03:30:00Z"), Instant.parse("2026-12-01T12:30:00Z"), requestedAt);
             case OVERTIME -> AttendanceApproval.overtime(attendanceId, 90, null, requestedAt);
             case UNITS -> AttendanceApproval.units(attendanceId, new BigDecimal("12.50"), makerAdminId, requestedAt);
+            case CORRECTION -> AttendanceApproval.correction(attendanceId, makerAdminId,
+                    new CorrectionFacts(null, Instant.parse("2026-12-01T03:30:00Z"),
+                            Instant.parse("2026-12-01T13:30:00Z"), null, null, false),
+                    CorrectionFacts.prior(AttendanceStatus.PRESENT, Instant.parse("2026-12-01T03:30:00Z"),
+                            Instant.parse("2026-12-01T12:30:00Z"), null, 0),
+                    "The worker stayed until 19:00.", "ab".repeat(32), new BigDecimal("55.555556"),
+                    new BigDecimal("55.555556"), requestedAt);
             default -> AttendanceApproval.request(attendanceId, subject, null, requestedAt);
         };
     }
@@ -298,6 +307,33 @@ class AttendanceApprovalsTest {
                 rejected(ApprovalSubject.OVERTIME)))).isFalse();
         assertThat(AttendanceApprovals.anyPending(List.of(approved(ApprovalSubject.LATE_ARRIVAL),
                 pending(ApprovalSubject.OVERTIME)))).isTrue();
+    }
+
+    @Test
+    void anyPending_andDayHeld_ignoreAPendingCorrection() {
+        // Payroll redesign step 2a-2 (AS-57): the day it corrects is paid the same with or without it.
+        assertThat(AttendanceApprovals.anyPending(List.of(pending(ApprovalSubject.CORRECTION)))).isFalse();
+        assertThat(AttendanceApprovals.dayHeld(List.of(pending(ApprovalSubject.CORRECTION)))).isFalse();
+        assertThat(AttendanceApprovals.anyPending(List.of(pending(ApprovalSubject.CORRECTION),
+                pending(ApprovalSubject.WEEK_OFF_WORK)))).isTrue();
+    }
+
+    @Test
+    void pendingOtherThanCorrection_areTheCurrentDecisionsStillWaiting_oldestFirst_withoutTheCorrection() {
+        // AS-49: a correction waits for these to be decided first.
+        AttendanceApproval overtime = pending(ApprovalSubject.OVERTIME, REQUESTED_AT.plus(Duration.ofHours(1)));
+        AttendanceApproval units = pending(ApprovalSubject.UNITS, REQUESTED_AT);
+        AttendanceApproval correction = pending(ApprovalSubject.CORRECTION);
+        AttendanceApproval decided = approved(ApprovalSubject.LATE_ARRIVAL);
+        AttendanceApproval replaced = pending(ApprovalSubject.NORMAL_DAY);
+        replaced.supersede(NOW);
+        List<AttendanceApproval> current = List.of(overtime, correction, decided, units, replaced);
+
+        assertThat(AttendanceApprovals.pendingOtherThanCorrection(current)).containsExactly(units, overtime);
+        assertThat(AttendanceApprovals.pendingOtherThanCorrection(List.of(correction, decided))).isEmpty();
+
+        when(repository.findByAttendanceIdAndSupersededAtIsNull(attendanceId)).thenReturn(List.of(correction, units));
+        assertThat(approvals.pendingOtherThanCorrection(attendanceId)).containsExactly(units);
     }
 
     @ParameterizedTest

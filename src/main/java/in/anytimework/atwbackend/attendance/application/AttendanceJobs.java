@@ -1,6 +1,8 @@
 package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
@@ -14,6 +16,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
@@ -38,9 +41,13 @@ import java.util.function.Supplier;
  *       by the system (AL-7); then the payroll walk ({@link PayrollCreditSweepService#runSweep}): the close-out
  *       (absences, day-1 no-show, auto-exit), Salary week-offs, trial release and forfeit, the release of a departed
  *       Salary worker's pay, crediting what the events left behind, settling. That is everything "retry now" did by
- *       hand. Last, the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
+ *       hand. Then the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
  *       {@link PayrollSalaryReleaseService#releaseDue}): from billing day on, last month is released for every
- *       company whose month nobody has released yet, and any older month still holding Pending pay too.</li>
+ *       company whose month nobody has released yet, and any older month still holding Pending pay too. Last, the
+ *       month-net re-check (payroll redesign step 2a-2, plan §18 AS-62; {@link PayrollMonthNetCheckService#recheck}):
+ *       every open MONTH_NET_NEGATIVE anomaly and every worker-month credited or changed in the last two days is
+ *       checked again,
+ *       so an anomaly two postings at the same moment left out of date is raised or resolved.</li>
  * </ul>
  *
  * <p>The nightly job never fully closes a month: a full close can't be undone, so it stays an admin action. It
@@ -73,12 +80,19 @@ public class AttendanceJobs {
     /** A month as the summaries name it, for example {@code November 2026}. */
     private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
 
+    /**
+     * How far back the month-net re-check looks for credited worker-months (plan §18 AS-62: "every worker-month that got
+     * a credit in the last two days"): two nights, so one missed night is still covered.
+     */
+    static final Duration MONTH_NET_LOOKBACK = Duration.ofDays(2);
+
     private final AttendanceRepository attendances;
     private final AttendanceService attendanceService;
     private final LeaveApplicationService leaveService;
     private final AttendanceApprovalService approvalService;
     private final PayrollCreditSweepService sweepService;
     private final PayrollSalaryReleaseService salaryReleaseService;
+    private final PayrollMonthNetCheckService monthNetCheckService;
     private final PayrollSettingLookup payrollSettingLookup;
     private final ScheduledJobRunner runner;
     private final Clock clock;
@@ -86,13 +100,15 @@ public class AttendanceJobs {
     public AttendanceJobs(AttendanceRepository attendances, AttendanceService attendanceService,
                           LeaveApplicationService leaveService, AttendanceApprovalService approvalService,
                           PayrollCreditSweepService sweepService, PayrollSalaryReleaseService salaryReleaseService,
-                          PayrollSettingLookup payrollSettingLookup, ScheduledJobRunner runner, Clock clock) {
+                          PayrollMonthNetCheckService monthNetCheckService, PayrollSettingLookup payrollSettingLookup,
+                          ScheduledJobRunner runner, Clock clock) {
         this.attendances = attendances;
         this.attendanceService = attendanceService;
         this.leaveService = leaveService;
         this.approvalService = approvalService;
         this.sweepService = sweepService;
         this.salaryReleaseService = salaryReleaseService;
+        this.monthNetCheckService = monthNetCheckService;
         this.payrollSettingLookup = payrollSettingLookup;
         this.runner = runner;
         this.clock = clock;
@@ -126,9 +142,9 @@ public class AttendanceJobs {
     }
 
     /**
-     * The nightly job, four steps in this order: silent leave approvals for the days that have passed, the billing-day
-     * approvals when they are due, the payroll walk, and the Salary release (see the class Javadoc). It never fully
-     * closes a month; it releases last month on billing day when nobody did (plan §18 AR-8).
+     * The nightly job, five steps in this order: silent leave approvals for the days that have passed, the billing-day
+     * approvals when they are due, the payroll walk, the Salary release, and the month-net re-check (see the class
+     * Javadoc). It never fully closes a month; it releases last month on billing day when nobody did (plan §18 AR-8).
      *
      * <p>The steps are isolated (plan §18 AR-9): a step that throws is logged at ERROR and shown in the summary as
      * {@code <step>: failed (<message>)}, and the steps after it still run, so a broken walk never stops the Salary
@@ -137,7 +153,8 @@ public class AttendanceJobs {
      * the whole night again. Every step is safe to repeat.</p>
      *
      * @return the summary line saved on the job's row, for example
-     *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Salary release: ...}
+     *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Salary release: ...
+     *         Month net: ...}
      * @throws IllegalStateException when a step failed; the other steps have run
      */
     public String runNightly() {
@@ -148,7 +165,8 @@ public class AttendanceJobs {
         String billing = runStep("Billing day", failures, () -> billingDayApprovals(today));
         String walk = runStep("Walk", failures, () -> walkSummary(sweepService.runSweep()));
         String release = runStep("Salary release", failures, () -> salaryRelease(today));
-        String summary = leave + " " + billing + " " + walk + " " + release;
+        String monthNet = runStep("Month net", failures, () -> monthNet(clock.instant()));
+        String summary = leave + " " + billing + " " + walk + " " + release + " " + monthNet;
         if (!failures.isEmpty()) {
             IllegalStateException failure = new IllegalStateException(summary);
             failures.forEach(failure::addSuppressed);
@@ -208,6 +226,22 @@ public class AttendanceJobs {
         String released = "released " + run.monthsReleased() + " company-month(s) up to " + through + " ("
                 + run.creditsReleased() + " credit(s)), " + run.failed() + " failed";
         return run.failed() > 0 ? released + ", see the log; retried at the next run." : released + ".";
+    }
+
+    /**
+     * The month-net re-check step (payroll redesign step 2a-2, plan §18 AS-62): every open MONTH_NET_NEGATIVE anomaly,
+     * and every worker-month with a credit created or changed (a trial's release) in the last
+     * {@link #MONTH_NET_LOOKBACK} before {@code now}, is checked
+     * again in payroll's own transaction ({@link PayrollMonthNetCheckService#recheck}). Each posting already checks the
+     * months it changed; this puts right what two postings at the same moment left out of date. The step's text, after
+     * its {@code "Month net: "} label: {@code 12 worker-month(s) checked, 1 raised, 0 resolved.}
+     */
+    String monthNet(Instant now) {
+        MonthNetRecheck run = monthNetCheckService.recheck(now.minus(MONTH_NET_LOOKBACK));
+        log.info("Month-net re-check: {} worker-month(s) checked, {} raised, {} resolved", run.checked(), run.raised(),
+                run.resolved());
+        return run.checked() + " worker-month(s) checked, " + run.raised() + " raised, " + run.resolved()
+                + " resolved.";
     }
 
     /**

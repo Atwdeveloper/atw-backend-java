@@ -36,7 +36,7 @@ public record PayrollCreditResponse(
                 example = "2026-12")
         YearMonth payrollMonth,
         @Schema(description = "DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK (not produced yet) or "
-                + "CORRECTION (Phase 2).", example = "SALARY_DAY")
+                + "CORRECTION, made by an approved attendance correction (step 2a-2).", example = "SALARY_DAY")
         CreditType creditType,
         @Schema(description = "The vacancy type the credit was paid under: SALARY, DAILY, HOURLY or PIECE_RATE. Only "
                 + "Salary pay waits (PENDING) for its month's release or the worker's exit; the others are RELEASED "
@@ -77,7 +77,8 @@ public record PayrollCreditResponse(
         ReleaseKind releaseKind,
         @Schema(description = "When the credit was released. Empty unless the status is RELEASED.", nullable = true)
         Instant releasedAt,
-        @Schema(description = "The credit a CORRECTION fixes (Phase 2).", nullable = true) UUID correctsCreditId,
+        @Schema(description = "The credit a CORRECTION fixes (a CORRECTION is made by an approved attendance "
+                + "correction, step 2a-2); empty for every other type.", nullable = true) UUID correctsCreditId,
         Instant createdAt
 ) {
     public static PayrollCreditResponse from(PayrollCreditView v) {

@@ -37,6 +37,11 @@ import java.util.stream.Collectors;
  * followed, in the same transaction and while the row is still locked, by {@link AttendanceService#publishIfFinal}:
  * the day is credited once that transaction commits (when it has a credit to make then). A request opened pending
  * makes the day wait instead - all of it, or only its own extra pay for overtime and week-off work.</p>
+ *
+ * <p><b>Correction requests</b> (payroll redesign step 2a-2, plan §18 AS-57). A pending
+ * {@link ApprovalSubject#CORRECTION} never makes a day wait: the day it corrects is already paid, and pays exactly the
+ * same with or without it, so the read rules below leave it out. A new correction of a day replaces the day's current
+ * one through {@link #open} (one current request per day, AS-49).</p>
  */
 @Component
 public class AttendanceApprovals {
@@ -134,14 +139,38 @@ public class AttendanceApprovals {
         return current.stream().filter(a -> a.getSubject() == subject && a.isCurrent()).findFirst();
     }
 
-    /** Whether any of the day's current decisions is still pending. */
+    /**
+     * Whether any of the day's current decisions is still pending, a correction request left out: it holds no pay, so
+     * a week-off or an absence it waits on is settled all the same (AS-57), and the walk, the settled mark and a Salary
+     * paid day off never wait for it.
+     */
     static boolean anyPending(List<AttendanceApproval> current) {
-        return current.stream().anyMatch(a -> a.isCurrent() && a.isPending());
+        return current.stream().anyMatch(a -> a.isCurrent() && a.isPending() && !a.isCorrection());
     }
 
-    /** Whether a decision about the day itself is pending, so the day isn't final yet (plan §18 AL-8, AJ-10). */
+    /**
+     * Whether a decision about the day itself is pending, so the day isn't final yet (plan §18 AL-8, AJ-10). A
+     * correction request never is ({@link ApprovalSubject#holdsDay()} is false for it, AS-57).
+     */
     static boolean dayHeld(List<AttendanceApproval> current) {
         return current.stream().anyMatch(a -> a.isCurrent() && a.isPending() && a.getSubject().holdsDay());
+    }
+
+    /**
+     * The day's current decisions still waiting, correction requests left out: a correction is refused while any of
+     * these waits, at submit and again at approval (plan §18 AS-49), because a correction posted while, say, an overtime
+     * decision waits could pay the same minutes twice. Oldest request first.
+     */
+    static List<AttendanceApproval> pendingOtherThanCorrection(List<AttendanceApproval> current) {
+        return current.stream()
+                .filter(a -> a.isCurrent() && a.isPending() && !a.isCorrection())
+                .sorted(OLDEST_FIRST)
+                .toList();
+    }
+
+    /** {@link #pendingOtherThanCorrection(List)} of one day, read now: call it while the day's row is locked. */
+    List<AttendanceApproval> pendingOtherThanCorrection(UUID attendanceId) {
+        return pendingOtherThanCorrection(current(attendanceId));
     }
 
     /** Whether a Piece Rate day's units are recorded and decided: approved (perhaps fewer) or rejected (0 paid). */

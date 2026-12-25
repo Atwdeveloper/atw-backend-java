@@ -1,8 +1,10 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
+import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
@@ -80,6 +82,8 @@ class PayrollCreditQueryServiceTest {
     private final PayComponentNameReader componentNames = mock(PayComponentNameReader.class);
     private final StatutoryRateReader statutoryRates = mock(StatutoryRateReader.class);
     private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
+    private final PayrollCorrectionRepository corrections = mock(PayrollCorrectionRepository.class);
+    private final AdminActorLookupService adminActors = mock(AdminActorLookupService.class);
 
     private final UUID versionId = UUID.randomUUID();
     private final UUID vacancyPayStructureId = UUID.randomUUID();
@@ -90,7 +94,7 @@ class PayrollCreditQueryServiceTest {
 
     private PayrollCreditQueryService service() {
         return new PayrollCreditQueryService(credits, earnings, statutoryLines, componentNames, statutoryRates,
-                deductionBreakdown, new JsonMapper());
+                deductionBreakdown, new JsonMapper(), corrections, adminActors);
     }
 
     /** An unpaid-trial SALARY_DAY credit (HELD), topped up to the minimum wage. Net = 1000 - 120 - 80 - 50 = 750. */
@@ -138,7 +142,8 @@ class PayrollCreditQueryServiceTest {
         when(credits.findById(id)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service().get(id)).isInstanceOf(ResourceNotFoundException.class);
-        verifyNoInteractions(earnings, statutoryLines, componentNames, statutoryRates, deductionBreakdown);
+        verifyNoInteractions(earnings, statutoryLines, componentNames, statutoryRates, deductionBreakdown,
+                corrections, adminActors);
     }
 
     @Test

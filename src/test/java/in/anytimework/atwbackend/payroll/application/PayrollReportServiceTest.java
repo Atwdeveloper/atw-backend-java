@@ -7,11 +7,13 @@ import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownRe
 import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver.DeductionTotal;
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository.WorkerComponentTotal;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.WorkerDays;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.WorkerTotals;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
@@ -86,6 +88,7 @@ class PayrollReportServiceTest {
     private final DeductionBreakdownResolver deductionBreakdown = mock(DeductionBreakdownResolver.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
+    private final PayrollCorrectionRepository corrections = mock(PayrollCorrectionRepository.class);
 
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
@@ -113,7 +116,7 @@ class PayrollReportServiceTest {
 
     private PayrollReportService service() {
         return new PayrollReportService(payrollCredits, earningLines, statutoryLines, componentNames, statutoryRates,
-                deductionBreakdown, workerLookup, companyLookup);
+                deductionBreakdown, workerLookup, companyLookup, corrections);
     }
 
     // =================================================================================================================
@@ -353,16 +356,19 @@ class PayrollReportServiceTest {
         verify(payrollCredits).findByWorkerIdAndPayrollMonthAndStatusInOrderByCreditDateAsc(workerId, payrollMonth,
                 PAYABLE);
         verify(payrollCredits, never()).findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(any(), any(), any());
-        verifyNoInteractions(earningLines, statutoryLines, componentNames, statutoryRates, deductionBreakdown);
+        verifyNoInteractions(earningLines, statutoryLines, componentNames, statutoryRates, deductionBreakdown,
+                corrections);
         assertThat(view.earnings()).isEmpty();
         assertThat(view.workerStatutory()).isEmpty();
         assertThat(view.companyStatutory()).isEmpty();
         assertThat(view.deductions()).isEmpty();
+        assertThat(view.corrections()).isEmpty();
         assertThat(view.lineItems()).isEmpty();
         assertThat(view.totalGross()).isEqualByComparingTo("0.00");
         assertThat(view.totalNet()).isEqualByComparingTo("0.00");
         assertThat(view.totalPendingNet()).isEqualByComparingTo("0.00");
         assertThat(view.totalReleasedNet()).isEqualByComparingTo("0.00");
+        assertThat(view.toRecover()).isEqualByComparingTo("0.00");
     }
 
     /**
@@ -567,6 +573,8 @@ class PayrollReportServiceTest {
                 totals(workerId, 21L, "2100.001", "87.001", "252.001", "42.001", "20.501", "1740.498",
                         "1657.598", "82.9", 20L),
                 totals(otherWorker, 3L, "300", "0", "0", "0", "0", "300", "0", "300", 0L)));
+        when(payrollCredits.countSalarySheetDays(companyId, payrollMonth)).thenReturn(List.of(
+                days(workerId, 21L), days(otherWorker, 3L)));
         when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 componentTotal(workerId, bonus, PaySection.BENEFITS, PayDestination.FUND, "87.001"),
                 componentTotal(workerId, basic, PaySection.PAY_RATE_BREAKUP, PayDestination.WALLET, "1050.001"),
@@ -651,14 +659,16 @@ class PayrollReportServiceTest {
     }
 
     /**
-     * Plan §18 AJ-17: the sheet sums the credits paid in the month, so January's sheet can count more credit days than
-     * January has: 31 January days plus 2 December days credited after December's full close.
+     * Plan §18 AJ-17: the sheet sums the credits paid in the month, so January's sheet can count more days than January
+     * has: 31 January days plus 2 December days credited after December's full close, each a day credit paid in
+     * January (the day count of plan §18 AS-64, read by payroll month too).
      */
     @Test
     void salarySheet_readsThePayrollMonth_soItsCreditDaysCanExceedTheDaysInTheMonth() {
         when(companyLookup.exists(companyId)).thenReturn(true);
         when(payrollCredits.sumByWorker(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(
                 totals(workerId, 33L, "33000", "0", "0", "0", "0", "33000")));
+        when(payrollCredits.countSalarySheetDays(companyId, payrollMonth)).thenReturn(List.of(days(workerId, 33L)));
         when(earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)).thenReturn(List.of());
         when(payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE)).thenReturn(List.of(version1));
         when(componentNames.read(any())).thenReturn(names());
@@ -672,6 +682,7 @@ class PayrollReportServiceTest {
             assertThat(row.totalGross()).isEqualByComparingTo("33000.00");
         });
         verify(payrollCredits).sumByWorker(companyId, LocalDate.of(2026, 1, 1), PAYABLE);
+        verify(payrollCredits).countSalarySheetDays(companyId, LocalDate.of(2026, 1, 1));
     }
 
     @Test
@@ -681,6 +692,7 @@ class PayrollReportServiceTest {
 
         assertThat(service().salarySheet(companyId, yearMonth)).isEmpty();
         verifyNoInteractions(earningLines, statutoryLines, componentNames, workerLookup);
+        verify(payrollCredits, never()).countSalarySheetDays(any(), any());
     }
 
     @Test
@@ -814,6 +826,14 @@ class PayrollReportServiceTest {
             @Override public BigDecimal getPendingNet() { return new BigDecimal(pendingNet); }
             @Override public BigDecimal getReleasedNet() { return new BigDecimal(releasedNet); }
             @Override public Long getPendingCredits() { return pendingCredits; }
+        };
+    }
+
+    /** A worker's salary sheet days (plan §18 AS-64). */
+    private static WorkerDays days(UUID workerId, Long days) {
+        return new WorkerDays() {
+            @Override public UUID getWorkerId() { return workerId; }
+            @Override public Long getCreditDays() { return days; }
         };
     }
 

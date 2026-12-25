@@ -182,11 +182,12 @@ class PayrollCreditServiceTest {
     private final PayrollExitReleaseRepository exitReleases = mock(PayrollExitReleaseRepository.class);
     private final CreditDeductions deductions = mock(CreditDeductions.class);
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
+    private final MonthNetCheck monthNetCheck = mock(MonthNetCheck.class);
     private final StatutoryRateReader statutoryRates = mock(StatutoryRateReader.class);
     private final JsonMapper json = new JsonMapper();
     private final PayrollCreditService service = new PayrollCreditService(credits, earnings, statutoryLines,
-            rulesLoader, runningTotals, payrollMonths, exitReleases, deductions, anomalies, statutoryRates,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            rulesLoader, runningTotals, payrollMonths, exitReleases, deductions, anomalies, monthNetCheck,
+            statutoryRates, Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();
@@ -752,7 +753,7 @@ class PayrollCreditServiceTest {
 
         assertThat(service.ingestDay(request)).isEqualTo(1);
 
-        InOrder order = inOrder(credits, monthCloses, rulesLoader, totalsRepository);
+        InOrder order = inOrder(credits, monthCloses, rulesLoader, totalsRepository, monthNetCheck);
         order.verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
         order.verify(credits).findCreditTypes(APPLICATION, DATE);
         order.verify(monthCloses).lockMonthForCredit(COMPANY, NOVEMBER);
@@ -761,6 +762,8 @@ class PayrollCreditServiceTest {
         order.verify(totalsRepository).lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF));
         order.verify(credits).lockAssignment(PayrollCreditService.workerLockKey(WORKER));
         order.verify(credits).save(any(PayrollCredit.class));
+        // Last, after every lock: the payroll month's net, with the credit saved (plan §18 AS-62).
+        order.verify(monthNetCheck).checkPosted(savedCredits);
         // Only Salary pay waits for an exit: a Daily day never reads the exit marker.
         verifyNoInteractions(exitReleases);
     }
@@ -1524,6 +1527,7 @@ class PayrollCreditServiceTest {
         verify(rulesLoader).load(request);
         verify(credits, never()).save(any());
         verify(anomalies, never()).raiseWorkerLevelOnce(any(), any(), any(), any(), any());
+        verifyNoInteractions(monthNetCheck);
     }
 
     @Test
@@ -1596,6 +1600,63 @@ class PayrollCreditServiceTest {
         // Both months are open, so each credit stays in its own.
         assertThat(List.of(october30, october31, november2)).extracting(PayrollCredit::getPayrollYearMonth)
                 .containsExactly(OCTOBER, OCTOBER, NOVEMBER);
+        // Last, each month released into has its net checked (plan §18 AS-62); nothing fell short, so no
+        // RELEASE_SHORTFALL.
+        verify(monthNetCheck).checkPosted(List.of(october30, october31, november2));
+        verifyNoInteractions(anomalies);
+    }
+
+    /**
+     * The 2a-2 review: a HELD refund of a capped Employee PF line carries its wages and no amount, so released alone
+     * into a month with nothing on the row it falls short only on the wages. The running total's wages feed no figure,
+     * so no RELEASE_SHORTFALL is raised (the WARN log keeps it, plan §18 AS-63); the refund is still released.
+     */
+    @Test
+    void release_whoseRefundFallsShortOnlyOnTheWages_raisesNoReleaseShortfall() {
+        PayrollCredit refund = heldCredit(LocalDate.of(2026, 11, 2));
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(refund));
+        when(statutoryLines.findByPayrollCreditIdIn(any()))
+                .thenReturn(List.of(statutoryLine(refund, EMPLOYEE_PF, PaidBy.WORKER, "-500", "0")));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of(EMPLOYEE_PF));
+        PayrollRunningTotal novemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "0", "0");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(novemberPf));
+
+        service.releaseHeldCredits(APPLICATION);
+
+        assertThat(novemberPf.getBaseUsed()).as("the total stays at zero").isEqualByComparingTo("0");
+        assertThat(novemberPf.getAmountUsed()).isEqualByComparingTo("0");
+        assertThat(refund.getStatus()).isEqualTo(PayrollCreditStatus.RELEASED);
+        verify(anomalies, never()).save(any());
+    }
+
+    /**
+     * With an amount that fell short too, the RELEASE_SHORTFALL names the component with that amount (₹60.00), never
+     * its wages (plan §18 AS-63).
+     */
+    @Test
+    void release_whoseRefundFallsShortOnTheAmount_raisesReleaseShortfallNamingTheAmount() {
+        PayrollCredit refund = heldCredit(LocalDate.of(2026, 11, 2));
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of(refund));
+        when(statutoryLines.findByPayrollCreditIdIn(any()))
+                .thenReturn(List.of(statutoryLine(refund, EMPLOYEE_PF, PaidBy.WORKER, "-500", "-60")));
+        when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of(EMPLOYEE_PF));
+        UUID pfRate = RATE_IDS.get(EMPLOYEE_PF);
+        when(statutoryRates.details(any())).thenReturn(Map.of(pfRate, new StatutoryRateReader.RateDetail(pfRate,
+                EMPLOYEE_PF, null, null, null, "Employee PF", PaidBy.WORKER, null, null, null)));
+        PayrollRunningTotal novemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "0", "0");
+        when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(novemberPf));
+
+        service.releaseHeldCredits(APPLICATION);
+
+        ArgumentCaptor<PayrollAnomaly> anomaly = ArgumentCaptor.forClass(PayrollAnomaly.class);
+        verify(anomalies).save(anomaly.capture());
+        assertThat(anomaly.getValue().getAnomalyType()).isEqualTo(PayrollAnomalyType.RELEASE_SHORTFALL);
+        assertThat(anomaly.getValue().getPayrollCreditId()).isEqualTo(refund.getId());
+        assertThat(anomaly.getValue().getDetails()).isEqualTo("Releasing 1 trial credit(s) into November 2026 couldn't "
+                + "take Employee PF: ₹60.00 off the month's running totals; they stay at zero. Check that month's "
+                + "PF/ESIC figures.");
     }
 
     @Test
@@ -1622,7 +1683,8 @@ class PayrollCreditServiceTest {
         service.releaseHeldCredits(APPLICATION);
 
         verify(credits).lockAssignment(PayrollCreditService.lockKey(APPLICATION));
-        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses, exitReleases);
+        verifyNoInteractions(statutoryLines, statutoryRates, totalsRepository, monthCloses, exitReleases,
+                monthNetCheck);
     }
 
     @Test

@@ -1,9 +1,11 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 24 Dec 2026** for the payroll redesign (Phase 1, steps 1a to 1i). It has been on Azure dev since the
-deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs (V81), since the same day. Step 1i,
-Salary money Pending and Released (V82), reaches Azure dev with its deploy and **breaks the credits and month close
-screens** of the deployed `atw-admin` (1.2).
+**Updated 25 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 and 2a-2. Phase 1
+has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
+(V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
+(V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
+screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), reaches Azure dev with
+its deploy (deploy the `atw-admin` changes with it, 1.3).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -11,7 +13,7 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 **Contents**
 
-1. Start here: what changed on 24 Dec 2026
+1. Start here: what changed on 24 and 25 Dec 2026
 2. Environments, Swagger and Postman
 3. The documents map
 4. Conventions every screen needs
@@ -24,9 +26,9 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 ---
 
-## 1. Start here: what changed on 24 Dec 2026
+## 1. Start here: what changed on 24 and 25 Dec 2026
 
-The backend has finished the payroll redesign Phase 1 up to step 1i:
+The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 and 2a-2:
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -40,19 +42,25 @@ The backend has finished the payroll redesign Phase 1 up to step 1i:
   (maker-checker), one at a time or in bulk.
 - **Background crediting and the credited lock.** A day is credited to payroll a moment after it becomes final, and
   from then on its attendance is locked. Each credit has a payroll month (`payrollMonth`): the month it is paid in.
+  Since step 2a-2 a credited day is changed through a correction request (below).
 - **Background jobs (step 1h-4).** Timers now do on their own what used to wait for a person: every night they do
   Retry now's work, approve unanswered leave and, on billing day, the attendance requests still pending from earlier
   months; every hour they flag forgotten check-outs; and they retry failed background work (1.1).
 - **Salary money Pending and Released (step 1i).** A credit's status is now its money state. Daily, Hourly and Piece
   Rate pay is Released at once; Salary pay waits as Pending until its month is released ("Release last month"; if
   nobody does it, the nightly job does on billing day) or the worker leaves. Month close is rebuilt around it (1.2).
+- **Attendance correction requests (step 2a-2).** A day already credited to payroll can now be corrected. One admin
+  asks for the change, with a reason, after previewing what it does to the pay; a second admin approves it. The
+  approval posts `CORRECTION` credits, positive or negative, for the difference: nothing saved before changes. The
+  pay slip gets a Corrections block, payroll gets a corrections list, and a worker whose month's net pay goes below
+  zero is flagged until it is back at zero or more (1.3).
 
 **On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
 2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
 the same day. To check, open Swagger on Azure dev (section 2): it lists `/api/v1/admin/payroll/pay-structures`,
 and `/api/v1/admin/payroll-rates` is gone. With step 1h-4, `GET /api/v1/admin/payroll/settings` also lists
-`BILLING_DAY`. Once step 1i (V82) is deployed, Swagger also lists `GET /api/v1/admin/payroll/month-close` (the month
-overview).
+`BILLING_DAY`. With step 1i (V82), Swagger also lists `GET /api/v1/admin/payroll/month-close` (the month overview),
+and once step 2a-2 (V84) is deployed, `GET /api/v1/admin/payroll/corrections` (the corrections list).
 
 **How much changed, compared with the old API (V66):**
 
@@ -63,12 +71,15 @@ overview).
 | Changed (request, response or rules) | 46 |
 
 Step 1i adds 2 more endpoints, the month overview and "Release all", and changes the credits and month close
-answers (1.2).
+answers (1.2). Step 2a-2 adds 4 more: the correction preview and the correction request, the approver's preview,
+and the corrections list. It also changes the approvals queue, the credit detail, the pay slip, the salary sheet and
+the anomalies (1.3). The admin API now has 272 operations (268 before step 2a-2).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
-edits. Every removed, added and changed endpoint, with the replacement for each removed one:
-[docs/frontend-api-changes.md](docs/frontend-api-changes.md). (A diff run before the 23 Dec merge also showed 6
-Uniform order endpoints as changed. They are not: the merge kept their worker contact fields.)
+edits (since step 2a-2 the refusal points to a correction request). Every removed, added and changed endpoint, with
+the replacement for each removed one: [docs/frontend-api-changes.md](docs/frontend-api-changes.md). (A diff run
+before the 23 Dec merge also showed 6 Uniform order endpoints as changed. They are not: the merge kept their worker
+contact fields.)
 
 **What breaks in `atw-admin` since the deploy** (branch `dev-test`). The full file-by-file list is in
 [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md). The main items:
@@ -96,7 +107,9 @@ and never port them: every amount comes from the API.
 **Make the screens look like the mockups.** The new and changed payroll and attendance screens must look and behave
 like the two clickable mockups (section 3). Each mockup screen carries a badge. "Live on Azure dev" means it is built
 and on Azure dev. "Coming later (<step>)" means do not build it yet. Steps 1h-4 and 1i are built, so a part still badged "Coming
-later" with one of those steps is live now (1.1, 1.2).
+later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built too: the correction parts still badged
+"Coming later (Phase 2)" (correcting a credited day, `CORRECTION` credits) are built now, with the V84 deploy (1.3).
+Arrears for a late-notice statutory change stay "Coming later" (step 2a-3).
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
 `companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
@@ -139,7 +152,8 @@ the screens see:
   "Approved by the system (billing day)" (label and colour: [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md)
   §2.6). It is final, like `APPROVED`. A missed night is caught up the next night. If a request fails unexpectedly,
   the month stays open: the next night approves the ones still pending, until none fails (a request that can no
-  longer be approved, for example one decided meanwhile, is skipped, not failed).
+  longer be approved, for example one decided meanwhile, is skipped, not failed). *(Since step 2a-2 the nightly job
+  never approves a correction request: it waits for a person, 1.3.)*
 - **`warnings` on the Payroll Settings preview.** `POST /api/v1/admin/payroll/settings/preview` now answers
   `warnings` (a list of texts, always present, usually empty), as saving a change already did. Lowering the
   "Forgotten check-out cut-off" or raising the "Earliest check-in" (more hours before the shift start) so that
@@ -225,6 +239,123 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.8 and 
 [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.4, and
 [docs/payroll-api.md](docs/payroll-api.md).
 
+### 1.3 What changes with step 2a-2: attendance correction requests (V84)
+
+Step 2a-2 (database version V84) lets admins correct a day that is already credited to payroll. It uses step
+2a-1's correction engine (V83), which had no endpoint of its own. Step 2a-2 reaches Azure dev with its V84 deploy:
+deploy the `atw-admin` changes with it. Nothing is removed or renamed, but the approvals queue can now hold an
+eighth subject and the anomaly list four new types, and some refusal texts changed (below).
+
+The rule:
+
+- A credited day stays locked for entries, units and ordinary decisions. To change it, an admin with
+  `attendance.manual_entry` (the maker) previews the corrected day and sends a **correction request** with a reason.
+- A second admin with `attendance.approve` (the checker) opens a fresh preview and approves or rejects it. Approval
+  changes the day's facts and, in the same moment, payroll posts **`CORRECTION` credits**: one for each of the day's
+  credits whose pay changes, positive or negative, pointing at the credit it corrects (`correctsCreditId`). Nothing
+  saved before changes.
+- A correction is paid in the corrected credit's payroll month while that month isn't released, otherwise in the
+  next month that isn't. It starts like any credit: Daily, Hourly and Piece Rate pay Released at once, Salary pay
+  Pending (Released, as at exit, when the worker has already left), and the correction of an unpaid trial's held day
+  Held with the trial. A forfeited day gets no correction credit: only its attendance changes.
+- A correction that lowers pay already released is Released with a negative net: **"to recover"**. No money moves
+  until the wallet exists.
+- The maker may approve their own request only when no other active admin holds `attendance.approve`, the change in
+  gross pay is at most ₹5,000.00 either way (and so is the day's self-approved change in all, its earlier
+  self-approved corrections added), and the correction makes no new kind of pay payable. Billing day never
+  approves a correction, and bulk approve refuses it. A waiting correction holds nothing: the day stays paid as it
+  was until the correction is approved.
+- Approving a correction is final. A later change to the same day is another correction request.
+
+**Every change:**
+
+| What | Before (V83) | After (V84) |
+|---|---|---|
+| A credited day | Locked; nothing could change it | Locked for entries, units and decisions, but open to a correction request. The `DAY_CREDITED` texts point to it (below) |
+| A settled assignment | Every entry and units refused | Still refused, but its credited days can be corrected. New text (below) |
+| New endpoints | None | `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` and `POST .../corrections` (`attendance.manual_entry`; `date` as `yyyy-MM-dd`), `GET /api/v1/admin/attendance/approvals/{approvalId}/correction-preview` (`attendance.approve`) and `GET /api/v1/admin/payroll/corrections` (`payroll.view_credits`) |
+| Approvals queue `subject` | 7 subjects | 8: `CORRECTION` is added last. The summary's `bySubject[]` lists 8, and its pending and overdue counts include corrections. A `CORRECTION` item has a `correction` object: the reason, the prior and corrected facts, the previewed gross and net change, the fingerprint, the day's age and, once approved, what payroll posted (`posted`) |
+| Approve | A body with minutes, units or a check-out, all optional | A `CORRECTION` needs `{"fingerprint": "..."}` from the checker's preview: without it 400; when the amounts changed since that preview 409 `CONFLICT`. A repeat on an approved correction answers 200 with the same item. `fingerprint` on another subject gives 400 |
+| Reject | What a rejection means depends on the subject | A rejected correction changes nothing: the day keeps its facts and pay |
+| Bulk approve | Every item approved as it stands | A `CORRECTION` item fails on its own (`failures[]`); the others go through |
+| Billing day | Every request still pending from an earlier month approved by the system | The same, except correction requests: they wait for a person and become overdue |
+| `CORRECTION` credits | A listed type that nothing made | Made by an approved correction: signed amounts, `correctsCreditId`, earning lines of kind `ARREARS` |
+| Credit detail | No correction fields | New: `payrollCorrectionId`, `toRecover`, `correction` (the approval record: reason, change summary, maker and checker with their names, self-approved, posted at), `original` (the credit it corrects) and, on every other credit, `corrections[]`. Statutory lines have `lineKind` (`CALCULATED` or `CORRECTION`) |
+| Pay slip | No Corrections block | New: `toRecover` (the month's total to recover, positive, `0.00` when none) and `corrections[]`, the Corrections block. The totals already include the corrections |
+| Salary sheet `creditDaysCount` | Distinct work dates among the month's payable credits | A date counts only when the worker has a `DAY` or `SALARY_DAY` credit for it paid in this month and that credit plus its corrections paid in this month nets above zero in gross: a day corrected to Absent drops out, and a date whose only credit paid this month is extra pay doesn't count. A correction paid in a later month never adds or removes a day. An interim rule, for the CA to confirm |
+| Earning calendar rows | No correction marker | New: `correction` (true on a correction's row) and `correctsCreditId`; correction rows follow the day's own |
+| Anomalies | 5 types could appear | 9: also `CORRECTION_LIMITED` and `DEDUCTION_OVER_WALL` (defined in step 2a-1, raised only by a correction), `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL`. New field `periodMonth` (`yyyy-MM`, `MONTH_NET_NEGATIVE` only). Resolving a `MONTH_NET_NEGATIVE` gives 422: it resolves by itself |
+| The nightly job (01:00) | Four steps | A fifth step re-checks the month-net anomalies |
+
+**What to build:**
+
+1. **Attendance day (S2): "Correct this day…".** On a day with `credited: true`, for admins with
+   `attendance.manual_entry`. A credited Salary week-off with no attendance row has no report row: let the admin
+   pick the date (the preview refuses a date with no credit). The dialog takes the check-in and the check-out, or
+   "Absent"; the units on Piece Rate (left out, the approved units stay); the overtime minutes in Manual overtime mode
+   (left out means 0; in Auto mode the times decide); and a required reason (1 to 500 characters). "Preview" shows
+   the day before and after, each credit's change (gross, statutory, net, the payroll month and the status it starts
+   in), the new pay worked out only after approval (`newCreditTypes`), what is left as it is (`notCorrected`), the
+   warnings, the day's age and the months it is paid in. Show `selfApproval.waitsBecause` under it. "Send" posts the
+   same body with the preview's `fingerprint`; on 409, preview again.
+2. **Approvals queue (S1):** a "Correction" tab. A row shows prior → corrected, the reason and the previewed gross and
+   net change. "Approve…" loads the checker's preview and sends its `fingerprint`; on 409, load it again. Leave
+   `CORRECTION` rows out of bulk approve. Hide Approve and Reject for the maker, as for every request.
+3. **Credit detail (S5):** the chain. On a correction: its approval record and the credit it corrects. On any other
+   credit: its corrections, with a "To recover" tag on a Released one whose net is below zero. Allow the
+   `CORRECTION` type in the credits filter.
+4. **Corrections list:** a payroll screen, or a tab on the credits screen, from `GET /api/v1/admin/payroll/corrections`
+   (`companyId` and `month`, both optional): work date, what changed, reason, maker, checker, self-approved, posted
+   at, `status` (`HELD` and `FORFEITED` rows aren't on the pay slip), gross and net change, to recover.
+5. **Pay slip (P7):** a "Corrections" block from `corrections[]`, and "To recover" when `toRecover` is above zero. The
+   totals already include the corrections: never add them again.
+6. **Anomaly worklist:** the four new types. A `MONTH_NET_NEGATIVE` row shows its month (`periodMonth`) and has no
+   Resolve button.
+
+The new and changed texts, as the server words them (the dates and amounts change):
+
+- A credited day, manual entry: "The shift of 4 Dec 2026 is already credited to payroll, so its attendance is locked
+  and can't be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with
+  fewer minutes) or rejected; to change anything else, send a correction request for the day."
+- A credited Salary week-off: "The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so
+  attendance can't be entered for it. To record work on it, send a correction request for the day."
+- Units: "The shift of 4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded
+  again. To change the count, send a correction request for the day."
+- A decision: "The shift of 5 Dec 2026 is already credited to payroll, so this request can't be decided any more: on a
+  credited day only overtime, week-off work and correction requests can still be approved or rejected. To change
+  anything else, send a correction request for the day."
+- A settled assignment: "This assignment's pay is settled, so attendance can't be entered or changed here any more. A
+  day already credited to payroll can still be corrected with a correction request."
+- 409: "The amounts changed since they were reviewed (the month was released, or another change reached this day).
+  Review the correction again."
+- Bulk approve: "A correction request is approved on its own, after reviewing its amounts: open it and approve it."
+- Waiting for a second admin: "Another admin with the approve permission will review it." When nobody else can
+  approve yet, the text names the reason, for example "The change in gross pay is −₹6,000.00, above ₹5,000, so another
+  admin with the approve permission must approve it, and there is none yet: add one."
+- Resolving a `MONTH_NET_NEGATIVE`: "This anomaly resolves by itself once the worker's net for the month is back at
+  zero or more, so it can't be resolved by hand."
+
+**On Azure dev:**
+
+- V84 adds columns, checks and indexes only; it changes no data. Existing credits, requests and anomalies stay as they
+  are.
+- The two new anomaly types can appear without any correction: `MONTH_NET_NEGATIVE` whenever a worker's net pay for a
+  month is below zero (checked after crediting, a trial release and a correction, and from the first night after the
+  deploy by the nightly job's fifth step, for the worker-months with credits created or changed in the last 2 days),
+  and
+  `RELEASE_SHORTFALL` after a trial release.
+- To try a correction you need two admin accounts: the maker (`attendance.manual_entry`) and the checker (a Super
+  Admin or an admin with `attendance.approve`). Approving a correction can't be undone: try it only on data you
+  created for the test.
+- During the few minutes of the deploy, a screen served by the old version may fail on a correction request or a new
+  anomaly type that the new version has just written. Reload once the new version serves.
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.9,
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) S1, S2, S5, P7 and the anomaly worklist,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.5,
+[docs/attendance-api.md](docs/attendance-api.md) §4.8, and [docs/payroll-api.md](docs/payroll-api.md) ("Changes in
+step 2a-2").
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -252,7 +383,8 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.8 and 
   need. Never put a password, an OTP or a token in a document, a Postman file or a commit.
 - **Shared data.** Everyone shares Azure dev's data. Some actions can't be undone: activating a Pay Structure draft,
   creating a statutory category, releasing or fully closing a month ("Release all" releases the month for every
-  company). Try them only on data you created for the test.
+  company), and posting an attendance correction (approving it, or sending one that approves itself; a later change
+  to that day is another correction). Try them only on data you created for the test.
 
 ### 2.1 Postman
 
@@ -272,8 +404,8 @@ environment selector; every request uses `{{baseUrl}}`.
 | `ATW-Worker-KYC.postman_collection.json` | Worker intake with Aadhaar e-KYC, and manual KYC |
 | `ATW-Worker-FaceAuth.postman_collection.json` | Face enrollment and Identify Face |
 | `ATW-Vacancy.postman_collection.json` | Vacancies, publish, cost preview, status history, type rules, assigning and removing workers, refill signals |
-| `ATW-Attendance.postman_collection.json` | Check-in and check-out, company attendance settings, manual entry, forgotten check-out, day history, units, reports, the approvals queue, leave, and the payroll sweep (Retry now) |
-| `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions, anomalies, month close, reports |
+| `ATW-Attendance.postman_collection.json` | Check-in and check-out, company attendance settings, manual entry, forgotten check-out, day history, units, reports, the approvals queue, correction requests, leave, and the payroll sweep (Retry now) |
+| `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, the corrections list, Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions, anomalies, month close, reports |
 | `ATW-Uniform.postman_collection.json` | Dress types, catalogue items, uniform settings, orders |
 
 **Logging in to Azure dev from Postman:**
@@ -293,7 +425,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7 and step 1i (V82) in its §1.8, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8 and step 2a-2 (V84) in its §1.9, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -369,10 +501,10 @@ Every error code, with its HTTP status:
 | 404 | `RESOURCE_NOT_FOUND` | A record named in the path or body doesn't exist; the message says which | Show the message and refresh the list |
 | 404 | `NOT_FOUND` | "No such endpoint" | A wrong URL in the frontend |
 | 405 | `METHOD_NOT_ALLOWED` | "HTTP method not supported for this endpoint" | A frontend bug |
-| 409 | `CONFLICT` | A duplicate ("This conflicts with an existing record (e.g. a duplicate email, username, or name)", or a specific text); "This record was changed by someone else just now - please refresh and try again"; a stale Pay Structure draft (4.7); a delete refused because the row is still in use | Show the message. For a change made by someone else, reload |
+| 409 | `CONFLICT` | A duplicate ("This conflicts with an existing record (e.g. a duplicate email, username, or name)", or a specific text); "This record was changed by someone else just now - please refresh and try again"; a stale Pay Structure draft (4.7); a correction whose amounts changed since they were reviewed (1.3); a delete refused because the row is still in use | Show the message. For a change made by someone else, reload; for a correction, load its preview again |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | "Content-Type must be application/json" | Send JSON, or multipart where the endpoint says so |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the action; the message says why. It may carry `fieldErrors` | Show the message (and `fieldErrors`) as sent |
-| 422 | `DAY_CREDITED` (new) | The attendance day is already credited to payroll, so it is locked ([docs/attendance-api.md](docs/attendance-api.md) §2.4). Nothing is saved | Show the message and refresh the row: its `credited` is now true |
+| 422 | `DAY_CREDITED` (new) | The attendance day is already credited to payroll, so it is locked ([docs/attendance-api.md](docs/attendance-api.md) §2.4). Nothing is saved. Since step 2a-2 the message points to a correction request (1.3) | Show the message and refresh the row: its `credited` is now true. Offer "Correct this day" (1.3) |
 | 422 | `CHECK_IN_CLOSED` (new) | A check-in outside every shift's check-in window. Nothing is saved | Show the message |
 | 422 | `CHECK_OUT_CLOSED` (new) | A check-out after the day's check-out closed. The day **was** flagged as a forgotten check-out (by this call, or earlier by the hourly job, 1.1, or by an admin) and now waits for an approver. A check-out gets 422 `BUSINESS_RULE_VIOLATION` "No open check-in to check out of on this assignment." instead once that flag was decided, or before the closing time of a day an admin flagged early; on an ended assignment whose open day was already flagged, that refusal ends "(it ended at ...)" | Show the message and refresh the day |
 | 429 | `RATE_LIMITED` | "Too many requests. Please try again later." (the public auth endpoints, 9.8) | Ask the admin to wait a moment |
@@ -547,8 +679,9 @@ for approval); the next nightly run (or Retry now) after that day is decided pay
 
 ### 5.4 Approvals: maker-checker
 
-- These wait in the approvals queue: manual entries, forgotten check-outs, Piece Rate units, and, when the company's
-  mode for them is MANUAL, late arrivals, normal days, overtime and week-off work. The queue is
+- These wait in the approvals queue: manual entries, forgotten check-outs, Piece Rate units, correction requests
+  (since step 2a-2, 1.3), and, when the company's mode for them is MANUAL, late arrivals, normal days, overtime and
+  week-off work. The queue is
   `GET /api/v1/admin/attendance/approvals` (`attendance.view`), with the waiting count at
   `GET /api/v1/admin/attendance/approvals/summary`.
 - An admin with `attendance.approve` approves (`POST .../approvals/{approvalId}/approve`), rejects with a reason
@@ -558,15 +691,22 @@ for approval); the next nightly run (or Retry now) after that day is decided pay
   must decide it." Two exceptions:
   - the admin who flagged a forgotten check-out may approve it;
   - when no other active admin can approve (no other Super Admin and no other admin with `attendance.approve`), the
-    request is `SELF_APPROVED` at once and never reaches the queue. Forgotten check-outs are never self-approved.
+    request is `SELF_APPROVED` at once and never reaches the queue. Forgotten check-outs are never self-approved. A
+    correction request self-approves only when, in addition, the change in gross pay is at most ₹5,000.00 either way
+    (counting the day's earlier self-approved corrections too) and it makes no new kind of pay payable; otherwise it
+    waits (1.3).
 - A forgotten check-out can't be rejected: approve it, moving the check-out earlier if needed.
-- On a credited day only overtime and week-off work can still be decided; anything else gives 422 `DAY_CREDITED`.
+- On a credited day only overtime, week-off work and correction requests can still be decided; anything else gives
+  422 `DAY_CREDITED`. To change such a day, send a correction request (1.3).
 - **Billing day.** Once a month the nightly job approves, as the system, every request still pending on a day
-  before the 1st of that month: `SYSTEM_APPROVED`, decided by "System" (1.1). It can't be decided again.
+  before the 1st of that month, except correction requests: `SYSTEM_APPROVED`, decided by "System" (1.1). It can't be
+  decided again. A correction request waits for a person, and shows as overdue after 24 hours.
+- **Corrections are approved one by one.** Approve a correction request with the `fingerprint` of the preview you
+  reviewed (`GET .../approvals/{approvalId}/correction-preview`); bulk approve refuses it in its `failures[]` (1.3).
 - Apart from that, until a company portal exists, ATW admins decide everything.
 - To try the queue on Azure dev you need two admin accounts: one makes the request, the other (a Super Admin or an
-  admin with `attendance.approve`) decides it.
-- The full rules: [docs/attendance-api.md](docs/attendance-api.md) §2.2, §2.3 and §4.7.
+  admin with `attendance.approve`) decides it. A correction request's maker needs `attendance.manual_entry`.
+- The full rules: [docs/attendance-api.md](docs/attendance-api.md) §2.2, §2.3, §4.7 and, for corrections, §4.8.
 
 ---
 
@@ -578,8 +718,8 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
-| Statutory change impact counts and notices, arrears, payslip rounding lines, the Fixed month-days adjustment | Phase 2 |
-| The festival calendar and Festival Pay (`FESTIVAL_WORK`), corrections (`CORRECTION`) | Phase 2. Until then a credited day stays locked. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec) |
+| Statutory change impact counts and notices, arrears for a late-notice statutory change (step 2a-3), payslip rounding lines, the Fixed month-days adjustment | Phase 2 |
+| The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
@@ -595,7 +735,7 @@ These are proposed to the backend lead and are **not built**. Until they are, us
 
 | # | Gap | Workaround |
 |---|---|---|
-| 1 | The approvals queue item has no `credited` flag and no "the check-out was face-verified" flag | Offer the actions. When the server refuses, show its 422 text as sent (`DAY_CREDITED`, or the refusal to reject a manual entry whose day has a face-verified check-out) and refresh the row |
+| 1 | The approvals queue item has no `credited` flag and no "the check-out was face-verified" flag | Offer the actions. When the server refuses, show its 422 text as sent (`DAY_CREDITED`, or the refusal to reject a manual entry whose day has a face-verified check-out) and refresh the row. Since step 2a-2 the `DAY_CREDITED` text points to a correction request: offer "Correct this day" from the day (1.3) |
 | 2 | The payroll credits list has `workerId` and `companyId` but no names | Collect the distinct ids on the page and look each one up once (`GET /api/v1/admin/workers/{id}`, `workers.view`; `GET /api/v1/admin/companies/{id}`, `company.view`), then cache them. Never call once per row. Those lists have no "by ids" filter |
 | 3 | The attendance report row has no `vacancyType`, which Record units needs (Piece Rate only) | When the report is filtered by `vacancyId`, read `vacancyType` from `GET /api/v1/admin/vacancies/{id}`. Otherwise show the server's 422 "Units-completed can only be recorded for a PIECE_RATE assignment." as sent |
 | 4 | The company attendance settings need the grace range, which is a Payroll Setting (`payroll.setup_view`) | Only a Super Admin can save the settings, and a Super Admin can read `GET /api/v1/admin/payroll/settings` (`GRACE_PERIOD_MIN_MINUTES`, `GRACE_PERIOD_MAX_MINUTES`). Load the range in the editor only; others see the saved value. The server checks it anyway: 400 "graceMinutes must be between … and … minutes (platform-configured range)." |
@@ -825,8 +965,8 @@ answers `[{id, name}]` (districts; an unknown state gives `[]`, not 404).
 | Worker intake and KYC | `/api/v1/admin/workers/intake`, `/api/v1/admin/workers/{workerId}/kyc` | Swagger; `ATW-Worker-KYC` |
 | Face enrollment and Identify Face | `/api/v1/admin/workers/{workerId}/face-enrollment`, `/api/v1/admin/face-identify` | Swagger; `ATW-Worker-FaceAuth` |
 | Vacancies | `/api/v1/admin/vacancies` | [docs/vacancy-api.md](docs/vacancy-api.md); `ATW-Vacancy` |
-| Attendance, approvals, leave, Retry now | `/api/v1/admin/attendance`, `/api/v1/admin/leave-applications`, `/api/v1/admin/payroll/credits/sweep` | [docs/attendance-api.md](docs/attendance-api.md); `ATW-Attendance` |
-| Payroll and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
+| Attendance, approvals, correction requests, leave, Retry now | `/api/v1/admin/attendance`, `/api/v1/admin/leave-applications`, `/api/v1/admin/payroll/credits/sweep` | [docs/attendance-api.md](docs/attendance-api.md); `ATW-Attendance` |
+| Payroll (with the corrections list, `/api/v1/admin/payroll/corrections`) and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
 | Uniform | `/api/v1/admin/uniform/...` | [docs/uniform-module-guide.md](docs/uniform-module-guide.md); `ATW-Uniform` |
 
 Worth knowing from the worker round (still true):

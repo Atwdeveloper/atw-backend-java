@@ -21,17 +21,24 @@ import java.util.UUID;
  * closed is paid in a later month (plan §18 AJ-17, AL-9); its row stays on its work date and shows that month in
  * {@code payrollMonth}, and it is on that later month's pay slip, salary sheet and ECR / ESIC file.</p>
  *
+ * <p>A correction credit (plan §18 AS-23, step 2a-2) is a row of its own on the day it corrects, marked
+ * {@code correction} and pointing at the credit it corrects ({@code correctsCreditId}); its amounts are the signed
+ * changes, and its {@code payrollMonth} is the month it is paid in (the corrected day's month, or a later one when that
+ * month was already released).</p>
+ *
  * <p>Check-in and check-out ("in, out") are not here on purpose: they live in the attendance module's monthly register
  * ({@code GET /admin/attendance/reports/monthly}), and payroll never reads attendance code (the module rules). The
  * frontend joins the two reports by date.</p>
  *
- * @param creditDate      the day worked
- * @param payrollMonth    the month the credit is paid in: the work month, or a later one (see above)
- * @param jobType         the credit's type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ...)
- * @param trial           whether the day falls in the vacancy's trial window
- * @param workerStatutory the worker's own statutory lines on this credit (e.g. Employee PF, Employee ESIC)
- * @param fundTotal       the part of the gross paid into the funds (e.g. Salary Bonus and EL)
- * @param deductions      what each worker deduction took from this credit, with its reason
+ * @param creditDate       the day worked
+ * @param payrollMonth     the month the credit is paid in: the work month, or a later one (see above)
+ * @param jobType          the credit's type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION)
+ * @param correction       whether the row is a correction credit (its amounts are signed changes)
+ * @param correctsCreditId the credit a correction row corrects; empty for every other row
+ * @param trial            whether the day falls in the vacancy's trial window
+ * @param workerStatutory  the worker's own statutory lines on this credit (e.g. Employee PF, Employee ESIC)
+ * @param fundTotal        the part of the gross paid into the funds (e.g. Salary Bonus and EL)
+ * @param deductions       what each worker deduction took from this credit, with its reason
  */
 public record EarningCalendarRowView(
         UUID creditId,
@@ -40,6 +47,8 @@ public record EarningCalendarRowView(
         UUID companyId,
         String companyName,
         CreditType jobType,
+        boolean correction,
+        UUID correctsCreditId,
         boolean trial,
         PayrollCreditStatus status,
         BigDecimal gross,

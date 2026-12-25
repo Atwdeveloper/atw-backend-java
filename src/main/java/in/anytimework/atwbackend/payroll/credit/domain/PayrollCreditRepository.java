@@ -30,7 +30,9 @@ import java.util.UUID;
  *
  * <p><b>Corrections</b> (plan §18 AS) are credits too, so every read here sees them with their originals: a day's
  * credits, the credited days, the HELD and PENDING credits of an assignment, and the month totals (a correction's
- * amounts are signed, so the sums are what is owed).</p>
+ * amounts are signed, so the sums are what is owed). The salary sheet's day count is the one read that treats them
+ * apart: a correction never is a day of its own, it only keeps or drops the day it corrects
+ * ({@link #countSalarySheetDays}, AS-64).</p>
  */
 public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UUID>, JpaSpecificationExecutor<PayrollCredit> {
 
@@ -70,6 +72,22 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     @Query("select c from PayrollCredit c where c.vacancyApplicationId = :assignmentId and c.creditDate = :date "
             + "order by c.createdAt asc, c.id asc")
     List<PayrollCredit> findDayChain(@Param("assignmentId") UUID assignmentId, @Param("date") LocalDate date);
+
+    /**
+     * The corrections of one original credit (plan §18 AS-65, the chain on the credit detail): every CORRECTION credit
+     * that points at it, in any status, oldest first (ties by id, so the order is the same on every read). Empty for a
+     * credit nobody corrected. Uses the partial {@code idx_payroll_credit_corrects_credit}.
+     */
+    @Query("select c from PayrollCredit c where c.correctsCreditId = :creditId order by c.createdAt asc, c.id asc")
+    List<PayrollCredit> findCorrectionsOf(@Param("creditId") UUID creditId);
+
+    /**
+     * The types of some credits, by id, without loading their rows or snapshots: the pay slip's Corrections block names
+     * the type of the credit each correction corrects (plan §18 AS-23). One query for the whole batch; an unknown id is
+     * simply missing from the result.
+     */
+    @Query("select c.id as id, c.creditType as creditType from PayrollCredit c where c.id in :ids")
+    List<CreditTypeOf> findCreditTypesOf(@Param("ids") Collection<UUID> ids);
 
     /**
      * Serialises payroll writes for one assignment until the transaction ends ({@code pg_advisory_xact_lock}): two
@@ -130,6 +148,43 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             + "and c.status in :statuses group by c.workerId")
     List<WorkerTotals> sumByWorker(@Param("companyId") UUID companyId, @Param("payrollMonth") LocalDate payrollMonth,
                                    @Param("statuses") Collection<PayrollCreditStatus> statuses);
+
+    /**
+     * The salary sheet's days (plan §18 AS-64, the detail of AS-23): for each worker of a company, how many dates of one
+     * payroll month (its 1st day) count as days. A date counts only when both hold:
+     * <ul>
+     *   <li>the worker has a {@code DAY} or {@code SALARY_DAY} credit for it paid in this month, and</li>
+     *   <li>that credit plus its corrections paid in this month nets above zero in gross.</li>
+     * </ul>
+     * So a day corrected to Absent in the same month drops out, and a date whose only credit paid in this month is
+     * extra pay (e.g. overtime approved a month late) doesn't count; a worked week-off (its day credit plus its
+     * week-off work) is one day. A correction paid in a later month never adds or removes a day: it is joined only to
+     * an original of its own payroll month, so a closed month's count never changes (plan §7: "Closed months are never
+     * recomputed"); the later month shows the money only. Gross is the measure, not net, so a day whose net the
+     * deductions took still counts.
+     *
+     * <p>Credits and corrections count with the sheet's own status filter, written here as literals:
+     * {@code PENDING} and {@code RELEASED} ({@code PayrollReportService.PAYABLE}). A worker with no counted date has no
+     * row. Uses {@code idx_payroll_credit_payroll_month_company} for the originals and the partial
+     * {@code idx_payroll_credit_corrects_credit} for their corrections.</p>
+     */
+    @Query(value = """
+            SELECT d.worker_id AS workerId, COUNT(DISTINCT d.credit_date) AS creditDays
+            FROM (
+                SELECT c.worker_id, c.credit_date
+                FROM payroll_credit c
+                LEFT JOIN payroll_credit k ON k.corrects_credit_id = c.id
+                                          AND k.payroll_month = c.payroll_month
+                                          AND k.status IN ('PENDING', 'RELEASED')
+                WHERE c.company_id = :companyId AND c.payroll_month = :payrollMonth
+                  AND c.credit_type IN ('DAY', 'SALARY_DAY') AND c.status IN ('PENDING', 'RELEASED')
+                GROUP BY c.id, c.worker_id, c.credit_date, c.gross_amount
+                HAVING c.gross_amount + COALESCE(SUM(k.gross_amount), 0) > 0
+            ) d
+            GROUP BY d.worker_id
+            """, nativeQuery = true)
+    List<WorkerDays> countSalarySheetDays(@Param("companyId") UUID companyId,
+                                          @Param("payrollMonth") LocalDate payrollMonth);
 
     /**
      * Releases a company's month (plan §18 AJ-20, AR-4): every PENDING credit paid in it becomes RELEASED (kind
@@ -300,6 +355,70 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
                                              @Param("state") String state, Pageable pageable);
 
     /**
+     * The corrections list (plan §18 AS-65): one row per (correction header, payroll month) with the header's audit
+     * fields and its correction credits of that month summed, newest posting first (then by header id, then by month).
+     * A header's credits can be paid in different months (each correction goes into its own original's month, or the
+     * first later one not released, plan §18 AS-6; a held one moves at its trial's release, AS-27), and then the header
+     * has a row in each. A header with no correction credit has no payroll month, so it has no row: a correction that
+     * changed no money (e.g. of a forfeited day), or one that only made new pay payable (e.g. overtime the day had none
+     * of: normal crediting pays it as its own credit after the approval, AS-33, so it is on the credits list).
+     *
+     * <p>Every status counts in {@code creditCount}, {@code grossChange} and {@code netChange}, as on the credits list,
+     * and {@code status} says which it is: a header's credits of one month are released, held or forfeited together,
+     * so they share one ({@code null} if they ever didn't). {@code toRecover} is the sum of the net of the row's
+     * RELEASED credits that are below zero, as a positive amount
+     * (0 when none). Amounts are the exact 6-decimal sums. The company of a row is its credits' (every credit of one
+     * header belongs to the same assignment, so to one worker and one company). Spells {@code credit_type =
+     * 'CORRECTION'} so the partial {@code idx_payroll_credit_correction_company_month} (company_id, payroll_month)
+     * serves it.</p>
+     *
+     * @param companyId    only this company's corrections, or {@code null} for every company
+     * @param payrollMonth only the correction credits paid in this month (its 1st day), or {@code null} for every month
+     * @param pageable     the page; pass it unsorted (the order is fixed by the query)
+     */
+    @Query(value = """
+            SELECT h.id AS payrollCorrectionId,
+                   c.payroll_month AS payrollMonth,
+                   c.company_id AS companyId,
+                   h.vacancy_application_id AS vacancyApplicationId,
+                   c.worker_id AS workerId,
+                   h.credit_date AS workDate,
+                   h.reason AS reason,
+                   h.change_summary AS changeSummary,
+                   h.requested_by_admin_id AS requestedByAdminId,
+                   h.approved_by_admin_id AS approvedByAdminId,
+                   h.self_approved AS selfApproved,
+                   h.created_at AS postedAt,
+                   CASE WHEN MIN(c.status) = MAX(c.status) THEN MIN(c.status) END AS status,
+                   COUNT(*) AS creditCount,
+                   CAST(SUM(c.gross_amount) AS numeric(16, 6)) AS grossChange,
+                   CAST(SUM(c.net_amount) AS numeric(16, 6)) AS netChange,
+                   CAST(COALESCE(SUM(-c.net_amount) FILTER (WHERE c.status = 'RELEASED' AND c.net_amount < 0), 0)
+                        AS numeric(16, 6)) AS toRecover
+            FROM payroll_credit c
+            JOIN payroll_correction h ON h.id = c.payroll_correction_id
+            WHERE c.credit_type = 'CORRECTION'
+              AND (CAST(:companyId AS uuid) IS NULL OR c.company_id = CAST(:companyId AS uuid))
+              AND (CAST(:payrollMonth AS date) IS NULL OR c.payroll_month = CAST(:payrollMonth AS date))
+            GROUP BY h.id, c.payroll_month, c.company_id, c.worker_id
+            ORDER BY h.created_at DESC, h.id, c.payroll_month
+            """,
+            countQuery = """
+            SELECT COUNT(*)
+            FROM (
+                SELECT c.payroll_correction_id, c.payroll_month
+                FROM payroll_credit c
+                WHERE c.credit_type = 'CORRECTION'
+                  AND (CAST(:companyId AS uuid) IS NULL OR c.company_id = CAST(:companyId AS uuid))
+                  AND (CAST(:payrollMonth AS date) IS NULL OR c.payroll_month = CAST(:payrollMonth AS date))
+                GROUP BY c.payroll_correction_id, c.payroll_month
+            ) g
+            """,
+            nativeQuery = true)
+    Page<CorrectionRow> findCorrectionRows(@Param("companyId") UUID companyId,
+                                           @Param("payrollMonth") LocalDate payrollMonth, Pageable pageable);
+
+    /**
      * One worker's summed credit totals ({@link #sumByWorker}); amounts are the exact 6-decimal sums.
      * Spring Data fills it from the query's column aliases.
      */
@@ -308,9 +427,11 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
         UUID getWorkerId();
 
         /**
-         * The number of distinct credit (work) dates (a worked week-off's two credits count as one day). A late day
-         * paid in this month counts too, and so does the work date of a correction paid in this month (plan §18 AS), so
-         * it can be more than the days of the month.
+         * The number of distinct credit (work) dates among the credits summed, of any type, corrections included (a
+         * worked week-off's two credits count as one day; a late day paid in this month counts too, so it can be more
+         * than the days of the month). The salary sheet doesn't show this count any more: its days follow plan §18
+         * AS-64 ({@link #countSalarySheetDays}), which counts a date only while its day pay, plus its corrections paid
+         * in the same month, is above zero.
          */
         Long getCreditDays();
 
@@ -334,6 +455,71 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
 
         /** How many of the worker's credits are PENDING. */
         Long getPendingCredits();
+    }
+
+    /** One worker's day count on the salary sheet ({@link #countSalarySheetDays}, plan §18 AS-64). */
+    interface WorkerDays {
+
+        UUID getWorkerId();
+
+        /** The dates counted as days: each a DAY or SALARY_DAY credit whose same-month chain nets above zero. */
+        Long getCreditDays();
+    }
+
+    /** One credit's type, by id ({@link #findCreditTypesOf}). */
+    interface CreditTypeOf {
+
+        UUID getId();
+
+        CreditType getCreditType();
+    }
+
+    /**
+     * One row of the corrections list ({@link #findCorrectionRows}, plan §18 AS-65): one correction header in one
+     * payroll month. Spring Data fills it from the query's column aliases; amounts are the exact 6-decimal sums.
+     */
+    interface CorrectionRow {
+
+        UUID getPayrollCorrectionId();
+
+        /** The month the row's correction credits are paid in (its 1st day). */
+        LocalDate getPayrollMonth();
+
+        UUID getCompanyId();
+
+        UUID getVacancyApplicationId();
+
+        UUID getWorkerId();
+
+        /** The corrected day (the header's credit date, the work date of every credit of the header). */
+        LocalDate getWorkDate();
+
+        String getReason();
+
+        /** What changed, as attendance wrote it (AS-61); empty for a header written without one. */
+        String getChangeSummary();
+
+        UUID getRequestedByAdminId();
+
+        UUID getApprovedByAdminId();
+
+        Boolean getSelfApproved();
+
+        /** When the correction was posted (the header's creation time). */
+        Instant getPostedAt();
+
+        /** The status the row's credits share (a header's credits of one month move together); null if they don't. */
+        PayrollCreditStatus getStatus();
+
+        /** How many of the header's correction credits are paid in this month. */
+        Long getCreditCount();
+
+        BigDecimal getGrossChange();
+
+        BigDecimal getNetChange();
+
+        /** The sum of the net of the row's RELEASED credits that are below zero, as a positive amount (0 when none). */
+        BigDecimal getToRecover();
     }
 
     /** One (company, payroll month) pair; the month is its 1st day. */

@@ -3,6 +3,10 @@ package in.anytimework.atwbackend.payroll.application.lookup;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
 
+import java.util.Collection;
+import java.util.Map;
+import java.util.UUID;
+
 /**
  * Corrects a day that was already credited (plan §18 AS, step 2a; TRD TR-PAY-01, spec §0.4, §9.5). Attendance hands
  * payroll the day's corrected facts, the same {@link PayrollIngestionRequest} it sends for crediting, possibly an
@@ -22,7 +26,8 @@ import in.anytimework.atwbackend.shared.exception.ConflictException;
  *
  * <p><b>Two steps.</b> {@link #previewCorrection} shows what would be posted, with a fingerprint of it, for the admin
  * who reviews the change; {@link #correctDay} posts it once the change is approved, and only when it would still post
- * exactly what was reviewed.</p>
+ * exactly what was reviewed. {@link #findPosted} reads back what was posted for an approval (step 2a-2: a retried
+ * approve answers with it, plan §18 AS-58).</p>
  */
 public interface PayrollCorrectionService {
 
@@ -64,4 +69,8 @@ public interface PayrollCorrectionService {
      * @throws IllegalStateException    inside a REPEATABLE READ or SERIALIZABLE transaction, before any lock
      */
     CorrectionResult correctDay(PayrollIngestionRequest corrected, CorrectionMeta meta);
+
+    /** The posted corrections of these attendance approvals, by approval id (one query for the headers, one for their
+     *  credits); an approval with no posted correction is missing from the map. Read-only. */
+    Map<UUID, PostedCorrection> findPosted(Collection<UUID> attendanceApprovalIds);
 }

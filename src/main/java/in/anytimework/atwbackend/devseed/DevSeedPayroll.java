@@ -10,6 +10,7 @@ import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeServ
 import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeView;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomaly;
 import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyRepository;
+import in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -212,7 +213,10 @@ public class DevSeedPayroll {
 
     /** Step 8: resolves exactly one auto-raised anomaly so the UI shows both a resolved example and a non-empty open worklist. */
     public void resolveOneAnomaly(SeedContext ctx) {
-        List<PayrollAnomaly> open = anomalyRepository.findAll().stream().filter(a -> !a.isResolved()).toList();
+        // A MONTH_NET_NEGATIVE resolves by itself and refuses a hand resolve (422, plan §18 AS-62): skip it.
+        List<PayrollAnomaly> open = anomalyRepository.findAll().stream()
+                .filter(a -> !a.isResolved() && a.getAnomalyType() != PayrollAnomalyType.MONTH_NET_NEGATIVE)
+                .toList();
         if (open.isEmpty()) {
             log.warn("[dev-seed] No anomalies were raised by the sweep, so none was resolved - unexpected but not fatal.");
             return;

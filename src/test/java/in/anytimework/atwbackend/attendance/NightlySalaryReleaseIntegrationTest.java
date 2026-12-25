@@ -11,6 +11,8 @@ import in.anytimework.atwbackend.attendance.application.LeaveApplicationService;
 import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
@@ -56,8 +58,8 @@ import static org.mockito.Mockito.when;
  * </ul>
  *
  * <p><b>Only the release step touches the database.</b> The job is built here, not taken from the context: the leave,
- * billing-day approval and walk steps are mocks (their own tests cover them) and so is the job runner, so the night
- * changes no attendance. The release itself acts on every company-month that is due in the shared test database, so
+ * billing-day approval, walk and month-net steps are mocks (their own tests cover them) and so is the job runner, so
+ * the night changes no attendance. The release itself acts on every company-month that is due in the shared test database, so
  * the assertions look only at this test's companies and the summary is checked for its month, not its counts. The
  * credits are made by the real payroll walk ({@link PayrollCreditSweepService#sweepOne}) on the real clock, for
  * vacancies that run past today, so none has passed its end date.</p>
@@ -89,6 +91,7 @@ class NightlySalaryReleaseIntegrationTest {
     private final LeaveApplicationService leaveService = mock(LeaveApplicationService.class);
     private final AttendanceApprovalService approvalService = mock(AttendanceApprovalService.class);
     private final PayrollCreditSweepService walk = mock(PayrollCreditSweepService.class);
+    private final PayrollMonthNetCheckService monthNet = mock(PayrollMonthNetCheckService.class);
     private final ScheduledJobRunner runner = mock(ScheduledJobRunner.class);
 
     private SalaryReleaseTestFixture fx;
@@ -101,6 +104,7 @@ class NightlySalaryReleaseIntegrationTest {
         fx.createMasterData();
         farEnd = LocalDate.now(clock).plusDays(60);
         when(walk.runSweep()).thenReturn(new PayrollSweepResult(0, 0, 0, 0, 0, 0, List.of(), 0, List.of()));
+        when(monthNet.recheck(any())).thenReturn(new MonthNetRecheck(0, 0, 0));
         // The billing-day approvals (a mocked step here) are "already done" for the month.
         when(runner.runOnce(anyString(), anyString(), any(Duration.class), any()))
                 .thenReturn(ScheduledJobRunner.Outcome.SKIPPED);
@@ -184,7 +188,8 @@ class NightlySalaryReleaseIntegrationTest {
         String summary = nightAt("2025-12-05T01:00").runNightly();
 
         assertThat(summary).contains("Billing day: skipped, no Billing day setting in force.")
-                .endsWith("Salary release: skipped, no Billing day setting in force.");
+                .contains("Salary release: skipped, no Billing day setting in force.")
+                .endsWith("Month net: 0 worker-month(s) checked, 0 raised, 0 resolved.");
         assertThat(fx.credits(salary.applicationId())).extracting(CreditRow::status)
                 .containsExactly("PENDING", "PENDING");
         assertThat(fx.monthClose(company.id(), DECEMBER)).isEmpty();
@@ -215,6 +220,6 @@ class NightlySalaryReleaseIntegrationTest {
     private AttendanceJobs nightAt(String time) {
         Clock night = Clock.fixed(LocalDateTime.parse(time).atZone(IST).toInstant(), IST);
         return new AttendanceJobs(mock(AttendanceRepository.class), mock(AttendanceService.class), leaveService,
-                approvalService, walk, salaryRelease, payrollSettings, runner, night);
+                approvalService, walk, salaryRelease, monthNet, payrollSettings, runner, night);
     }
 }

@@ -36,7 +36,6 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -71,7 +70,9 @@ import java.util.UUID;
  * plan §18 AP-6): a manual entry and recorded units are refused with 422 {@value DayCreditedException#DAY_CREDITED}.
  * Both are refused too on an assignment whose pay is settled (AP-1, a plain 422 rule failure). An accepted entry moves
  * the assignment's settled mark back before its day (AP-5), and an entry or units that leave the day final have
- * payroll credit it right after the commit (AP-4).</p>
+ * payroll credit it right after the commit (AP-4). Since payroll redesign step 2a-2 a credited day is changed by a
+ * correction request instead ({@link AttendanceCorrectionService}, AS-44), whose corrected facts pass the same time
+ * rules as an entry ({@link ManualEntryRules}, AS-47).</p>
  */
 @Service
 public class ManualAttendanceService {
@@ -95,6 +96,8 @@ public class ManualAttendanceService {
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
+    /** The time rules of an entry, shared with a correction of a credited day (payroll redesign step 2a-2, AS-47). */
+    private final ManualEntryRules rules;
 
     public ManualAttendanceService(AttendanceRepository attendances, AttendanceAdjustmentRepository adjustments,
                                    AttendanceApprovals approvals, AttendanceService attendanceService,
@@ -114,6 +117,7 @@ public class ManualAttendanceService {
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.rules = new ManualEntryRules(attendanceService, attendances);
     }
 
     /**
@@ -221,9 +225,7 @@ public class ManualAttendanceService {
             throw new ValidationException("checkOutAt cannot be before checkInAt.");
         }
         Instant now = clock.instant();
-        if (checkInAt.isAfter(now) || (checkOutAt != null && checkOutAt.isAfter(now))) {
-            throw new ValidationException("Attendance can't be recorded for a time still to come.");
-        }
+        ManualEntryRules.requireNotInTheFuture(checkInAt, checkOutAt, now);
         // Also the existence check for vacancyApplicationId (throws ResourceNotFoundException).
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
         creditedDayLock.requireNotSettled(summary); // plan §18 AP-1: before any lock or time rule
@@ -239,47 +241,12 @@ public class ManualAttendanceService {
         creditedDayLock.requireNotCredited(vacancyApplicationId, attendanceDate,
                 weekOffDate && (attendance == null || attendance.getStatus() == AttendanceStatus.WEEK_OFF)
                         ? LockedEdit.ENTRY_PAID_DAY_OFF : LockedEdit.ENTRY);
-        Instant endedAt = summary.assignmentEndedAt();
-        if (endedAt != null && !checkInAt.isBefore(endedAt)) {
-            // Nobody works after the ending: e.g. an auto-exit recorded just after midnight ends the assignment before
-            // that day's shift (plan §18 AO-18).
-            throw new BusinessRuleException("The assignment ended at " + attendanceService.timeText(endedAt)
-                    + ", so a check-in at " + attendanceService.timeText(checkInAt) + " can't be recorded: attendance "
-                    + "must start before the ending.");
-        }
-        Instant acceptedAt = summary.assignmentStartedAt();
-        if (checkInAt.isBefore(acceptedAt.truncatedTo(ChronoUnit.MINUTES))) {
-            // Nobody works before they were accepted (plan §18 AO-Q4): day 1 can be the acceptance date itself, so the
-            // date check above still lets in a check-in from earlier that day. Read to the minute, as the app shows
-            // both times: a check-in typed as 17:30 for an acceptance at 17:30:40 is not "before" it.
-            throw new BusinessRuleException("The worker was accepted at " + attendanceService.timeText(acceptedAt)
-                    + ", so a check-in at " + attendanceService.timeText(checkInAt) + " can't be recorded: attendance "
-                    + "must start after the acceptance.");
-        }
-        if (!attendanceService.inCheckInWindow(summary, attendanceDate, checkInAt)) {
-            throw new BusinessRuleException("The check-in must be inside the check-in window of the shift of "
-                    + AttendanceService.DATE.format(attendanceDate) + " ("
-                    + attendanceService.checkInWindowText(summary, attendanceDate) + ").");
-        }
+        // The time rules a correction of a credited day passes too (ManualEntryRules, plan §18 AS-47), in this order.
+        rules.requireCheckInBeforeTheEnding(summary, checkInAt);
+        rules.requireCheckInAfterTheAcceptance(summary, checkInAt);
+        rules.requireCheckInInsideTheWindow(summary, attendanceDate, checkInAt);
         if (checkOutAt != null) {
-            // A punch can't check out once the day's check-out has closed (AL-10, AO-Q1), so neither can an entry: no
-            // more overtime by hand than by face, and a mistyped next-morning check-out isn't recorded as a night of
-            // overtime (plan §18 AO-15). The shift end itself is always allowed: a day that closes AT its shift end (a
-            // 24-hour shift, or a long one whose next check-in opens by then) still takes its full shift by hand, as a
-            // forgotten check-out pre-filled there would.
-            Instant closesAt = attendanceService.checkOutClosesAt(attendanceDate, summary);
-            Instant shiftEnd = attendanceService.shiftEndAt(attendanceDate, summary);
-            if (checkOutAt.isAfter(shiftEnd) && !checkOutAt.isBefore(closesAt)) {
-                // An ended assignment's cap can come first: name the limit that binds (plan §18 AO-Q3).
-                requireCheckOutByTheEnding(attendanceDate, checkOutAt, summary);
-                throw new BusinessRuleException(closesAt.equals(shiftEnd)
-                        ? "The check-out can be at most the shift end (" + attendanceService.timeText(shiftEnd)
-                                + "): the shift of " + AttendanceService.DATE.format(attendanceDate)
-                                + " stops taking check-outs at its end, the same limit a punch has."
-                        : "The check-out must be before the shift of " + AttendanceService.DATE.format(attendanceDate)
-                                + " stops taking check-outs (" + attendanceService.timeText(closesAt)
-                                + "), the same limit a punch has.");
-            }
+            rules.requireCheckOutWhileTaken(summary, attendanceDate, checkOutAt);
         }
 
         List<AttendanceApproval> current = attendance == null ? List.of() : approvals.current(attendance.getId());
@@ -288,15 +255,14 @@ public class ManualAttendanceService {
         Instant enteredCheckOut = checkOutAt;
         boolean faceCheckOutOnFile = attendance != null && attendance.getCheckOutAt() != null
                 && Boolean.TRUE.equals(attendance.getCheckOutFaceVerified());
-        if (faceCheckOutOnFile && checkOutAt != null && checkOutAt.truncatedTo(ChronoUnit.MINUTES)
-                .equals(attendance.getCheckOutAt().truncatedTo(ChronoUnit.MINUTES))) {
+        if (faceCheckOutOnFile && ManualEntryRules.sameMinute(checkOutAt, attendance.getCheckOutAt())) {
             enteredCheckOut = null;
         }
         if (attendance != null) {
             requireReplaceable(attendance, current, enteredCheckOut, summary);
         }
         if (enteredCheckOut != null) {
-            requireCheckOutByTheEnding(attendanceDate, enteredCheckOut, summary);
+            rules.requireCheckOutByTheEnding(attendanceDate, enteredCheckOut, summary);
         }
         Instant resultingCheckOut = enteredCheckOut != null ? enteredCheckOut
                 : attendance != null ? attendance.getCheckOutAt() : null;
@@ -308,7 +274,7 @@ public class ManualAttendanceService {
                             + ") is before this check-in; enter the check-out time too.");
         }
         if (resultingCheckOut == null) {
-            requireCanStayOpen(vacancyApplicationId, attendanceDate, summary, now);
+            rules.requireCanStayOpen(vacancyApplicationId, attendanceDate, summary, now);
         }
 
         Integer overtime = attendanceService.recordedOvertimeMinutes(checkInAt, resultingCheckOut, attendanceDate, summary);
@@ -347,64 +313,8 @@ public class ManualAttendanceService {
             throw new BusinessRuleException("This day's check-out (" + attendanceService.timeText(onFile) + ") was "
                     + "face-verified, which a manual entry can't replace; leave the check-out out to keep it.");
         }
-        if (attendance.isCheckOutPrefilled()) {
-            // Capped where the flag pre-filled it (plan §18 AO-Q3): the shift end, or the ending when that came earlier.
-            ForgottenCheckoutLimit limit = attendanceService.forgottenCheckoutLimit(attendance.getAttendanceDate(), summary);
-            if (checkOutAt == null && onFile == null) {
-                // Only a rejected entry leaves a flagged day without a check-out; opening it again would let a later
-                // punch record overtime past the shift end.
-                throw new BusinessRuleException("This day was a forgotten check-out, so it can't be left open again; "
-                        + "enter its check-out time too (no later than " + limit.label() + ", "
-                        + attendanceService.timeText(limit.at()) + ").");
-            }
-            if (checkOutAt != null && checkOutAt.isAfter(limit.at())) {
-                throw new BusinessRuleException("This day was a forgotten check-out, so its check-out can't be later than "
-                        + limit.label() + " (" + attendanceService.timeText(limit.at()) + ").");
-            }
-        }
-    }
-
-    /**
-     * Once the assignment has ended, an entered check-out can't be after its ending cap ({@link AttendanceService#endingCap},
-     * plan §18 AO-Q3 - the punch takes none at all): the moment it ended, or the day's shift end when an extension clash
-     * ended it earlier (the worker keeps the old end date and finishes that shift).
-     */
-    private void requireCheckOutByTheEnding(LocalDate attendanceDate, Instant checkOutAt, VacancyAssignmentSummary summary) {
-        Instant cap = attendanceService.endingCap(attendanceDate, summary);
-        if (cap == null || !checkOutAt.isAfter(cap)) {
-            return;
-        }
-        Instant endedAt = summary.assignmentEndedAt();
-        String endedText = "The assignment ended at " + attendanceService.timeText(endedAt);
-        throw new BusinessRuleException(cap.equals(endedAt)
-                ? endedText + ", so a check-out at " + attendanceService.timeText(checkOutAt)
-                        + " can't be recorded: attendance must end by the ending."
-                : endedText + " (an extension clash), so this day's check-out can be at most its shift end ("
-                        + attendanceService.timeText(cap) + "); a check-out at " + attendanceService.timeText(checkOutAt)
-                        + " can't be recorded.");
-    }
-
-    /**
-     * An entry without a check-out leaves the worker checked in: only on one day, only while it takes a check-out, and
-     * never once the assignment has ended (plan §18 AO-Q3: it takes no more check-outs, so the day would never close).
-     */
-    private void requireCanStayOpen(UUID vacancyApplicationId, LocalDate attendanceDate, VacancyAssignmentSummary summary,
-                                    Instant now) {
-        Instant endedAt = summary.assignmentEndedAt();
-        if (endedAt != null) {
-            throw new BusinessRuleException("The assignment ended at " + attendanceService.timeText(endedAt)
-                    + ", so this day can't be left open; enter its check-out time too.");
-        }
-        if (attendances.existsOpenCheckInOnOtherDate(vacancyApplicationId, attendanceDate)) {
-            throw new BusinessRuleException("The worker is still checked in on another day; record that day's check-out "
-                    + "first, or enter this day's check-out time.");
-        }
-        Instant closesAt = attendanceService.checkOutClosesAt(attendanceDate, summary);
-        if (!now.isBefore(closesAt)) {
-            throw new BusinessRuleException("The shift of " + AttendanceService.DATE.format(attendanceDate)
-                    + " no longer takes a check-out (it closed at " + attendanceService.timeText(closesAt)
-                    + "); enter the check-out time too.");
-        }
+        // A flagged forgotten check-out stays capped at its limit and is never left open again (plan §18 AO-Q3).
+        rules.requireWithinForgottenCheckoutLimit(attendance, checkOutAt, summary);
     }
 
     /**
@@ -427,9 +337,7 @@ public class ManualAttendanceService {
         } else {
             approvals.supersede(id, List.of(ApprovalSubject.OVERTIME), now);
         }
-        boolean weekOff = summary.weekOffDays().contains(attendance.getAttendanceDate().getDayOfWeek());
-        if (weekOff && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL
-                && AttendanceApprovals.currentOf(current, ApprovalSubject.WEEK_OFF_WORK).isEmpty()) {
+        if (ManualEntryRules.opensWeekOffWork(summary, attendance.getAttendanceDate(), settings, current)) {
             approvals.open(AttendanceApproval.request(id, ApprovalSubject.WEEK_OFF_WORK, recordedByAdminId, now),
                     selfApprove);
         }

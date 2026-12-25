@@ -17,10 +17,11 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Every {@link PayrollCreditResponse} field plus what explains the credit (design §20.4): the versions it used, its
- * earning and statutory lines, the deductions it took (with their reasons) and the snapshot of the settings and facts.
- * The line items are flat, API-safe records shared with the application layer (no entity inside), the same way
- * {@code deductions} reuses {@link DeductionAmount}.
+ * Every {@link PayrollCreditResponse} field plus what explains the credit (design §20.4): its correction chain (plan
+ * §18 AS-65), the versions it used, its earning and statutory lines, the deductions it took (with their reasons) and
+ * the snapshot of the settings and facts. The line items and chain blocks are flat, API-safe records shared with the
+ * application layer (no entity inside), the same way {@code deductions} reuses {@link DeductionAmount}. Empty fields
+ * are left out of the JSON ({@code spring.jackson.default-property-inclusion=non_null}).
  */
 public record PayrollCreditDetailResponse(
         UUID id,
@@ -58,8 +59,28 @@ public record PayrollCreditDetailResponse(
         ReleaseKind releaseKind,
         @Schema(description = "When the credit was released. Empty unless the status is RELEASED.", nullable = true)
         Instant releasedAt,
-        @Schema(nullable = true) UUID correctsCreditId,
+        @Schema(description = "The credit a CORRECTION fixes (a CORRECTION is made by an approved attendance "
+                + "correction, step 2a-2); empty for every other type.", nullable = true)
+        UUID correctsCreditId,
         Instant createdAt,
+        @Schema(description = "The correction a CORRECTION credit was posted under (its payrollCorrectionId on the "
+                + "corrections list); empty for every other type.", nullable = true)
+        UUID payrollCorrectionId,
+        @Schema(description = "True for a RELEASED correction whose net is below zero: pay already released that is "
+                + "owed back. It is already inside the released totals; no money moves until the wallet exists. "
+                + "Always false for a credit that isn't a correction.")
+        boolean toRecover,
+        @Schema(description = "CORRECTION credits only: the correction's approval record (the attendance request, "
+                + "the reason, what changed, the maker and the checker, whether the maker approved it themselves, "
+                + "when it was posted). Empty for every other type.", nullable = true)
+        PayrollCreditDetailView.CorrectionHeader correction,
+        @Schema(description = "CORRECTION credits only: the credit it corrects (its type, day, payroll month, "
+                + "status and amounts). Empty for every other type.", nullable = true)
+        PayrollCreditDetailView.OriginalCredit original,
+        @Schema(description = "Every credit except a CORRECTION: the corrections posted against it, oldest first "
+                + "(an empty list when none). Each correction's amounts are signed changes. Left out for a "
+                + "CORRECTION credit.", nullable = true)
+        List<PayrollCreditDetailView.CorrectionCredit> corrections,
         @Schema(description = "The vacancy lock period, Pay Structure version (id and number) and minimum wage rate "
                 + "the credit used.")
         PayrollCreditDetailView.Versions versions,
@@ -67,7 +88,9 @@ public record PayrollCreditDetailResponse(
                 + "the version's. goesTo = WALLET, or FUND for a Benefit paid into its fund (which fund = kind).")
         List<PayrollCreditDetailView.EarningLine> earnings,
         @Schema(description = "One line per statutory row worked out, with the rate row used (name, report field, "
-                + "rate). A ₹0 line is kept when its note explains it (e.g. capped at the ceiling).")
+                + "rate). A ₹0 line is kept when its note explains it (e.g. capped at the ceiling). lineKind = "
+                + "CALCULATED (worked out by the engine; every line of an original credit) or CORRECTION (a "
+                + "correction's change on that row, either sign).")
         List<PayrollCreditDetailView.StatutoryLine> statutory,
         @Schema(description = "What each worker deduction actually took from this credit (after the walls), with "
                 + "its reason.")
@@ -85,7 +108,8 @@ public record PayrollCreditDetailResponse(
                 v.attendanceId(), v.creditDate(), v.payrollMonth(), v.creditType(), v.vacancyType(), v.trial(),
                 v.status(), v.grossAmount(), v.workerStatutoryTotal(), v.companyStatutoryTotal(), v.fundTotal(),
                 v.totalDeductionsApplied(), v.netAmount(), v.minWageTopUp(), v.belowMinimumWage(), v.overtimeMinutes(),
-                v.releaseKind(), v.releasedAt(), v.correctsCreditId(), v.createdAt(), d.versions(), d.earnings(),
+                v.releaseKind(), v.releasedAt(), v.correctsCreditId(), v.createdAt(), d.payrollCorrectionId(),
+                d.toRecover(), d.correction(), d.original(), d.corrections(), d.versions(), d.earnings(),
                 d.statutory(), d.deductions(), d.snapshot());
     }
 }

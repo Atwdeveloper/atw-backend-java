@@ -162,11 +162,11 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     // Two refusals of a credited day (plan §18 AP-6: 422, code DAY_CREDITED; %s is the day), copied word for word from
     // CreditedDayLock, which is package-private.
     private static final String DECISION_LOCKED = "The shift of %s is already credited to payroll, so this request "
-            + "can't be decided any more: on a credited day only overtime and week-off work can still be approved or "
-            + "rejected. Any other change needs a payroll correction, which isn't available yet.";
+            + "can't be decided any more: on a credited day only overtime, week-off work and correction requests can "
+            + "still be approved or rejected. To change anything else, send a correction request for the day.";
     private static final String PAID_DAY_OFF_LOCKED = "The week-off of %s is already credited to payroll as a paid day "
-            + "off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
 
     @Autowired
     private AdminAttendanceApprovalQueueController approvalQueueController;
@@ -668,7 +668,8 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
                         tuple(ApprovalSubject.NORMAL_DAY, 0L, 0L),
                         tuple(ApprovalSubject.OVERTIME, 1L, 0L),
                         tuple(ApprovalSubject.WEEK_OFF_WORK, 0L, 0L),
-                        tuple(ApprovalSubject.UNITS, 0L, 0L));
+                        tuple(ApprovalSubject.UNITS, 0L, 0L),
+                        tuple(ApprovalSubject.CORRECTION, 0L, 0L));
 
         // A decided request stops counting; narrowing by the company gives the same counts (its only assignment).
         actingAs(approver, () -> approvalQueueController.approve(currentDecision(overtimeDay, ApprovalSubject.OVERTIME).id(), null));

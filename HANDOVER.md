@@ -606,11 +606,19 @@ release**, and a new background listener releases a leaver's Salary pay ("The Sa
 release at exit" below). V82 can't be rolled back without a database restore ("Deploying V82 and
 rolling back past it" below).
 
+Since payroll redesign step 2a-2 (migration V84) the nightly job has a fifth step, the **month-net
+re-check** ("The month-net check" below), and billing day never approves a correction request (an
+admin's request to change a day already credited to payroll, which waits for a second admin). V84
+only adds columns, CHECKs and indexes, so the previous version keeps working while the revisions
+switch over, and the V83 image starts on it after a rollback; but that image can't read a correction
+request or the two new anomaly types, so check for them first ("Deploying V84 and rolling back past
+it" below).
+
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
 | `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Four steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling; (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all four steps again (every step is safe to repeat). It never fully closes a payroll month. |
-| `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. |
+| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Five steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling; (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all five steps again (every step is safe to repeat). It never fully closes a payroll month. |
+| `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
 
 Before 24 Dec, a failed event was retried only when the app restarted. That restart resend is now
@@ -689,6 +697,29 @@ with `az monitor log-analytics query -w <workspace id> --analytics-query $q -o t
 holds the query. The night's summary (the `Job attendance.nightly finished` line) contains
 `Salary release`, so the query shows every night's result too.
 
+### The month-net check (since step 2a-2, V84)
+
+A worker's payable net for a payroll month is the sum of the net of their Pending and Released
+credits paid in that month, across companies. It can fall below zero, for example after an approved
+attendance correction takes pay back (a `CORRECTION` credit with a negative net). The app then raises
+one `MONTH_NET_NEGATIVE` anomaly for that worker and month (at most one open per worker and month: a
+unique index guards it). It resolves by itself, with no admin, once the month's net is back at zero
+or more; an admin can't resolve it by hand (the screen gets a 422).
+
+Each posting checks the months it changes: crediting a day, releasing a trial, posting a correction.
+Two postings at the same moment can leave that check out of date, so the nightly job's fifth step
+checks again every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or
+changed (a trial's release) in the last 2 days, found through V84's `idx_payroll_credit_updated_at`. Its part of the night's summary reads, for example, `Month net: 12 worker-month(s)
+checked, 0 raised, 0 resolved.`, and it logs `Month-net re-check: 12 worker-month(s) checked, 0
+raised, 0 resolved` at INFO. A failure shows as `Month net: failed (<message>)`, like any step. It
+has no row of its own in `scheduled_job`: it is part of `attendance.nightly`.
+
+Step 2a-2 also adds the `RELEASE_SHORTFALL` anomaly: when releasing an unpaid trial's credits
+couldn't take part of their lines' amounts off a month's running totals (they stay at zero), the app
+raises it on the first credit released into that month, naming the components and amounts. An admin
+checks that month's PF/ESIC figures and resolves it by hand. A shortfall on the wages alone raises
+nothing; it is only in the WARN log ("could not take ... off the running totals").
+
 ### How the outbox job works
 
 Each run does four steps, in this order:
@@ -747,10 +778,11 @@ logs), or watch live with `az containerapp logs show --name <app> --resource-gro
 
 ```
 Job attendance.nightly started for 2026-12-26 on <replica name>
-Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Billing day: already done for 2026-12. Walk: 3 absence(s) recorded, 12 assignment(s) visited, 40 credit(s) created, 1 settled, 0 with a problem, 2 waiting. Salary release: nothing to release (months up to November 2026 are released).
+Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Billing day: already done for 2026-12. Walk: 3 absence(s) recorded, 12 assignment(s) visited, 40 credit(s) created, 1 settled, 0 with a problem, 2 waiting. Salary release: nothing to release (months up to November 2026 are released). Month net: 12 worker-month(s) checked, 0 raised, 0 resolved.
 ```
 
-(The `Salary release:` part is there since step 1i.) A failed run writes `Job <name> failed for
+(The `Salary release:` part is there since step 1i, and the `Month net:` part since step 2a-2.)
+A failed run writes `Job <name> failed for
 <period>` at ERROR level, with the error. Since step 1i a nightly step that fails also writes `Nightly
 step <step> failed; the other steps still run` at ERROR, and the night's error then holds the whole
 summary, with `<step>: failed (<message>)` in place of that step's result. The app also
@@ -856,8 +888,9 @@ While the jobs are off: failed events are not retried, leave and billing-day app
 forgotten check-outs are flagged only at the worker's next check-in or check-out (or when the
 assignment ends), the payroll walk runs only when an admin presses "Retry now", and no month's Salary
 pay is released automatically on billing day (admins can still press "Release last month"; a
-leaver's pay is still released at exit by its listener, but a failed release isn't retried). **To turn them
-back on**, set the same entry to `true` and deploy again. Deleting the entry is not enough: the
+leaver's pay is still released at exit by its listener, but a failed release isn't retried), and the
+nightly month-net re-check doesn't run (each posting still checks the months it changes). **To turn
+them back on**, set the same entry to `true` and deploy again. Deleting the entry is not enough: the
 variable stays on the container until it is removed on purpose (§3).
 
 ### Rolling back past V81
@@ -914,6 +947,44 @@ a credit's `status` becomes its money state (`HELD`, `PENDING`, `RELEASED`, `FOR
   instead: fix the problem and deploy again, or restore the database from before the deploy and run
   the older image on it. This must be planned properly before production.
 
+### Deploying V84 and rolling back past it
+
+V84 (payroll redesign step 2a-2) only adds: the `CORRECTION` subject and 14 columns on
+`attendance_approval` (the corrected facts, the facts they replace, the reason and the preview the
+maker reviewed) with their CHECKs; `payroll_correction.change_summary`; `payroll_anomaly.period_month`
+with a partial unique index (one open `MONTH_NET_NEGATIVE` per worker and month) and one relaxed
+CHECK (a `MONTH_NET_NEGATIVE` resolves with no admin); a partial index on `payroll_credit` for the
+corrections list; and an index on `payroll_credit.updated_at` for the nightly month-net step. It
+changes no data.
+
+- **During the deploy:** the old revision never writes a correction request, a change summary or a
+  period month, and doesn't read them; the rows it writes leave the new columns empty, which the
+  CHECKs accept (plan `docs/payroll-redesign-plan.md` §18 AS-66). So nothing it does fails. The one
+  exception: a correction request, or a `MONTH_NET_NEGATIVE` or `RELEASE_SHORTFALL` anomaly, that the
+  new revision writes while the old one still serves is a value the old one can't read, so the old
+  one's approvals queue or anomaly list may fail until it stops. Deploy the atw-admin changes with it.
+- **To check the deploy migrated:** the new revision's log shows `Successfully applied 1 migration
+  ... now at version v84` (2 migrations if V83 wasn't deployed before) and `Started
+  AtwBackendApplication`; then check the revision is Healthy and takes 100% of the traffic.
+- **Rolling back to the V83 image (the one just before V84):** Flyway doesn't undo V84, and the
+  older image still starts on it: Flyway skips a migration the database has but the image doesn't
+  (its default `ignoreMigrationPatterns` is `*:future`, and this repository doesn't change it), and
+  Hibernate validates only the columns that image maps. What that image can't do is read the new
+  values: a row with `attendance_approval.subject = 'CORRECTION'`, or a `payroll_anomaly` row whose
+  `anomaly_type` is `MONTH_NET_NEGATIVE` or `RELEASE_SHORTFALL`, fails wherever it loads it (for
+  example the approvals queue, that day's history, the anomaly list, and the nightly job's work on
+  that day). Before rolling back, count them:
+
+  ```sql
+  SELECT count(*) FROM attendance_approval WHERE subject = 'CORRECTION';
+  SELECT count(*) FROM payroll_anomaly WHERE anomaly_type IN ('MONTH_NET_NEGATIVE', 'RELEASE_SHORTFALL');
+  ```
+
+  With none, the rollback is safe. With some, roll forward instead on Azure dev (fix the problem and
+  deploy again), or restore the database from before the deploy. Never delete those rows to make a
+  rollback work: an approved correction request is the record of why money moved (its payroll
+  correction points at it). This must be planned properly before production.
+
 ### What the first runs after the 24 Dec deploy do (Azure dev; all its data is test data)
 
 Azure dev runs the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day. The
@@ -943,3 +1014,12 @@ After the V82 deploy (step 1i):
   company-month(s) up to November 2026 (120 credit(s)), 0 failed.` December 2026 stays Pending until
   an admin releases it (from 1 Jan) or the nightly job does on 5 Jan at 01:00. Testers should expect
   this.
+
+After the V84 deploy (step 2a-2):
+
+- **V84 itself** changes no data: existing requests, credits and anomalies stay as they are.
+- **At 01:00 the first night after the deploy (nightly job, Month net):** every worker-month with a
+  credit created or changed in the last 2 days is checked. With no month below zero, its part of the summary
+  says, for example, `Month net: 12 worker-month(s) checked, 0 raised, 0 resolved.`
+- **On billing day (5 Jan at 01:00):** the billing-day approvals skip correction requests, so one
+  still waiting stays pending (and overdue in the queue) until an admin decides it.

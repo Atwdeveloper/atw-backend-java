@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -25,8 +26,6 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -52,6 +51,11 @@ import java.util.function.Supplier;
  * never the day-final event); nothing for absences and leave (the EL
  * fund pays leave in Phase 2) and nothing outside the employed days (before day 1, after the leaving day, a day-1
  * no-show: AI-4).</p>
+ *
+ * <p><b>Corrections</b> (payroll redesign step 2a-2, plan §18 AS-44): a correction of a credited day hands payroll's
+ * correction engine the day as it should have been ({@link #correctedRequest}), built by the same {@link #workedDay} a
+ * day's credit is built by, so a corrected day and a credited day can never be read differently. Its context
+ * ({@link #correctionContextFor}) never reads the trial clock, so it is safe inside the correction's own transaction.</p>
  *
  * <p><b>Transactions and locks</b> (the contract C1-C6 in {@link CreditedDayLock}'s Javadoc, and its global lock
  * order):</p>
@@ -156,11 +160,26 @@ class AttendanceDayCreditor {
      * silently replace. The caller has checked that the assignment was accepted.
      */
     AssignmentPayContext contextFor(VacancyAssignmentSummary assignment) {
+        return context(assignment, true);
+    }
+
+    /**
+     * {@link #contextFor} for a correction of a credited day (payroll redesign step 2a-2, plan §18 AS-44), with no trial:
+     * {@code trialOn} false and {@code trialPassed} true, and the trial clock never read. The correction engine reads
+     * neither the trial nor the pay rate of the request it is handed: it pins both from the snapshot of the credit it
+     * corrects (step 2a-1). So this context is safe inside the transaction that previews, submits or approves a
+     * correction, where {@link #contextFor} is not (it would read the trial clock inside that transaction).
+     */
+    AssignmentPayContext correctionContextFor(VacancyAssignmentSummary assignment) {
+        return context(assignment, false);
+    }
+
+    private AssignmentPayContext context(VacancyAssignmentSummary assignment, boolean withTrial) {
         ZoneId zone = clock.getZone();
         UUID id = assignment.vacancyApplicationId();
         LocalDate first = assignment.firstEmployedDay(zone);
         LocalDate last = lastEmployedDay(id, assignment, first, zone);
-        boolean trialOn = trialOn(assignment);
+        boolean trialOn = withTrial && trialOn(assignment);
         boolean trialPassed = !trialOn || attendanceService.isTrialPassed(id);
         return new AssignmentPayContext(assignment, PayStructureType.valueOf(assignment.vacancyType().name()),
                 AttendanceService.shiftOf(assignment), first, last, assignment.assignmentEndedAt() != null, trialOn,
@@ -294,14 +313,71 @@ class AttendanceDayCreditor {
         if (!status.creditable()) {
             return DayCredit.NOTHING; // an absence, a paid leave day, another type's unworked week-off: no credit
         }
-        boolean weekOff = ctx.weekOff(date);
-        Day worked = new Day(date, DayKind.WORKED, weekOff, row.getId(), row.getCheckInAt(), row.getCheckOutAt(),
-                status.overtimePending() ? null : paidOvertimeMinutes(ctx.assignment(), row, current),
-                ctx.pieceRate() ? AttendanceApprovals.paidUnits(current) : null,
-                Math.toIntExact(attendanceService.minutesInShift(ctx.assignment(), row)),
-                weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected());
-        int created = payroll.ingestDay(ctx.request(worked));
+        int created = payroll.ingestDay(ctx.request(workedDay(ctx, row, current, status)));
         return status.extraPending() ? DayCredit.extraPending(created) : new DayCredit(created, null);
+    }
+
+    /**
+     * The worked day payroll is handed for {@code row} (a creditable day, {@code status} from {@link DayPayStatus#of}
+     * with {@code current}): its times, the overtime its decision allows ({@code null} while that decision is pending,
+     * {@link #paidOvertimeMinutes}), the Piece Rate units allowed, its minutes inside the shift, and whether its
+     * Week-off Work pays now (a worked week-off whose week-off decision is approved, or that needs none). The ONE
+     * "facts to day" path: the crediting of a day and a correction of it (payroll redesign step 2a-2, plan §18 AS-44,
+     * {@link #correctedRequest}) both build their worked day here.
+     */
+    Day workedDay(AssignmentPayContext ctx, Attendance row, List<AttendanceApproval> current, DayPayStatus status) {
+        return workedDay(ctx, row.getId(), row, current, status);
+    }
+
+    /**
+     * {@link #workedDay(AssignmentPayContext, Attendance, List, DayPayStatus)} for {@code facts} that may be an unsaved
+     * copy of the day ({@link Attendance#unsavedCopy}, which has no id): the day's {@code attendanceId} is given apart.
+     */
+    Day workedDay(AssignmentPayContext ctx, UUID attendanceId, Attendance facts, List<AttendanceApproval> current,
+                  DayPayStatus status) {
+        LocalDate date = facts.getAttendanceDate();
+        boolean weekOff = ctx.weekOff(date);
+        return new Day(date, DayKind.WORKED, weekOff, attendanceId, facts.getCheckInAt(), facts.getCheckOutAt(),
+                status.overtimePending() ? null : paidOvertimeMinutes(ctx.assignment(), facts, current),
+                ctx.pieceRate() ? AttendanceApprovals.paidUnits(current) : null,
+                Math.toIntExact(attendanceService.minutesInShift(ctx.assignment(), facts)),
+                weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected());
+    }
+
+    /**
+     * The day as it should have been, for payroll's correction engine (payroll redesign step 2a-2, plan §18 AS-38,
+     * AS-44, AS-52): {@code row}'s facts and {@code current} decisions as they stand once a correction is written. A
+     * day not worked is a Salary paid day off on a Salary week-off (never an absence there: a Salary week-off is paid
+     * whether or not the worker came, AI-3), else an absence; a worked day is {@link #workedDay}, with the
+     * {@link DayPayStatus} of these facts and decisions. Use it with {@link #correctionContextFor}.
+     *
+     * @throws IllegalStateException for a worked day that isn't creditable as it stands (a decision about the day still
+     *                               pending, Piece Rate units not decided): the correction service refuses those first
+     */
+    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, Attendance row, List<AttendanceApproval> current) {
+        return correctedRequest(ctx, row.getId(), row, current);
+    }
+
+    /**
+     * {@link #correctedRequest(AssignmentPayContext, Attendance, List)} for {@code facts} that may be an unsaved copy of
+     * the day, with the corrected facts written to it, and {@code current} the decisions the approval would leave: a
+     * correction's preview, which writes nothing, hands payroll exactly the day its approval will (plan §18 AS-44).
+     */
+    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, UUID attendanceId, Attendance facts,
+                                             List<AttendanceApproval> current) {
+        LocalDate date = facts.getAttendanceDate();
+        boolean weekOff = ctx.weekOff(date);
+        if (facts.getStatus() != AttendanceStatus.PRESENT) {
+            return ctx.request(ctx.salary() && weekOff
+                    ? Day.paidDayOff(date, attendanceId)
+                    : Day.absent(date, weekOff, attendanceId));
+        }
+        DayPayStatus status = DayPayStatus.of(facts, current, ctx.pieceRate(), ctx.salary());
+        if (!status.creditable()) {
+            throw new IllegalStateException("The corrected day " + date + " of assignment " + ctx.vacancyApplicationId()
+                    + " isn't creditable as it stands: it waits for " + status.waiting());
+        }
+        return ctx.request(workedDay(ctx, attendanceId, facts, current, status));
     }
 
     private DayCredit inDayTransaction(Supplier<DayCredit> work) {
@@ -340,9 +416,8 @@ class AttendanceDayCreditor {
         if (!assignment.overtimeAllowed() || recorded == null || recorded <= 0) {
             return null;
         }
-        Instant overtimeFrom = AttendanceService.overtimeCountsFrom(row.getCheckInAt(), row.getAttendanceDate(),
-                assignment, clock.getZone());
-        long afterShiftEnd = Math.max(0, Duration.between(overtimeFrom, row.getCheckOutAt()).toMinutes());
+        long afterShiftEnd = AttendanceService.minutesAfterShiftEnd(row.getCheckInAt(), row.getCheckOutAt(),
+                row.getAttendanceDate(), assignment, clock.getZone());
         OptionalInt minimum = attendanceService.minimumOvertimeMinutes(assignment, row.getAttendanceDate());
         if (minimum.isEmpty() || afterShiftEnd < minimum.getAsInt()) {
             return null; // e.g. the check-out was edited back inside the grace or below the "starts after" hours

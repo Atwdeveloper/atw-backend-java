@@ -170,16 +170,15 @@ class AdminAttendanceApprovalControllerIntegrationTest {
     // pay is settled (AP-1), copied word for word from CreditedDayLock, which is package-private.
     private static final String ENTRY_LOCKED = "The shift of %s is already credited to payroll, so its attendance is "
             + "locked and can't be entered again. Overtime or week-off work still waiting for a decision can be "
-            + "approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which "
-            + "isn't available yet.";
+            + "approved (overtime with fewer minutes) or rejected; to change anything else, send a correction request "
+            + "for the day.";
     private static final String PAID_DAY_OFF_LOCKED = "The week-off of %s is already credited to payroll as a paid day "
-            + "off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
     private static final String UNITS_LOCKED = "The shift of %s is already credited to payroll with its approved "
-            + "units, so units can't be recorded again. A different count needs a payroll correction, which isn't "
-            + "available yet.";
-    private static final String SETTLED = "This assignment's pay is settled, so its attendance can't be changed; that "
-            + "needs a payroll correction, which isn't available yet.";
+            + "units, so units can't be recorded again. To change the count, send a correction request for the day.";
+    private static final String SETTLED = "This assignment's pay is settled, so attendance can't be entered or changed "
+            + "here any more. A day already credited to payroll can still be corrected with a correction request.";
 
     @Autowired
     private AdminAttendanceApprovalController attendanceController;

@@ -1,8 +1,11 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.UUID;
@@ -17,9 +20,14 @@ import java.util.UUID;
  * day of this month credited after this month's full close is on a later slip (plan §18 AJ-17, AL-9). Each line item
  * keeps its work date ({@code creditDate}) and shows its {@code payrollMonth}.</p>
  *
- * <p>Every money figure except {@link #lineItems} is a month total, rounded up to the paisa ({@code CEILING}, spec
- * §9.1 "rounded once at month end, per worker, upward"), each on its own, so the totals may differ from the sum of
- * the rounded lists by a paisa or two.</p>
+ * <p>Every money figure except {@link #lineItems} and {@link #corrections} is a month total, rounded up to the paisa
+ * ({@code CEILING}, spec §9.1 "rounded once at month end, per worker, upward"), each on its own, so the totals may
+ * differ from the sum of the rounded lists by a paisa or two.</p>
+ *
+ * <p><b>Corrections</b> (plan §18 AS-23, step 2a-2). A correction credit paid in this month is a credit like any other,
+ * so the month totals and the lists above include it (its amounts are signed). The {@link #corrections} block then
+ * shows each one on its own: the day it corrects, what changed and the amounts. It is a breakdown of what the totals
+ * already hold, never added to them again.</p>
  *
  * @param yearMonth        the payroll month (the month the credits are paid in)
  * @param earnings         one per (component, destination), labelled with the payslip name of the newest Pay
@@ -34,6 +42,12 @@ import java.util.UUID;
  *                         worker's exit), a month total rounded up on its own
  * @param totalReleasedNet the part of the net Released, a month total rounded up on its own; with
  *                         {@code totalPendingNet} it can differ from {@code totalNet} by a paisa
+ * @param toRecover        pay already released that is owed back (plan §18 AS-10, AS-65): the net of this month's
+ *                         RELEASED correction credits that are below zero, as a positive amount; 0.00 when none. It is
+ *                         already inside {@code totalReleasedNet}, and no money moves until the wallet exists. Rounded
+ *                         like a negative net (toward zero, spec §9.1), then shown positive
+ * @param corrections      this month's correction credits, one per credit, by work date (then when posted), unrounded
+ *                         (6 decimals); an empty list when none
  * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals)
  */
 public record PayslipView(
@@ -53,6 +67,8 @@ public record PayslipView(
         BigDecimal totalNet,
         BigDecimal totalPendingNet,
         BigDecimal totalReleasedNet,
+        BigDecimal toRecover,
+        List<Correction> corrections,
         List<PayrollCreditView> lineItems
 ) {
 
@@ -64,5 +80,29 @@ public record PayslipView(
      */
     public record Deduction(UUID deductionId, UUID deductionTypeId, String payslipName, String reason,
                             BigDecimal amount) {
+    }
+
+    /**
+     * One correction credit of the month (plan §18 AS-23): its amounts are the signed changes to the day it corrects,
+     * unrounded (6 decimals).
+     *
+     * @param creditId              the correction credit
+     * @param payrollCorrectionId   the correction it was posted under
+     * @param workDate              the corrected day (it can be in an earlier month than the slip's)
+     * @param correctedCreditType   the type of the credit it corrects (e.g. SALARY_DAY, OVERTIME)
+     * @param changeSummary         what changed, as attendance wrote it (times in IST); empty when the correction has
+     *                              none
+     * @param reason                why the day was corrected
+     * @param grossChange           the change in gross (either sign)
+     * @param workerStatutoryChange the change in the worker's statutory deductions (the sum of its worker-paid
+     *                              statutory lines, either sign)
+     * @param netChange             the change in net (either sign)
+     * @param status                PENDING or RELEASED (the slip shows payable credits only)
+     * @param toRecover             a RELEASED correction with a negative net: pay already released that is owed back
+     */
+    public record Correction(UUID creditId, UUID payrollCorrectionId, LocalDate workDate,
+                             CreditType correctedCreditType, String changeSummary, String reason,
+                             BigDecimal grossChange, BigDecimal workerStatutoryChange, BigDecimal netChange,
+                             PayrollCreditStatus status, boolean toRecover) {
     }
 }
