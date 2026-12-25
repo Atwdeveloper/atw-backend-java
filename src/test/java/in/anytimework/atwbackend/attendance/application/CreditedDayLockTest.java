@@ -115,8 +115,8 @@ class CreditedDayLockTest {
                 })
                 .hasMessage("The shift of 3 Dec 2026 is already credited to payroll, so its attendance is locked and "
                         + "can't be entered again. Overtime or week-off work still waiting for a decision can be approved "
-                        + "(overtime with fewer minutes) or rejected; any other change needs a payroll correction, which "
-                        + "isn't available yet.");
+                        + "(overtime with fewer minutes) or rejected; to change anything else, send a correction request "
+                        + "for the day.");
     }
 
     @Test
@@ -126,7 +126,7 @@ class CreditedDayLockTest {
         assertThatThrownBy(() -> lock.requireNotCredited(vacancyApplicationId, SUNDAY, LockedEdit.ENTRY_PAID_DAY_OFF))
                 .isInstanceOf(DayCreditedException.class)
                 .hasMessage("The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so attendance "
-                        + "can't be entered for it. That change needs a payroll correction, which isn't available yet.");
+                        + "can't be entered for it. To record work on it, send a correction request for the day.");
     }
 
     @Test
@@ -136,8 +136,7 @@ class CreditedDayLockTest {
         assertThatThrownBy(() -> lock.requireNotCredited(vacancyApplicationId, THURSDAY, LockedEdit.UNITS))
                 .isInstanceOf(DayCreditedException.class)
                 .hasMessage("The shift of 3 Dec 2026 is already credited to payroll with its approved units, so units "
-                        + "can't be recorded again. A different count needs a payroll correction, which isn't available "
-                        + "yet.");
+                        + "can't be recorded again. To change the count, send a correction request for the day.");
     }
 
     @Test
@@ -147,8 +146,8 @@ class CreditedDayLockTest {
         assertThatThrownBy(() -> lock.requireNotCredited(vacancyApplicationId, THURSDAY, LockedEdit.DECISION))
                 .isInstanceOf(DayCreditedException.class)
                 .hasMessage("The shift of 3 Dec 2026 is already credited to payroll, so this request can't be decided "
-                        + "any more: on a credited day only overtime and week-off work can still be approved or rejected. "
-                        + "Any other change needs a payroll correction, which isn't available yet.");
+                        + "any more: on a credited day only overtime, week-off work and correction requests can still be "
+                        + "approved or rejected. To change anything else, send a correction request for the day.");
     }
 
     @Test
@@ -197,8 +196,8 @@ class CreditedDayLockTest {
         assertThatThrownBy(() -> lock.requireNotSettled(settled))
                 .isInstanceOfSatisfying(BusinessRuleException.class,
                         e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT))
-                .hasMessage("This assignment's pay is settled, so its attendance can't be changed; that needs a "
-                        + "payroll correction, which isn't available yet.");
+                .hasMessage("This assignment's pay is settled, so attendance can't be entered or changed here any more. "
+                        + "A day already credited to payroll can still be corrected with a correction request.");
         verifyNoInteractions(payroll, attendances);
     }
 

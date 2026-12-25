@@ -125,8 +125,8 @@ class CreditedDayLockConcurrencyIntegrationTest {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
     /** {@code CreditedDayLock.LockedEdit.ENTRY_PAID_DAY_OFF}'s refusal, copied word for word (AP-6). */
     private static final String PAID_DAY_OFF_REFUSAL = "The week-off of %s is already credited to payroll as a paid "
-            + "day off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "day off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
 
     @Autowired
     private AttendanceDayCreditor creditor;

@@ -122,7 +122,8 @@ public class AdminAttendanceController {
             **Payroll:** once nothing that holds the whole day waits for a decision (a late arrival, a normal \
             day, and on Piece Rate the units), payroll credits the day in the background moments after the \
             check-out; from then on the day's attendance is locked (a manual entry or units for it are refused \
-            with 422 `DAY_CREDITED`). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day \
+            with 422 `DAY_CREDITED`; a change goes through a correction request for the day, which another \
+            admin approves). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day \
             back: its extra credit follows when it is approved.
 
             **The closing time:** a day takes its check-out until the EARLIER of its shift end plus \

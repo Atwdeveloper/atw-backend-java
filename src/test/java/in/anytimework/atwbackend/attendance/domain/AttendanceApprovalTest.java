@@ -19,7 +19,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * each factory accepts and stores, and how one decision moves from PENDING to approved, self-approved, rejected or
  * cancelled. Also the small rules of {@link ApprovalSubject} and {@link ApprovalStatus} every decision relies on. Who
  * may decide, and how much may be approved, are the service's checks ({@code AttendanceApprovalServiceTest}); the
- * entity only guards its own shape. Pure Java: no Spring, no database.
+ * entity only guards its own shape. Since step 2a-2 (plan §18 AS-44, AS-56, AS-59) also a correction request: what
+ * {@link AttendanceApproval#correction} keeps, the V84 shape it guards, and that billing day never approves one.
+ * Pure Java: no Spring, no database.
  */
 class AttendanceApprovalTest {
 
@@ -33,6 +35,14 @@ class AttendanceApprovalTest {
     private static final Instant REQUESTED_AT = Instant.parse("2026-12-01T14:30:00Z");
     private static final Instant DECIDED_AT = Instant.parse("2026-12-02T04:30:00Z");
     private static final Instant LATER = Instant.parse("2026-12-02T06:30:00Z");
+    /** The fingerprint of a correction's preview: 64 lower-case hexadecimal characters. */
+    private static final String FINGERPRINT = "0123456789abcdef".repeat(4);
+    /** A correction's facts: the manual entry's check-out moved to 19:00 IST. */
+    private static final CorrectionFacts CORRECTED = new CorrectionFacts(null, CHECK_IN,
+            Instant.parse("2026-12-01T13:30:00Z"), null, null, false);
+    /** The day before the correction: present 09:00-18:30 IST, 30 minutes of overtime paid. */
+    private static final CorrectionFacts PRIOR = CorrectionFacts.prior(AttendanceStatus.PRESENT, CHECK_IN, CHECK_OUT,
+            null, 30);
 
     /** A pending decision of {@code subject}, opened by its own factory. */
     private static AttendanceApproval pending(ApprovalSubject subject) {
@@ -40,8 +50,15 @@ class AttendanceApprovalTest {
             case MANUAL_ENTRY -> AttendanceApproval.manualEntry(DAY, MAKER, CHECK_IN, CHECK_OUT, REQUESTED_AT);
             case OVERTIME -> AttendanceApproval.overtime(DAY, 90, MAKER, REQUESTED_AT);
             case UNITS -> AttendanceApproval.units(DAY, new BigDecimal("12.50"), MAKER, REQUESTED_AT);
+            case CORRECTION -> correctionWith(CORRECTED);
             default -> AttendanceApproval.request(DAY, subject, null, REQUESTED_AT);
         };
+    }
+
+    /** A pending correction asking for {@code corrected}, with {@link #PRIOR} as the day before it. */
+    private static AttendanceApproval correctionWith(CorrectionFacts corrected) {
+        return AttendanceApproval.correction(DAY, MAKER, corrected, PRIOR, "The worker stayed until 19:00.",
+                FINGERPRINT, new BigDecimal("88.888889"), new BigDecimal("80.000000"), REQUESTED_AT);
     }
 
     // ---- the factories ----------------------------------------------------------------------------------------
@@ -77,7 +94,7 @@ class AttendanceApprovalTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ApprovalSubject.class, names = {"OVERTIME", "UNITS", "MANUAL_ENTRY"})
+    @EnumSource(value = ApprovalSubject.class, names = {"OVERTIME", "UNITS", "MANUAL_ENTRY", "CORRECTION"})
     void request_refusesTheSubjectsThatHaveTheirOwnFactory(ApprovalSubject subject) {
         assertThatThrownBy(() -> AttendanceApproval.request(DAY, subject, MAKER, REQUESTED_AT))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -224,7 +241,8 @@ class AttendanceApprovalTest {
     // ---- system approval (billing day, plan §18 AL-7; step 1h-4) -------------------------------------------------
 
     @ParameterizedTest
-    @EnumSource(ApprovalSubject.class)
+    // A correction is never approved by the system (tested below).
+    @EnumSource(value = ApprovalSubject.class, names = "CORRECTION", mode = EnumSource.Mode.EXCLUDE)
     void systemApprove_approvesAnySubjectAsRecorded_withNoAdmin(ApprovalSubject subject) {
         AttendanceApproval decision = pending(subject);
 
@@ -302,7 +320,7 @@ class AttendanceApprovalTest {
 
     @ParameterizedTest
     @EnumSource(value = ApprovalSubject.class, names = {"MANUAL_ENTRY", "FORGOTTEN_CHECKOUT", "LATE_ARRIVAL", "NORMAL_DAY",
-            "WEEK_OFF_WORK"})
+            "WEEK_OFF_WORK", "CORRECTION"})
     void approve_aSubjectWithoutAFigure_keepsNoApprovedFigure(ApprovalSubject subject) {
         // The service refuses a figure that doesn't belong to the subject (400) before calling this; the entity only
         // keeps the figures its subject has.
@@ -493,6 +511,188 @@ class AttendanceApprovalTest {
         assertThatThrownBy(() -> entry.selfApprove(LATER))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(entry.getStatus()).isEqualTo(ApprovalStatus.CANCELLED);
+    }
+
+    // ---- correction requests (payroll redesign step 2a-2, plan §18 AS-44, AS-56, AS-59) -------------------------
+
+    @Test
+    void correction_keepsTheReasonTheFactsAndThePreview_andNoFigure() {
+        AttendanceApproval approval = AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR,
+                "  The worker stayed until 19:00.  ", FINGERPRINT, new BigDecimal("88.888889"),
+                new BigDecimal("80.000000"), REQUESTED_AT);
+
+        assertThat(approval.getSubject()).isEqualTo(ApprovalSubject.CORRECTION);
+        assertThat(approval.isCorrection()).isTrue();
+        assertThat(approval.getStatus()).isEqualTo(ApprovalStatus.PENDING);
+        assertThat(approval.isCurrent()).isTrue();
+        assertThat(approval.getRequestedByAdminId()).isEqualTo(MAKER);
+        assertThat(approval.getRequestedAt()).isEqualTo(REQUESTED_AT);
+        assertThat(approval.getRequestReason()).isEqualTo("The worker stayed until 19:00.");
+        assertThat(approval.correctedFacts()).isEqualTo(CORRECTED);
+        assertThat(approval.priorFacts()).isEqualTo(PRIOR);
+        assertThat(approval.isMarksAbsent()).isFalse();
+        assertThat(approval.getPriorStatus()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(approval.getPriorOvertimeMinutes()).isEqualTo(30);
+        assertThat(approval.getPreviewFingerprint()).isEqualTo(FINGERPRINT);
+        assertThat(approval.getPreviewGrossChange()).isEqualByComparingTo("88.888889");
+        assertThat(approval.getPreviewNetChange()).isEqualByComparingTo("80");
+        // V84: a correction never uses the figure columns.
+        assertThat(approval.getRequestedMinutes()).isNull();
+        assertThat(approval.getRequestedUnits()).isNull();
+        assertThat(approval.getEnteredCheckInAt()).isNull();
+        assertThat(approval.getEnteredCheckOutAt()).isNull();
+    }
+
+    @Test
+    void correction_toAbsent_keepsNoFacts_andAPriorAbsenceFollowsFromItsStatus() {
+        // The corrected status is worked out at approval, and the prior "absent" from the prior status: both ignored.
+        CorrectionFacts toAbsent = new CorrectionFacts(AttendanceStatus.ABSENT_UNEXCUSED, null, null, null, null, true);
+        CorrectionFacts priorAbsence = new CorrectionFacts(AttendanceStatus.ABSENT_EXCUSED, null, null, null, null,
+                false);
+
+        AttendanceApproval absent = correctionWith(toAbsent);
+        AttendanceApproval worked = AttendanceApproval.correction(DAY, MAKER, CORRECTED, priorAbsence,
+                "The worker was at work.", FINGERPRINT, BigDecimal.TEN, BigDecimal.TEN, REQUESTED_AT);
+
+        assertThat(absent.isMarksAbsent()).isTrue();
+        assertThat(absent.correctedFacts()).isEqualTo(new CorrectionFacts(null, null, null, null, null, true));
+        assertThat(worked.priorFacts().status()).isEqualTo(AttendanceStatus.ABSENT_EXCUSED);
+        assertThat(worked.priorFacts().absent()).isTrue();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   "})
+    void correction_needsAReason(String reason) {
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, reason, FINGERPRINT,
+                BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reason");
+    }
+
+    @Test
+    void correction_keepsAReasonOfUpTo500Characters() {
+        assertThat(AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "x".repeat(500), FINGERPRINT,
+                BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT).getRequestReason()).hasSize(500);
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "x".repeat(501),
+                FINGERPRINT, BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("500");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde", "not-a-fingerprint"})
+    void correction_needsTheFingerprintOfThePreview(String fingerprint) {
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "A reason.", fingerprint,
+                BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("fingerprint");
+    }
+
+    @Test
+    void correction_keepsTheShapeOfTheFacts_asV84Does() {
+        Instant later = CHECK_OUT;
+        // A day corrected to absent carries no time, units or minutes (0 minutes is still a value).
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, CHECK_IN, null, null, null, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, null, null, BigDecimal.ONE, null, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, null, null, null, 0, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        // A worked day has both times, the check-out after the check-in.
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, CHECK_IN, null, null, null, false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, CHECK_IN, CHECK_IN, null, null, false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        // Units and minutes are 0 or more.
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, CHECK_IN, later, new BigDecimal("-0.50"),
+                null, false))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> correctionWith(new CorrectionFacts(null, CHECK_IN, later, null, -1, false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(correctionWith(new CorrectionFacts(null, CHECK_IN, later, BigDecimal.ZERO, 0, false))
+                .correctedFacts().overtimeMinutes()).isZero();
+    }
+
+    @Test
+    void correction_needsItsFactsThePriorStatusAndBothAmounts() {
+        CorrectionFacts noStatus = new CorrectionFacts(null, CHECK_IN, CHECK_OUT, null, null, false);
+
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, null, PRIOR, "A reason.", FINGERPRINT,
+                BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, noStatus, "A reason.",
+                FINGERPRINT, BigDecimal.ONE, BigDecimal.ONE, REQUESTED_AT)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "A reason.", FINGERPRINT,
+                null, BigDecimal.ONE, REQUESTED_AT)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "A reason.", FINGERPRINT,
+                BigDecimal.ONE, null, REQUESTED_AT)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "A reason.", FINGERPRINT,
+                BigDecimal.ONE, BigDecimal.ONE, null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void correction_withoutATime_isOpenedNow() {
+        Instant before = Instant.now();
+
+        AttendanceApproval approval = AttendanceApproval.correction(DAY, MAKER, CORRECTED, PRIOR, "A reason.",
+                FINGERPRINT, BigDecimal.ONE, BigDecimal.ONE);
+
+        assertThat(approval.getRequestedAt()).isBetween(before, Instant.now());
+    }
+
+    @Test
+    void selfApprove_aCorrection_approvesInTheMakersName_withNoFigure() {
+        AttendanceApproval correction = correctionWith(CORRECTED);
+
+        correction.selfApprove(DECIDED_AT);
+
+        assertThat(correction.getStatus()).isEqualTo(ApprovalStatus.SELF_APPROVED);
+        assertThat(correction.getDecidedByAdminId()).isEqualTo(MAKER);
+        assertThat(correction.getDecidedAt()).isEqualTo(DECIDED_AT);
+        assertThat(correction.getApprovedMinutes()).isNull();
+        assertThat(correction.getApprovedUnits()).isNull();
+        assertThat(correction.correctedFacts()).isEqualTo(CORRECTED);
+    }
+
+    @Test
+    void reject_aCorrection_keepsTheCheckersReason_andTheFacts() {
+        AttendanceApproval correction = correctionWith(CORRECTED);
+
+        correction.reject(APPROVER, DECIDED_AT, " The 18:30 check-out was right. ");
+
+        assertThat(correction.getStatus()).isEqualTo(ApprovalStatus.REJECTED);
+        assertThat(correction.getRejectReason()).isEqualTo("The 18:30 check-out was right.");
+        assertThat(correction.getRequestReason()).isEqualTo("The worker stayed until 19:00.");
+        assertThat(correction.priorFacts()).isEqualTo(PRIOR);
+    }
+
+    @Test
+    void systemApprove_aCorrection_isRefused_andLeavesItPending() {
+        // Billing day never approves a correction (AS-17): its day is already paid, and a person reviews the amounts.
+        AttendanceApproval correction = correctionWith(CORRECTED);
+
+        assertThatThrownBy(() -> correction.systemApprove(DECIDED_AT))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("A CORRECTION request is never approved by the system");
+        assertThat(correction.isPending()).isTrue();
+        assertThat(correction.getDecidedAt()).isNull();
+    }
+
+    @Test
+    void theCorrectionFacts_belongToACorrectionOnly() {
+        AttendanceApproval late = pending(ApprovalSubject.LATE_ARRIVAL);
+
+        assertThat(late.isCorrection()).isFalse();
+        assertThat(late.correctedFacts()).isNull();
+        assertThat(late.priorFacts()).isNull();
+        assertThat(late.isMarksAbsent()).isFalse();
+    }
+
+    @Test
+    void anAbsence_isExcusedOrUnexcused_neverAnUnworkedWeekOff() {
+        assertThat(Arrays.stream(AttendanceStatus.values()).filter(CorrectionFacts::isAbsence))
+                .containsExactlyInAnyOrder(AttendanceStatus.ABSENT_EXCUSED, AttendanceStatus.ABSENT_UNEXCUSED);
     }
 
     // ---- the subjects and the statuses ------------------------------------------------------------------------

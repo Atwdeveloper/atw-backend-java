@@ -38,7 +38,8 @@ import java.util.UUID;
  * @param releaseKind           why a RELEASED credit was released: AT_ONCE (Daily, Hourly, Piece Rate), MONTH_RELEASE
  *                              (with its payroll month) or EXIT (at the worker's exit); empty unless RELEASED
  * @param releasedAt            when it was released; empty unless RELEASED
- * @param correctsCreditId      the credit a CORRECTION fixes (Phase 2); empty otherwise
+ * @param correctsCreditId      the credit a CORRECTION fixes (a CORRECTION is made by an approved attendance
+ *                              correction, step 2a-2); empty otherwise
  */
 public record PayrollCreditView(
         UUID id,
@@ -75,5 +76,15 @@ public record PayrollCreditView(
                 c.getCompanyStatutoryTotal(), c.getFundTotal(), c.getTotalDeductionsApplied(), c.getNetAmount(),
                 c.getMinWageTopUp(), c.isBelowMinimumWage(), c.getOvertimeMinutes(), c.getReleaseKind(),
                 c.getReleasedAt(), c.getCorrectsCreditId(), c.getCreatedAt());
+    }
+
+    /**
+     * Whether a credit is "to recover" (plan §18 AS-10, AS-65): a RELEASED correction whose net is below zero, so pay
+     * already released is owed back. It is already inside the released totals, and no money moves until the wallet
+     * exists. Only a correction can have a negative net. The credit detail and the pay slip use this rule; the
+     * corrections list spells the same rule in its SQL ({@code PayrollCreditRepository#findCorrectionRows}).
+     */
+    public static boolean isToRecover(PayrollCredit c) {
+        return c.isCorrection() && c.getStatus() == PayrollCreditStatus.RELEASED && c.getNetAmount().signum() < 0;
     }
 }

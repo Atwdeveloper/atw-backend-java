@@ -61,8 +61,10 @@ public class AdminPayrollCreditController {
             `creditTypes` (multi-select): `DAY` (a worked day of a Daily, Hourly or Piece Rate vacancy), `SALARY_DAY` \
             (every employed day of a Salary month, worked days and week-offs alike), `OVERTIME`, `WEEK_OFF_WORK` (the \
             extra pay for working on a week-off, on top of the day's own credit), `FESTIVAL_WORK` (not produced until \
-            the festival calendar exists) and `CORRECTION` (Phase 2). **Breaking change in step 1f:** the old `TRIAL` \
-            and `FESTIVAL` types are gone - a trial day is now a normal credit with `trial = true`.
+            the festival calendar exists) and `CORRECTION`, made by an approved attendance correction (step 2a-2): \
+            its amounts are signed changes to the credit it corrects (`correctsCreditId`). **Breaking change in step \
+            1f:** the old `TRIAL` and `FESTIVAL` types are gone - a trial day is now a normal credit with \
+            `trial = true`.
 
             `statuses` (multi-select) filters the money state: `HELD` (an unpaid trial's pay, not payable until the \
             trial is passed), `PENDING` (Salary pay waiting for its month's release or the worker's exit), \
@@ -121,7 +123,18 @@ public class AdminPayrollCreditController {
             that Pay Structure version; `goesTo` = `WALLET` or `FUND`), `statutory` (one line per statutory row \
             with its rate row, report field, base and amount; a ₹0 line is kept when its `note` explains it), \
             `deductions` (what each worker deduction actually took from this credit after the walls, and why) and \
-            `snapshot` (the settings and facts the engine used, as saved with the credit).""")
+            `snapshot` (the settings and facts the engine used, as saved with the credit).
+
+            **The correction chain (step 2a-2).** A `CORRECTION` credit (made by an approved attendance correction) \
+            also has `payrollCorrectionId`, `correction` (the approval record: `attendanceApprovalId`, `reason`, \
+            `changeSummary`, the maker `requestedByAdminId` / `requestedBy`, the checker `approvedByAdminId` / \
+            `approvedBy`, `selfApproved` and `postedAt`) and `original` (the credit it corrects: its type, day, \
+            payroll month, status, gross and net). Every other credit has `corrections`: the corrections posted \
+            against it, oldest first, each with its payroll month, status, signed gross and net, `toRecover` and \
+            `createdAt` (an empty list when none). `toRecover` = `true` marks a `RELEASED` correction whose net is \
+            below zero: pay already released that is owed back, already inside the released totals; no money moves \
+            until the wallet exists. A statutory line's `lineKind` is `CALCULATED` (worked out by the engine) or \
+            `CORRECTION` (a correction's change on that row, either sign). A field that doesn't apply is left out.""")
     @Parameter(name = "id", description = "Payroll credit id.")
     @GetMapping("/{id}")
     @PreAuthorize("@authz.has('payroll.view_credits')")

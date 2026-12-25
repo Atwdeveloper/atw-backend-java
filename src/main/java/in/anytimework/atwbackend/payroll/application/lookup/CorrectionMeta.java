@@ -20,14 +20,43 @@ import java.util.UUID;
  *                             admin
  * @param expectedFingerprint  the {@link CorrectionPreview#fingerprint() fingerprint} of the preview the checker
  *                             reviewed (required): the correction is posted only if it would still post exactly that
+ * @param changeSummary        a short text of what changed, as attendance writes it (plan §18 AS-61), e.g.
+ *                             "Check-out 17:00 → 18:00; overtime 0 → 60 min" (times in IST); saved on the header
+ *                             ({@code payroll_correction.change_summary}) for the pay slip and the corrections list.
+ *                             Optional: {@code null} (or blank) saves none; a longer text than
+ *                             {@value #CHANGE_SUMMARY_MAX_LENGTH} characters is cut to that length, ending with "…"
  */
 public record CorrectionMeta(UUID attendanceApprovalId, String reason, UUID requestedByAdminId,
-                             UUID approvedByAdminId, boolean selfApproved, String expectedFingerprint) {
+                             UUID approvedByAdminId, boolean selfApproved, String expectedFingerprint,
+                             String changeSummary) {
 
-    /** @throws NullPointerException when the approval, the reason or the fingerprint is missing (its name is said) */
+    /** The longest change summary the header keeps ({@code payroll_correction.change_summary}, VARCHAR(500)). */
+    public static final int CHANGE_SUMMARY_MAX_LENGTH = 500;
+
+    /**
+     * Checks the required parts and fits the change summary (a blank one becomes {@code null}; a longer one is cut to
+     * {@value #CHANGE_SUMMARY_MAX_LENGTH} characters, the last one "…").
+     *
+     * @throws NullPointerException when the approval, the reason or the fingerprint is missing (its name is said)
+     */
     public CorrectionMeta {
         Objects.requireNonNull(attendanceApprovalId, "attendanceApprovalId");
         Objects.requireNonNull(reason, "reason");
         Objects.requireNonNull(expectedFingerprint, "expectedFingerprint");
+        if (changeSummary != null) {
+            changeSummary = changeSummary.strip();
+            if (changeSummary.isEmpty()) {
+                changeSummary = null;
+            } else if (changeSummary.length() > CHANGE_SUMMARY_MAX_LENGTH) {
+                changeSummary = changeSummary.substring(0, CHANGE_SUMMARY_MAX_LENGTH - 1) + "…";
+            }
+        }
+    }
+
+    /** The same without a change summary (a posting that has no text of what changed, and step 2a-1's callers). */
+    public CorrectionMeta(UUID attendanceApprovalId, String reason, UUID requestedByAdminId, UUID approvedByAdminId,
+                          boolean selfApproved, String expectedFingerprint) {
+        this(attendanceApprovalId, reason, requestedByAdminId, approvedByAdminId, selfApproved, expectedFingerprint,
+                null);
     }
 }

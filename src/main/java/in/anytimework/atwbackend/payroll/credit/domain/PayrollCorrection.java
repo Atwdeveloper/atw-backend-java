@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * ({@link PayrollCredit#getCorrectsCreditId()}) and at this header ({@link PayrollCredit#getPayrollCorrectionId()}).
  * The header records what the credits can't: why the day was corrected, who asked (the maker), who approved (the
  * checker), whether that was the same admin (a self-approval, logged as one), and the fingerprint of the amounts the
- * checker reviewed. It is written even when no credit changes, so every approved correction leaves its trail.</p>
+ * checker reviewed, and the short text of what changed that attendance wrote (plan §18 AS-61). It is written even
+ * when no credit changes, so every approved correction leaves its trail.</p>
  *
  * <p><b>Idempotent.</b> One header per attendance approval (the unique key
  * {@code uq_payroll_correction_attendance_approval}): posting the same approval again finds this header and writes
@@ -37,6 +38,8 @@ public class PayrollCorrection extends BaseEntity {
 
     /** The longest reason the column holds (VARCHAR(500)). */
     static final int REASON_MAX_LENGTH = 500;
+    /** The longest change summary the column holds (VARCHAR(500), V84). */
+    static final int CHANGE_SUMMARY_MAX_LENGTH = 500;
     /** A SHA-256 written as 64 lower-case hex digits; the column's CHECK holds the same pattern. */
     private static final Pattern FINGERPRINT = Pattern.compile("^[0-9a-f]{64}$");
 
@@ -79,13 +82,21 @@ public class PayrollCorrection extends BaseEntity {
     @Column(name = "fingerprint", nullable = false, updatable = false, length = 64)
     private String fingerprint;
 
+    /**
+     * A short text of what changed, as attendance wrote it (plan §18 AS-61), e.g. "Check-out 17:00 → 18:00; overtime
+     * 0 → 60 min" (times in IST); the pay slip and the corrections list show it. {@code null} on the headers step 2a-1
+     * posted, and when the posting had none.
+     */
+    @Column(name = "change_summary", updatable = false, length = CHANGE_SUMMARY_MAX_LENGTH)
+    private String changeSummary;
+
     protected PayrollCorrection() {
         // required by JPA
     }
 
     private PayrollCorrection(CorrectionSource source, UUID attendanceApprovalId, UUID vacancyApplicationId,
                               LocalDate creditDate, String reason, UUID requestedByAdminId, UUID approvedByAdminId,
-                              boolean selfApproved, String fingerprint) {
+                              boolean selfApproved, String fingerprint, String changeSummary) {
         this.source = source;
         this.attendanceApprovalId = attendanceApprovalId;
         this.vacancyApplicationId = vacancyApplicationId;
@@ -95,6 +106,7 @@ public class PayrollCorrection extends BaseEntity {
         this.approvedByAdminId = approvedByAdminId;
         this.selfApproved = selfApproved;
         this.fingerprint = fingerprint;
+        this.changeSummary = changeSummary;
     }
 
     /**
@@ -111,14 +123,20 @@ public class PayrollCorrection extends BaseEntity {
      * @param approvedByAdminId    the checker
      * @param selfApproved         whether the maker approved it themselves; then maker and checker must be the same
      * @param fingerprint          SHA-256 of what is posted, as 64 lower-case hex digits
+     * @param changeSummary        what changed, as attendance wrote it (plan §18 AS-61); optional: {@code null} or
+     *                             blank saves none, surrounding spaces are removed, and what is left must not be longer
+     *                             than {@value #CHANGE_SUMMARY_MAX_LENGTH} characters ({@code CorrectionMeta} already
+     *                             cuts a longer one)
      * @throws NullPointerException     when the decision, assignment, date or fingerprint is missing (its name is the
      *                                  message)
      * @throws IllegalArgumentException when the reason is missing, blank or too long, the fingerprint isn't 64
-     *                                  lower-case hex digits, or a self-approval names two different admins
+     *                                  lower-case hex digits, a self-approval names two different admins, or the change
+     *                                  summary is too long
      */
     public static PayrollCorrection forAttendance(UUID attendanceApprovalId, UUID vacancyApplicationId,
                                                   LocalDate creditDate, String reason, UUID requestedByAdminId,
-                                                  UUID approvedByAdminId, boolean selfApproved, String fingerprint) {
+                                                  UUID approvedByAdminId, boolean selfApproved, String fingerprint,
+                                                  String changeSummary) {
         Objects.requireNonNull(attendanceApprovalId, "attendanceApprovalId");
         Objects.requireNonNull(vacancyApplicationId, "vacancyApplicationId");
         Objects.requireNonNull(creditDate, "creditDate");
@@ -139,7 +157,20 @@ public class PayrollCorrection extends BaseEntity {
             throw new IllegalArgumentException("A self-approved correction is asked for and approved by the same "
                     + "admin, not by " + requestedByAdminId + " and " + approvedByAdminId);
         }
+        String summary = changeSummary == null || changeSummary.isBlank() ? null : changeSummary.strip();
+        if (summary != null && summary.length() > CHANGE_SUMMARY_MAX_LENGTH) {
+            throw new IllegalArgumentException("A correction's change summary can't be longer than "
+                    + CHANGE_SUMMARY_MAX_LENGTH + " characters (it has " + summary.length() + ")");
+        }
         return new PayrollCorrection(CorrectionSource.ATTENDANCE, attendanceApprovalId, vacancyApplicationId,
-                creditDate, stripped, requestedByAdminId, approvedByAdminId, selfApproved, fingerprint);
+                creditDate, stripped, requestedByAdminId, approvedByAdminId, selfApproved, fingerprint, summary);
+    }
+
+    /** The same header without a change summary (step 2a-1's callers, and a posting that has no text of the change). */
+    public static PayrollCorrection forAttendance(UUID attendanceApprovalId, UUID vacancyApplicationId,
+                                                  LocalDate creditDate, String reason, UUID requestedByAdminId,
+                                                  UUID approvedByAdminId, boolean selfApproved, String fingerprint) {
+        return forAttendance(attendanceApprovalId, vacancyApplicationId, creditDate, reason, requestedByAdminId,
+                approvedByAdminId, selfApproved, fingerprint, null);
     }
 }

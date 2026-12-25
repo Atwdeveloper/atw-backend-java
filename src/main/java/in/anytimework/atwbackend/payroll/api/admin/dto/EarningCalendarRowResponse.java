@@ -28,8 +28,13 @@ public record EarningCalendarRowResponse(
         YearMonth payrollMonth,
         UUID companyId,
         String companyName,
-        @Schema(description = "The credit type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ...).")
+        @Schema(description = "The credit type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION).")
         CreditType jobType,
+        @Schema(description = "True for a correction credit (made by an approved attendance correction): a row of its "
+                + "own on the day it corrects, with signed amounts; payrollMonth is the month it is paid in.")
+        boolean correction,
+        @Schema(description = "The credit a correction row corrects; empty for every other row.", nullable = true)
+        UUID correctsCreditId,
         @Schema(description = "The day falls in the vacancy's trial window.")
         boolean trial,
         PayrollCreditStatus status,
@@ -46,7 +51,8 @@ public record EarningCalendarRowResponse(
 ) {
     public static EarningCalendarRowResponse from(EarningCalendarRowView v) {
         return new EarningCalendarRowResponse(v.creditId(), v.creditDate(), v.payrollMonth(), v.companyId(),
-                v.companyName(), v.jobType(), v.trial(), v.status(), v.gross(), v.workerStatutory(),
+                v.companyName(), v.jobType(), v.correction(), v.correctsCreditId(), v.trial(), v.status(), v.gross(),
+                v.workerStatutory(),
                 v.workerStatutoryTotal(), v.fundTotal(), v.deductions(), v.totalDeductionsApplied(), v.net());
     }
 }

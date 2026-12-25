@@ -30,13 +30,15 @@ import java.util.UUID;
 
 /**
  * Governing spec Sec 9.5's live anomaly worklist: "payroll never stops" - every row here is raised
- * automatically by {@code PayrollCreditService} at credit-computation time; this controller only lists and
+ * automatically by the payroll credit code when it posts credits; this controller only lists and
  * resolves, it never creates or deletes one. A single permission ({@code payroll.manage_anomalies}) gates
  * both actions - its own V58 migration label already reads "View and resolve", not two separate concerns.
+ * A MONTH_NET_NEGATIVE (plan §18 AS-62) resolves by itself and is refused here (422).
  */
 @Tag(name = "Payroll - Anomalies", description = "The Sec 9.5 worklist (missing UAN/ESIC, missing date of "
-        + "birth, negative net, deduction-wall capping) - inline fixes and ageing, never a reason payroll itself "
-        + "stops.")
+        + "birth, negative net, deduction-wall capping, a correction limited by the wage ceiling, deductions over "
+        + "the wall after a correction, a worker's month net below zero, a trial release the running totals "
+        + "couldn't take) - inline fixes and ageing, never a reason payroll itself stops.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/anomalies")
 public class AdminPayrollAnomalyController {
@@ -54,7 +56,12 @@ public class AdminPayrollAnomalyController {
 
             Paginated, filterable worklist. "Ageing" is read directly off `detectedAt` by the caller - no \
             separate ageing computation exists server-side. Default sort is `detectedAt,desc`. Allowed `sort` \
-            values: `anomalyType`, `detectedAt`, `resolved`.""")
+            values: `anomalyType`, `detectedAt`, `resolved`.
+
+            A `MONTH_NET_NEGATIVE` row is about one worker's payroll month (`periodMonth`, e.g. `2026-10`) whose \
+            payable net (their Pending and Released credits of that month, at every company) is below zero; it \
+            names the credit that took the month below zero and resolves by itself, with no admin, once the \
+            month's net is back at zero or more. `periodMonth` is left out for every other kind.""")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.manage_anomalies')")
     public ApiResponse<PageResponse<PayrollAnomalyResponse>> list(
@@ -73,7 +80,8 @@ public class AdminPayrollAnomalyController {
             **Permission:** `payroll.manage_anomalies`.
 
             Marks this worklist entry fixed, with an optional free-text note on how. Rejected (422) if \
-            already resolved - resolution is a one-way action.""")
+            already resolved - resolution is a one-way action. A `MONTH_NET_NEGATIVE` is always rejected \
+            (422): it resolves by itself once the worker's net for the month is back at zero or more.""")
     @Parameter(name = "id", description = "Payroll anomaly id.")
     @PostMapping("/{id}/resolve")
     @PreAuthorize("@authz.has('payroll.manage_anomalies')")

@@ -13,7 +13,8 @@ import java.util.UUID;
 
 /**
  * Spec §9.4 pay slip, from the credit lines (see {@link PayslipView}): one worker's month across every company, payable
- * credits only. The list entries are flat, API-safe records shared with the application layer (no entity inside).
+ * credits only, with a Corrections block (plan §18 AS-23). The list entries are flat, API-safe records shared with the
+ * application layer (no entity inside).
  */
 public record PayslipResponse(
         UUID workerId,
@@ -48,6 +49,16 @@ public record PayslipResponse(
         @Schema(description = "The part of the net Released (officially credited): Daily, Hourly and Piece Rate pay "
                 + "at once, Salary pay with its month's release or at the worker's exit. Rounded up on its own.")
         BigDecimal totalReleasedNet,
+        @Schema(description = "Pay already released that is owed back: the net of this month's RELEASED correction "
+                + "credits that are below zero, as a positive amount; 0.00 when none. It is already inside "
+                + "totalReleasedNet; no money moves until the wallet exists.", example = "0.00")
+        BigDecimal toRecover,
+        @Schema(description = "This month's correction credits (made by approved attendance corrections), one per "
+                + "credit, by work date: the corrected day, the type of the credit corrected, what changed "
+                + "(changeSummary, times in IST), the reason, the signed changes in gross, worker statutory and net "
+                + "(6 decimals), the status and toRecover. The month totals above already include them; this block "
+                + "only shows them on their own. An empty list when none.")
+        List<PayslipView.Correction> corrections,
         @Schema(description = "The payable credits of the month (PENDING and RELEASED), oldest first, unrounded "
                 + "(6 decimals).")
         List<PayrollCreditResponse> lineItems
@@ -56,6 +67,7 @@ public record PayslipResponse(
         return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.earnings(),
                 v.workerStatutory(), v.companyStatutory(), v.deductions(), v.totalGross(), v.totalWorkerStatutory(),
                 v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(), v.totalPendingNet(),
-                v.totalReleasedNet(), v.lineItems().stream().map(PayrollCreditResponse::from).toList());
+                v.totalReleasedNet(), v.toRecover(), v.corrections(),
+                v.lineItems().stream().map(PayrollCreditResponse::from).toList());
     }
 }

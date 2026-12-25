@@ -5,10 +5,13 @@
 **Goal:** build every payroll and attendance screen so it looks and behaves like the two clickable mockups, while
 every number, label and message comes from the API.
 
-**Backend version:** Flyway V82 (payroll redesign Phase 1, steps 1a to 1i; V80 starts each backfilled pay terms
-period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the Billing day setting, and V82 is
-step 1i: Salary money Pending and Released). Azure dev runs the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026,
-and step 1i (V82) from its deploy. So build against Azure dev; a local backend on V82 works too.
+**Backend version:** Flyway V84 (payroll redesign Phase 1, steps 1a to 1i, and Phase 2 steps 2a-1 and 2a-2; V80
+starts each backfilled pay terms period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the
+Billing day setting, V82 is step 1i: Salary money Pending and Released, V83 is step 2a-1: the correction engine, and
+V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly). Azure dev runs
+the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy. V84 reaches Azure dev
+with its deploy (deploy the atw-admin changes with it): until then, build the correction screens against a local
+backend on V84. Everything else: build against Azure dev; a local backend on V84 works too.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -16,10 +19,10 @@ guide is the UI part of it.
 | Document | What it gives you |
 |---|---|
 | [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) | Entry point: environments, login, order of work |
-| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7 and step 1i (V82) in its §1.8 |
+| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8 and step 2a-2 (V84) in its §1.9 |
 | [`docs/frontend-atw-admin-changes.md`](frontend-atw-admin-changes.md) | File-by-file change list for the `atw-admin` code (dev-test branch) |
-| [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms |
-| [`docs/attendance-api.md`](attendance-api.md) | Attendance contract: approvals, manual entry, the credited lock, reports, the sweep |
+| [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits and the corrections list, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms |
+| [`docs/attendance-api.md`](attendance-api.md) | Attendance contract: approvals, manual entry, the credited lock, correction requests, reports, the sweep |
 | [`docs/vacancy-api.md`](vacancy-api.md) | Vacancy contract: create, update, publish, type rules, `payValues` |
 | [`docs/payroll-redesign-mockup.html`](payroll-redesign-mockup.html) | Setup mockup (Pay Structures and the other setup screens) |
 | [`docs/payroll-operations-mockup.html`](payroll-operations-mockup.html) | Operations mockup (approvals, attendance, credits, month close, reports) |
@@ -129,9 +132,9 @@ Every mockup screen, and every element inside a screen that isn't built yet, car
 
 | Badge | Meaning | What you do |
 |---|---|---|
-| **Live on Azure dev** | Built in the backend (V82) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) from its deploy | Build it now |
-| **Coming later (wallet)** | Paying Released pay into the worker's wallet (the wallet isn't built) | Don't build it |
-| **Coming later (Phase 2)** | Pay terms Move and Break a lock, statutory impact counts and notices, arrears, payslip rounding lines, festival calendar, corrections, Cancellation Compensation charges | Don't build it |
+| **Live on Azure dev** | Built in the backend (V84) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) from its deploy, and step 2a-2 (V84) from its deploy (deploy the atw-admin changes with it) | Build it now |
+| **Coming later (wallet)** | Paying Released pay into the worker's wallet, and recovering "to recover" amounts (the wallet isn't built) | Don't build it |
+| **Coming later (Phase 2)** | Pay terms Move and Break a lock, statutory impact counts and notices, arrears for a late notice (step 2a-3), payslip rounding lines, festival calendar, Cancellation Compensation charges | Don't build it |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
 | **Coming later (company portal)**, **Coming later (worker app)** | Needs the company or worker login, which doesn't exist yet. This guide writes "(portal)" for both | Don't build it |
 
@@ -144,6 +147,15 @@ Every mockup screen, and every element inside a screen that isn't built yet, car
 - Step 1i (Salary money Pending and Released) is built, so the mockups no longer mark any part of it "Coming
   later". What it changes on screen: the credit statuses (2.6, S5), the month close screen (S7, rebuilt), the
   Pending and Released totals of the reports (P7, S8) and the Billing day range, 2 to 7 (P4).
+- Step 2a-2 (attendance correction requests, 25 Dec 2026) is built, so corrections are no longer "Coming later"
+  (plan `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66). V84 reaches Azure dev with its deploy (deploy the
+  atw-admin changes with it). Where a mockup still marks corrections "Coming later" or has no correction screen,
+  build them from this guide: it wins where the two differ. What it changes on screen: the "Correct this day" dialog
+  (S2), `CORRECTION` requests in the queue with their own review and approve flow (S1), the new credited-day texts
+  (S1, S2, S4), `CORRECTION` credits and the correction chain (2.6, S5), the new corrections list (S5b), the
+  Corrections block and "To recover" on the pay slip (P7), the correction rows of the earning calendar and the
+  salary sheet's day rule (S8), and four more anomaly types (section 7). Arrears for a late notice stay "Coming
+  later" (step 2a-3).
 
 ### 1.6 Mock-only: never copy these
 
@@ -439,10 +451,12 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | | `FORFEITED` | danger | Forfeited |
 | Release kind (`releaseKind`, only on `RELEASED`) | `AT_ONCE`, `MONTH_RELEASE`, `EXIT` | - (small muted text under the status) | At once, With the month, At exit |
 | Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` | neutral | Day, Salary day, Overtime, Week-off work |
-| | `FESTIVAL_WORK`, `CORRECTION` | - | Nothing produces them yet (Phase 2) |
+| | `CORRECTION` (since step 2a-2: the signed change an approved attendance correction made to one of the day's credits) | info | Correction |
+| | `FESTIVAL_WORK` | - | Nothing produces it yet (Phase 2) |
 | Credit flags | `trial` | neutral | Trial |
 | | `belowMinimumWage` | warning | Below minimum wage |
 | | payroll month differs from the work date's month | warning | Paid later |
+| | `toRecover: true` (a `RELEASED` correction whose net is below zero: pay already released that is owed back). **New in step 2a-2.** | danger | To recover (title: "Already released, owed back. No money moves until the wallet exists.") |
 | Waiting reason (sweep) | all five | warning | see S6 |
 | Sweep problem | - | danger | - |
 | Month close state | `OPEN` (also a month with no close record), `EARNINGS_CLOSED`, `FULLY_CLOSED` | neutral, info, success | Open, Released (earnings closed), Fully closed |
@@ -463,6 +477,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | | `needsApproval: true` | warning | Yes, by a different admin |
 | ECR/ESIC | `uanNumber` or `esicNumber` missing | warning | missing |
 | Money | a negative amount | red text (`text-red-700`), no badge | - |
+| | a "to recover" amount (`toRecover` of the pay slip and of the corrections list: the net of `RELEASED` corrections below zero, sent as a positive amount). **New in step 2a-2.** | red text (`text-red-700`), no minus sign, no badge | To recover |
 
 ---
 
@@ -499,6 +514,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Missing (`null` or absent) | `—`, never `₹0.00` |
 | A real `0` from the API | `₹0.00` |
 | Negative | minus sign and red text: `−₹45.00` (the mockup uses the minus sign U+2212) |
+| A signed change (a `CORRECTION` credit's amounts; a correction's `grossChange`, `netChange` and the other `...Change` fields) | a plus sign for an increase (`+₹100.00`); a decrease like any negative **(recommendation)** |
 | Percentages and other numbers | as sent, no forced decimals: `12%`, `0.75%`, `8.33%`; settings use `displayValue` |
 
 ```js
@@ -622,8 +638,8 @@ the API sends no `message` (each one is named in section 5).
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
 | 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
-| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide since the deploy of 24 Dec 2026 |
-| 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time | `message`, then reload (3.7) |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide since the deploy of 24 Dec 2026, except the four endpoints of step 2a-2: they arrive with the V84 deploy |
+| 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time; since step 2a-2, a correction whose amounts changed after the preview its `fingerprint` came from | `message`, then reload (3.7). For a correction: show `message` and preview again (S1, S2) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
 | 500 | `PAYROLL_RATE_NOT_CONFIGURED` | A Payroll Setting has no value for a date the request needs | `message`: a configuration gap that a Super Admin must fix in Payroll Settings |
@@ -702,9 +718,9 @@ Entries without a field all land on the key `undefined`, and only the last one s
 | Designation gross pay cap | `designation.view` | Super Admin |
 | Deduction Types | `payroll.deduction_type_manage`, `deduction.view` or `deduction.create` | `payroll.deduction_type_manage`; "needs no approval" also needs a Super Admin |
 | Pay options, cost previews, pay terms, type rules | `vacancy.view` | vacancy `vacancy.create`, `vacancy.edit`, `vacancy.publish` |
-| Approvals queue and summary, day history, attendance reports, one attendance row | `attendance.view` | approve, reject, bulk approve: `attendance.approve`; manual entry, bulk, units: `attendance.manual_entry`; flag a forgotten check-out: `attendance.mark_forgotten_checkout`; admin face check-in and check-out: `attendance.record` |
+| Approvals queue and summary, day history, attendance reports, one attendance row | `attendance.view` | approve, reject, bulk approve, and the checker's correction preview: `attendance.approve`; manual entry, bulk, units, and the correction preview and submit (step 2a-2): `attendance.manual_entry`; flag a forgotten check-out: `attendance.mark_forgotten_checkout`; admin face check-in and check-out: `attendance.record` |
 | Company attendance settings | `attendance.view` | Super Admin |
-| Payroll credits | `payroll.view_credits` | none (read-only) |
+| Payroll credits and the corrections list (S5b) | `payroll.view_credits` | none (read-only) |
 | Retry now (the sweep) | - | `payroll.run_sweep` |
 | Month close | `payroll.close_month` (the overview and the read too) | `payroll.close_month` (release, Release all, close fully, challan) |
 | Payroll reports | `payroll.view_reports` | - |
@@ -733,6 +749,7 @@ Entries without a field all land on the key `undefined`, and only the last one s
 | `POST .../statutory-categories/{id}/versions/preview` | "Preview impact" in the Change dialog | On click (or debounce) |
 | `POST .../pay-structures/{id}/draft/activation-check` | When the Activate dialog opens, and on every date change | Debounce the date input |
 | `POST .../pay-structures/versions/{versionId}/try` | The "Try it" button, or after inputs change | On click or debounce |
+| `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` | The "Preview" button of the "Correct this day" dialog (S2), or after a field changes | On click, or debounce and abort the previous request (`AbortController`). Keep only the latest answer: its `fingerprint` is the one to submit |
 
 The existing `useDebounce(value, 500)` hook in `src/common/hooks` fits.
 
@@ -743,6 +760,10 @@ The existing `useDebounce(value, 500)` hook in `src/common/hooks` fits.
 - **Attendance:** a day is credited in the background a moment after it becomes final. The answer to the request
   that made it final still says `credited: false`. Re-fetch after a short wait before you show the lock
   (2-3 seconds, **recommendation**).
+- **Corrections (step 2a-2):** an approved correction posts its `CORRECTION` credits in the same call (the answer's
+  `correction.posted`). Credit types the day newly needs (the preview's `newCreditTypes`, for example `OVERTIME`)
+  come from normal crediting after the approval, in the background like a day that becomes final: re-fetch the
+  credits after a short wait.
 
 ---
 
@@ -810,21 +831,25 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 
 | Enum | Codes and recommended labels |
 |---|---|
-| Approval subject | `MANUAL_ENTRY` Manual entry, `FORGOTTEN_CHECKOUT` Forgotten check-out, `LATE_ARRIVAL` Late arrival, `NORMAL_DAY` Normal day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `UNITS` Units |
+| Approval subject (8, in this order) | `MANUAL_ENTRY` Manual entry, `FORGOTTEN_CHECKOUT` Forgotten check-out, `LATE_ARRIVAL` Late arrival, `NORMAL_DAY` Normal day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `UNITS` Units, `CORRECTION` Correction (a correction of a day already credited to payroll; new in step 2a-2) |
 | Approval status | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` (2.6) |
 | Attendance status | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` (2.6) |
 | Entry method | `ONLINE_PUNCH` Punch, `MANUAL` Manual, `SYSTEM_DERIVED` System |
-| Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`; `FESTIVAL_WORK` and `CORRECTION` exist, but nothing produces them yet (2.6) |
+| Credit type | `DAY` Day, `SALARY_DAY` Salary day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `CORRECTION` Correction (made by an approved attendance correction since step 2a-2); `FESTIVAL_WORK` exists, but nothing produces it yet (2.6) |
 | Credit status | `HELD` Held (trial), `PENDING` Pending, `RELEASED` Released, `FORFEITED` Forfeited (2.6; step 1i) |
 | Release kind | `AT_ONCE` At once, `MONTH_RELEASE` With the month, `EXIT` At exit (only on a `RELEASED` credit) |
 | Vacancy type on a credit | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` (`vacancyType`: only Salary pay waits as Pending) |
 | Waiting reason (sweep) | `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING`, `FIRST_DAY_PENDING` (S6) |
 | Month close state | `OPEN` Open, `EARNINGS_CLOSED` Released (earnings closed), `FULLY_CLOSED` Fully closed |
 | Approval mode (company attendance settings) | `AUTO`, `MANUAL` |
+| Earning line kind (credit detail `earnings[].lineKind`) | `COMPONENT` Component (every line of an original credit), `ARREARS` Arrears (a `CORRECTION` credit's lines: signed changes); `MONTH_END_ADJUSTMENT` is reserved (Phase 2) |
+| Statutory line kind (credit detail `statutory[].lineKind`; new in step 2a-2) | `CALCULATED` Calculated (every line of an original credit), `CORRECTION` Correction (a correction's change on that row, either sign) |
+| Anomaly type (section 7) | `MISSING_UAN` Missing UAN, `MISSING_ESIC` Missing ESIC number, `MISSING_DOB` Missing date of birth, `NEGATIVE_NET` Negative net, `DEDUCTION_CAPPED` Deduction capped, `CORRECTION_LIMITED` Correction cut by the ceiling, `DEDUCTION_OVER_WALL` Deductions over the wall, `MONTH_NET_NEGATIVE` Month net below zero, `RELEASE_SHORTFALL` Release shortfall (the last four are new since step 2a) |
 
 `engineMeta.js` still has old lists: approval statuses `NOT_REQUIRED` and `PENDING_APPROVAL`, attendance statuses
 without `WEEK_OFF`, credit types `TRIAL` and `FESTIVAL` (a 400 now), and anomaly types without `MISSING_DOB`. Replace
-them with the lists above.
+them with the lists above, which since step 2a-2 also hold the `CORRECTION` subject and credit type and the four new
+anomaly types.
 
 ---
 
@@ -846,10 +871,12 @@ Page and component names are suggestions **(recommendation)**. If
 | `slip` | P7 Payslip | `/admin/payroll/reports`, tab "Pay slip" (existing) | `payrollV1/PayrollReports.jsx` (existing) |
 | `aq` | S1 Approvals queue | `/admin/attendance/approvals` (new) | `attendanceV1/AttendanceApprovals.jsx` (new) |
 | `day` | S2 Attendance day | `/admin/attendance/day/[attendanceId]` (new), or a drawer over S1 and S3 | `attendanceV1/AttendanceDay.jsx` (new) |
+| - | S2 "Correct this day" dialog (no mockup; step 2a-2) | a dialog from S2, also from S3a, S3b and the S5 detail **(recommendation)** | `components/attendanceV1/CorrectDayDialog.jsx` (new) |
 | `daily` | S3a Daily attendance report | `/admin/attendance/daily` (existing) | `attendanceV1/DailyAttendance.jsx` (existing) |
 | `reg` | S3b Monthly register | `/admin/attendance/monthly` (existing) | `attendanceV1/MonthlyRegister.jsx` (existing) |
 | `entry` | S4 Manual entry | a dialog from S2 and S3, plus `/admin/attendance/manual-entry` (new) for bulk | `components/attendanceV1/ManualEntryDialog.jsx`, `attendanceV1/ManualEntryBulk.jsx` (new) |
 | `cred` | S5 Payroll credits | `/admin/payroll/credits` (existing) | `payrollV1/PayrollCredits.jsx` (existing) |
+| - | S5b Payroll corrections (no mockup; step 2a-2) | a "Corrections" tab on `/admin/payroll/credits` **(recommendation)**, or `/admin/payroll/corrections` (new) | in `PayrollCredits.jsx`, or `payrollV1/PayrollCorrections.jsx` (new) |
 | `sweep` | S6 Retry now | a button on the S5 toolbar | in `PayrollCredits.jsx` |
 | `close` | S7 Month close | `/admin/payroll/month-close` (existing) | `payrollV1/MonthClose.jsx` (existing) |
 | `rep` | S8 Reports | `/admin/payroll/reports` (existing), 4 tabs | `payrollV1/PayrollReports.jsx` (existing) |
@@ -1524,13 +1551,25 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
    `totalToFunds` (only when it isn't 0), and **"Net to wallet"** = `totalNet` (`tr.total`). Under it, two small
    rows (step 1i): "of which Pending" = `totalPendingNet` (Salary pay waiting for its month's release) and "of which
    Released" = `totalReleasedNet`. Each is its own month figure rounded up to the paisa, so together they can differ
-   from `totalNet` by a paisa: show them as sent. "Released" moves no money yet (the wallet comes later).
+   from `totalNet` by a paisa: show them as sent. "Released" moves no money yet (the wallet comes later). When
+   `toRecover` isn't `0.00`, a third small row in red: "To recover" = `toRecover` (sent as a positive amount; show
+   it without a minus sign), with the note "Pay already released that is owed back. It is already counted in
+   Released; no money moves until the wallet exists." **(recommendation for the note)**. **New in step 2a-2.**
 4. **"Paid by the company, for information"** (`.minihead`; decided 24 Dec: show it): `companyStatutory[]` (`name`,
    `amount`), Gratuity included, with the `.formula` note "accrued for the worker, paid only on exit after
    eligibility" on the Gratuity line (`categoryCode == GRATUITY`). Then "Total" = `totalCompanyStatutory`
    (`tr.total`). The company pays it; it is never taken from the worker and never part of the worker's totals. The
    mockup's note says the same.
-5. **"Credits in this payslip"** (collapsed): `lineItems[]` with the S5 columns. Never re-add them into the totals.
+5. **"Corrections"** (`.minihead`; **new in step 2a-2**, plan `docs/payroll-redesign-plan.md` §18 AS-23): only when
+   `corrections[]` isn't empty. One row per correction credit paid this month, in the order sent (by work date):
+   "Corrected day" `workDate` (it can be in an earlier month), the credit corrected (`correctedCreditType`, labels
+   in 4.3), "What changed" `changeSummary` (times already in IST; it can be empty), "Reason" `reason`, the signed
+   changes `grossChange`, `workerStatutoryChange` and `netChange` (6 decimals: 2 on screen, the exact value in the
+   tooltip, 3.2), the `status` badge, and "To recover" (2.6) when `toRecover`. Like the slip, the block spans every
+   company. A muted note under it: "Already included in the totals above." **(recommendation)**. Never add these
+   rows to the totals again.
+6. **"Credits in this payslip"** (collapsed): `lineItems[]` with the S5 columns (correction credits included, with
+   the type Correction). Never re-add them into the totals.
 
 #### States
 
@@ -1538,10 +1577,12 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 - No payable credits: 200 with every total `0` and empty lists. Show "No pay in this payroll month." instead of the
   empty payslip (the setup mockup's text) **(recommendation)**.
 - Unknown worker: 404. Missing inputs: 400 `Missing parameter 'workerId'` / `Missing parameter 'month'`.
+- No correction this month: `corrections` is an empty list and `toRecover` is `0.00`. Hide the block and the row.
 
 #### Differs from the mockup
 
-No known difference with the setup mockup v3.4. Keep these as the mockup has them:
+The setup mockup v3.4 has no "Corrections" block and no "To recover" row (step 2a-2): add them as above. Keep these
+as the mockup has them:
 
 - No UAN, vacancy type or Pay Structure version: a payslip spans every company and type the worker had credits under.
 - No "Days at each company" block: the API has no per-company summary, and summing in the browser is not allowed
@@ -1558,13 +1599,14 @@ rounding per row.
 **Badge:** Live on Azure dev.
 **Route:** `/admin/attendance/approvals` (new). Sidebar: Attendance → "Approvals" with the pending count.
 **Purpose:** decide everything a day waits for, in one place: manual entries, forgotten check-outs, late arrivals,
-normal days in Manual mode, overtime, week-off work and Piece Rate units.
+normal days in Manual mode, overtime, week-off work, Piece Rate units and, since step 2a-2, corrections of days
+already credited to payroll.
 
 #### Layout
 
 1. `h1` "Attendance approvals" and `.sub`.
-2. **Tabs:** "All", then one tab per subject. Each tab shows a warning badge with its `pending` count and a danger
-   badge with its `overdue` count.
+2. **Tabs:** "All", then one tab per subject (8 since step 2a-2, with `CORRECTION` "Corrections" last). Each tab
+   shows a warning badge with its `pending` count and a danger badge with its `overdue` count.
 3. **Filters (`.row` of `label.f` inputs):** Status (default `PENDING`), Company, Vacancy, Assignment, From and To
    (attendance dates), and "Overdue only" (enabled only while Status is `PENDING`).
 4. **The table** in a card, with a selection column.
@@ -1574,7 +1616,7 @@ normal days in Manual mode, overtime, week-off work and Piece Rate units.
 
 | UI | Call | Permission |
 |---|---|---|
-| Tab counts | `GET /api/v1/admin/attendance/approvals/summary?companyId&vacancyId&vacancyApplicationId` → `{pending, overdue, bySubject[{subject, pending, overdue}]}` (every subject, fixed order, zeros included) | `attendance.view` |
+| Tab counts | `GET /api/v1/admin/attendance/approvals/summary?companyId&vacancyId&vacancyApplicationId` → `{pending, overdue, bySubject[{subject, pending, overdue}]}` (all 8 subjects, fixed order, `CORRECTION` last, zeros included) | `attendance.view` |
 | List | `GET /api/v1/admin/attendance/approvals?status&subject&companyId&vacancyId&vacancyApplicationId&from&to&overdue&page&size&sort` | `attendance.view` |
 
 - Default status `PENDING`; default sort oldest request first. Sort fields: `requestedAt`, `decidedAt`, `subject`,
@@ -1585,41 +1627,93 @@ normal days in Manual mode, overtime, week-off work and Piece Rate units.
 
 | Column | Binds to |
 |---|---|
-| Select | Only when `approval.status == PENDING` |
+| Select | Only when `approval.status == PENDING` and `approval.subject` isn't `CORRECTION` (bulk approve refuses corrections) |
 | Worker | `workerName`, with `workerCode` small and muted under it |
 | Date | `attendanceDate` |
 | Subject | `approval.subject` (labels in 4.3) |
-| What was asked | `OVERTIME`: "{requestedMinutes} min recorded" (plus "{approvedMinutes} approved" once decided). `UNITS`: `requestedUnits` (plus `approvedUnits`). `MANUAL_ENTRY`: `enteredCheckInAt` – `enteredCheckOutAt`. `FORGOTTEN_CHECKOUT`: `checkInAt` → `checkOutAt`, with a "Pre-filled" badge when `checkOutPrefilled` |
+| What was asked | `OVERTIME`: "{requestedMinutes} min recorded" (plus "{approvedMinutes} approved" once decided). `UNITS`: `requestedUnits` (plus `approvedUnits`). `MANUAL_ENTRY`: `enteredCheckInAt` – `enteredCheckOutAt`. `FORGOTTEN_CHECKOUT`: `checkInAt` → `checkOutAt`, with a "Pre-filled" badge when `checkOutPrefilled`. `CORRECTION`: see "Correction rows" below |
 | The day now | `attendanceStatus` badge; `entryMethod`; `checkInAt`, `checkOutAt`, `overtimeMinutes`, `unitsCompleted` |
 | Asked by, when | `approval.requestedBy.name` and `approval.requestedAt`. `requestedBy` is left out when the worker's punch or the system asked: show "System" for `FORGOTTEN_CHECKOUT` and "Worker's punch" for the others **(recommendation)** |
 | Status | `approval.status` badge with the label and tone of 2.6 (`SYSTEM_APPROVED`: a success badge "System-approved"); "Overdue" when `approval.overdue`; "Replaced" when `approval.supersededAt` is set |
 | Decided | `decidedBy.name`, `decidedAt`, `rejectReason`. For `SYSTEM_APPROVED`, `decidedBy` is `{"name": "System", "userType": "SYSTEM"}` with no `id` |
-| Actions | Approve, Reject, Open day (S2) |
+| Actions | Approve, Reject, Open day (S2). For a `CORRECTION`: "Review and approve" (the review dialog below), Reject, Open day |
 
 #### Actions (permission `attendance.approve`)
 
 | Action | Call | UI rule |
 |---|---|---|
-| Approve | `POST /api/v1/admin/attendance/approvals/{approvalId}/approve` | `OVERTIME`, `UNITS` and `FORGOTTEN_CHECKOUT` open a small dialog pre-filled with the recorded figure: `{approvedMinutes}` (1 to `requestedMinutes`), `{approvedUnits}` (0 to `requestedUnits`, at most 2 decimals; send `38.5`, not `38.500`), `{checkOutAt}` (between the check-in and the pre-filled check-out, which is the shift end or the moment the assignment ended; an IST date-time input). Other subjects send no body: ask for a confirmation |
+| Approve | `POST /api/v1/admin/attendance/approvals/{approvalId}/approve` | `OVERTIME`, `UNITS` and `FORGOTTEN_CHECKOUT` open a small dialog pre-filled with the recorded figure: `{approvedMinutes}` (1 to `requestedMinutes`), `{approvedUnits}` (0 to `requestedUnits`, at most 2 decimals; send `38.5`, not `38.500`), `{checkOutAt}` (between the check-in and the pre-filled check-out, which is the shift end or the moment the assignment ended; an IST date-time input). Other subjects send no body: ask for a confirmation. A `CORRECTION` is approved only through the review dialog below, with `{fingerprint}` |
 | Reject | `POST .../approvals/{approvalId}/reject` `{reason}` | **Hide for `FORGOTTEN_CHECKOUT`** (it can never be rejected). Reason required, 1-500 characters after trimming |
-| Bulk approve | `POST .../approvals/bulk-approve` `{approvalIds}` (1-200; each approved as it stands) | Partial success is a normal 200 answer. Show "Approved {successCount}" and a `.box.b-warn` list of `failures[{id, reason}]`, mapped back to worker and date |
-| Maker-checker | - | When `approval.requestedBy.id` equals the logged-in admin's id (`useEntityNames().meId`), hide Approve and Reject, except for `FORGOTTEN_CHECKOUT` (the admin who flagged it may approve it). The server refuses anyway |
+| Bulk approve | `POST .../approvals/bulk-approve` `{approvalIds}` (1-200; each approved as it stands) | Never send a `CORRECTION`: each one fails with `A correction request is approved on its own, after reviewing its amounts: open it and approve it.` while the others still go through. Partial success is a normal 200 answer. Show "Approved {successCount}" and a `.box.b-warn` list of `failures[{id, reason}]`, mapped back to worker and date |
+| Maker-checker | - | When `approval.requestedBy.id` equals the logged-in admin's id (`useEntityNames().meId`), hide Approve and Reject, except for `FORGOTTEN_CHECKOUT` (the admin who flagged it may approve it). For a `CORRECTION` this hides "Review and approve" and Reject from its maker. The server refuses anyway |
 
 After every decision, re-fetch the list and the summary. The day's credit lands a moment later; the queue item has
 no `credited` field.
 
+#### Correction rows (`CORRECTION`, new in step 2a-2)
+
+A correction request asks to change a day already credited to payroll (plan `docs/payroll-redesign-plan.md` §18
+AS-44 to AS-58). Its maker sends it from S2 ("Correct this day"); a different admin decides it here. It holds
+nothing: while it waits, the day stays paid as it was. The item's day fields (`attendanceStatus`, `checkInAt`,
+`checkOutAt` and the rest) show the day as it stands now. The request itself is in `correction`, which every other
+subject leaves out.
+
+| UI | Binds to |
+|---|---|
+| What changes | `correction.prior` → `correction.corrected`: check-in and check-out (IST, to the minute), `units`, `overtimeMinutes`, and "Absent" when `absent`. Show only what differs, the old value struck through **(recommendation)**. `corrected.status` is left out (it is worked out at approval); `corrected.units` left out means the approved units are kept; `corrected.overtimeMinutes` is left out in Auto overtime mode (the times decide it) |
+| Reason | `correction.reason` |
+| Previewed amounts | `correction.previewGrossChange` and `correction.previewNetChange` (signed, 6 decimals; 3.2), labelled "Gross change (maker's preview)" and "Net change (maker's preview)" **(recommendation)**. The checker approves the amounts of a fresh preview, not these |
+| Age | `correction.dayAgeDays` (whole days from the date to today, IST): "{n} days ago" **(recommendation)** |
+| Paid in | Not on the item: it has no paid-in months and no `newCreditTypes`. The review dialog shows them from the checker's preview (open question 12) |
+| Posted (once approved) | `correction.posted`: `changeSummary`, `grossChange`, `netChange`, "Self-approved" when `selfApproved`, `postedAt`, and per credit (`credits[]`): `correctedCreditType`, `payrollMonth`, `status`, `grossChange`, `netChange`, "To recover" (2.6) when `toRecover`. Left out while the request waits, and for a rejected, cancelled or replaced one |
+
+- A pending correction counts in `pending` and `overdue` like any other request. Billing day never approves it (see
+  below), so it stays until an admin decides it.
+- A newer correction of the same day replaces a pending one: the old one becomes `CANCELLED`.
+
+#### Approve a correction: the review dialog
+
+1. "Review and approve" opens a dialog and calls
+   `GET /api/v1/admin/attendance/approvals/{approvalId}/correction-preview` (`attendance.approve`; it writes
+   nothing). It answers the same preview as the S2 dialog, worked out against the day as it stands now: `prior` →
+   `corrected` (with `corrected.status`), `corrections[]`, `grossChange`, `netChange`, `paidInMonths`,
+   `newCreditTypes`, `notCorrected`, `dayAgeDays` and a fresh `fingerprint`. `selfApproval.willSelfApprove` is
+   always `false` here, with no `waitsBecause`: leave that part out.
+2. Show it with the S2 preview layout, plus the request's `reason` and its maker (`approval.requestedBy.name`).
+3. "Approve" sends `POST /api/v1/admin/attendance/approvals/{approvalId}/approve` `{fingerprint}` with this
+   preview's `fingerprint`. Never send `correction.previewFingerprint` (the maker's), and send no `approvedMinutes`,
+   `approvedUnits` or `checkOutAt` (400).
+4. 200: the queue item, with `approval.status` `APPROVED` and `correction.posted`. The facts are written and the
+   `CORRECTION` credits posted in that one call. Toast "Correction approved and posted." **(recommendation)**, then
+   re-fetch the list and the summary (and the credits after a short wait, 3.9).
+5. 409 `The amounts changed since they were reviewed (the month was released, or another change reached this day).
+   Review the correction again.`: nothing was written. Show it in the dialog, fetch the preview again and let the
+   checker approve the new amounts.
+6. Reject stays the usual Reject (a reason, 1-500 characters). A rejected correction changes nothing else: the day
+   keeps its credited facts and pay, and the request keeps your reason (`approval.rejectReason`).
+
+- **A retry is safe** (plan `docs/payroll-redesign-plan.md` §18 AS-58): approving the day's current correction when
+  it is already `APPROVED` or `SELF_APPROVED` answers 200 with the same item and its `correction.posted`, and writes
+  nothing. After a network error, send the approve again. A rejected, cancelled or replaced one still gets the 422.
+- An approved correction can add decided rows to the day: `UNITS` for changed units, and `OVERTIME` with the
+  approved minutes in Manual overtime mode. On a newly worked week-off in Manual week-off mode it opens a
+  `WEEK_OFF_WORK` request, which waits for a decision like any other (unless it is self-approved).
+
 #### What the system opens and decides by itself (step 1h-4)
 
 - **Billing day.** On the first night on or after Billing day (a Payroll Setting, seeded 5; the run is at 01:00
-  India time), every request still `PENDING` on a day before the 1st of the current month is approved by the system:
-  `status` `SYSTEM_APPROVED`, `decidedBy` System (no `id`), `decidedAt` that moment. Every subject is approved as it
-  stands: overtime with `approvedMinutes` = `requestedMinutes`, units with `approvedUnits` = `requestedUnits`, a
-  forgotten check-out as pre-filled. No admin and no maker-checker is involved, and the decision is final like
-  `APPROVED`. Example, Billing day 5: at 01:00 on 5 Jan everything still pending from 31 Dec or earlier is approved;
-  a request about 3 Jan waits for 5 Feb. A request for an earlier month entered after that night also waits for the
-  next Billing day. On a day already credited to payroll only overtime and week-off work are approved this way;
-  anything else there stays pending. If a request fails unexpectedly, the month isn't marked done: the next night
-  tries the ones still pending again (if they keep failing all month, the next month's Billing day does).
+  India time), every request still `PENDING` on a day before the 1st of the current month is approved by the system,
+  except correction requests: `status` `SYSTEM_APPROVED`, `decidedBy` System (no `id`), `decidedAt` that moment.
+  Every other subject is approved as it stands: overtime with `approvedMinutes` = `requestedMinutes`, units with
+  `approvedUnits` = `requestedUnits`, a forgotten check-out as pre-filled. No admin and no maker-checker is
+  involved, and the decision is final like `APPROVED`. Example, Billing day 5: at 01:00 on 5 Jan everything still
+  pending from 31 Dec or earlier is approved; a request about 3 Jan waits for 5 Feb. A request for an earlier month
+  entered after that night also waits for the next Billing day. On a day already credited to payroll only overtime
+  and week-off work are approved this way; anything else there stays pending. If a request fails unexpectedly, the
+  month isn't marked done: the next night tries the ones still pending again (if they keep failing all month, the
+  next month's Billing day does). A correction request is never approved by the system (plan
+  `docs/payroll-redesign-plan.md` §18 AS-17, AS-57): it stays pending, and overdue after 24 hours, until an admin
+  decides it.
 - **Forgotten check-outs.** A job at 5 past every hour flags an open day once its check-out has closed. So within
   about an hour the day shows the pre-filled check-out and a pending `FORGOTTEN_CHECKOUT` request with no
   `requestedBy` ("System" in Asked by), without waiting for the worker's next check-in.
@@ -1632,9 +1726,9 @@ no `credited` field.
 
 - 404 `Attendance request not found`.
 - 422 `This request is no longer waiting for a decision (it is APPROVED).` (the status varies).
-- 422 `DAY_CREDITED`: `The shift of 5 Dec 2026 is already credited to payroll, so this request can't be decided any
-  more: on a credited day only overtime and week-off work can still be approved or rejected. Any other change needs a
-  payroll correction, which isn't available yet.`
+- 422 `DAY_CREDITED` (new text in step 2a-2): `The shift of 5 Dec 2026 is already credited to payroll, so this
+  request can't be decided any more: on a credited day only overtime, week-off work and correction requests can
+  still be approved or rejected. To change anything else, send a correction request for the day.`
 - 422 `You made this request, so a different admin must decide it.`
 - 400 `approvedUnits doesn't apply to an OVERTIME request.` (the field and the subject vary) and `A MANUAL_ENTRY
   request is approved as it is: approvedMinutes, approvedUnits and checkOutAt don't apply.`
@@ -1651,19 +1745,38 @@ no `credited` field.
   default text, for example "must not be blank"). Too long: 400 `The reason can be at most 500 characters.`
 - List filters, 400: `from must be on or before to.`, `overdue applies to pending requests only.`, `Cannot sort by
   'workerName'. Allowed fields: decidedAt, requestedAt, status, subject`, `Invalid value for parameter 'status'`.
-- Bulk failures: the single-approve text, or `Unexpected error; see the server logs.`
+- Bulk failures: the single-approve text, or `Unexpected error; see the server logs.` A `CORRECTION` fails with `A
+  correction request is approved on its own, after reviewing its amounts: open it and approve it.`
+- Correction approve (step 2a-2): 400 `A correction is approved with the fingerprint of the preview you reviewed
+  (fingerprint).` (none sent; a malformed one is a 400 `Request validation failed` with a field error on
+  `fingerprint`); 400 `A CORRECTION request is approved as it is: approvedMinutes, approvedUnits and checkOutAt
+  don't apply.`; 400 `fingerprint doesn't apply to a MANUAL_ENTRY request.` (`fingerprint` is for corrections only;
+  the subject varies); 409 `The amounts changed since they were reviewed (the month was released, or another change
+  reached this day). Review the correction again.`
+- Correction review dialog (`correction-preview`): 404 `Attendance request not found`; 422 `Only a correction request
+  has a correction preview.` and `This correction is no longer waiting for a decision.`; a day that changed since
+  the submit, so the request no longer applies (a face-verified punch it would change, another request of the day
+  waiting, overtime minutes outside the limits: the S2 dialog's texts); payroll's own refusals (S2).
 - 409 (rare): show "Someone changed this at the same time. Reload and try again." (frontend text) and reload.
 
 #### States
 
 - Empty with `PENDING`: "Nothing is waiting for a decision." **(recommendation)**.
+- A correction once approved carries `correction.posted`; a rejected, cancelled or replaced one has none.
+
+#### Differs from the mockup
+
+- The operations mockup (v1.1) has no `CORRECTION` tab, rows or review dialog, and its credited-day texts are the
+  old ones. Build them as above, with the new texts.
 
 #### Do not
 
 - Compute "overdue": use `approval.overdue` (a pending request asked 24 hours ago or more).
 - Hide Approve or Reject for a credited day or a face-verified check-out: the item has no such flags; show the
   422 text **(open question: backend follow-up)**.
-- Show pay amounts here.
+- Show pay amounts here, except a correction's previewed and posted changes (`correction`).
+- Approve a correction without the review dialog, or with `correction.previewFingerprint`: approve only with the
+  fingerprint of a fresh checker's preview.
 
 **Coming later:** reminder e-mails and company decisions (portal).
 
@@ -1693,9 +1806,13 @@ no `credited` field.
 3. **`.minihead` "Waiting and current decisions":** `row.approvals[]` with the S1 actions.
 4. **`.minihead` "Decision history":** `approvalHistory[]`, oldest first: subject, status, requested by and at, the
    figures (requested and approved minutes or units, entered times), decided by and at, reject reason; "Replaced
-   {supersededAt}" when set.
-5. **`.minihead` "Changes":** `adjustments[]`: `fieldName` (today only `check_out_at`), `oldValue` → `newValue`,
-   `changedBy.name`, `createdAt`. `reason` is always empty today.
+   {supersededAt}" when set. A `CORRECTION` entry carries only the decision: its facts and reason are on its S1
+   item and, once approved, in "Changes" (open question 18).
+5. **`.minihead` "Changes":** `adjustments[]`: `fieldName`, `oldValue` → `newValue`,
+   `changedBy.name`, `createdAt` and `reason`. A moved forgotten check-out writes `check_out_at` with no reason.
+   Since step 2a-2 an approved correction writes one row per changed field (`check_in_at`, `check_out_at`, `status`,
+   `units_completed`, `overtime_minutes`), by the admin who approved it, with the correction's reason. Times are ISO
+   instants (show them in IST); a cleared value is the text `none`.
 
 #### Actions on this day
 
@@ -1704,6 +1821,7 @@ no `credited` field.
 | Enter the day again | The S4 dialog, pre-filled | `row.credited == false`, `entryMethod != ONLINE_PUNCH` (the server refuses to replace a face-verified check-in) and `attendance.manual_entry` |
 | Record units | `POST /api/v1/admin/attendance/{attendanceId}/units` `{unitsCompleted}` | Not credited, `row.status == PRESENT`, a Piece Rate assignment, and `attendance.manual_entry`. The row has no vacancy type: read it from the assignment, or rely on the 422 text **(open question)** |
 | Flag forgotten check-out | `POST /api/v1/admin/attendance/{attendanceId}/forgotten-checkout` (no body) | `checkInAt` set, `checkOutAt` missing, and `attendance.mark_forgotten_checkout` |
+| Correct this day (step 2a-2) | The "Correct this day" dialog below | `row.credited == true` and `attendance.manual_entry`. Hide it on a paid leave day (`row.status == ON_LEAVE_PAID`: the leave application changes it) **(recommendation)** |
 
 Since step 1h-4 an open day is also flagged by itself: a job at 5 past every hour (India time) flags it once its
 check-out has closed (the shift end plus the Forgotten check-out cut-off, or sooner when the next date's check-in
@@ -1711,16 +1829,126 @@ opens first). Example: a 09:00-18:00 shift with the seeded 4-hour cut-off is fla
 for flagging sooner, any time after the shift end. A check-out tried after the job has flagged the day still gets
 422 `CHECK_OUT_CLOSED` (the same text as before the flag) while the flag waits for an approver.
 
+#### "Correct this day" dialog (new in step 2a-2)
+
+A credited day's attendance is locked. A correction request is the one way to change it (plan
+`docs/payroll-redesign-plan.md` §18 AS-44 to AS-61): the maker previews the pay difference, submits with the
+preview's fingerprint, and a different admin approves it in S1. While it waits, the day stays paid as it was.
+
+| Step | Call (both `attendance.manual_entry`) |
+|---|---|
+| Preview | `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` `{checkInAt, checkOutAt, unitsCompleted, overtimeMinutes, absent, reason}` → the preview. Writes nothing |
+| Submit | `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections` with the same body plus `fingerprint` (the latest preview's) → the request as the S1 queue shows it |
+
+`{assignmentId}` is `row.vacancyApplicationId` and `{date}` is `row.attendanceDate` (`yyyy-MM-dd`).
+
+**Fields** (pre-filled from the day as it stands):
+
+- **Absent** (a switch, `absent: true`): the day wasn't worked. When on, hide the times, units and minutes and send
+  none of them. The server decides what the day becomes: an absence (excused when leave covers the day) or, on a
+  week-off date, an unworked week-off. Show `corrected.status` from the preview. Pre-fill it on when the day has no
+  times (an absence or an unworked week-off) **(recommendation)**.
+- **Check-in** and **Check-out** (date and time, IST; both required for a worked day, the check-out after the
+  check-in). Pre-fill `row.checkInAt` and `row.checkOutAt`, shown to the minute. A time sent in the same minute as
+  the time on file keeps the stored time to the second, so an untouched input changes nothing. A face-verified punch
+  never changes: show it read-only with "face verified" (`checkInFaceVerified`, `checkOutFaceVerified`) and send it
+  as shown **(recommendation)**.
+- **Units** (Piece Rate only; `unitsCompleted`, 0 or more, at most 2 decimals: send `38.5`, not `38.500`). Leave it
+  empty to keep the day's approved units. The row has no vacancy type: read it from the assignment, or rely on the
+  422 (open question 6).
+- **Overtime minutes** (`overtimeMinutes`, 0 or more): only in Manual overtime mode, as the approved minutes of the
+  corrected day; left out means 0. In Auto mode leave it out: the times decide the overtime. The mode is the one in
+  force on the work date (open question 17).
+- **Reason** (required, 1-500 characters once spaces at either end are removed). The request, the day's history and
+  the pay slip keep it.
+
+**The preview** (show it before Submit is enabled; preview again after any change, 3.8):
+
+| UI | Binds to |
+|---|---|
+| Before → after | `prior` → `corrected`: `status`, `checkInAt`, `checkOutAt`, `units`, `overtimeMinutes`, `absent`. Units and minutes are the ones the day pays (and would pay) |
+| Age | `dayAgeDays`: "{n} days ago" **(recommendation)** |
+| Paid in | `paidInMonths` (earliest first): "Paid in December 2026" **(recommendation)** |
+| Each credit that changes | `corrections[]`: `creditType` (labels in 4.3), `payrollMonth`, `status` (`HELD`, `PENDING` or `RELEASED`: the 2.6 badge, with `releaseKind` under a `RELEASED` one), `grossChange`, `workerStatutoryChange`, `companyStatutoryChange`, `fundChange`, `minWageTopUpChange`, `netChange`, and `warnings[]` in a `.box.b-warn`. Its `earnings[]` and `statutory[]` carry only ids (`payComponentId`, `statutoryComponentId`), no names: leave them out, or show them collapsed for support **(recommendation)** |
+| Totals | `grossChange` and `netChange` (signed, 6 decimals; 3.2) |
+| To recover | A `RELEASED` change with a negative `netChange` takes back pay already released: show "To recover" (2.6) next to it. No money moves until the wallet exists |
+| New pay | `newCreditTypes` (for example `OVERTIME`): "Also payable after approval: Overtime" **(recommendation)**. Normal crediting works them out after the approval, so they aren't in the amounts |
+| Not corrected | `notCorrected[]`, as sent, in a `.box.b-warn` (for example a day forfeited when an unpaid trial wasn't passed) |
+| Who approves | `selfApproval.willSelfApprove` true: "No other admin can approve it, so it is approved and posted when you submit." **(recommendation)**. False: `selfApproval.waitsBecause`, exactly as sent |
+
+`waitsBecause` texts: `Another admin with the approve permission will review it.`; `The change in gross pay is
+₹6,200.00, above ₹5,000, so another admin with the approve permission must approve it, and there is none yet: add
+one.`; `The correction makes new pay payable (overtime), which is worked out only after approval, so another admin
+with the approve permission must approve it, and there is none yet: add one.`; `The change in gross pay is
+−₹1,311.11, and with the −₹3,933.33 already self-approved on this day the day's self-approved change comes to
+−₹5,244.44, above ₹5,000, so another admin with the approve permission must approve it, and there is none yet: add
+one.` The maker approves it at once
+(`SELF_APPROVED`) only when no other active admin can approve (one holding `attendance.approve`, or a Super Admin),
+the gross change is at most ₹5,000.00 either way (and so is the day's self-approved change in all: its earlier
+self-approved corrections are added, with their signs), and `newCreditTypes` is empty (plan
+`docs/payroll-redesign-plan.md` §18 AS-55).
+
+**Submit:**
+
+- Send the `fingerprint` of the latest preview with the same fields. The submit works the preview out again and
+  decides self-approval again: show the answer's `approval.status`, not the preview's forecast.
+- 200 with `approval.status` `PENDING`: toast "Correction sent. Another admin must approve it in Attendance
+  approvals." **(recommendation)**.
+- 200 with `approval.status` `SELF_APPROVED`: the facts are written and the `CORRECTION` credits posted in this call
+  (`correction.posted`). Toast "Correction approved and posted (no other admin could approve it)."
+  **(recommendation)**. Re-fetch the day, and the credits after a short wait (3.9).
+- A submit replaces the day's pending correction (that one becomes `CANCELLED`). When `row.approvals[]` holds a
+  pending `CORRECTION`, say so in the dialog: "This replaces the correction already waiting." **(recommendation)**.
+- 409 `The amounts changed since they were reviewed (the month was released, or another change reached this day).
+  Review the correction again.`: nothing was written. Show it, preview again and let the admin submit the new
+  amounts.
+- A credited Salary week-off with no attendance row: its submit first creates the unworked `WEEK_OFF` row that
+  stands for the paid day off (the row stays if the request is rejected). Such a day has no S2 page yet: see open
+  question 13.
+
+**Server texts** (preview and submit, checked in this order; 422 unless noted):
+
+- 400 `Request validation failed` with field errors (Bean Validation's default texts): a blank reason or one over
+  500 characters, negative units or minutes, units with more than 8 digits before the point or 2 after it, and on
+  submit a missing or malformed `fingerprint`.
+- 404 `Vacancy application not found` (an unknown assignment).
+- The manual entry's working-day texts (S4: never accepted, outside the working days, after the ending).
+- `5 Dec 2026 has no credit for this assignment, so there is nothing to correct: enter the day normally.`
+- `5 Dec 2026 is a paid leave day; change it through the leave application, not a correction.`
+- `A day marked absent carries no times, units or overtime minutes.`; `A worked day needs both the check-in and the
+  check-out.`; `The check-out must be after the check-in.`; `Units apply only to Piece rate vacancies.`; `The
+  overtime mode is Auto, so the overtime minutes are worked out from the times: leave them out.`; `A Piece Rate day
+  needs its units: 5 Dec 2026 has none approved to keep, so send them.`
+- A first entry's checks, with the manual entry's texts (S4): 400 `Attendance can't be recorded for a time still to
+  come.`; the check-in window, the acceptance, the ending, the check-out limits and a forgotten check-out's limit.
+- `5 Dec 2026 has a face-verified punch, which proves the worker was there, so it can't be corrected to absent.`;
+  `The check-in at 09:05 on 5 Dec 2026 was verified by face, so a correction can't change it.` (the check-out has
+  the same text).
+- Manual overtime: `This vacancy doesn't pay overtime; send 0 or leave the minutes out.`; `The overtime can be at
+  most 120 minutes: the time from the shift end to the check-out.`; `Overtime counts only from 30 minutes after the
+  shift end; send 0 for none.`
+- `5 Dec 2026 has an overtime request waiting for a decision. Decide it first, then correct the day.` (the request
+  varies: a manual entry, a forgotten check-out, a late arrival, a normal day, a week-off work, a units). Offer
+  "Open in Approvals" (S1) next to it **(recommendation)**.
+- `These are the day's current facts, so there is nothing to correct.`
+- Payroll's own refusals (payroll writes dates as `05-Dec-2026`), for example: `The vacancy's pay terms for
+  05-Dec-2026 changed after the day was paid, so it can't be corrected.`; `The statutory rules for 05-Dec-2026
+  changed after the day was paid (a late government notice), so it can't be corrected until arrears for that
+  notice exist.`; `The festival work credit of 05-Dec-2026 can't be corrected yet: payroll doesn't work out
+  festival pay, so correcting the day would reverse it. Nothing was changed.`
+- 409 (submit): the amounts text above.
+
 #### Server texts
 
 - 404 `Attendance record not found`.
 - Units (checked in this order: not `PRESENT`, not `PIECE_RATE`, settled, credited):
   `Units-completed can only be recorded for a PRESENT day (current status: {status}).`,
   `Units-completed can only be recorded for a PIECE_RATE assignment.`,
-  `This assignment's pay is settled, so its attendance can't be changed; that needs a payroll correction, which
-  isn't available yet.`, `DAY_CREDITED` `The shift of 4 Dec 2026 is already credited to payroll with its approved
-  units, so units can't be recorded again. A different count needs a payroll correction, which isn't available
-  yet.`
+  `This assignment's pay is settled, so attendance can't be entered or changed here any more. A day already
+  credited to payroll can still be corrected with a correction request.`, `DAY_CREDITED` `The shift of 4 Dec 2026
+  is already credited to payroll with its approved units, so units can't be recorded again. To change the count,
+  send a correction request for the day.` (both texts new in step 2a-2; offer "Correct this day" next to them
+  **(recommendation)**)
 - Units input: 400 with a field error on `unitsCompleted` when it is empty, negative, or has more than 8 digits
   before the point or 2 after it (a trailing zero counts: `12.340` is refused). The text is Bean Validation's
   default.
@@ -1728,15 +1956,21 @@ for flagging sooner, any time after the shift end. A check-out tried after the j
   forgotten check-out.`, `This day already has a check-out recorded.`, `The shift of 5 Dec 2026 hasn't ended yet (it
   ends at 18:00 on 5 Dec 2026); the worker can still check out.`
 
+#### Differs from the mockup
+
+- The operations mockup (v1.1) says a credited day can't be changed and has no "Correct this day" action. Build the
+  action and the dialog as above, and use the new server texts.
+
 #### Do not
 
 - Decide the lock from anything but `row.credited`.
 - Show the lock from the answer of the request that made the day final: it still says `credited: false`. Re-fetch
   after a short wait (3.9).
-- Unlock a credited day: it never unlocks.
-- Show pay figures here: they live in S5.
-
-**Coming later (Phase 2):** corrections to a credited day.
+- Unlock a credited day: it never unlocks. A change goes through "Correct this day", never through "Enter the day
+  again".
+- Show pay figures on the page itself: they live in S5. The correction dialog shows only its preview's changes.
+- Submit a fingerprint from an older preview, or work out the corrected status, overtime or pay in the browser: the
+  preview answers all of them.
 
 ---
 
@@ -1761,7 +1995,7 @@ for flagging sooner, any time after the shift end. A check-out tried after the j
 | Units | `unitsCompleted` |
 | Decisions | `approvals[]` as small badges "{subject}: {status}" (warning for pending, danger for rejected, success for approved) |
 | Payroll | a lock icon and "Credited" when `credited` |
-| Actions | Open day (S2); "Enter manually" and "Record units", hidden or disabled when `credited`; "Enter manually" also disabled when `entryMethod` is `ONLINE_PUNCH` (a face-verified check-in can't be replaced: flag a forgotten check-out instead) |
+| Actions | Open day (S2); "Enter manually" and "Record units", hidden or disabled when `credited`; "Enter manually" also disabled when `entryMethod` is `ONLINE_PUNCH` (a face-verified check-in can't be replaced: flag a forgotten check-out instead); "Correct this day" (the S2 dialog) only when `credited`, with `attendance.manual_entry` (step 2a-2) **(recommendation)** |
 
 - Texts: 400 `Missing parameter 'attendanceDate'`; 400 `Invalid value for parameter 'status'`.
 - Empty: "No attendance recorded for this date." **(recommendation)**.
@@ -1777,6 +2011,8 @@ for flagging sooner, any time after the shift end. A check-out tried after the j
 - Layout: a calendar grid (7 columns) in a card. Each cell: the status badge, in and out times, an overtime or
   units hint, dots for pending decisions, and the lock icon when `credited`. A day without a row shows "—".
 - To show pay next to attendance, join with the earning calendar (S8) by work date. Don't compute pay.
+- A credited cell may offer "Correct this day" (the S2 dialog), with `attendance.manual_entry` (step 2a-2)
+  **(recommendation)**.
 - Texts: 400 `Exactly one of vacancyApplicationId or workerId must be given.`; 400 `Missing parameter 'month'`; an
   unknown assignment gives a 404; an unknown worker gives an empty list.
 - Empty: "No attendance in this month." **(recommendation)**.
@@ -1831,8 +2067,8 @@ Each manual entry opens a `MANUAL_ENTRY` decision that **another** admin approve
   check-out on file (12:00 on 4 Dec 2026) is before this check-in; enter the check-out time too.`, `This day's
   face-verified check-out (12:00 on 4 Dec 2026) is before this check-in; enter a check-in before it.`
 - 404 for an unknown assignment.
-- 422 settled: `This assignment's pay is settled, so its attendance can't be changed; that needs a payroll
-  correction, which isn't available yet.`
+- 422 settled (new text in step 2a-2): `This assignment's pay is settled, so attendance can't be entered or changed
+  here any more. A day already credited to payroll can still be corrected with a correction request.`
 - 422 working days and acceptance: `This application was never accepted, so it has no working days to record.`;
   `This assignment ended as a day-1 no-show on 1 Dec 2026, so payroll pays none of its days; no day can be recorded
   for it.`; `This assignment has no working days: the worker was accepted at 19:00 on 4 Dec 2026, too late for the
@@ -1841,11 +2077,12 @@ Each manual entry opens a `MANUAL_ENTRY` decision that **another** admin approve
   pays no day after the ending.`; `The assignment ended at 00:15 on 5 Dec 2026, so a check-in at 09:00 on 5 Dec 2026
   can't be recorded: attendance must start before the ending.`; `The worker was accepted at 17:30 on 30 Nov 2026, so
   a check-in at 09:00 on 30 Nov 2026 can't be recorded: attendance must start after the acceptance.`
-- 422 `DAY_CREDITED`: `The shift of 4 Dec 2026 is already credited to payroll, so its attendance is locked and can't
-  be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with fewer
-  minutes) or rejected; any other change needs a payroll correction, which isn't available yet.`; `The week-off of 6
-  Dec 2026 is already credited to payroll as a paid day off, so attendance can't be entered for it. That change
-  needs a payroll correction, which isn't available yet.`
+- 422 `DAY_CREDITED` (new texts in step 2a-2): `The shift of 4 Dec 2026 is already credited to payroll, so its
+  attendance is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be
+  approved (overtime with fewer minutes) or rejected; to change anything else, send a correction request for the
+  day.`; `The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so attendance can't be
+  entered for it. To record work on it, send a correction request for the day.` Offer "Correct this day" (S2) next
+  to them **(recommendation)**.
 - 422 windows: `The check-in must be inside the check-in window of the shift of 4 Dec 2026 (07:00 on 4 Dec 2026 to
   18:00 on 4 Dec 2026).`; `The check-out must be before the shift of 4 Dec 2026 stops taking check-outs (22:00 on 4
   Dec 2026), the same limit a punch has.`; `The check-out can be at most the shift end (08:00 on 2 Dec 2026): the
@@ -1866,6 +2103,9 @@ Each manual entry opens a `MANUAL_ENTRY` decision that **another** admin approve
 
 **Units and the forgotten check-out flag** are the S2 actions (same calls, same texts).
 
+**Corrections (step 2a-2)** use the S2 "Correct this day" dialog, not this one. Its preview and submit run this
+entry's working-day, window, acceptance and ending checks, with the same texts.
+
 #### Do not
 
 - Pre-check check-in windows, closing times, working days, acceptance or endings in the browser. They depend on the
@@ -1879,7 +2119,8 @@ Each manual entry opens a `MANUAL_ENTRY` decision that **another** admin approve
 **Badge:** Live on Azure dev.
 **Route:** the existing `/admin/payroll/credits`.
 **Permission:** `payroll.view_credits` (read-only screen: no create, edit or delete).
-Each credit is one paid fact: a day, a Salary day, overtime or week-off work.
+Each credit is one paid fact: a day, a Salary day, overtime or week-off work. Since step 2a-2 a `CORRECTION` credit
+is the signed change an approved attendance correction made to one of those credits.
 
 #### List
 
@@ -1890,7 +2131,7 @@ Each credit is one paid fact: a day, a Salary day, overtime or week-off work.
 | Company | `companyId` |
 | Worker | `workerId` |
 | Assignment | `vacancyApplicationId` |
-| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` (hide `FESTIVAL_WORK` and `CORRECTION`: nothing produces them yet) |
+| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (step 2a-2). Hide `FESTIVAL_WORK`: nothing produces it yet |
 | Status (multi-select) | `statuses`: `HELD`, `PENDING`, `RELEASED`, `FORFEITED` (step 1i; any other value is a 400) |
 | Trial | `trial`: any, yes, no |
 | Work date | `creditDateFrom`, `creditDateTo` (each works on its own) |
@@ -1904,7 +2145,7 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 | Worker, Company | Names are **not** in the row (only `workerId`, `companyId`). Resolve each distinct id once per page with the existing `useEntityNames` hook; never call the detail once per row **(open question: backend follow-up)** |
 | Work date | `creditDate` |
 | Payroll month | `payrollMonth`; a "Paid later" badge when its month differs from `creditDate`'s month (a date comparison, not money) |
-| Type | `creditType` badge |
+| Type | `creditType` badge. A `CORRECTION` row's amounts are signed changes (3.2), and its `correctsCreditId` names the credit it corrects |
 | Trial | "Trial" badge when `trial` |
 | Status | `status` badge (2.6) |
 | Job type | `vacancyType` (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`; only Salary pay waits as Pending) |
@@ -1914,7 +2155,7 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 | Company statutory | `companyStatutoryTotal` |
 | To funds | `fundTotal` |
 | Deductions | `totalDeductionsApplied` |
-| Net | `netAmount` (red when negative) |
+| Net | `netAmount` (red when negative). The row has no `toRecover`: the "To recover" badge is on the detail |
 | Min-wage top-up | `minWageTopUp`, with the note "already inside the lines" |
 | Below minimum wage | "Below minimum wage" badge when `belowMinimumWage` |
 | OT minutes | `overtimeMinutes` |
@@ -1924,18 +2165,33 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 `GET /api/v1/admin/payroll/credits/{id}`:
 
 1. A `.kv` header: every list field (with `vacancyType`, `releaseKind` and `releasedAt`), plus `attendanceId` (link
-   to S2), `correctsCreditId`, `createdAt`. A `PENDING` credit gets a warning note: "Pending: Salary pay waits for
+   to S2), `correctsCreditId`, `createdAt`, and since step 2a-2 `payrollCorrectionId` and the "To recover" badge
+   when `toRecover`. A `PENDING` credit gets a warning note: "Pending: Salary pay waits for
    its month's release ("Release last month" on the Month close screen, from the 1st; if nobody does it, the
    nightly job releases it on billing day). If the worker leaves first, it is released at exit. The pay slip, the
    salary sheet and the ECR count it already." **(recommendation; the mockup's)**.
-2. "Versions used": `versions {vacancyPayStructureId, payStructureVersionId, payStructureVersionNo,
+2. **The correction chain (new in step 2a-2):**
+   - On a `CORRECTION` credit: "Corrects" = `original` (`creditType`, `creditDate`, `payrollMonth`, `status`,
+     `grossAmount`, `netAmount`; its `id` opens that credit), then the approval record `correction`: `reason`,
+     `changeSummary` (times already in IST), the maker `requestedBy.name`, the checker `approvedBy.name`
+     ("Self-approved" when `selfApproved`) and `postedAt`. Its own amounts are signed changes. `corrections` is left
+     out.
+   - On every other credit: "Corrections" = `corrections[]`, oldest first (an empty list when none: hide the part):
+     `payrollMonth`, `status` badge, `grossAmount` and `netAmount` (signed changes), "To recover" when `toRecover`,
+     and `createdAt`; each `id` opens that correction. `correction` and `original` are left out.
+   - With `attendance.manual_entry`, an original credit may offer "Correct this day" (the S2 dialog, with
+     `vacancyApplicationId` and `creditDate`) **(recommendation)**.
+3. "Versions used": `versions {vacancyPayStructureId, payStructureVersionId, payStructureVersionNo,
    minimumWageRateId}`.
-3. **Earnings:** a table grouped by `section` (`tr.sec`): `name`, `payslipName`, `kind`, `lineKind`, `amount`, with
+4. **Earnings** (`lineKind` is `COMPONENT` on an original credit and `ARREARS`, a signed change, on a correction): a
+   table grouped by `section` (`tr.sec`): `name`, `payslipName`, `kind`, `lineKind`, `amount`, with
    badges "inside the pay rate" (`insidePayRate`), "extra pay part" (`extraPayPart`) and "→ fund" (`goesTo == FUND`).
-4. **Statutory:** `statutory[]`: `name`, `categoryCode`, `paidBy` (Worker info, Company neutral), `reportField`,
-   `ratePercent`, `baseAmount`, `amount`, `note`. A ₹0 line with a `note` is kept on purpose: show it.
-5. **Deductions:** `deductions[]`: `deductionTypeName`, `amount`, `recurring`, `reason`.
-6. **"Engine snapshot (for support)":** a collapsed, read-only JSON view of `snapshot` (a JSON object). Don't build
+5. **Statutory** (`lineKind`, new in step 2a-2, is `CALCULATED` on an original credit and `CORRECTION`, a signed
+   change, on a correction; when a monthly wage ceiling cut part of an increase, that line's `note` says how much
+   and why): `statutory[]`: `name`, `lineKind`, `categoryCode`, `paidBy` (Worker info, Company neutral),
+   `reportField`, `ratePercent`, `baseAmount`, `amount`, `note`. A ₹0 line with a `note` is kept on purpose: show it.
+6. **Deductions:** `deductions[]`: `deductionTypeName`, `amount`, `recurring`, `reason`.
+7. **"Engine snapshot (for support)":** a collapsed, read-only JSON view of `snapshot` (a JSON object). Don't build
    logic on its inner keys.
 
 #### States and texts
@@ -1951,13 +2207,87 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 - The mockup's table is narrower: it puts the worker and the company in one cell, shows `overtimeMinutes` and the
   trial badge inside the Type cell, the job type under the type and the release kind and time under the status
   badge, and leaves out Company statutory, Min-wage top-up and Below minimum wage. Follow the column table above.
+- The mockup hides the `CORRECTION` type and marks the detail's "Corrections" card "Coming later (Phase 2)". Both
+  are built since step 2a-2: offer the type in the filter and show the chain (detail item 2).
 
 #### Do not
 
 - Add, subtract or re-round amounts; re-add `minWageTopUp` (it is inside the lines already).
 - Round the value in the tooltip: the table shows 2 decimals, the tooltip the exact value (3.2).
 
-**Coming later (Phase 2):** `FESTIVAL_WORK` and `CORRECTION` credits.
+**Coming later (Phase 2):** `FESTIVAL_WORK` credits.
+
+---
+
+### S5b. Payroll corrections (no mockup; new in step 2a-2)
+
+**Badge:** Live on Azure dev (step 2a-2: from the V84 deploy). No mockup has this screen: use the design kit.
+**Route:** a "Corrections" tab on `/admin/payroll/credits` (S5) **(recommendation)**, or its own page
+`/admin/payroll/corrections` under Payroll.
+**Permission:** `payroll.view_credits` (read-only, like S5).
+**Purpose:** see what each approved attendance correction changed in pay, per payroll month (plan
+`docs/payroll-redesign-plan.md` §18 AS-65).
+
+#### Layout
+
+1. The tab, or `h1` "Payroll corrections" and `.sub`.
+2. **Filters (`.row` of `label.f` inputs):** Company and Payroll month (label "Payroll month (credits paid in it)").
+   Both optional.
+3. **The table** in a card, with paging.
+
+#### Data
+
+`GET /api/v1/admin/payroll/corrections?companyId&month&page&size` (`month` is `yyyy-MM`) → a page of rows.
+
+- One row per posted correction and payroll month: a correction whose credits are paid in two months has a row in
+  each.
+- The order is fixed: newest `postedAt` first, then `payrollCorrectionId`, then `payrollMonth`. A `sort` parameter
+  is ignored, so offer no sorting.
+- Default size 100, at most 500.
+- A correction with no correction credits isn't listed: one that changed no money (for example of a forfeited day),
+  or one that only made new pay payable (for example overtime the day had none of: it is paid as its own `OVERTIME`
+  credit, on S5).
+
+#### Columns (`PayrollCorrectionRowResponse`)
+
+| Column | Binds to |
+|---|---|
+| Posted | `postedAt` (IST) |
+| Corrected day | `workDate` |
+| Payroll month | `payrollMonth` |
+| Worker, Company | `workerId`, `companyId`: no names in the row. Resolve each distinct id once per page with `useEntityNames`, as in S5 |
+| What changed | `changeSummary` (times already in IST; it can be empty) |
+| Reason | `reason` |
+| Maker | `requestedBy.name` ("Unknown admin" when that admin is no longer found) |
+| Checker | `approvedBy.name`, with a "Self-approved" badge when `selfApproved` |
+| Status | `status`, with the credit status badge of S5 (2.6). `HELD` (waits for an unpaid trial's release) and `FORFEITED` (never paid) rows' amounts are not on that month's pay slip or salary sheet; say so in the tooltip **(recommendation)**. It can be left out (never expected): show nothing |
+| Credits | `creditCount` (the correction's credits paid in this month, any status) |
+| Gross change | `grossChange` (signed, 6 decimals; 3.2) |
+| Net change | `netChange` (signed, 6 decimals; 3.2) |
+| To recover | `toRecover` (sent as a positive amount: red when above 0, no minus sign; 2.6) |
+
+The row also carries `payrollCorrectionId`, `vacancyApplicationId`, `requestedByAdminId` and `approvedByAdminId`
+for links: they aren't columns.
+
+#### Actions
+
+| Action | How |
+|---|---|
+| See the row's credits | Open S5 with `vacancyApplicationId`, `creditTypes=CORRECTION` and `creditDateFrom` = `creditDateTo` = `workDate`. A credit there opens the full chain |
+
+#### Server texts
+
+- 400 `Invalid value for parameter 'companyId'` or `Invalid value for parameter 'month'` (a bad id, or a month not in
+  `yyyy-MM`).
+
+#### States
+
+- Empty: "No corrections match these filters." **(recommendation)**.
+
+#### Do not
+
+- Total `grossChange`, `netChange` or `toRecover` across rows or months: no such total is sent.
+- Show "To recover" as money moved: nothing moves until the wallet exists.
 
 ---
 
@@ -2195,6 +2525,10 @@ OVERTIME credit gives two rows):
   (the credit type); `trial`; `status`; `gross`; `workerStatutory[]` (`name` and `amount`);
   `workerStatutoryTotal`; `fundTotal`; `deductions[]` (`deductionTypeName`, `amount`, `reason`);
   `totalDeductionsApplied`; `net`.
+- **Correction rows (new in step 2a-2):** a correction credit is a row of its own on the day it corrects, after that
+  day's own rows: `jobType` `CORRECTION`, `correction: true`, `correctsCreditId` (the credit it corrects), signed
+  amounts (3.2) and its own `payrollMonth` (the corrected day's month, or a later one when that month was already
+  released). Show a "Correction" badge and indent it under the day **(recommendation)**.
 - `creditId` opens the S5 detail. Check-in and check-out are not here on purpose: join S3b by date.
 - An unknown worker gives an empty list.
 - Empty: "No credits in this work month." **(recommendation)**.
@@ -2204,22 +2538,31 @@ Payable credits (pay slip, salary sheet, ECR/ESIC) are `PENDING` and `RELEASED` 
 
 **Salary sheet** (one row per worker with a payable credit at the company that month, sorted by `workerCode`):
 
-- Columns: `workerCode`, `workerName`, `creditDaysCount` (distinct work dates; it can exceed the month's days),
-  `totalGross`; then one column per distinct earning (`earnings[]` `name` plus `goesTo`); `totalToFunds`; then one
-  column per distinct statutory line (`statutory[]` `name` plus `paidBy`); `totalWorkerStatutory`,
-  `totalCompanyStatutory`, `totalDeductions`, `totalNet`; then `pendingNet` and `releasedNet` (step 1i: the net split
-  by money state, each rounded up per worker on its own).
+- Columns: `workerCode`, `workerName`, `creditDaysCount` (the days counted by the day rule below; it can exceed the
+  month's days), `totalGross`; then one column per distinct earning (`earnings[]` `name` plus `goesTo`);
+  `totalToFunds`; then one column per distinct statutory line (`statutory[]` `name` plus `paidBy`);
+  `totalWorkerStatutory`, `totalCompanyStatutory`, `totalDeductions`, `totalNet`; then `pendingNet` and `releasedNet`
+  (step 1i: the net split by money state, each rounded up per worker on its own).
 - Build the column set from the union of the rows' entries (that is layout, not money). A row without an entry for a
   column shows "—".
 - The operations mockup splits these columns into three cards on the tab: "Salary sheet" (the totals per worker),
   "Earnings per worker" and "Statutory per worker". Either layout is fine; the bindings are the same.
 - Unknown company: 404. No credits: an empty list.
+- **The day rule (`creditDaysCount`, new in step 2a-2):** a date counts only when the worker has a `DAY` or
+  `SALARY_DAY` credit for it paid in this month, and that credit plus its corrections paid in this month nets above
+  zero in gross. So a day corrected to Absent drops out, a date whose only credit paid this month is extra pay (for
+  example overtime approved a month late) doesn't count, and a worked week-off is one day. A correction paid in a
+  later month never adds or removes a day here: a closed month never changes, and the later month shows the money
+  only. Days of an earlier month paid this month count too. It is an interim rule, for the CA to confirm (plan
+  `docs/payroll-redesign-plan.md` §18 AS-64). Show the number as sent.
+- Correction credits paid in the month are in every amount of the sheet, signed.
 
 **ECR/ESIC data** (one row per worker with EPF or ESIC lines):
 
 - Columns: `workerCode`, `workerName`, `uanNumber`, `esicNumber` (a "missing" warning badge when absent; it is also
   a `MISSING_UAN` or `MISSING_ESIC` anomaly), then `fields[] {reportField, categoryCode, paidBy, wages, amount}`
-  (EPF first, then ESIC).
+  (EPF first, then ESIC). Since step 2a-2 a correction's statutory lines count in the month the correction is paid:
+  their signed base and amount differences are added to that month's `wages` and `amount`.
 - **Sensitive:** UAN and ESIC numbers come unmasked, because the files need them. Keep them masked on screen by
   default (all but the last 4 characters), as the operations mockup does **(recommendation)**. Show the full numbers
   only on this tab, never log them, and never put them in URLs.
@@ -2316,13 +2659,14 @@ build").
 | Item | Where it would appear | Step |
 |---|---|---|
 | Paying Released pay into the worker's wallet | S7 | wallet |
+| Recovering "to recover" amounts (released pay owed back after a correction) | P7, S5, S5b | wallet |
 | Pay terms "Move to a newer version…" and "Break a lock…" | P6 | Phase 2 |
-| Statutory impact counts and notices to companies; arrears for a late notice | P2 | Phase 2 |
+| Statutory impact counts and notices to companies | P2 | Phase 2 |
+| Arrears for a late government notice | P2, S5 | step 2a-3 |
 | Payslip month-end rounding lines and rupee rounding per row | P7 | Phase 2 |
 | Month days "Fixed" adjustment line | P4 | Phase 2 |
 | Cancellation Compensation calculator and charge | P1, P4 | Phase 2 |
 | Festival calendar, `FESTIVAL_WORK` credits | P5, S5 | Phase 2 |
-| `CORRECTION` credits, changing a credited day | S2, S5 | Phase 2 |
 | Minimum-wage top-up billing and alerts; invoice data | S5 | Phase 2 |
 | Government file templates | S8 | Phase 3 |
 | Company decisions, owner approval of a forgotten check-out, reminder e-mails, the company vacancy form, the worker payslip and overtime line | S1, P5, P7 | portal |
@@ -2337,8 +2681,27 @@ Use the design kit for these too.
   `GET /api/v1/admin/payroll/deduction-types?status=ACTIVE` (show `name`); the old `DEDUCTION_TYPES` list (FOOD,
   ACCOMMODATION, TRAVEL, CUSTOM) is gone. List filters include `deductionTypeIds` and `approvalStatuses`. The
   deduction's own `approvalStatus` is unchanged. Contract: [`docs/payroll-api.md`](payroll-api.md) §6.2.
+- **Payroll corrections** (new in step 2a-2): specified in section 5 as S5b.
 - **Anomalies** (`/admin/payroll/anomalies`, existing, `payroll.manage_anomalies`). Types: `MISSING_UAN`,
-  `MISSING_ESIC`, `MISSING_DOB` (new), `NEGATIVE_NET`, `DEDUCTION_CAPPED`. Contract: §6.3.
+  `MISSING_ESIC`, `MISSING_DOB` (new), `NEGATIVE_NET`, `DEDUCTION_CAPPED`, and four types new in step 2a (labels in
+  4.3). Show each row's `details` as sent. Contract: §6.3.
+  - `CORRECTION_LIMITED` (step 2a-1): a correction's statutory increase was cut by the month's wage ceiling, so less
+    was deducted than the corrected day alone would take.
+  - `DEDUCTION_OVER_WALL` (step 2a-1): after a correction lowered a day's pay, the deductions already taken on it no
+    longer fit the minimum-wage wall or the 50%-of-wages wall. Nothing is refunded automatically: an admin settles
+    it by hand.
+  - `MONTH_NET_NEGATIVE` (step 2a-2): a worker's payable net for one payroll month (Pending and Released credits, at
+    every company) is below zero. One is open per worker and month, and `periodMonth` (`yyyy-MM`; **new in step
+    2a-2**, left out for every other type) names the month: show it as "October 2026" next to the type. It resolves
+    by itself, with no admin, once the month's net is back at zero or more; its `resolutionNote` then reads
+    `Resolved automatically: the month's net is back at ₹0.00.` (the amount varies). **No Resolve button on it:** a
+    resolve answers 422 `This anomaly resolves by itself once the worker's net for the month is back at zero or
+    more, so it can't be resolved by hand.` Its `details` read, for example, `The worker's net pay for October 2026
+    is ₹120.00 below zero after this credit. It resolves by itself once the month's net is back at zero or more.`
+  - `RELEASE_SHORTFALL` (step 2a-2): a trial release couldn't take part of its lines off a month's running totals,
+    which stay at zero. Its `details` name the components and amounts and end `Check that month's PF/ESIC
+    figures.` Resolve it by hand once checked.
+  - The list has no `periodMonth` filter: filter by type and worker.
 - **Company attendance settings** (`/admin/attendance/settings`, existing). `GET` and `PUT
   /api/v1/admin/attendance/settings/{companyId}` (read `attendance.view`, write Super Admin), now with
   `normalDayApprovalMode` (`AUTO` or `MANUAL`) next to the late-arrival, overtime and week-off-work modes. The grace
@@ -2366,6 +2729,14 @@ Build the workaround until each one is decided.
 | 8 | The grace range hint on Company attendance settings needs `payroll.setup_view` | Hide the hint without that code |
 | 9 | A per-company block and UAN on the payslip | Leave them out |
 | 10 | Should the cost preview carry the gross pay cap result? | Show the publish warning or 422 |
+| 11 | Neither mockup has the step 2a-2 screens: the "Correct this day" dialog (S2), the correction rows and review dialog (S1), the corrections list (S5b), the pay slip's Corrections block (P7) | Build them from this guide with the design kit |
+| 12 | The queue item has no paid-in months and no `newCreditTypes` for a correction | Show them from the checker's preview in the review dialog (S1) |
+| 13 | A credited Salary week-off with no attendance row has no S2 page and no S3b cell | Offer "Correct this day" on the S5 detail of its credit, with `vacancyApplicationId` and `creditDate` **(recommendation)** |
+| 14 | The corrections list (S5b) has no worker or assignment filter, and its order is fixed | Filter by company and month; for one worker, use S5 with `workerId` and `creditTypes=CORRECTION` |
+| 15 | The salary sheet's day rule is an interim rule, for the CA to confirm (plan `docs/payroll-redesign-plan.md` §18 AS-64) | Show `creditDaysCount` as sent |
+| 16 | A correction paid in a later month is limited by the wage ceilings of both months: an interim rule until the CA answers (plan `docs/payroll-redesign-plan.md` §18 AS-43) | Show the preview's `warnings[]`, the statutory line notes and the `CORRECTION_LIMITED` anomaly as sent |
+| 17 | The overtime mode in force on the work date isn't in any answer (`GET /api/v1/admin/attendance/settings/{companyId}` gives today's) | Show the Overtime minutes field with the help text "Manual overtime mode only"; on the Auto-mode 422, clear and hide it, then preview again |
+| 18 | The day history's decisions (S2) carry no correction details (reason, facts) | Show a pending correction from S1 (`subject=CORRECTION`, `vacancyApplicationId`, `from` = `to` = the date); once approved, "Changes" carries its reason |
 
 ---
 
@@ -2383,3 +2754,5 @@ Build the workaround until each one is decided.
 - [ ] Loading, empty and error states exist, with the texts of section 5.
 - [ ] Nothing from the "Coming later" list is built.
 - [ ] Live checks are debounced and late answers are ignored.
+- [ ] Corrections (step 2a-2): Submit and Approve send the `fingerprint` of the latest preview, a 409 leads to a
+      new preview, and bulk approve never includes a `CORRECTION`.

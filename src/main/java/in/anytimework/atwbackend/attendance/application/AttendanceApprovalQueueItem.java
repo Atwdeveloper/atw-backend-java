@@ -13,6 +13,8 @@ import java.util.UUID;
  * with the worker resolved for display - what an approver needs to decide without opening the day.
  *
  * @param attendanceStatus the day's status now (a rejected manual entry is an absence)
+ * @param correction       a correction request's details (payroll redesign step 2a-2, plan §18 AS-56, AS-58); null for
+ *                         every other subject
  */
 public record AttendanceApprovalQueueItem(
         AttendanceApprovalView approval,
@@ -29,6 +31,7 @@ public record AttendanceApprovalQueueItem(
         Instant checkOutAt,
         boolean checkOutPrefilled,
         Integer overtimeMinutes,
-        BigDecimal unitsCompleted
+        BigDecimal unitsCompleted,
+        CorrectionRequestView correction
 ) {
 }

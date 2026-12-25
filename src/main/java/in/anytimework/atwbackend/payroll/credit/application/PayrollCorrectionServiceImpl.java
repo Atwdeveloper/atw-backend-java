@@ -6,6 +6,8 @@ import in.anytimework.atwbackend.payroll.application.lookup.CorrectionPreview.Cr
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionResult;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCorrectionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.PostedCorrection;
+import in.anytimework.atwbackend.payroll.application.lookup.PostedCorrectionCredit;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
 import in.anytimework.atwbackend.payroll.credit.application.CorrectionDeltas.Capped;
 import in.anytimework.atwbackend.payroll.credit.application.CorrectionDeltas.Deltas;
@@ -16,6 +18,7 @@ import in.anytimework.atwbackend.payroll.credit.application.CreditReplayLoader.R
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrection;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository.PostedCreditRow;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarning;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
@@ -53,6 +56,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -92,7 +96,9 @@ import java.util.UUID;
  *
  * <p><b>Lock order</b> (the same as every payroll writer's, see {@link PayrollCreditService}): the assignment's
  * advisory lock -> its exit marker (read) -> the shared lock of each month a change is paid in, ascending -> the
- * running totals of those months, ascending. The preview takes none of them.</p>
+ * running totals of those months, ascending. The preview takes none of them. The posting's last step checks each month
+ * it posted into for a net below zero ({@link MonthNetCheck}, plan §18 AS-62), which reads a sum and writes only
+ * anomaly rows: no lock of its own.</p>
  */
 @Service
 class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
@@ -112,8 +118,6 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
             .thenComparingInt((PayrollCredit c) -> TYPE_ORDER.indexOf(c.getCreditType()))
             .thenComparing(c -> c.getId().toString());
     private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
-    /** The length of {@code payroll_anomaly.details}. */
-    private static final int DETAILS_MAX_LENGTH = 500;
 
     private final PayrollCreditRepository credits;
     private final PayrollCreditEarningRepository earnings;
@@ -121,6 +125,7 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
     private final PayrollCorrectionRepository corrections;
     private final PayrollExitReleaseRepository exitReleases;
     private final PayrollAnomalyRepository anomalies;
+    private final MonthNetCheck monthNetCheck;
     private final CreditReplayLoader replayLoader;
     private final PayrollMonths payrollMonths;
     private final RunningTotals runningTotals;
@@ -132,15 +137,17 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
     PayrollCorrectionServiceImpl(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
                                  PayrollCreditStatutoryRepository statutoryLines,
                                  PayrollCorrectionRepository corrections, PayrollExitReleaseRepository exitReleases,
-                                 PayrollAnomalyRepository anomalies, CreditReplayLoader replayLoader,
-                                 PayrollMonths payrollMonths, RunningTotals runningTotals, CreditDeductions deductions,
-                                 ObjectMapper objectMapper, EntityManager entityManager, Clock clock) {
+                                 PayrollAnomalyRepository anomalies, MonthNetCheck monthNetCheck,
+                                 CreditReplayLoader replayLoader, PayrollMonths payrollMonths,
+                                 RunningTotals runningTotals, CreditDeductions deductions, ObjectMapper objectMapper,
+                                 EntityManager entityManager, Clock clock) {
         this.credits = credits;
         this.earnings = earnings;
         this.statutoryLines = statutoryLines;
         this.corrections = corrections;
         this.exitReleases = exitReleases;
         this.anomalies = anomalies;
+        this.monthNetCheck = monthNetCheck;
         this.replayLoader = replayLoader;
         this.payrollMonths = payrollMonths;
         this.runningTotals = runningTotals;
@@ -172,8 +179,9 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
     /**
      * Posts the correction: under the assignment's lock, works the correction out again with every lock taken (lock
      * order: the assignment lock -> the exit marker -> the month locks ascending -> the running totals ascending),
-     * checks it is still exactly what was reviewed, then saves the header, the correction credits with their lines,
-     * the running-total changes and the anomalies, all in the caller's transaction.
+     * checks it is still exactly what was reviewed, then saves the header (with the change summary, plan §18 AS-61),
+     * the correction credits with their lines, the running-total changes and the anomalies, and last checks each month
+     * it posted into for a net below zero (plan §18 AS-62), all in the caller's transaction.
      *
      * @throws IllegalStateException    inside a REPEATABLE READ or SERIALIZABLE transaction (before any lock)
      * @throws IllegalArgumentException for an invalid meta (checked before any lock), an approval already posted for
@@ -194,7 +202,7 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
         // never waits for a lock. Saved only once everything below passes.
         PayrollCorrection header = PayrollCorrection.forAttendance(meta.attendanceApprovalId(), assignmentId, date,
                 meta.reason(), meta.requestedByAdminId(), meta.approvedByAdminId(), meta.selfApproved(),
-                meta.expectedFingerprint());
+                meta.expectedFingerprint(), meta.changeSummary());
 
         // The assignment lock: one writer of the day at a time, so a repeat of this approval (a retry, or two requests
         // at once) finds the first posting once it committed, and two corrections of a day never both post against
@@ -217,14 +225,54 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
         PayrollCorrection saved = corrections.save(header);
         // One moment for all the changes: a correction that starts RELEASED is released at it.
         Instant at = clock.instant();
-        List<UUID> ids = new ArrayList<>();
+        List<PayrollCredit> posted = new ArrayList<>();
         for (Change change : computed.changes()) {
-            ids.add(post(change, saved.getId(), computed.exitReleased(), corrected.day(), at));
+            posted.add(post(change, saved.getId(), computed.exitReleased(), corrected.day(), at));
         }
+        // Each month a payable change went into (AS-62), oldest first: the last step, after every lock. A HELD change
+        // isn't in the month's payable net until its release, which checks the month then.
+        monthNetCheck.checkPosted(posted);
+        List<UUID> ids = posted.stream().map(PayrollCredit::getId).toList();
         log.info("Correction {} of assignment {} on {} posted for approval {}: {} correction credit(s), gross change"
                         + " {}, net change {}", saved.getId(), assignmentId, date, meta.attendanceApprovalId(),
                 ids.size(), preview.grossChange().toPlainString(), preview.netChange().toPlainString());
         return new CorrectionResult(saved.getId(), false, ids, preview);
+    }
+
+    /**
+     * The corrections posted for these attendance approvals (plan §18 AS-58), read back in two queries whatever their
+     * number: the headers, then their credits with the type of the credit each corrects (joined in the same query).
+     * Each correction's gross and net change are the sums over its credits; a credit is "to recover" when it is
+     * RELEASED and takes money back (AS-65). An approval with no posted correction is left out.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, PostedCorrection> findPosted(Collection<UUID> attendanceApprovalIds) {
+        Objects.requireNonNull(attendanceApprovalIds, "attendanceApprovalIds");
+        Set<UUID> approvalIds = new LinkedHashSet<>(attendanceApprovalIds);
+        approvalIds.remove(null);
+        if (approvalIds.isEmpty()) {
+            return Map.of();
+        }
+        List<PayrollCorrection> headers = corrections.findByAttendanceApprovalIdIn(approvalIds);
+        if (headers.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<PostedCorrectionCredit>> creditsByHeader = new HashMap<>();
+        for (PostedCreditRow row : corrections.findPostedCredits(headers.stream().map(PayrollCorrection::getId)
+                .toList())) {
+            creditsByHeader.computeIfAbsent(row.getPayrollCorrectionId(), k -> new ArrayList<>())
+                    .add(PostedCorrectionCredit.of(row.getCreditId(), row.getCorrectsCreditId(),
+                            row.getCorrectedCreditType(), YearMonth.from(row.getPayrollMonth()), row.getStatus(),
+                            row.getReleaseKind(), row.getGrossAmount(), row.getNetAmount()));
+        }
+        Map<UUID, PostedCorrection> posted = new LinkedHashMap<>();
+        for (PayrollCorrection header : headers) {
+            posted.put(header.getAttendanceApprovalId(), PostedCorrection.of(header.getId(),
+                    header.getAttendanceApprovalId(), header.getCreatedAt(), header.isSelfApproved(),
+                    header.getChangeSummary(), creditsByHeader.getOrDefault(header.getId(), List.of())));
+        }
+        return posted;
     }
 
     /**
@@ -694,10 +742,10 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
     /**
      * Saves one change: first its running-total changes (a payable change only), so what a decrease could not take off
      * a total goes into the credit's snapshot; then the correction credit, its arrears and statutory lines, and its
-     * anomalies.
+     * anomalies. Returns the saved correction credit.
      */
-    private UUID post(Change change, UUID headerId, boolean exitReleased, PayrollIngestionRequest.Day correctedDay,
-                      Instant at) {
+    private PayrollCredit post(Change change, UUID headerId, boolean exitReleased,
+                               PayrollIngestionRequest.Day correctedDay, Instant at) {
         Map<UUID, BigDecimal> shortfall = new LinkedHashMap<>();
         if (!change.totalsLines().isEmpty()) {
             change.totals().applySigned(change.totalsLines()).forEach((componentId, s) -> {
@@ -720,12 +768,13 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
                         s.base(), s.amount(), s.note()))
                 .toList());
         raiseAnomalies(credit, change);
-        return creditId;
+        return credit;
     }
 
     /**
      * The correction's anomalies, on the correction credit like {@code DEDUCTION_CAPPED} on a credit. A correction
-     * never raises {@code NEGATIVE_NET}: taking money back is what a negative correction is for.
+     * never raises {@code NEGATIVE_NET}: taking money back is what a negative correction is for. A month whose net it
+     * takes below zero is flagged as a whole instead (MONTH_NET_NEGATIVE, {@link MonthNetCheck}, plan §18 AS-62).
      */
     private void raiseAnomalies(PayrollCredit credit, Change change) {
         Instant now = clock.instant();
@@ -740,8 +789,9 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService {
         }
     }
 
+    /** An anomaly's details, cut to fit {@code payroll_anomaly.details}. */
     private static String details(String text) {
-        return text.length() <= DETAILS_MAX_LENGTH ? text : text.substring(0, DETAILS_MAX_LENGTH - 1) + "…";
+        return PayrollAnomaly.fitText(text);
     }
 
     // =================================================================================================================

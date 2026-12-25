@@ -70,15 +70,16 @@ public class AdminAttendanceApprovalController {
             earlier manual entry, or a rejected one entered again).
 
             **Refused, in this order:** `checkOutAt` before `checkInAt`, or a time in the future (400); an \
-            unknown `vacancyApplicationId` (404); an assignment whose pay is settled - changing its attendance \
-            needs a payroll correction, which isn't available yet (422); an application never accepted, or an \
+            unknown `vacancyApplicationId` (404); an assignment whose pay is settled (422; a day of it already \
+            credited to payroll can still be changed with a correction request); an application never accepted, or an \
             assignment ended as a day-1 no-show (422); a date outside the assignment's working days (from day \
             1 - see Check in - to the vacancy's end date; none at all for a worker accepted after the \
             vacancy's last shift ended) or after it ended - payroll pays no such day (422); a day already \
             credited to payroll, whose attendance is locked (422 with code `DAY_CREDITED`; on a week-off date \
             with no attendance, or only a `WEEK_OFF` row, the message says it was credited as a paid day off; \
-            overtime or week-off work still waiting can be decided, any other change needs a payroll \
-            correction, which isn't available yet); a check-in not before the moment the assignment ended - \
+            overtime or week-off work still waiting can be decided; to change anything else, send a correction \
+            request for the day: `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections`); \
+            a check-in not before the moment the assignment ended - \
             payroll pays no such day (422); \
             a check-in before the worker was accepted, compared to the minute (422); a check-in outside that \
             shift's check-in window - from `EARLIEST_CHECK_IN_HOURS` before the start to the end (422); a \
@@ -183,9 +184,9 @@ public class AdminAttendanceApprovalController {
             it, a trailing zero counting as a decimal (`12.340` is refused; send `12.34`) - else 400. 404 for \
             an unknown id. Refused (422), in this order: a non-PRESENT day; a non-PIECE_RATE assignment; an \
             assignment whose pay is settled; a day already credited to payroll (code `DAY_CREDITED`: its \
-            units were credited with the day, so a different count needs a payroll correction, which isn't \
-            available yet). Once the units are decided (at once when self-approved), payroll credits the day \
-            in the background moments later.""")
+            units were credited with the day; to change the count, send a correction request for the day). \
+            Once the units are decided (at once when self-approved), payroll credits the day in the \
+            background moments later.""")
     @Parameter(name = "attendanceId", description = "Attendance row id.")
     @PostMapping("/{attendanceId}/units")
     @PreAuthorize("@authz.has('attendance.manual_entry')")

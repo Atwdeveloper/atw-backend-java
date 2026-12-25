@@ -9,9 +9,12 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import in.anytimework.atwbackend.attendance.domain.EntryMethod;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCorrectionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
+import in.anytimework.atwbackend.payroll.application.lookup.PostedCorrection;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -42,6 +45,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -72,8 +76,10 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,6 +105,11 @@ import static org.mockito.Mockito.when;
  * ({@code AttendanceService#publishIfFinal}, verified on the mock); and a rejected manual entry on a week-off date
  * leaves an unworked week-off, never an absence. The credited-day lock is a REAL {@link CreditedDayLock} over a mocked
  * payroll lookup ({@link #payroll}); no day is credited unless a test says so ({@link #credited}).</p>
+ *
+ * <p>Step 2a-2 (plan §18 AS-13, AS-17, AS-56..AS-58): a correction request is decided on a credited day, approved only
+ * with a fingerprint and then handed to the correction service (a mock here, {@link #correctionService}), answered
+ * from payroll's posted record when approved again, refused in bulk and by the system, and rejected with no follow-up;
+ * the queue reads payroll's posted corrections once per page.</p>
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
 class AttendanceApprovalServiceTest {
@@ -114,8 +125,11 @@ class AttendanceApprovalServiceTest {
     private static final LocalDate SUNDAY = LocalDate.of(2026, 11, 29);
     /** {@code CreditedDayLock.LockedEdit.DECISION}'s refusal for {@link #DAY}, word for word (plan §18 AP-6). */
     private static final String DECISION_LOCKED = "The shift of 1 Dec 2026 is already credited to payroll, so this "
-            + "request can't be decided any more: on a credited day only overtime and week-off work can still be "
-            + "approved or rejected. Any other change needs a payroll correction, which isn't available yet.";
+            + "request can't be decided any more: on a credited day only overtime, week-off work and correction "
+            + "requests can still be approved or rejected. To change anything else, send a correction request for the "
+            + "day.";
+    /** The fingerprint of the preview a correction's maker and its checker reviewed in these tests (64 hex). */
+    private static final String FINGERPRINT = "ab".repeat(32);
 
     private final AttendanceApprovalRepository approvalRepository = mock(AttendanceApprovalRepository.class);
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
@@ -126,6 +140,11 @@ class AttendanceApprovalServiceTest {
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
+    /** Payroll's posted corrections, read back for the queue (AS-58): an empty map unless a test says otherwise. */
+    private final PayrollCorrectionService payrollCorrections = mock(PayrollCorrectionService.class);
+    /** Applies an approved correction request (step 2a-2), behind the lazy provider the service takes. */
+    private final AttendanceCorrectionService correctionService = mock(AttendanceCorrectionService.class);
+    private final ObjectProvider<AttendanceCorrectionService> correctionServiceProvider = mock(ObjectProvider.class);
     // A plain mock standing in for a real transaction manager: bulk approval runs each request in its own
     // REQUIRES_NEW transaction through a TransactionTemplate, which commits or rolls back the status it was handed.
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
@@ -154,7 +173,7 @@ class AttendanceApprovalServiceTest {
         return new AttendanceApprovalService(approvalRepository,
                 new AttendanceApprovals(approvalRepository, adminActorLookup), attendances, adjustments,
                 attendanceService, new CreditedDayLock(payroll, attendances), assignmentLookup, workerLookup,
-                adminActorLookup, clock, transactionManager);
+                adminActorLookup, payrollCorrections, correctionServiceProvider, clock, transactionManager);
     }
 
     @BeforeEach
@@ -166,6 +185,7 @@ class AttendanceApprovalServiceTest {
                 approverAdminId, "Approver Admin", otherApproverId, "Other Approver"));
         // A forgotten check-out may move no later than its limit: the shift end on this running assignment (AO-Q3).
         when(attendanceService.forgottenCheckoutLimit(any(), any())).thenReturn(new ForgottenCheckoutLimit(SHIFT_END, false));
+        when(correctionServiceProvider.getObject()).thenReturn(correctionService);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------------------
@@ -221,8 +241,23 @@ class AttendanceApprovalServiceTest {
                     day.getCheckOutAt(), ENTERED_AT);
             case OVERTIME -> AttendanceApproval.overtime(day.getId(), 30, requestedBy, ENTERED_AT);
             case UNITS -> AttendanceApproval.units(day.getId(), new BigDecimal("12.50"), requestedBy, ENTERED_AT);
+            case CORRECTION -> correction(day, requestedBy);
             default -> AttendanceApproval.request(day.getId(), subject, requestedBy, ENTERED_AT);
         };
+    }
+
+    /**
+     * A pending correction of {@code day} asked for by {@code requestedBy} (step 2a-2): its check-out moved to 19:00,
+     * with the day's facts as the prior ones and the preview's amounts (+88.89) and {@link #FINGERPRINT}.
+     */
+    private static AttendanceApproval correction(Attendance day, UUID requestedBy) {
+        Instant checkIn = day.getCheckInAt() != null ? day.getCheckInAt() : ist(DAY, 9, 0);
+        return AttendanceApproval.correction(day.getId(), requestedBy,
+                new CorrectionFacts(null, checkIn, ist(DAY, 19, 0), null, null, false),
+                CorrectionFacts.prior(day.getStatus(), day.getCheckInAt(), day.getCheckOutAt(), day.getUnitsCompleted(),
+                        day.getOvertimeMinutes()),
+                "The worker stayed until 19:00 to finish the stock count.", FINGERPRINT,
+                new BigDecimal("88.888889"), new BigDecimal("88.888889"), ENTERED_AT);
     }
 
     /**
@@ -1361,7 +1396,8 @@ class AttendanceApprovalServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ApprovalSubject.class, names = {"OVERTIME", "WEEK_OFF_WORK"}, mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = ApprovalSubject.class, names = {"OVERTIME", "WEEK_OFF_WORK", "CORRECTION"},
+            mode = EnumSource.Mode.EXCLUDE)
     void approveOrReject_anyOtherRequestOnACreditedDay_isRefusedWithDayCredited_andChangesNothing(
             ApprovalSubject subject) {
         // None can normally be pending on a credited day (its first credit needs every day-holding decision made), so
@@ -1440,7 +1476,8 @@ class AttendanceApprovalServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(ApprovalSubject.class)
+    // A correction is approved with a fingerprint, and the correction service follows it up (tested below).
+    @EnumSource(value = ApprovalSubject.class, names = "CORRECTION", mode = EnumSource.Mode.EXCLUDE)
     void approve_offersTheDayToPayroll_onceTheDecisionIsSaved(ApprovalSubject subject) {
         Attendance day = manualDay(makerAdminId);
         AttendanceApproval request = pending(subject, day, makerAdminId);
@@ -1455,7 +1492,9 @@ class AttendanceApprovalServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = ApprovalSubject.class, names = "FORGOTTEN_CHECKOUT", mode = EnumSource.Mode.EXCLUDE)
+    // A rejected correction changes nothing, so the day isn't offered again (tested below).
+    @EnumSource(value = ApprovalSubject.class, names = {"FORGOTTEN_CHECKOUT", "CORRECTION"},
+            mode = EnumSource.Mode.EXCLUDE)
     void reject_offersTheDayToPayroll_asTheRejectionLeavesIt(ApprovalSubject subject) {
         Attendance day = manualDay(makerAdminId);
         AttendanceApproval request = pending(subject, day, makerAdminId);
@@ -1704,6 +1743,270 @@ class AttendanceApprovalServiceTest {
         verify(attendances).findAllById(List.of(day.getId()));
         verify(assignmentLookup).getAll(List.of(vacancyApplicationId));
         verify(workerLookup).getAll(List.of(workerId));
+        verifyNoInteractions(payrollCorrections); // no approved correction on the page
+        assertThat(page.content()).allSatisfy(item -> assertThat(item.correction()).isNull());
+    }
+
+    // =================================================================================================================
+    // correction requests (step 2a-2, plan §18 AS-13, AS-17, AS-56..AS-58)
+    // =================================================================================================================
+
+    /** What payroll posted for {@code approvalId}: a header with no credit (amounts 0), enough for the queue's echo. */
+    private static PostedCorrection posted(UUID approvalId, boolean selfApproved) {
+        return PostedCorrection.of(UUID.randomUUID(), approvalId, NOW.minus(Duration.ofMinutes(5)), selfApproved,
+                "Check-out 18:30 → 19:00", List.of());
+    }
+
+    @Test
+    void approve_aCorrection_onACreditedDay_handsItToTheCorrectionService_andAnswersWithWhatWasPosted() {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID id = stored(request, day);
+        credited(DAY);
+        // The correction service marks the request approved (and saves it, posts, publishes) under the same locks.
+        doAnswer(call -> {
+            request.approve(approverAdminId, NOW, null, null);
+            return null;
+        }).when(correctionService).approveLocked(request, day, assignment, approverAdminId, FINGERPRINT, false);
+        PostedCorrection posted = posted(id, false);
+        when(payrollCorrections.findPosted(List.of(id))).thenReturn(Map.of(id, posted));
+
+        AttendanceApprovalQueueItem item = service().approve(id, approverAdminId, null, null, null, FINGERPRINT);
+
+        verify(correctionService).approveLocked(request, day, assignment, approverAdminId, FINGERPRINT, false);
+        // The day is already credited, and that is no reason to refuse a correction (AS-57): payroll isn't asked.
+        verify(payroll, never()).hasCreditOn(any(), any());
+        // The correction service saves the decision and follows it up; the approval service adds nothing (AS-54).
+        verify(approvalRepository, never()).save(any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+        assertThat(item.approval().status()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(item.correction()).isNotNull();
+        assertThat(item.correction().reason()).isEqualTo("The worker stayed until 19:00 to finish the stock count.");
+        assertThat(item.correction().corrected().checkOutAt()).isEqualTo(ist(DAY, 19, 0));
+        assertThat(item.correction().corrected().status()).isNull();
+        assertThat(item.correction().prior().checkOutAt()).isEqualTo(ist(DAY, 18, 30));
+        assertThat(item.correction().prior().status()).isEqualTo(AttendanceStatus.PRESENT);
+        assertThat(item.correction().prior().absent()).isFalse();
+        assertThat(item.correction().previewFingerprint()).isEqualTo(FINGERPRINT);
+        assertThat(item.correction().previewGrossChange()).isEqualByComparingTo("88.888889");
+        // 1 December, seen at 10:00 IST on 2 December: one day old (AS-19).
+        assertThat(item.correction().dayAgeDays()).isEqualTo(1);
+        assertThat(item.correction().posted()).isSameAs(posted);
+        verify(payrollCorrections).findPosted(List.of(id));
+    }
+
+    @Test
+    void approve_aCorrectionWithoutAFingerprint_isRefusedWith400_andChangesNothing() {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID id = stored(request, day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, null))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("A correction is approved with the fingerprint of the preview you reviewed (fingerprint).");
+
+        assertThat(request.isPending()).isTrue();
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void approve_aCorrectionWithAFigure_isRefusedWith400_itIsApprovedAsSubmitted() {
+        Attendance day = manualDay(makerAdminId);
+        UUID id = stored(correction(day, makerAdminId), day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, 30, null, null, FINGERPRINT))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("A CORRECTION request is approved as it is: approvedMinutes, approvedUnits and checkOutAt "
+                        + "don't apply.");
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void approve_aCorrectionWithAMalformedFingerprint_isRefusedWith400() {
+        Attendance day = manualDay(makerAdminId);
+        UUID id = stored(correction(day, makerAdminId), day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, null, "AB".repeat(32)))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("64 lower-case hexadecimal characters");
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ApprovalSubject.class, names = "CORRECTION", mode = EnumSource.Mode.EXCLUDE)
+    void approve_anyOtherRequestWithAFingerprint_isRefusedWith400(ApprovalSubject subject) {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = pending(subject, day, makerAdminId);
+        UUID id = stored(request, day);
+
+        assertThatThrownBy(() -> service().approve(id, approverAdminId, null, null, null, FINGERPRINT))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("fingerprint doesn't apply to " + (subject == ApprovalSubject.OVERTIME ? "an " : "a ")
+                        + subject + " request.");
+        assertThat(request.isPending()).isTrue();
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void approve_aCorrectionApprovedBefore_answersWithWhatWasPosted_andWritesNothing() {
+        // AS-58: a retried approve (a lost answer, a double click) gets the same answer, never a second posting.
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        request.approve(otherApproverId, ENTERED_AT.plus(Duration.ofHours(1)), null, null);
+        UUID id = stored(request, day);
+        PostedCorrection posted = posted(id, false);
+        when(payrollCorrections.findPosted(List.of(id))).thenReturn(Map.of(id, posted));
+
+        AttendanceApprovalQueueItem item = service().approve(id, approverAdminId, null, null, null, FINGERPRINT);
+
+        assertThat(item.approval().status()).isEqualTo(ApprovalStatus.APPROVED);
+        assertThat(item.correction().posted()).isSameAs(posted);
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+        verify(approvalRepository, never()).save(any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void approve_aSelfApprovedCorrection_againByItsMaker_answersWithWhatWasPosted() {
+        // The status comes first (brief §5.3): approved is the answer, whoever asks again; nothing is decided.
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        request.selfApprove(ENTERED_AT);
+        UUID id = stored(request, day);
+        PostedCorrection posted = posted(id, true);
+        when(payrollCorrections.findPosted(List.of(id))).thenReturn(Map.of(id, posted));
+
+        AttendanceApprovalQueueItem item = service().approve(id, makerAdminId, null, null, null, FINGERPRINT);
+
+        assertThat(item.approval().status()).isEqualTo(ApprovalStatus.SELF_APPROVED);
+        assertThat(item.correction().posted()).isSameAs(posted);
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+        verify(approvalRepository, never()).save(any());
+    }
+
+    @Test
+    void approve_aRejectedOrReplacedCorrection_saysItIsNoLongerWaiting() {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval rejected = correction(day, makerAdminId);
+        rejected.reject(otherApproverId, ENTERED_AT.plus(Duration.ofHours(1)), "The times were right.");
+        UUID rejectedId = stored(rejected, day);
+        // Replaced: approved, then superseded by a newer correction of the day.
+        AttendanceApproval replaced = correction(day, makerAdminId);
+        replaced.approve(otherApproverId, ENTERED_AT.plus(Duration.ofHours(1)), null, null);
+        replaced.supersede(ENTERED_AT.plus(Duration.ofHours(2)));
+        UUID replacedId = stored(replaced, day);
+
+        assertThatThrownBy(() -> service().approve(rejectedId, approverAdminId, null, null, null, FINGERPRINT))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This request is no longer waiting for a decision (it is REJECTED).");
+        assertThatThrownBy(() -> service().approve(replacedId, approverAdminId, null, null, null, FINGERPRINT))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This request is no longer waiting for a decision (it is APPROVED).");
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+        verifyNoInteractions(payrollCorrections);
+    }
+
+    @Test
+    void reject_aCorrection_onACreditedDay_onlyRecordsTheRejection() {
+        // AS-13: the day keeps its credited facts and pay; no absence, no follow-up, nothing offered to payroll again.
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID id = stored(request, day);
+        credited(DAY);
+
+        AttendanceApprovalQueueItem item = service().reject(id, approverAdminId, "  The 18:30 check-out was right.  ");
+
+        assertThat(request.getStatus()).isEqualTo(ApprovalStatus.REJECTED);
+        assertThat(request.getRejectReason()).isEqualTo("The 18:30 check-out was right.");
+        assertThat(request.getDecidedByAdminId()).isEqualTo(approverAdminId);
+        verify(approvalRepository).save(request);
+        assertThat(day.getCheckOutAt()).isEqualTo(ist(DAY, 18, 30));
+        verify(attendances, never()).save(any());
+        verify(attendanceService, never()).absenceStatus(any(), any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+        verify(payroll, never()).hasCreditOn(any(), any());
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+        verifyNoInteractions(payrollCorrections);
+        assertThat(item.correction()).isNotNull();
+        assertThat(item.correction().posted()).isNull();
+    }
+
+    @Test
+    void reject_aCorrectionByItsMaker_isRefused() {
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID id = stored(request, day);
+
+        assertThatThrownBy(() -> service().reject(id, makerAdminId, "Sent by mistake."))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("different admin");
+        assertThat(request.isPending()).isTrue();
+    }
+
+    @Test
+    void bulkApprove_refusesACorrection_itemByItem_andApprovesTheOthers() {
+        transactionsAvailable();
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID correctionId = stored(request, day);
+        AttendanceApproval overtime = pending(ApprovalSubject.OVERTIME, day, makerAdminId);
+        UUID overtimeId = stored(overtime, day);
+
+        BulkActionResult result = service().bulkApprove(List.of(correctionId, overtimeId), approverAdminId);
+
+        assertThat(result.successCount()).isEqualTo(1);
+        assertThat(result.failures()).containsExactly(new BulkActionFailure(correctionId,
+                "A correction request is approved on its own, after reviewing its amounts: open it and approve it."));
+        assertThat(request.isPending()).isTrue();
+        assertThat(overtime.getStatus()).isEqualTo(ApprovalStatus.APPROVED);
+        verify(correctionService, never()).approveLocked(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void systemApprove_aCorrection_isRefused_andChangesNothing() {
+        // Never on billing day's list (AS-17); refused here too, as the entity and V84 refuse it.
+        transactionsAvailable();
+        Attendance day = manualDay(makerAdminId);
+        AttendanceApproval request = correction(day, makerAdminId);
+        UUID id = stored(request, day);
+
+        assertThatThrownBy(() -> service().systemApprove(id))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("A CORRECTION request is never approved by the system");
+
+        assertThat(request.isPending()).isTrue();
+        verify(approvalRepository, never()).save(any());
+        verify(attendanceService, never()).publishIfFinal(any(), any());
+    }
+
+    @Test
+    void list_readsPayrollsPostedCorrectionsOncePerPage_forTheApprovedCorrectionsOnly() {
+        Attendance day = punchedDay();
+        AttendanceApproval approved = correction(day, makerAdminId);
+        approved.approve(approverAdminId, NOW.minus(Duration.ofHours(1)), null, null);
+        AttendanceApproval selfApproved = correction(day, makerAdminId);
+        selfApproved.selfApprove(ENTERED_AT);
+        AttendanceApproval waiting = correction(day, makerAdminId);
+        AttendanceApproval overtime = AttendanceApproval.overtime(day.getId(), 90, null, day.getCheckOutAt());
+        for (AttendanceApproval a : List.of(approved, selfApproved, waiting, overtime)) {
+            ReflectionTestUtils.setField(a, "id", UUID.randomUUID());
+        }
+        Pageable pageable = PageRequest.of(0, 20);
+        when(approvalRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(approved, selfApproved, waiting, overtime), pageable, 4));
+        when(attendances.findAllById(any())).thenReturn(List.of(day));
+        when(assignmentLookup.getAll(any())).thenReturn(Map.of(vacancyApplicationId, assignment));
+        PostedCorrection posted = posted(approved.getId(), false);
+        when(payrollCorrections.findPosted(any())).thenReturn(Map.of(approved.getId(), posted));
+
+        PageResponse<AttendanceApprovalQueueItem> page = service().list(noFilters(), pageable);
+
+        verify(payrollCorrections, times(1)).findPosted(List.of(approved.getId(), selfApproved.getId()));
+        assertThat(page.content()).extracting(item -> item.correction() == null ? null : item.correction().posted())
+                .containsExactly(posted, null, null, null);
+        assertThat(page.content().get(2).correction()).isNotNull(); // waiting: its details, nothing posted yet
+        assertThat(page.content().get(3).correction()).isNull(); // overtime: no correction details
     }
 
     // =================================================================================================================
@@ -1746,7 +2049,8 @@ class AttendanceApprovalServiceTest {
                 new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.NORMAL_DAY, 0, 0),
                 new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.OVERTIME, 5, 2),
                 new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.WEEK_OFF_WORK, 0, 0),
-                new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.UNITS, 0, 0));
+                new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.UNITS, 0, 0),
+                new AttendanceApprovalSummaryView.SubjectCount(ApprovalSubject.CORRECTION, 0, 0));
         verify(approvalRepository, never()).countPendingBySubjectForAssignments(any(), any());
     }
 

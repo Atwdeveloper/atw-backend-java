@@ -70,6 +70,15 @@ public class AdminPayrollReportController {
             - `totalPendingNet` / `totalReleasedNet`: the net split by money state - still `PENDING` (Salary pay \
             waiting for its month's release or the worker's exit) and `RELEASED` (officially credited). Each is \
             rounded up on its own, so together they can differ from `totalNet` by a paisa.
+            - `corrections` (step 2a-2): one entry per correction credit paid this month (made by an approved \
+            attendance correction): `creditId`, `payrollCorrectionId`, the corrected day (`workDate`, which can \
+            be in an earlier month), `correctedCreditType` (the type of the credit corrected), `changeSummary` \
+            (what changed, times in IST), `reason`, the signed changes `grossChange`, `workerStatutoryChange` \
+            and `netChange` (6 decimals), `status` and `toRecover`. Every total and list above already includes \
+            them; this block only shows them on their own. An empty list when none.
+            - `toRecover`: pay already released that is owed back - the net of this month's `RELEASED` \
+            corrections that are below zero, as a positive amount (`0.00` when none). It is already inside \
+            `totalReleasedNet`; no money moves until the wallet exists.
 
             **404** when the worker doesn't exist.""")
     @Parameter(name = "workerId", description = "Worker id.")
@@ -96,7 +105,12 @@ public class AdminPayrollReportController {
             `month` is the work month: the calendar lists the credits for the days worked in it, whatever month \
             they are paid in. Each row shows its `payrollMonth`: normally the same month, but a day credited \
             (approved late, or an unpaid trial released) after its month was fully closed is paid in the next \
-            month that isn't fully closed, and is on that month's pay slip, salary sheet and ECR/ESIC file.""")
+            month that isn't fully closed, and is on that month's pay slip, salary sheet and ECR/ESIC file.
+
+            A correction credit (step 2a-2, made by an approved attendance correction) is a row of its own on the \
+            day it corrects, after that day's own rows: `jobType` = `CORRECTION`, `correction` = `true`, \
+            `correctsCreditId` = the credit it corrects, signed amounts, and its `payrollMonth` (the corrected \
+            day's month, or a later one when that month was already released).""")
     @Parameter(name = "workerId", description = "Worker id.")
     @Parameter(name = "month", description = "Work month (the days worked), `yyyy-MM`.")
     @GetMapping("/earning-calendar")
@@ -117,8 +131,16 @@ public class AdminPayrollReportController {
             each on its own.
 
             `month` is the payroll month: the credits paid in that month, including any day of an earlier month \
-            credited after that month was fully closed (see the pay slip). So `creditDaysCount` (distinct work \
-            dates) can exceed the days in the month; the pay slip's line items show each credit's work date.
+            credited after that month was fully closed (see the pay slip); the pay slip's line items show each \
+            credit's work date. Correction credits paid in the month are in every amount (signed).
+
+            `creditDaysCount` (step 2a-2) counts a date only when the worker has a `DAY` or `SALARY_DAY` credit \
+            for it paid in this month and that credit plus its corrections paid in this month nets above zero in \
+            gross: a day corrected to Absent drops out, a date whose only credit paid this month is extra pay \
+            (e.g. overtime approved a month late) doesn't count, and a worked week-off is one day. A correction \
+            paid in a later month never adds or removes a day here - a closed month never changes; the later \
+            month shows the money only. Days of an earlier month paid this month count too, so it can exceed the \
+            days in the month. Interim rule, for the CA to confirm.
 
             **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")
@@ -144,7 +166,8 @@ public class AdminPayrollReportController {
 
             `month` is the payroll month: the EPF/ESIC lines of the credits paid in that month, including any day \
             of an earlier month credited after that month was fully closed (see the pay slip); a fully closed \
-            month's file never changes.
+            month's file never changes. A correction's statutory lines (step 2a-2) count in the month the \
+            correction is paid: their signed base and amount differences are added to that month's fields.
 
             **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")

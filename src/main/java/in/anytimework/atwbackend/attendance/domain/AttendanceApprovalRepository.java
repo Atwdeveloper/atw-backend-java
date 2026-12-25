@@ -48,14 +48,20 @@ public interface AttendanceApprovalRepository extends JpaRepository<AttendanceAp
     /**
      * The billing-day approvals' work list (payroll redesign step 1h-4, plan §18 AL-7): the ids of the pending requests
      * whose day is before {@code before} (the 1st of the billing month, so every earlier month), oldest day first. Ids
-     * only: each is then locked and decided in its own transaction, like an admin's approval.
+     * only: each is then locked and decided in its own transaction, like an admin's approval. Correction requests are
+     * left out: billing day never approves one (step 2a-2, AS-17, AS-57). The entity and V84's
+     * {@code chk_attendance_approval_correction_not_system} refuse it too; a waiting one shows as overdue in the queue.
      */
     @Query("select ap.id from AttendanceApproval ap join Attendance a on a.id = ap.attendanceId "
             + "where ap.status = in.anytimework.atwbackend.attendance.domain.ApprovalStatus.PENDING "
+            + "and ap.subject <> in.anytimework.atwbackend.attendance.domain.ApprovalSubject.CORRECTION "
             + "and a.attendanceDate < :before order by a.attendanceDate asc, ap.requestedAt asc, ap.id asc")
     List<UUID> findPendingIdsOnDaysBefore(@Param("before") LocalDate before);
 
-    /** Pending decisions per subject, and how many of them are overdue (asked for at or before {@code overdueBefore}). */
+    /**
+     * Pending decisions per subject, and how many of them are overdue (asked for at or before {@code overdueBefore}).
+     * Correction requests count like the others, so one nobody decided shows as overdue (AS-17).
+     */
     @Query("select ap.subject as subject, count(ap) as pending, "
             + "sum(case when ap.requestedAt <= :overdueBefore then 1 else 0 end) as overdue "
             + "from AttendanceApproval ap where ap.status = in.anytimework.atwbackend.attendance.domain.ApprovalStatus.PENDING "

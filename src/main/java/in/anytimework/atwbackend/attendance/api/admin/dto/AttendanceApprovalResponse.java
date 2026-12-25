@@ -16,7 +16,7 @@ public record AttendanceApprovalResponse(
         @Schema(description = "The decision's id - the {approvalId} of the approve/reject endpoints.") UUID id,
         UUID attendanceId,
         @Schema(description = "What is being decided: MANUAL_ENTRY, FORGOTTEN_CHECKOUT, LATE_ARRIVAL, NORMAL_DAY, "
-                + "OVERTIME, WEEK_OFF_WORK or UNITS.")
+                + "OVERTIME, WEEK_OFF_WORK, UNITS or CORRECTION (a correction of a day already credited to payroll).")
         ApprovalSubject subject,
         @Schema(description = "PENDING, APPROVED, SELF_APPROVED (the maker approved it because no other admin could), "
                 + "SYSTEM_APPROVED, REJECTED, or CANCELLED (retired before anyone decided it: replaced by a newer request, "

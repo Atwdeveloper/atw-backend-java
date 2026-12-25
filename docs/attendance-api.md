@@ -9,7 +9,8 @@ payroll-credit sweep trigger (since payroll step 1f it also records missed days 
 result object; since step 1h-3 it is the "retry now" behind the days payroll credits in the background as soon
 as they become final — §2.4, §4.6; since step 1h-4 the nightly job runs the same sweep every night), and the
 background jobs that flag forgotten check-outs, silently approve unanswered leave and approve what is still
-pending on billing day (§2.5).
+pending on billing day except correction requests (§2.5), and the **correction requests** that change a day already credited to payroll
+(since step 2a-2, §4.8).
 
 > **Changed in payroll redesign step 1h-2 (22 Dec 2026) — breaking for approval screens** (plan
 > `docs/payroll-redesign-plan.md` §18 AL, AN and AO):
@@ -82,9 +83,11 @@ pending on billing day (§2.5).
 > - **The credited-day lock (§2.4, AP-6):** once payroll holds any credit for a day, a manual entry (or a bulk
 >   item) and units for it are refused with **`422 DAY_CREDITED`**, and so is deciding any request on it other
 >   than overtime and week-off work. Every report row, and the `row` of a day's detail, now has **`credited`**
->   (show a lock icon; disable the entry and units actions).
+>   (show a lock icon; disable the entry and units actions). *(Since step 2a-2 a correction request can be
+>   decided on a credited day too, and it is how a credited day is changed, §4.8.)*
 > - **Settled assignments (§2.4, AP-1):** a manual entry or units on an assignment whose pay is settled are
->   refused (`422 BUSINESS_RULE_VIOLATION`).
+>   refused (`422 BUSINESS_RULE_VIOLATION`). *(Since step 2a-2 the credited days of a settled assignment can
+>   still be corrected, §2.4.)*
 > - **`WEEK_OFF` (§2.4, AP-3):** rejecting a manual entry made on one of the assignment's week-off days makes the
 >   day `WEEK_OFF` (an unworked week-off), not an absence: nothing toward the auto-exit, a paid day off on a
 >   Salary vacancy (paid by the sweep, not at once) and nothing on other types. It can be entered again while it
@@ -108,7 +111,8 @@ pending on billing day (§2.5).
 > - **Billing-day approvals (§2.2):** once a month, on Billing day (a new Payroll Setting, `BILLING_DAY`, seeded
 >   5), the nightly job approves every request still `PENDING` on a day before the 1st of that month:
 >   `SYSTEM_APPROVED` (badge "System-approved"), `decidedBy` `{"name": "System", "userType": "SYSTEM"}` with no
->   `id`. Nothing wrote that status before.
+>   `id`. Nothing wrote that status before. *(Since step 2a-2 billing day skips correction requests: a person
+>   decides them, §2.2.)*
 > - **The nightly payroll walk (§4.6):** at 01:00 the same sweep as `POST /api/v1/admin/payroll/credits/sweep`
 >   runs on its own: the close-out, the Salary week-offs, trial releases and forfeits, the credits the events
 >   left behind, settling. The endpoint stays as an optional "retry now"; nobody has to press it every day.
@@ -119,12 +123,47 @@ pending on billing day (§2.5).
 > `EARLIEST_CHECK_IN_HOURS` now warns, without blocking, when published vacancies could no longer record their
 > overtime (`docs/payroll-api.md` §6.6).
 
+> **Changed in payroll redesign step 2a-2 (25 Dec 2026) — correction requests for credited days** (plan
+> `docs/payroll-redesign-plan.md` §18 AS-43 to AS-66; migration `V84`). Three new endpoints in this module (the
+> admin API gains four in all and now has 272 operations; it had 268), one new subject (`CORRECTION`), one new
+> field on a queue item (`correction`) and one on the approve body (`fingerprint`); no endpoint was removed or
+> renamed. V84 reaches Azure dev with its deploy (deploy the atw-admin changes with it). While it deploys, the
+> previous app version, still serving until it stops, may fail to read a day that has a correction request (its
+> approvals queue, say): it doesn't know the subject (plan §18 AS-66; not tested).
+> - **Correct a credited day (§4.8, AS-44, AS-45):** a day already credited to payroll changes only through a
+>   correction request: new times for a worked day, a Piece Rate day's units, the overtime minutes in Manual
+>   mode, or "absent", always with a reason. The maker (`attendance.manual_entry`) previews it with
+>   `POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` (the day before
+>   and after, the pay difference, the months it is paid in and a `fingerprint`), then submits it with that
+>   `fingerprint` to `POST .../corrections`.
+> - **The checker (§4.7, AS-56 to AS-58):** gets a fresh preview with
+>   `GET /api/v1/admin/attendance/approvals/{approvalId}/correction-preview` and approves in the queue with its
+>   `fingerprint`. Amounts that changed in between answer **`409 CONFLICT`** (§1). Approving an approved
+>   correction again answers 200 with the same item. Bulk approve refuses every correction, item by item. A
+>   rejected correction changes nothing (AS-13).
+> - **Self-approval (§2.3, AS-55):** only when no other admin holds `attendance.approve`, the gross change is at
+>   most ₹5,000.00 either way (and so is the day's self-approved change in all, its earlier self-approved
+>   corrections added) and nothing new becomes payable. The preview's `selfApproval` says which applies.
+> - **What an approval writes (§4.8, AS-59 to AS-61):** the corrected facts (a changed time is marked `MANUAL`),
+>   one adjustment per changed field with the correction's reason (`GET /{attendanceId}/history`), and the
+>   `CORRECTION` credits payroll posts, in one transaction. The queue item shows them as `correction.posted`.
+> - **Billing day skips corrections (§2.2, AS-17):** a correction nobody decided stays `PENDING` and shows as
+>   overdue. A pending correction holds no pay: the day stays paid as it was until it is approved.
+> - **New texts (§2.4):** the `DAY_CREDITED` and settled refusals now point to a correction request. The
+>   credited days of a settled assignment can still be corrected (AS-14).
+> - **The nightly job (§2.5, AS-62):** a new last step re-checks workers' month net and raises or resolves the
+>   `MONTH_NET_NEGATIVE` anomaly (`docs/payroll-api.md` §6.3).
+>
+> The payroll side (each credit's chain of corrections, the list `GET /api/v1/admin/payroll/corrections`, the
+> pay slip's Corrections block, the salary sheet and the new anomalies) is in `docs/payroll-api.md`.
+
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
-  spans five Swagger tags: **Admin - Attendance** (check-in/out, single record, company setting),
+  spans six Swagger tags: **Admin - Attendance** (check-in/out, single record, company setting),
   **Admin - Attendance (Manual Entry & Reports)**, **Admin - Attendance Approvals** (the queue, since step
-  1h-2), **Admin - Leave Applications**, and **Payroll - Credit sweep**.
+  1h-2), **Admin - Attendance Corrections** (correction requests, since step 2a-2),
+  **Admin - Leave Applications**, and **Payroll - Credit sweep**.
 - **Content type:** `application/json` for every request and response, **except** check-in and check-out,
   which are submitted as `multipart/form-data` (the response is still JSON).
 
@@ -185,14 +224,21 @@ generic rule failure (show their `error.message` as it is: it names the dates an
 |---|---|---|
 | `CHECK_IN_CLOSED` | 422 | A check-in outside every shift's check-in window (§2.1, §4.1). Nothing is saved. |
 | `CHECK_OUT_CLOSED` | 422 | A check-out after the day's closing time, or on an ended assignment (§2.1, §4.1). The forgotten check-out flag **is** saved: refresh the day. Since step 1h-4 also a late check-out when nothing is open but the assignment's latest day is already flagged (by the hourly job, say) and its `FORGOTTEN_CHECKOUT` request is still pending, once that day's closing time has passed (§4.1, rule 2); the flag is already there, so nothing new is saved. |
-| `DAY_CREDITED` | 422 | Since step 1h-3: the day is already credited to payroll, so its attendance is locked (§2.4) — a manual entry (single, or one bulk item), recording units, or approving or rejecting a request other than overtime and week-off work. Nothing is saved. The bulk answers list the same message per item, without the code. |
+| `DAY_CREDITED` | 422 | Since step 1h-3: the day is already credited to payroll, so its attendance is locked (§2.4) — a manual entry (single, or one bulk item), recording units, or approving or rejecting a request other than overtime, week-off work and (since step 2a-2) a correction. Nothing is saved. The bulk answers list the same message per item, without the code. Since step 2a-2 the messages point to a correction request, the way to change a credited day (§4.8). |
+
+**`409 CONFLICT` on a correction** (since step 2a-2, plan §18 AS-8, AS-56): submitting a correction (§4.8) or
+approving one (§4.7) works its amounts out again. When they differ from the preview the `fingerprint` came from,
+it is refused and nothing is written: "The amounts changed since they were reviewed (the month was released, or
+another change reached this day). Review the correction again." Preview again and send the new `fingerprint`.
 
 > A super-admin bypasses every permission check below. **Precision note, grounded in the actual
 > authorization code (`PermissionChecker`):** the bypass checks *only* for the literal granted authority
 > string `SUPER_ADMIN` — there is no `"*"`-wildcard check anywhere in that class. None of this module's
 > permission codes are auto-granted to any role by default (confirmed in every migration that seeds them) —
 > a staff admin only has one if it was explicitly assigned via the Roles screen. Step 1h-2 added no new
-> permission code: the queue reuses `attendance.view` and `attendance.approve`.
+> permission code: the queue reuses `attendance.view` and `attendance.approve`. Step 2a-2 added none either
+> (plan §18 AS-11): a correction's maker needs `attendance.manual_entry` (preview and submit), its checker
+> `attendance.approve` (the checker's preview, approve and reject).
 
 ---
 
@@ -253,7 +299,8 @@ X-1); it is in `warnings` of the Payroll Settings preview and save answers (`doc
 
 After the closing time the day is **flagged as a forgotten check-out**: its check-out is pre-filled with the day's
 **limit** — the scheduled shift end, or the moment the assignment ended when that came earlier (below) — never
-earlier than the check-in. `checkOutPrefilled` becomes `true` for good, no overtime is recorded, and a
+earlier than the check-in. `checkOutPrefilled` becomes `true` for good (an approved correction keeps it too, so
+every later correction of the day stays capped at the limit, §4.8), no overtime is recorded, and a
 `FORGOTTEN_CHECKOUT` decision waits for an approver, who may move the time earlier but never past the limit
 (§4.7); if it is still pending on billing day and its day is in an earlier month, the system approves it at the
 pre-filled time (§2.2). Today a day is flagged by:
@@ -356,6 +403,7 @@ needs nothing has `approvals: []`.
 | `OVERTIME` | overtime recorded at check-out or by a manual entry, when the overtime mode is `MANUAL` (the default, AJ-11) | left out for a check-out; the recording admin for a manual entry | no — only the overtime pay | `approvedMinutes`: 1 up to the minutes recorded | no overtime paid; the day stays paid (AJ-14) |
 | `WEEK_OFF_WORK` | a check-in or manual entry on one of the vacancy's week-off days, when the week-off mode is `MANUAL` | left out for a check-in; the recording admin for a manual entry | no — only the week-off extra | nothing | the hours are paid, the week-off extra (the `WEEK_OFF_WORK` credit) isn't (AJ-14, AL-3) |
 | `UNITS` | every `POST /{attendanceId}/units` (§4.3) — always maker-checker | the recording admin | no — but a Piece Rate day's pay waits for it | `approvedUnits`: 0 up to the units recorded | 0 units paid; the minimum-wage top-up still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (AN-4) |
+| `CORRECTION` | **New in step 2a-2.** every correction request for a day already credited to payroll (§4.8, AS-44) — maker-checker, self-approved only within the limits of §2.3 | the admin who submitted it | no — the day is already paid, and stays paid as it was until the correction is approved (AS-57) | nothing: approved as submitted, with the `fingerprint` of the checker's fresh preview (§4.7); approving writes the corrected facts, and payroll posts the difference as `CORRECTION` credits | nothing changes: the day keeps its credited facts and pay, and the request keeps the reason (AS-13) |
 
 **"Holds the day"** (plan §18 AO-1): until such a decision is made the day isn't final, so the trial clock
 doesn't count it; a pending manual entry also keeps the day out of the uniform free-quota count of days worked
@@ -363,18 +411,20 @@ doesn't count it; a pending manual entry also keeps the day out of the uniform f
 (AP-4, §2.4): the day's own credit is made in the background as soon as nothing that holds the day is pending
 (on Piece Rate, once its units are decided too); a pending overtime or week-off decision doesn't hold it, and its
 extra credit (`OVERTIME` / `WEEK_OFF_WORK`) follows once that decision is approved — none when it is rejected.
-(In step 1h-2 the sweep waited while **anything** on the day was pending.)
+(In step 1h-2 the sweep waited while **anything** on the day was pending.) A pending `CORRECTION` (since step
+2a-2) holds nothing at all: the day it corrects is already paid, and the walk, the settled mark and a Salary
+paid day off never wait for it (AS-57).
 
 **Statuses** (`ApprovalStatus`):
 
 | Status | Meaning | `decidedBy` / `decidedAt` |
 |---|---|---|
-| `PENDING` | waiting for a person, or for billing day ("Billing day" below); always a current decision | both left out |
+| `PENDING` | waiting for a person, or for billing day ("Billing day" below; a `CORRECTION` waits for a person only, since step 2a-2); always a current decision | both left out |
 | `APPROVED` | approved by an admin; `approvedMinutes` / `approvedUnits` may be lower than requested | the approver / when |
-| `SELF_APPROVED` | approved by its maker at the moment of recording, because no other active admin could approve it (§2.3); the approved figures equal the requested ones. Never on `FORGOTTEN_CHECKOUT` | the maker / the recording time |
-| `SYSTEM_APPROVED` | approved by the system on **billing day** (since step 1h-4, AJ-15, AL-7; "Billing day" below): a request of any subject still pending on a day of an earlier month, approved as it stands — overtime and units in full, a forgotten check-out at its pre-filled time | `{"name": "System", "userType": "SYSTEM"}` (no `id`) / when the nightly job approved it |
+| `SELF_APPROVED` | approved by its maker at the moment of recording, because no other active admin could approve it (§2.3); the approved figures equal the requested ones. Never on `FORGOTTEN_CHECKOUT`. Since step 2a-2 a `CORRECTION` is self-approved at its submit only within the limits of §2.3, and the `OVERTIME` decision a self-approved correction writes may allow fewer minutes than recorded (the correction's minutes, §4.8) | the maker / the recording time |
+| `SYSTEM_APPROVED` | approved by the system on **billing day** (since step 1h-4, AJ-15, AL-7; "Billing day" below): a request of any subject except `CORRECTION` (since step 2a-2, AS-17) still pending on a day of an earlier month, approved as it stands — overtime and units in full, a forgotten check-out at its pre-filled time | `{"name": "System", "userType": "SYSTEM"}` (no `id`) / when the nightly job approved it |
 | `REJECTED` | rejected by an admin, always with `rejectReason`. Never on `FORGOTTEN_CHECKOUT` | the admin who rejected / when |
-| `CANCELLED` | retired before anyone decided it: replaced by a newer request of the same subject (the day or its units entered again), or no longer applying — for example a manual entry replaced the day's forgotten check-out, late arrival or normal day, or a rejected manual entry retired the day's other requests (full list under "Current and history" below). Never a current decision | `decidedBy` left out / when it was cancelled |
+| `CANCELLED` | retired before anyone decided it: replaced by a newer request of the same subject (the day or its units entered again, or since step 2a-2 a newer correction of the day), or no longer applying — for example a manual entry replaced the day's forgotten check-out, late arrival or normal day, or a rejected manual entry retired the day's other requests (full list under "Current and history" below). Never a current decision | `decidedBy` left out / when it was cancelled |
 
 `APPROVED`, `SELF_APPROVED` and `SYSTEM_APPROVED` all count as approved for pay. A decided record never
 changes again (AO-2).
@@ -388,7 +438,18 @@ and both get `supersededAt` (AO-2). That happens when:
   opens when the new times record overtime in Manual mode, otherwise the old one is retired; an existing
   `WEEK_OFF_WORK` decision is kept (AO-5);
 - **units are recorded again** (§4.3): the new `UNITS` decision replaces the old one;
-- a **manual entry is rejected**: every other current decision of the day is retired (AO-7).
+- a **manual entry is rejected**: every other current decision of the day is retired (AO-7);
+- a **correction is submitted** (since step 2a-2, §4.8): it replaces the day's current `CORRECTION` (a pending
+  one becomes `CANCELLED`);
+- a **correction is approved** (since step 2a-2, §4.8): on a worked day, changed Piece Rate units get a new
+  decided `UNITS` decision; in Manual overtime mode, when the corrected times record overtime, a new `OVERTIME`
+  decision for those minutes is approved for the correction's minutes (or `REJECTED` with "Corrected to no
+  overtime: " and the correction's reason when they are 0; the current one is kept when it already says exactly
+  that), otherwise the day's `OVERTIME` decision is retired;
+  a week-off newly worked in Manual week-off mode opens a `WEEK_OFF_WORK` request (self-approved by the rule of
+  §2.3). These new decisions have the maker as `requestedBy`, and the decided ones the approver (the maker, when
+  the correction is self-approved) as `decidedBy`. A day corrected to absent has every current decision retired
+  except its `WEEK_OFF_WORK` decision and the correction itself (AS-52).
 
 `approvals` (on every day shape) lists only current decisions; `ManualAttendanceResponse.approvalHistory` lists
 every decision ever made on the day — `GET /{attendanceId}/history` (§4.2) reads it for any day; the queue
@@ -402,7 +463,8 @@ sent (that waits for the company portal, AL-6).
 **Billing day** (since step 1h-4, plan §18 AJ-15, AJ-20, AL-7). Once a month the nightly job (01:00, India time,
 §2.5) approves what nobody decided in time. It runs on the first night on or after **Billing day**, the Payroll
 Setting `BILLING_DAY` (a day of the month from 2 to 7 since step 1i, it was 2 to 28; seeded 5; `docs/payroll-api.md` §6.6), and approves every
-request still `PENDING` whose **day is before the 1st of that month**, whatever its subject, as it stands:
+request still `PENDING` whose **day is before the 1st of that month**, whatever its subject (except a correction,
+since step 2a-2: below), as it stands:
 
 | Subject | Approved as |
 |---|---|
@@ -410,6 +472,10 @@ request still `PENDING` whose **day is before the 1st of that month**, whatever 
 | `FORGOTTEN_CHECKOUT` | at its pre-filled check-out (the day's limit, §2.1) |
 | `OVERTIME` | for all the minutes recorded: `approvedMinutes` = `requestedMinutes` |
 | `UNITS` | for all the units recorded: `approvedUnits` = `requestedUnits` |
+
+**Never a correction** (since step 2a-2, plan §18 AS-17): the job skips `CORRECTION` requests, and a database
+CHECK refuses `SYSTEM_APPROVED` on one. A correction nobody decides stays `PENDING`, shows as overdue in the
+queue (§4.7) and waits for a person. The day it corrects is already paid, so waiting holds back no pay.
 
 Each becomes `SYSTEM_APPROVED`, with `decidedBy` `{"name": "System", "userType": "SYSTEM"}` (no `id`: detect it
 with `decidedBy.userType === "SYSTEM"`) and `decidedAt` the moment it was approved; show it as a "System-approved"
@@ -423,23 +489,26 @@ on until none fails. If they keep failing until the month ends, they are picked 
 billing day: a month late, never lost. A day left final is credited in the background moments later, as after an admin's
 approval (§2.4).
 
-For example, with Billing day 5 the run at 01:00 on 5 Jan approves everything still pending on 31 Dec or earlier;
+For example, with Billing day 5 the run at 01:00 on 5 Jan approves everything still pending on 31 Dec or earlier
+(except corrections);
 a request about 3 Jan, if nobody decides it, waits for 5 Feb. The run happens once a month: a night it missed (the
 backend was down, or the run failed) is caught up by the next nightly run, and a request about an earlier month
 opened after this month's run (an entry made on 10 Jan for 20 Dec, say) waits for the next billing day (5 Feb). A Piece
 Rate day whose units were never recorded has nothing to approve, so it keeps waiting (`UNITS_PENDING`, §4.6). The
 job only approves: it never closes or releases a payroll month.
 
-**Days already credited** (since step 1h-3, AP-6). A credited day's attendance is locked: on it only overtime and
-week-off work can still be approved (overtime with fewer minutes) or rejected; any other decision, a new entry
-and new units are refused with `422 DAY_CREDITED` (§2.4).
+**Days already credited** (since step 1h-3, AP-6). A credited day's attendance is locked: on it only overtime,
+week-off work and (since step 2a-2) correction requests can still be approved (overtime with fewer minutes) or
+rejected; any other decision, a new entry and new units are refused with `422 DAY_CREDITED` (§2.4). Since step
+2a-2 a credited day is changed with a correction request (§4.8).
 
 ### 2.3 Who may decide — maker-checker and self-approval (plan §18 AO-3)
 
 - Deciding needs `attendance.approve` (or a super-admin).
 - The **maker** of a decision is its `requestedBy` admin: the admin who entered the day by hand (for the
-  `MANUAL_ENTRY` decision and the `OVERTIME` / `WEEK_OFF_WORK` decisions that entry opened) or who recorded the
-  units. **A maker never decides their own request:** approve and reject answer
+  `MANUAL_ENTRY` decision and the `OVERTIME` / `WEEK_OFF_WORK` decisions that entry opened), who recorded the
+  units, or (since step 2a-2) who submitted a correction. **A maker never decides their own request:** approve
+  and reject answer
   `422 BUSINESS_RULE_VIOLATION` "You made this request, so a different admin must decide it." (bulk approve
   lists it as a failure).
 - A decision that the worker's own punch or the system opened has no maker (`requestedBy` left out): any
@@ -455,11 +524,28 @@ and new units are refused with `422 DAY_CREDITED` (§2.4).
   **This check only asks whether someone else is eligible — it never checks whether the recorder themselves
   holds `attendance.approve`**, so an admin who only has `attendance.manual_entry` can still end up with their
   own entry self-approved if nobody else on the platform is eligible.
+- **Corrections** (since step 2a-2, plan §18 AS-11, AS-55, AS-57). A correction request always carries a reason
+  (1 to 500 characters), and its maker can't approve it in the queue. It is `SELF_APPROVED` at its submit only
+  when all three hold: no other active admin could approve it (the check above), the change in gross pay is at
+  most ₹5,000.00 either way, and so is the day's self-approved change in all (this one added, with its sign, to the
+  day's corrections self-approved before, so a change can't be split into small self-approved ones, while a maker
+  can still take back their own mistake), and nothing new becomes payable (`newCreditTypes` is empty: new pay is
+  worked out only after approval, so its amount can't be checked first). Otherwise it waits for a checker, who approves it
+  with the `fingerprint` of their own fresh preview (§4.7). The preview's `selfApproval` (§3.9) says which
+  applies, and `waitsBecause` why it waits (when the last two both apply, the limit text is given):
+  - "Another admin with the approve permission will review it."
+  - "The change in gross pay is −₹6,000.00, above ₹5,000, so another admin with the approve permission must
+    approve it, and there is none yet: add one." (the signed change, to 2 decimals);
+  - "The change in gross pay is −₹1,311.11, and with the −₹3,933.33 already self-approved on this day the day's self-approved change comes to −₹5,244.44, above ₹5,000, so another admin with the approve permission must approve it, and there is none yet: add one." (the change alone is within the limit, the day's
+    total isn't; signed amounts);
+  - "The correction makes new pay payable (overtime), which is worked out only after approval, so another admin
+    with the approve permission must approve it, and there is none yet: add one." (the new types in words, for
+    example "overtime, week-off work").
 - `SELF_APPROVED` and `APPROVED` are kept as distinct, permanent values specifically so it stays knowable
   afterward whether a genuinely different admin ever reviewed the entry.
 - **The system** (billing day, since step 1h-4, §2.2) is nobody's maker and needs no permission: it approves
-  what is still pending from earlier months, as it stands. `SYSTEM_APPROVED` is distinct from both, so it stays
-  clear that no admin reviewed the request.
+  what is still pending from earlier months, as it stands, but never a correction (since step 2a-2, AS-17).
+  `SYSTEM_APPROVED` is distinct from both, so it stays clear that no admin reviewed the request.
 - **Known gap** (AO-14): the governing spec wants the company **owner** to approve a forgotten check-out. No
   company login exists yet, so ATW admins approve them for now.
 
@@ -476,7 +562,9 @@ payroll: its answer comes first. The requests that can make a day final:
 - a check-out (§4.1);
 - a manual entry, single or bulk (§4.2), or units (§4.3), when the new decisions are self-approved (§2.3);
   otherwise the approval that follows;
-- an approve, a reject or a bulk approve (§4.7).
+- an approve, a reject or a bulk approve (§4.7);
+- since step 2a-2, an approved correction (§4.8): the day is offered to payroll again, so the credit types it
+  newly needs are made (AS-33); the credits it already had are changed by `CORRECTION` credits instead.
 
 Never a check-in, a forgotten check-out flag or the close-out. A pending overtime or week-off decision holds only
 its own extra pay: the day is credited without it, and the `OVERTIME` / `WEEK_OFF_WORK` credit follows once that
@@ -508,42 +596,50 @@ lands moments later): re-fetch the day to show the lock. `AttendanceResponse` (c
 and the queue item don't carry it (§7 item 17).
 
 **The credited-day lock** (AP-6). On a credited day these are refused with `422 DAY_CREDITED`, and nothing is
-saved (the date in the message is the attendance date):
+saved (the date in the message is the attendance date; since step 2a-2 each message points to a correction
+request, §4.8):
 
 | Change | Message |
 |---|---|
-| a manual entry, single or one bulk item (§4.2) | "The shift of 4 Dec 2026 is already credited to payroll, so its attendance is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which isn't available yet." |
-| a manual entry on one of the assignment's week-off days that has no row, or only a `WEEK_OFF` row (its credit is a Salary paid day off) | "The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so attendance can't be entered for it. That change needs a payroll correction, which isn't available yet." |
-| recording units (§4.3) | "The shift of 4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. A different count needs a payroll correction, which isn't available yet." |
-| approving or rejecting any request other than `OVERTIME` and `WEEK_OFF_WORK`, single or bulk (§4.7) | "The shift of 5 Dec 2026 is already credited to payroll, so this request can't be decided any more: on a credited day only overtime and week-off work can still be approved or rejected. Any other change needs a payroll correction, which isn't available yet." |
+| a manual entry, single or one bulk item (§4.2) | "The shift of 4 Dec 2026 is already credited to payroll, so its attendance is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be approved (overtime with fewer minutes) or rejected; to change anything else, send a correction request for the day." |
+| a manual entry on one of the assignment's week-off days that has no row, or only a `WEEK_OFF` row (its credit is a Salary paid day off) | "The week-off of 6 Dec 2026 is already credited to payroll as a paid day off, so attendance can't be entered for it. To record work on it, send a correction request for the day." |
+| recording units (§4.3) | "The shift of 4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. To change the count, send a correction request for the day." |
+| approving or rejecting any request other than `OVERTIME`, `WEEK_OFF_WORK` and `CORRECTION`, single or bulk (§4.7) | "The shift of 5 Dec 2026 is already credited to payroll, so this request can't be decided any more: on a credited day only overtime, week-off work and correction requests can still be approved or rejected. To change anything else, send a correction request for the day." |
 
-**What stays decidable:** a pending `OVERTIME` decision (approve, also with fewer minutes, or reject) and a
-pending `WEEK_OFF_WORK` decision (approve or reject). Each pays only its own extra credit, or none, and changes no
-attendance fact. No other request can normally still be pending on a credited day (a day's first credit needs
-every request that holds the day decided); migration `V79` checks that none is left over from before step
-1h-3 and stops if one is (none is expected: re-seed that database). Reads, check-ins, check-outs, the
-forgotten check-out flag and leave decisions are not affected: they never reach a credited day. Changing a
-credited day needs a payroll correction, which comes in a later phase. The bulk answers give the same message
-per item in `failures[].reason`, without the code.
+**What stays decidable:** a pending `OVERTIME` decision (approve, also with fewer minutes, or reject), a
+pending `WEEK_OFF_WORK` decision (approve or reject) and, since step 2a-2, a pending `CORRECTION` (approve with
+its `fingerprint`, or reject, §4.7). Overtime and week-off work pay only their own extra credit, or none, and
+change no attendance fact. No other request can normally still be pending on a credited day (a day's first
+credit needs every request that holds the day decided); migration `V79` checks that none is left over from
+before step 1h-3 and stops if one is (none is expected: re-seed that database). Reads, check-ins, check-outs,
+the forgotten check-out flag and leave decisions are not affected: they never reach a credited day. Since step
+2a-2 a credited day is changed with a correction request (§4.8), which a second admin approves. The bulk
+answers give the same message per item in `failures[].reason`, without the code.
 
 **Settled assignments** (AP-1). Once the sweep has settled an assignment (§4.6, item 5) its pay is final: a
 manual entry (single or one bulk item) and recording units for **any** of its days are refused with
-`422 BUSINESS_RULE_VIOLATION` "This assignment's pay is settled, so its attendance can't be changed; that needs
-a payroll correction, which isn't available yet." (a manual entry checks it right after the 404, before every
-other rule). Extending the vacancy's end date reopens the assignment, and the refusal lifts with it. A known and
-accepted race: an entry saved in the same instant as the settlement still goes through, and its day is credited
-by its own background credit.
+`422 BUSINESS_RULE_VIOLATION` "This assignment's pay is settled, so attendance can't be entered or changed here
+any more. A day already credited to payroll can still be corrected with a correction request." (a manual entry
+checks it right after the 404, before every other rule; the text changed in step 2a-2). Since step 2a-2 (plan
+§18 AS-14) a correction request still works on a settled assignment's credited days (§4.8): it never checks the
+settlement. Days that were never credited stay closed. Extending the vacancy's end date reopens the assignment,
+and the refusal lifts with it. A known and accepted race: an entry saved in the same instant as the settlement
+still goes through, and its day is credited by its own background credit.
 
-**`WEEK_OFF`** (AP-3): an unworked week-off that has a row. Only one action writes it: **rejecting a manual
-entry made on one of the assignment's week-off days** (§4.7). It is never an absence: nothing toward the
+**`WEEK_OFF`** (AP-3): an unworked week-off that has a row. It is written by **rejecting a manual entry made on
+one of the assignment's week-off days** (§4.7) and, since step 2a-2, by a correction (§4.8): a worked week-off
+corrected to absent (AS-52), and the row a correction request creates for a credited Salary week-off that had
+none (AS-53). It is never an absence: nothing toward the
 auto-exit, and it doesn't count as attendance for the day-1 no-show check, the Salary week-off's wait for day 1
 or an ended assignment's leaving day (§4.6). It pays like a week-off with no row: on a Salary vacancy a paid day
 off (`SALARY_DAY`, with the row's id as `attendanceId`) made by the **next sweep, not at once**; nothing on other
-vacancy types. While it isn't credited it can be entered again by hand, and it becomes `PRESENT`.
+vacancy types. While it isn't credited it can be entered again by hand, and it becomes `PRESENT`. Once
+credited, it changes only through a correction request (§4.8).
 
 **The settled mark** (AP-5) is the sweep's bookmark per assignment (not on any response): every employed day up
 to it is credited in full or pays nothing. The close-out and the sweep resume after it; a manual entry on or
-before it moves it back to the day before the entry, so the sweep walks that day again.
+before it moves it back to the day before the entry, so the sweep walks that day again. Since step 2a-2 an
+approved correction moves it back the same way.
 
 ### 2.5 The background jobs (since step 1h-4)
 
@@ -555,7 +651,7 @@ they did.
 | Job | When | What it does | What the screens see |
 |---|---|---|---|
 | Forgotten check-outs | at 5 past every hour | flags every open day (checked in, never checked out) whose closing time has passed, and every open day of an ended assignment (§2.1) | the day's pre-filled check-out (`checkOutPrefilled: true`) and a pending `FORGOTTEN_CHECKOUT` request with no `requestedBy`, within about an hour of the closing time |
-| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED` (§2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments |
+| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling; **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2) |
 | Retries (the outbox) | every 15 minutes | sends again the background work that failed after a request was saved — a day's credit (§2.4), an ending's flags (§2.1) — 15 to 30 minutes later, then less and less often: 8 tries over about 16 hours | `credited` turns `true` on a day whose credit had failed, once the cause is fixed (a missing Payroll Setting set, say) |
 
 Things to know:
@@ -570,9 +666,10 @@ Things to know:
 - **A missed night is caught up.** A later run picks up everything an earlier one would have done (leave up to
   yesterday, the requests of every earlier month, each assignment from its settled mark), so a night the backend
   was down loses nothing. A billing-day request that failed is tried again the next night (§2.2).
-- **The jobs never close or release a payroll month.** Two parts have a manual twin: the hourly flagging (the
-  flag action, §4.2) and the payroll walk ("retry now", §4.6). Silent leave approval and the billing-day
-  approvals can't be run by hand.
+- **The jobs never close or release a payroll month.** *(Since step 1i the nightly job releases last month's
+  Salary pay on billing day when nobody did, step (4) above; it still never fully closes a month.)* Two parts
+  have a manual twin: the hourly flagging (the flag action, §4.2) and the payroll walk ("retry now", §4.6).
+  Silent leave approval and the billing-day approvals can't be run by hand.
 - A local backend runs the jobs too, at the same times; `JOBS_ENABLED=false` switches all three off on that copy
   (the tests and the `seed` profile do so; `HANDOVER.md` lists every timer setting).
 - Before step 1h-4 none of this ran on its own: the close-out, the Salary week-offs, trial forfeits and settling
@@ -654,7 +751,7 @@ action — and by the read-only `GET /{attendanceId}/history` (§4.2) for any da
   "adjustments": [
     { "id": "uuid", "fieldName": "check_out_at", "oldValue": "2026-12-05T12:30:00Z",
       "newValue": "2026-12-05T11:45:00Z", "changedBy": { "id": "uuid", "name": "...", "userType": "ADMIN" },
-      "createdAt": "2026-12-06T05:00:00Z" }   // reason: always left out today (§7)
+      "createdAt": "2026-12-06T05:00:00Z" }   // reason: left out here; a correction's adjustments carry its reason (since step 2a-2)
   ]
 }
 ```
@@ -665,8 +762,10 @@ action — and by the read-only `GET /{attendanceId}/history` (§4.2) for any da
 billing-day approvals, §2.2 — as `{"name": "System", "userType": "SYSTEM"}` with no `id`). An
 admin whose name can't be found shows as `"Unknown admin"`. `recordedBy` is left out (never a `"System"`
 placeholder) when nobody entered the day by hand. An `adjustments[]` entry is written when an approver moves
-a forgotten check-out's time (§4.7) — approve answers with the queue item, so read it back with
-`GET /{attendanceId}/history`; its `reason` is always empty today (§7).
+a forgotten check-out's time (§4.7; no `reason`) and, since step 2a-2, for each field an approved correction
+changes (§4.8: `check_in_at`, `check_out_at`, `status`, `units_completed` or `overtime_minutes`, with the
+approver as `changedBy` and the correction's reason as `reason`). Approve answers with the queue item, so read
+them back with `GET /{attendanceId}/history`.
 
 ### 3.4 `AttendanceReportRowResponse` — one attendance row in a report, or embedded as `ManualAttendanceResponse.row`
 
@@ -698,8 +797,9 @@ for exactly how this one DTO is (and is not) shared across endpoints.
 
 **`credited`** (since step 1h-3, always present): whether payroll has already credited the day. A credited day's
 attendance is locked: it can't be entered again or have its units recorded, and only its overtime or week-off
-work can still be decided; any other change needs a payroll correction, which isn't available yet (§2.4). Show a
-lock icon and disable the entry and units actions. It is worked out when the answer is built, so the answer of
+work can still be decided; any other change goes through a correction request for the day (since step 2a-2,
+§4.8; §2.4). Show a lock icon, disable the entry and units actions, and offer a correction instead. It is
+worked out when the answer is built, so the answer of
 the request that itself makes the day final still says `false` (the credit lands moments later). `status` can be
 `WEEK_OFF` since step 1h-3 (§2.4).
 
@@ -717,7 +817,7 @@ the request that itself makes the day final still says `false` (the credit lands
 ```
 
 The approvals-queue bodies (`ApproveAttendanceRequest`, `RejectAttendanceRequest`,
-`BulkApproveAttendanceRequest`) are in §3.8.
+`BulkApproveAttendanceRequest`) are in §3.8, and the correction bodies (since step 2a-2) in §3.9.
 
 ### 3.6 Leave & EL-balance shapes
 
@@ -784,7 +884,7 @@ Paging parameters on every paginated endpoint: `page` (from 0), `size` (default 
 | Field | Present |
 |---|---|
 | `id`, `attendanceId`, `subject`, `status`, `requestedAt`, `overdue` | always (`overdue` is `true` only on a `PENDING` decision requested 24 hours ago or more) |
-| `requestedBy` | the admin who asked: entered the day or the units, or flagged the forgotten check-out. Left out when the worker's punch or the system asked |
+| `requestedBy` | the admin who asked: entered the day or the units, flagged the forgotten check-out, or (since step 2a-2) submitted the correction. Left out when the worker's punch or the system asked |
 | `requestedMinutes` / `approvedMinutes` | `OVERTIME` only: the minutes recorded / the minutes allowed, once approved (any approved status; `SELF_APPROVED` and `SYSTEM_APPROVED` allow them all) |
 | `requestedUnits` / `approvedUnits` | `UNITS` only: the units recorded / the units allowed, once approved (any approved status; `SELF_APPROVED` and `SYSTEM_APPROVED` allow them all) |
 | `enteredCheckInAt` / `enteredCheckOutAt` | `MANUAL_ENTRY` only: the check-in the entry gave the day, and the check-out it left the day with (its own, or the one already on file), if any. Kept after a rejection clears them from the day |
@@ -808,12 +908,62 @@ the answer of approve and reject, showing the day after the change):
   "checkInAt": "2026-12-05T03:28:00Z",
   "checkOutAt": "2026-12-05T14:30:00Z",
   "checkOutPrefilled": false,         // true = checkOutAt was pre-filled for a forgotten check-out (its limit, §2.1)
-  "overtimeMinutes": 120              // the overtime recorded for the day; unitsCompleted (PIECE_RATE) likewise; left out when empty
+  "overtimeMinutes": 120,             // the overtime recorded for the day; unitsCompleted (PIECE_RATE) likewise; left out when empty
+  "correction": { /* below */ }       // New in step 2a-2: CORRECTION only, left out for every other subject
 }
 ```
 
+**`correction`** (`CorrectionRequestResponse`) — **New in step 2a-2.** Only on a `CORRECTION` item, left out for
+every other subject: what the maker asked for and why, the day as it was, the amounts of the preview the maker
+reviewed and, once approved, what payroll posted (plan §18 AS-44, AS-58). The item's own day fields
+(`attendanceStatus`, `checkInAt`, ...) show the day as it stands now: the prior facts while the request waits,
+the corrected ones once it is approved.
+
+```jsonc
+// 1 Dec 2026's check-out corrected from 17:00 to 18:00 (a Daily vacancy that pays overtime, Manual overtime
+// mode), approved by a checker
+"correction": {
+  "reason": "The worker stayed until 18:00 to finish the order.",
+  "corrected": {                       // the facts asked for; status is left out (worked out at the approval)
+    "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z",
+    "overtimeMinutes": 0,              // Manual mode: the approved minutes asked for (0: none)
+    "absent": false
+  },
+  "prior": {                           // the day before the correction, kept at the submit
+    "status": "PRESENT", "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T11:30:00Z",
+    "overtimeMinutes": 0, "absent": false
+  },
+  "previewGrossChange": 88.888889,     // the maker's preview (6 decimals; either sign)
+  "previewNetChange": 88.888889,
+  "previewFingerprint": "7c4a8d09ca37...",   // 64 lower-case hex characters, shortened here
+  "dayAgeDays": 24,                    // whole days from the date to today (India time)
+  "posted": {                          // left out while it waits, and for a rejected, cancelled or replaced one
+    "payrollCorrectionId": "uuid", "attendanceApprovalId": "b5555555-...", "postedAt": "2026-12-25T06:10:00Z",
+    "selfApproved": false,
+    "changeSummary": "Check-out 17:00 → 18:00",
+    "credits": [
+      { "creditId": "uuid", "correctsCreditId": "uuid", "correctedCreditType": "DAY", "payrollMonth": "2026-12",
+        "status": "RELEASED", "releaseKind": "AT_ONCE", "grossChange": 88.888889, "netChange": 88.888889,
+        "toRecover": false }
+    ],
+    "grossChange": 88.888889, "netChange": 88.888889
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `reason` | why the maker asked for the correction (trimmed, 1 to 500 characters) |
+| `corrected` | the facts asked for: `checkInAt` / `checkOutAt` (left out when `absent`), `units` (Piece Rate only; left out when the day's approved units are kept), `overtimeMinutes` (Manual overtime mode: the approved minutes asked for, 0 for none; left out in Auto mode, where the times decide them), `absent`. `status` is left out: it is worked out at the approval (an absence is excused when leave covers the day) |
+| `prior` | the day before the correction, kept at the submit: `status`, `checkInAt` / `checkOutAt` (left out for an absence or an unworked week-off), `units` (Piece Rate: the units the day paid), `overtimeMinutes` (the minutes the day paid, 0 for none; left out for a day not worked or a vacancy without overtime), `absent` |
+| `previewGrossChange` / `previewNetChange` | the change in gross and net pay the maker's preview showed (6 decimals; either sign) |
+| `previewFingerprint` | the fingerprint of the maker's preview. **Don't approve with it:** the checker approves with the `fingerprint` of their own fresh preview (`GET .../approvals/{approvalId}/correction-preview`, §4.8) |
+| `dayAgeDays` | how old the corrected day is: whole days from its date to today (India time) |
+| `posted` | once approved (`APPROVED` or `SELF_APPROVED`): what payroll posted — `payrollCorrectionId` (payroll's audit record of the approval), `attendanceApprovalId`, `postedAt`, `selfApproved`, `changeSummary` (what changed, as the pay slip shows it, e.g. "Check-out 17:00 → 18:00; overtime 0 → 60 min"), `credits[]` (oldest payroll month first; empty when no pay changed) and their total `grossChange` / `netChange`. Left out while the request waits, and for a rejected, cancelled or replaced one |
+| `posted.credits[]` | one `CORRECTION` credit each: `creditId`, `correctsCreditId` (the day's credit it corrects), `correctedCreditType` (`DAY`, `SALARY_DAY`, `OVERTIME`, ...), `payrollMonth` (`yyyy-MM`), `status` (`HELD`, `PENDING`, `RELEASED` or `FORFEITED`), `releaseKind` (`AT_ONCE`, `MONTH_RELEASE` or `EXIT`; left out until released), `grossChange`, `netChange`, `toRecover` (`true` for a `RELEASED` credit whose net change is below zero: pay already released that is owed back; show it as "to recover", never as paid, AS-10) |
+
 **`AttendanceApprovalSummaryResponse`** — the counts for the badge and the queue's tabs. Every subject is
-listed, always in this order, with zeros when nothing waits:
+listed (8 since step 2a-2), always in this order, with zeros when nothing waits:
 
 ```jsonc
 {
@@ -825,7 +975,8 @@ listed, always in this order, with zeros when nothing waits:
     { "subject": "NORMAL_DAY", "pending": 0, "overdue": 0 },
     { "subject": "OVERTIME", "pending": 3, "overdue": 0 },
     { "subject": "WEEK_OFF_WORK", "pending": 0, "overdue": 0 },
-    { "subject": "UNITS", "pending": 1, "overdue": 0 }
+    { "subject": "UNITS", "pending": 1, "overdue": 0 },
+    { "subject": "CORRECTION", "pending": 0, "overdue": 0 }   // since step 2a-2
   ]
 }
 ```
@@ -837,6 +988,7 @@ listed, always in this order, with zeros when nothing waits:
 { "approvedMinutes": 90 }                         // OVERTIME: 1 up to requestedMinutes (left out: all of them)
 { "approvedUnits": 38.5 }                         // UNITS: 0 up to requestedUnits, at most 2 decimals, a trailing zero counting as one (left out: all of them)
 { "checkOutAt": "2026-12-05T11:45:00Z" }          // FORGOTTEN_CHECKOUT: between the check-in and the day's limit (left out: the pre-filled time)
+{ "fingerprint": "7c4a8d09ca37..." }              // CORRECTION, required (since step 2a-2): the fingerprint of your own fresh preview, 64 lower-case hex characters (§4.8); no other field applies
 
 // RejectAttendanceRequest — body of POST /approvals/{approvalId}/reject
 { "reason": "The worker was on leave that day." } // required, 1 to 500 characters after trimming
@@ -845,12 +997,93 @@ listed, always in this order, with zeros when nothing waits:
 { "approvalIds": ["uuid", "uuid"] }               // 1 to 200 ids
 ```
 
+### 3.9 The correction shapes (since step 2a-2)
+
+**New in step 2a-2** (plan `docs/payroll-redesign-plan.md` §18 AS-44, AS-45, AS-50, AS-55, AS-56): the bodies of
+the maker's preview and submit, and the preview both the maker and the checker get (§4.8).
+
+```jsonc
+// PreviewAttendanceCorrectionRequest — body of POST /assignments/{assignmentId}/days/{date}/corrections/preview
+// a worked day: both times (Manual overtime mode, so overtimeMinutes is the approved minutes; left out = 0)
+{ "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z", "overtimeMinutes": 0,
+  "reason": "The worker stayed until 18:00 to finish the order." }
+
+// a Piece Rate day's units: a worked day still sends both times (the ones on file, to keep them)
+{ "checkInAt": "2026-12-02T03:30:00Z", "checkOutAt": "2026-12-02T12:30:00Z", "unitsCompleted": 44,
+  "reason": "The tally sheet shows 44 units, not 40." }
+
+// a day not worked: no times, units or minutes
+{ "absent": true, "reason": "The day was entered by mistake: the worker didn't come." }
+
+// SubmitAttendanceCorrectionRequest — body of POST /assignments/{assignmentId}/days/{date}/corrections:
+// the same fields, plus the fingerprint of the preview you reviewed
+{ "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z", "overtimeMinutes": 0,
+  "reason": "The worker stayed until 18:00 to finish the order.",
+  "fingerprint": "7c4a8d09ca37..." }            // 64 lower-case hex characters, shortened here
+```
+
+| Field | Type | Rules |
+|---|---|---|
+| `checkInAt` / `checkOutAt` | ISO instant | a worked day needs both, the check-out after the check-in; left out when `absent`. A time sent in the same minute as the one on file is that time, kept to the second (the app shows times to the minute). A face-verified time can't change: send it as the app shows it to keep it (AS-46) |
+| `unitsCompleted` | number | `PIECE_RATE` only; 0 or more, at most 8 digits before the decimal point and 2 after it, a trailing zero counting (`38.500` is refused: send `38.5`). Left out: the day's approved units are kept. A day with no approved units to keep (it was corrected to absent) must send them |
+| `overtimeMinutes` | integer | Manual overtime mode only: the approved overtime minutes of the corrected day; left out means 0. Above 0 they need a vacancy that pays overtime, at most the time from the shift end to the check-out, and at least the vacancy's "starts after" minimum (AS-50). In Auto mode leave it out: the times decide the overtime |
+| `absent` | boolean | `true`: the day was not worked. It becomes an absence (`ABSENT_EXCUSED` when a leave application that isn't rejected covers it, else `ABSENT_UNEXCUSED`), or `WEEK_OFF` on one of the assignment's week-off days. Send no times, units or minutes with it. Left out: `false` |
+| `reason` | string | required, 1 to 500 characters. Over HTTP the 500 are counted as sent, spaces included (`fieldErrors`); the service then trims the spaces at either end and keeps the trimmed text. The request, the day's history and the pay slip keep it |
+| `fingerprint` | string | submit only, required: the preview's `fingerprint`, 64 lower-case hexadecimal characters (`^[0-9a-f]{64}$`) |
+
+**`AttendanceCorrectionPreviewResponse`** — the answer of both previews: the maker's
+`POST .../corrections/preview` and the checker's `GET /approvals/{approvalId}/correction-preview`. Money is kept
+to 6 decimals, as payroll stores it, and is signed: a negative change takes money back.
+
+```jsonc
+{
+  "assignmentId": "a1111111-...",
+  "date": "2026-12-01",
+  "dayAgeDays": 24,
+  "prior":     { "status": "PRESENT", "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T11:30:00Z",
+                 "overtimeMinutes": 0, "absent": false },
+  "corrected": { "status": "PRESENT", "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z",
+                 "overtimeMinutes": 0, "absent": false },
+  "corrections": [
+    { "originalCreditId": "uuid", "creditType": "DAY", "payrollMonth": "2026-12",
+      "status": "RELEASED", "releaseKind": "AT_ONCE",
+      "grossChange": 88.888889, "workerStatutoryChange": 0.000000, "companyStatutoryChange": 0.000000,
+      "fundChange": 0.000000, "minWageTopUpChange": 0.000000, "netChange": 88.888889,
+      "earnings": [ { "payComponentId": "uuid", "extraPayPart": false, "amount": 88.888889 } ],
+      "statutory": [],               // no statutory row changes on this day
+      "warnings": [] }
+  ],
+  "newCreditTypes": [],
+  "notCorrected": [],
+  "grossChange": 88.888889,
+  "netChange": 88.888889,
+  "fingerprint": "7c4a8d09ca37...",  // 64 lower-case hex characters, shortened here
+  "paidInMonths": ["2026-12"],
+  "selfApproval": { "willSelfApprove": false,
+                    "waitsBecause": "Another admin with the approve permission will review it." }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `assignmentId`, `date` | the assignment (vacancy application) and the attendance date |
+| `dayAgeDays` | how old the day is: whole days from its date to today (India time). There is no age limit (AS-19) |
+| `prior` | the day as it is now: `status` (`PRESENT`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED` or `WEEK_OFF`), `checkInAt` / `checkOutAt` (left out for a day not worked), `units` (Piece Rate only: the units the day pays), `overtimeMinutes` (the minutes the day pays, 0 for none; left out for a day not worked or a vacancy without overtime), `absent` (whether the day is an absence) |
+| `corrected` | the day once corrected, in the same terms, with its `status` worked out (an absence is excused when leave covers the day; a week-off date becomes `WEEK_OFF`); `absent` says whether it becomes a day not worked |
+| `corrections[]` | one per credit of the day whose amounts change (empty when no pay changes): the `CORRECTION` credit approving would post — `originalCreditId`; `creditType` (the corrected credit's type: `DAY`, `SALARY_DAY`, `OVERTIME` or `WEEK_OFF_WORK`); `payrollMonth` (the credit's own month while it isn't released, else the first later month that isn't, AS-6); `status` (`HELD`, `PENDING` or `RELEASED`: how it starts, AS-7); `releaseKind` (`AT_ONCE` or `EXIT` when `RELEASED`, left out otherwise); `grossChange`, `workerStatutoryChange`, `companyStatutoryChange`, `fundChange`, `minWageTopUpChange` and `netChange` (= gross change − worker statutory change − fund change); `earnings[]` (`{payComponentId, extraPayPart, amount}`: one per component that changes, never 0); `statutory[]` (`{statutoryComponentId, paidBy, baseChange, amountChange, notDeducted}`: one per row that changes; `notDeducted` is the part of an increase the row's monthly wage ceiling cut, never collected later, AS-20, AS-26); `warnings[]` (in words: a ceiling cut, say) |
+| `newCreditTypes[]` | credit types the corrected day needs that it has no credit of yet (for example `OVERTIME`). The correction doesn't make them: normal crediting does after the approval, so they **aren't in the amounts** (AS-33). A correction with any is never self-approved (§2.3) |
+| `notCorrected[]` | why a credit of the day is left as it is, in words: a day forfeited by a failed unpaid trial — "The day credit of 01-Dec-2026 was forfeited (the unpaid trial wasn't passed), so it isn't corrected." Its attendance still changes (AS-15, AS-54) |
+| `grossChange` / `netChange` | the totals of `corrections[]` |
+| `fingerprint` | what would be posted, 64 lower-case hexadecimal characters: the maker submits with it, the checker approves with the one from their own preview. When the amounts change in between, that call answers `409 CONFLICT` (§1) |
+| `paidInMonths[]` | the payroll months the corrections are paid in (`yyyy-MM`), earliest first; empty when no pay changes |
+| `selfApproval` | `willSelfApprove`: whether submitting approves it at once (§2.3). `waitsBecause`: why it waits, in words (§2.3); left out when it self-approves, and on a checker's preview, where `willSelfApprove` is `false` (the checker approves it) |
+
 ---
 
 ## 4. Endpoints
 
 Sections follow the controllers. The approvals queue is **§4.7** — numbered last so existing links to §4.6 (the
-sweep) keep working.
+sweep) keep working — and the correction requests (since step 2a-2) are **§4.8**, after it, for the same reason.
 
 ### 4.1 Online check-in / check-out, single record, company setting — `AdminAttendanceController`
 
@@ -970,7 +1203,8 @@ in this module.
 **Payroll** (since step 1h-3, §2.4): once nothing that holds the whole day waits for a decision (a late arrival,
 a normal day, and on Piece Rate the units), payroll credits the day in the background moments after the
 check-out; from then on the day's attendance is locked (a manual entry or units for it are refused with
-`422 DAY_CREDITED`). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: its extra
+`422 DAY_CREDITED`; since step 2a-2 a change goes through a correction request, §4.8). A pending `OVERTIME` or
+`WEEK_OFF_WORK` decision doesn't hold the day back: its extra
 credit follows when it is approved. A check-out refused with `CHECK_OUT_CLOSED` credits nothing: the day waits
 for its `FORGOTTEN_CHECKOUT` decision.
 
@@ -1074,8 +1308,9 @@ settled refusal in rule 3 and the credited-day lock in rule 4, §2.4):
 1. `checkOutAt`, when given, can't be before `checkInAt` — 400 "checkOutAt cannot be before checkInAt."
 2. No time in the future — 400 "Attendance can't be recorded for a time still to come."
 3. `vacancyApplicationId` must exist (404). The assignment need not still be active, but its pay must not be
-   settled (step 1h-3, AP-1, §2.4) — 422 "This assignment's pay is settled, so its attendance can't be changed;
-   that needs a payroll correction, which isn't available yet."
+   settled (step 1h-3, AP-1, §2.4) — 422 "This assignment's pay is settled, so attendance can't be entered or
+   changed here any more. A day already credited to payroll can still be corrected with a correction request."
+   (the text since step 2a-2; a correction is §4.8).
 4. The date must be a day payroll walks, and the check-in must come before the assignment ended and not before
    the worker was accepted (plan §18 AO-18 — such days used to be accepted and approved, then never paid),
    checked in this order (all 422):
@@ -1096,12 +1331,12 @@ settled refusal in rule 3 and the credited-day lock in rule 4, §2.4):
    - **the day isn't credited to payroll yet** (step 1h-3, AP-6, §2.4; read under the day's locks, before every
      time rule) — `422 DAY_CREDITED` "The shift of 4 Dec 2026 is already credited to payroll, so its attendance
      is locked and can't be entered again. Overtime or week-off work still waiting for a decision can be
-     approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which
-     isn't available yet." On one of the assignment's week-off days with no row, or only a `WEEK_OFF` row, the
-     credit is a Salary paid day off and the message says so: "The week-off of 6 Dec 2026 is already credited
-     to payroll as a paid day off, so attendance can't be entered for it. That change needs a payroll
-     correction, which isn't available yet." A day of an already closed payroll month can still be entered:
-     once final it is paid in the next month that isn't fully closed (AP-2);
+     approved (overtime with fewer minutes) or rejected; to change anything else, send a correction request for
+     the day." On one of the assignment's week-off days with no row, or only a `WEEK_OFF` row, the credit is a
+     Salary paid day off and the message says so: "The week-off of 6 Dec 2026 is already credited to payroll as
+     a paid day off, so attendance can't be entered for it. To record work on it, send a correction request for
+     the day." (The texts since step 2a-2; a correction is §4.8.) A day of an already closed payroll month can
+     still be entered: once final it is paid in the next month that isn't fully closed (AP-2);
    - `checkInAt` is **before the moment** the assignment ended (the vacancy application's `assignmentEndedAt`).
      A punch needs an active assignment, so an entry follows the same rule. For example, an auto-exit recorded
      at 00:15 on 5 Dec ends the assignment before that date's 09:00 shift, so that shift can't be entered —
@@ -1140,7 +1375,8 @@ settled refusal in rule 3 and the credited-day lock in rule 4, §2.4):
      A different minute is refused — 422 "This day's check-out (18:07 on 4 Dec 2026) was face-verified, which a
      manual entry can't replace; leave the check-out out to keep it." This is how to correct the check-in of
      such a day, whose manual entry can't be rejected (§4.7);
-   - a day that was a forgotten check-out (`checkOutPrefilled: true`, which stays for good) but has no check-out
+   - a day that was a forgotten check-out (`checkOutPrefilled: true`, which stays for good, even after an approved
+     correction) but has no check-out
      on file — only a rejected entry leaves one like that — can't be left open again: the entry must give a
      check-out — 422 "This day was a forgotten check-out, so it can't be left open again; enter its check-out
      time too (no later than the shift end, 18:00 on 4 Dec 2026)." (AO-17);
@@ -1187,9 +1423,9 @@ What it saves:
   worker did come for, say) moves the assignment's settled mark back before it, so the sweep walks it again.
   Once nothing that holds the whole day waits for a decision (the `MANUAL_ENTRY`, decided at once when
   self-approved, and on Piece Rate the units), payroll credits the day in the background moments later; from
-  then on its attendance is locked and `row.credited` is `true` (this answer itself still shows `false`). A
-  pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: its extra credit follows when it is
-  approved.
+  then on its attendance is locked and `row.credited` is `true` (this answer itself still shows `false`), and
+  since step 2a-2 it changes only through a correction request (§4.8). A pending `OVERTIME` or `WEEK_OFF_WORK`
+  decision doesn't hold the day back: its extra credit follows when it is approved.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -1288,8 +1524,10 @@ day's full history, the approvals queue's "open the day" view. **Status: 200 OK.
 - `approvalHistory` — **every** decision ever made about the day, oldest first, replaced and cancelled ones
   included, each with `supersededAt` (left out = still current). The queue lists one `status` per call; this
   shows them all.
-- `adjustments` — every logged edit, oldest first: today an approver moving a forgotten check-out's time
-  (`fieldName: "check_out_at"`, §4.7). This is the only way to read an adjustment back: approve answers with the
+- `adjustments` — every logged edit, oldest first: an approver moving a forgotten check-out's time
+  (`fieldName: "check_out_at"`, §4.7, no `reason`) and, since step 2a-2, each field an approved correction
+  changed (`check_in_at`, `check_out_at`, `status`, `units_completed`, `overtime_minutes`; by the approver, with
+  the correction's reason, §4.8). This is the only way to read an adjustment back: approve answers with the
   queue item, which has none.
 
 It works for any row (`ONLINE_PUNCH`, `MANUAL` or `SYSTEM_DERIVED`) and changes nothing; a day that never needed
@@ -1371,11 +1609,13 @@ Business rules:
 - Recording again **overwrites** the figure and opens a new `UNITS` decision that replaces the old one (a
   pending one is cancelled, a decided one stays in the history). The recorder may enter units again until the
   day is credited (AN-4); after that it is refused (step 1h-3, AP-6, §2.4) — `422 DAY_CREDITED` "The shift of
-  4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. A
-  different count needs a payroll correction, which isn't available yet."
+  4 Dec 2026 is already credited to payroll with its approved units, so units can't be recorded again. To
+  change the count, send a correction request for the day." (the text since step 2a-2; a correction can change
+  the units, §4.8).
 - Also refused for an assignment whose pay is settled (step 1h-3, AP-1) — 422 "This assignment's pay is settled,
-  so its attendance can't be changed; that needs a payroll correction, which isn't available yet." The refusals
-  come in this order: a non-`PRESENT` day, a non-`PIECE_RATE` assignment, a settled assignment, a credited day.
+  so attendance can't be entered or changed here any more. A day already credited to payroll can still be
+  corrected with a correction request." The refusals come in this order: a non-`PRESENT` day, a non-`PIECE_RATE`
+  assignment, a settled assignment, a credited day.
 - Self-approval shortcut applies (§2.3), keyed on the **units** recorder.
 - The approver may approve the count or fewer, or reject it: 0 units are paid, and the minimum-wage top-up
   still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (AN-4). The recorder (`requestedBy`) can't decide it.
@@ -1653,7 +1893,7 @@ No request body, no path or query parameters at all. **Response:** `ApiResponse<
 | Reason | The day... | What the admin does |
 |---|---|---|
 | `ATTENDANCE_MISSING` | is a working day of an **active** assignment with no attendance row at all (the close-out records absences up to the same day the walk stops at, also a day missed before a later check-in, so this is rare: e.g. today's close-out failed for that assignment). Since step 1h-3 a later Salary week-off of the same walk waits too (unpaid for now), as it does after a working day still waiting `APPROVAL_PENDING` on a request that holds it, or `CHECKOUT_MISSING`: that day may still become an absence that ends the assignment before the week-off (item 3 below) | record the day (manual entry, §4.2) |
-| `APPROVAL_PENDING` | has a decision still pending that holds the day (a manual entry, forgotten check-out, late arrival or normal day), or — since step 1h-3 — is already credited but its overtime or week-off work still waits for its decision (that extra is credited once it is decided). In step 1h-2 a pending overtime or week-off decision held the whole day | decide it in the approvals queue (§4.7); on billing day the system approves what is still pending from earlier months (§2.2) |
+| `APPROVAL_PENDING` | has a decision still pending that holds the day (a manual entry, forgotten check-out, late arrival or normal day), or — since step 1h-3 — is already credited but its overtime or week-off work still waits for its decision (that extra is credited once it is decided). In step 1h-2 a pending overtime or week-off decision held the whole day. A pending correction request never makes a day wait (since step 2a-2, AS-57) | decide it in the approvals queue (§4.7); on billing day the system approves what is still pending from earlier months, never a correction (§2.2) |
 | `CHECKOUT_MISSING` | is `PRESENT` but has no check-out yet | the worker checks out; once the day's check-out closes, the hourly job flags it as a forgotten check-out (§2.1), or use the flag action at once (§4.2) |
 | `UNITS_PENDING` | is a `PRESENT` Piece Rate day whose units are not recorded yet, or whose `UNITS` decision is still pending | record the units (§4.3) / decide them in the queue (§4.7); on billing day the system approves pending units from earlier months, but units nobody recorded keep waiting (§2.2) |
 | `FIRST_DAY_PENDING` | is a Salary week-off (no row, or a `WEEK_OFF` row, §2.4) before the worker's first attendance (e.g. the vacancy starts on a Sunday), on an assignment that has a working day (§2.1). It is paid once the worker has attended (a `WEEK_OFF` row doesn't count as attending); a day-1 no-show gets nothing at all | nothing: the next run after day 1 pays it (or the no-show ends the assignment) |
@@ -1765,11 +2005,13 @@ assignment's close-out failing is logged and skipped; the rest go on. `absencesR
      (`CHECKOUT_MISSING`). Such a day may still become an absence (a rejected manual entry makes a working day
      absent) that ends the assignment before the week-off (the auto-exit), and a paid day off is never taken
      back. A day already credited whose overtime or week-off work alone still waits holds nothing (it is
-     locked), and neither does a pending entry on a week-off date (rejected, it is an unworked week-off). When
+     locked), and neither does a pending correction (since step 2a-2, AS-57) or a pending entry on a week-off
+     date (rejected, it is an unworked week-off). When
      the assignment has no working day (every day a week-off, or none before the vacancy's end) there is no
      no-show to wait for, so the week-off is paid (AO-Q4).
    - `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `ON_LEAVE_PAID` → no credit (an EL leave day is paid later from the
-     EL fund, Phase 2). A manual entry rejected on a working day is such an absence.
+     EL fund, Phase 2). A manual entry rejected on a working day is such an absence, and so is a working day
+     corrected to absent (since step 2a-2, §4.8).
    - No row on a working day → on an **active** assignment the day waits (`ATTENDANCE_MISSING`); on an
      **ended** assignment it counts as an unpaid absence (the close-out never visits ended assignments).
    - A day that isn't final yet (see the `waiting[].reason` table) **no longer stops the walk** (since step
@@ -1832,8 +2074,8 @@ Business rules:
 
 Base path `/api/v1/admin/attendance/approvals`, Swagger tag **Admin - Attendance Approvals**. Every decision a
 day waits for — manual entries, forgotten check-outs, late arrivals and normal days in Manual mode, overtime,
-week-off work, Piece Rate units — listed, counted, approved and rejected in one place (plan §18 AO-12). Read
-§2.2/§2.3 first.
+week-off work, Piece Rate units, and since step 2a-2 corrections of days already credited to payroll (§4.8) —
+listed, counted, approved and rejected in one place (plan §18 AO-12). Read §2.2/§2.3 first.
 
 #### GET `/api/v1/admin/attendance/approvals`
 
@@ -1844,7 +2086,7 @@ Query params (all optional):
 | Param | Type | Default | Notes |
 |---|---|---|---|
 | `status` | `ApprovalStatus` | `PENDING` | one status per call (§2.2) |
-| `subject` | `ApprovalSubject` | every subject | §2.2 |
+| `subject` | `ApprovalSubject` | every subject | §2.2 — since step 2a-2 also `CORRECTION` |
 | `companyId` / `vacancyId` / `vacancyApplicationId` | UUID | — | the most specific one given wins: `vacancyApplicationId` > `vacancyId` > `companyId` (the others are ignored). An id that matches no assignment gives an **empty page**, never an error |
 | `from` / `to` | ISO date | — | the **attendance dates** (the day a decision is about, not when it was asked), both inclusive |
 | `overdue` | boolean | — | `true`: only pending decisions requested 24 hours ago or more (only with `status` `PENDING`, the default). `false` or left out: no overdue filter (it does **not** mean "only not overdue") |
@@ -1860,7 +2102,11 @@ Business rules:
   `GET /api/v1/admin/attendance/{attendanceId}/history` (§4.2).
 - `status=SYSTEM_APPROVED` lists what the system approved on billing day (since step 1h-4, §2.2): `decidedBy` is
   `{"name": "System", "userType": "SYSTEM"}` there, with no `id`; show the "System-approved" badge (§2.2).
-- Worker names, assignments and admin names are read once per page, never once per row.
+- Since step 2a-2 a `CORRECTION` item carries `correction` (§3.8): the maker's reason, the corrected and prior
+  facts, the amounts of the maker's preview, the day's age and, once approved, what payroll posted. Every other
+  item leaves it out.
+- Worker names, assignments, admin names and (since step 2a-2) what payroll posted for approved corrections are
+  read once per page, never once per row.
 
 Example — `GET /api/v1/admin/attendance/approvals` (pending, oldest first), asked at 16:00 UTC on 6 Dec:
 
@@ -1907,7 +2153,7 @@ Example — `GET /api/v1/admin/attendance/approvals` (pending, oldest first), as
 Query params: `companyId` / `vacancyId` / `vacancyApplicationId` only, narrowed like the list (no status,
 subject or date filters). **Response:** `ApiResponse<AttendanceApprovalSummaryResponse>` (§3.8): how many
 decisions are **pending** and how many of those are **overdue**, in total and per subject — every subject
-listed in a fixed order, with zeros — for the dashboard badge and the queue's tabs. An id that matches no
+(8 since step 2a-2, `CORRECTION` last) listed in a fixed order, with zeros — for the dashboard badge and the queue's tabs. An id that matches no
 assignment gives all zeros. **Status: 200 OK.**
 
 | Code | HTTP | Why |
@@ -1929,6 +2175,10 @@ it stands. Each field applies to one subject only (plan §18 AO-6):
 | `UNITS` | `approvedUnits` | 0 up to `requestedUnits`, at most 2 decimals, a trailing zero counting as one (`38.500` is refused: send `38.5`); the service checks this too | all the units recorded |
 | `FORGOTTEN_CHECKOUT` | `checkOutAt` | from the day's `checkInAt` to the day's limit, both included: the shift end, or the moment the assignment ended when that came earlier (§2.1) | the pre-filled time (the limit) |
 | `MANUAL_ENTRY`, `LATE_ARRIVAL`, `NORMAL_DAY`, `WEEK_OFF_WORK` | none | approved as they are | — |
+| `CORRECTION` (since step 2a-2) | `fingerprint`, **required** | the `fingerprint` of the preview you reviewed (`GET .../approvals/{approvalId}/correction-preview`, §4.8): 64 lower-case hexadecimal characters. `approvedMinutes`, `approvedUnits` and `checkOutAt` don't apply | — (400) |
+
+`fingerprint` applies to a `CORRECTION` only: on any other subject it is refused (400 "fingerprint doesn't apply
+to an OVERTIME request.").
 
 **Response:** `ApiResponse<AttendanceApprovalQueueItemResponse>` (§3.8) — the decision and the day after the
 change. **Status: 200 OK.**
@@ -1947,25 +2197,42 @@ What happens:
   credits it in the background moments later (since step 1h-3, §2.4); from then on its attendance is locked. A
   pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day back: approving it adds only that extra
   credit (`OVERTIME` / `WEEK_OFF_WORK`), in the background too, also on a day already credited.
+- **A `CORRECTION`** (since step 2a-2): the corrected facts are written to the day and payroll posts the pay
+  difference as `CORRECTION` credits, in one transaction ("What approving a correction does", §4.8). The answer
+  carries `correction.posted` (§3.8) and shows the day as corrected. **A retry is safe** (AS-58): approving a
+  correction that is already `APPROVED` or `SELF_APPROVED`, and still the day's current one, answers 200 with
+  the same item, `correction.posted` included, and checks and writes nothing.
 
 Refused, in this order:
 1. Unknown `approvalId` → 404 "Attendance request not found".
 2. No longer pending → 422 "This request is no longer waiting for a decision (it is APPROVED)." (already
    decided, self-approved, approved by the system on billing day — `SYSTEM_APPROVED`, §2.2 — or retired before
-   anyone decided it — `CANCELLED`).
-3. On a day already credited to payroll, any request other than `OVERTIME` or `WEEK_OFF_WORK` (since step
-   1h-3, AP-6, §2.4) → `422 DAY_CREDITED` "The shift of 5 Dec 2026 is already credited to payroll, so this
-   request can't be decided any more: on a credited day only overtime and week-off work can still be approved
-   or rejected. Any other change needs a payroll correction, which isn't available yet."
+   anyone decided it — `CANCELLED`). An approved correction gets the retry answer above instead; a rejected,
+   cancelled or replaced one gets this 422.
+3. On a day already credited to payroll, any request other than `OVERTIME`, `WEEK_OFF_WORK` or `CORRECTION`
+   (since step 1h-3, AP-6, §2.4; `CORRECTION` since step 2a-2) → `422 DAY_CREDITED` "The shift of 5 Dec 2026 is
+   already credited to payroll, so this request can't be decided any more: on a credited day only overtime,
+   week-off work and correction requests can still be approved or rejected. To change anything else, send a
+   correction request for the day."
 4. You made it → 422 "You made this request, so a different admin must decide it." (not for
    `FORGOTTEN_CHECKOUT`, §2.3).
 5. A field of another subject → 400, e.g. "approvedUnits doesn't apply to an OVERTIME request." or "A
-   MANUAL_ENTRY request is approved as it is: approvedMinutes, approvedUnits and checkOutAt don't apply."
+   MANUAL_ENTRY request is approved as it is: approvedMinutes, approvedUnits and checkOutAt don't apply." Since
+   step 2a-2 also `fingerprint` on a subject other than `CORRECTION` ("fingerprint doesn't apply to a
+   MANUAL_ENTRY request."), and a figure on a `CORRECTION` ("A CORRECTION request is approved as it is:
+   approvedMinutes, approvedUnits and checkOutAt don't apply.").
 6. Out of range → 400 "approvedMinutes must be between 1 and the 120 minutes recorded; reject the overtime to
    pay none." / "approvedUnits must be between 0 and the 40 units recorded."; for a forgotten check-out 422 "A
    forgotten check-out must be between the check-in (09:05 on 5 Dec 2026) and the shift end (18:00 on 5 Dec
    2026)." — or, when the assignment ended before the shift end, "A forgotten check-out must be between the
    check-in (09:00 on 1 Dec 2026) and the moment the assignment ended (14:00 on 1 Dec 2026)."
+7. A `CORRECTION` (since step 2a-2): no `fingerprint` → 400 "A correction is approved with the fingerprint of
+   the preview you reviewed (fingerprint)."; then the request is checked again against the day as it stands now
+   (§4.8, the checker's preview, item 4): a paid leave day, the facts' shape, a face-verified punch it would
+   change, overtime minutes outside the limits, another request of the day waiting → 422; payroll's own
+   refusals → 422; amounts that changed since your preview → `409 CONFLICT` "The amounts changed since they
+   were reviewed (the month was released, or another change reached this day). Review the correction again."
+   Nothing is written: preview again and approve with the new `fingerprint`.
 
 Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-.../approve` with
 `{ "approvedMinutes": 90 }` →
@@ -1989,12 +2256,12 @@ Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-...
 
 | Code | HTTP | Why |
 |---|---|---|
-| `VALIDATION_ERROR` | 400 | Bean Validation: `approvedMinutes` 0 or negative, `approvedUnits` negative or with more than 2 decimals, a trailing zero counting as one (`fieldErrors`; a caller that doesn't come through HTTP gets the service's own "approvedUnits can have at most 8 digits before the decimal point and 2 after it."); a field that doesn't apply to the subject; minutes or units out of range; a malformed `approvalId`. |
+| `VALIDATION_ERROR` | 400 | Bean Validation: `approvedMinutes` 0 or negative, `approvedUnits` negative or with more than 2 decimals, a trailing zero counting as one, and since step 2a-2 a `fingerprint` that isn't 64 lower-case hexadecimal characters (`fieldErrors`; a caller that doesn't come through HTTP gets the service's own "approvedUnits can have at most 8 digits before the decimal point and 2 after it." / "fingerprint must be the 64 lower-case hexadecimal characters of the preview you reviewed."); a field that doesn't apply to the subject (`fingerprint` included); a `CORRECTION` without `fingerprint`; minutes or units out of range; a malformed `approvalId`. |
 | `MALFORMED_REQUEST` | 400 | A body that isn't valid JSON (no body at all is fine). |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the range from the check-in to the day's limit. |
-| `DAY_CREDITED` | 422 | A request other than overtime or week-off work on a day already credited to payroll (item 3, since step 1h-3). |
-| `CONFLICT` | 409 | Rare: a concurrent write hit the optimistic lock. Approve and reject lock the day, then the decision, so two admins deciding the same day normally just wait for each other; the second one then gets the 422 "no longer waiting" above. |
+| `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the range from the check-in to the day's limit; since step 2a-2, a `CORRECTION` the day no longer allows or that payroll refuses (item 7, §4.8). |
+| `DAY_CREDITED` | 422 | A request other than overtime, week-off work or a correction on a day already credited to payroll (item 3, since step 1h-3). |
+| `CONFLICT` | 409 | Since step 2a-2: a `CORRECTION` whose amounts changed since your preview (item 7) — "The amounts changed since they were reviewed (the month was released, or another change reached this day). Review the correction again." Nothing is written: preview again and approve with the new `fingerprint`. Otherwise rare: a concurrent write hit the optimistic lock. Approve and reject lock the day, then the decision, so two admins deciding the same day normally just wait for each other; the second one then gets the 422 "no longer waiting" above (or, for a correction the first one approved, the 200 retry answer). |
 
 #### POST `/api/v1/admin/attendance/approvals/{approvalId}/reject`
 
@@ -2015,14 +2282,16 @@ What a rejection does:
 | `OVERTIME` | No overtime is paid; the day stays paid. |
 | `WEEK_OFF_WORK` | The day's hours are paid; the week-off extra (`WEEK_OFF_WORK` credit) isn't. |
 | `UNITS` | 0 units are paid; the minimum-wage top-up still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On (AN-4). |
+| `CORRECTION` (since step 2a-2) | Nothing changes: the day keeps its credited facts and pay, and the request keeps your reason (AS-13). Payroll isn't asked again. The maker may submit a new correction of the day. |
 | `FORGOTTEN_CHECKOUT` | Refused — 422 "A forgotten check-out can't be rejected: approve it, moving the check-out earlier if the worker left before the shift end." |
 
 Refused, in this order:
 1. `reason` missing or blank → 400 with `fieldErrors` (Bean Validation); longer than 500 characters once
    trimmed → 400 "The reason can be at most 500 characters." (no `fieldErrors`, AO-20).
-2. Like approve: unknown `approvalId` → 404, no longer pending → 422, on a day already credited to payroll any
-   request other than `OVERTIME` or `WEEK_OFF_WORK` → `422 DAY_CREDITED` (since step 1h-3, the same message),
-   your own request → 422.
+2. Like approve: unknown `approvalId` → 404, no longer pending → 422 (an approved correction too: approve's 200
+   retry answer doesn't apply to reject), on a day already credited to payroll any request other than
+   `OVERTIME`, `WEEK_OFF_WORK` or `CORRECTION` → `422 DAY_CREDITED` (since step 1h-3, the same message;
+   `CORRECTION` since step 2a-2), your own request → 422.
 3. A `FORGOTTEN_CHECKOUT` → 422 (the table above).
 4. A `MANUAL_ENTRY` whose day has a **face-verified check-out** (the worker checked out by face on a day entered
    by hand without a check-out) → 422 "This day has a face-verified check-out (18:07 on 5 Dec 2026), so the
@@ -2045,7 +2314,8 @@ Example — reject a manual entry: `POST .../approvals/b2222222-.../reject` with
 final, and payroll credits what it pays in the background moments later: the hours after a rejected late
 arrival, normal day or week-off work (without the week-off extra), the day without its overtime after a
 rejected overtime, 0 units (plus the top-up when it applies) after rejected units. A rejected manual entry pays
-nothing (an absence), or, as `WEEK_OFF` on a Salary vacancy, a paid day off at the next sweep.
+nothing (an absence), or, as `WEEK_OFF` on a Salary vacancy, a paid day off at the next sweep. A rejected
+correction (since step 2a-2) changes nothing, so payroll isn't asked again (AS-13).
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -2053,8 +2323,8 @@ nothing (an absence), or, as `WEEK_OFF` on a Salary vacancy, a paid day off at t
 | `MALFORMED_REQUEST` | 400 | No body at all, or not valid JSON. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out; a manual entry whose day has a face-verified check-out (AO-17). |
-| `DAY_CREDITED` | 422 | As approve: a request other than overtime or week-off work on a day already credited to payroll (since step 1h-3). |
-| `CONFLICT` | 409 | As approve. |
+| `DAY_CREDITED` | 422 | As approve: a request other than overtime, week-off work or a correction on a day already credited to payroll (since step 1h-3). |
+| `CONFLICT` | 409 | Rare: a concurrent write hit the optimistic lock, as for approve. A rejection posts nothing, so the correction's amounts 409 never happens here. |
 
 #### POST `/api/v1/admin/attendance/approvals/bulk-approve`
 
@@ -2065,12 +2335,18 @@ approved once). Each is approved **as it stands** — overtime and units in full
 pre-filled time (its limit, §2.1) — in its own transaction (plan §18 AO-6, AO-12). To allow fewer minutes or units, or an
 earlier check-out, use the single approve.
 
+**A `CORRECTION` is never approved here** (since step 2a-2, plan §18 AS-57): each one fails with "A correction
+request is approved on its own, after reviewing its amounts: open it and approve it." The check comes right after
+the request is found, before its status, so a decided correction fails with this message too. The other requests
+still go through. Approve a correction on its own, with the `fingerprint` of the preview you reviewed (§4.7,
+§4.8); leave `CORRECTION` rows out of a bulk selection.
+
 **Response:** `ApiResponse<BulkActionResult>` (§3.7). **Status: 200 OK, always** — partial success is the normal
 outcome. Each failure carries the message the single approve would give (e.g. "You made this request, so a
 different admin must decide it.", "This request is no longer waiting for a decision (it is APPROVED).",
-"Attendance request not found", or since step 1h-3 the `DAY_CREDITED` message for a request other than overtime
-or week-off work on a day already credited to payroll — the message only, without the code), or "Unexpected
-error; see the server logs." for anything unexpected.
+"Attendance request not found", or since step 1h-3 the `DAY_CREDITED` message for a request other than overtime,
+week-off work or a correction on a day already credited to payroll — the message only, without the code), the
+correction message above, or "Unexpected error; see the server logs." for anything unexpected.
 
 ```jsonc
 // POST /api/v1/admin/attendance/approvals/bulk-approve
@@ -2090,14 +2366,323 @@ error; see the server logs." for anything unexpected.
 
 ---
 
+### 4.8 Correction requests — `AdminAttendanceCorrectionController` (since step 2a-2)
+
+**New in step 2a-2** (plan `docs/payroll-redesign-plan.md` §18 AS-43 to AS-61). Base path
+`/api/v1/admin/attendance`, Swagger tag **Admin - Attendance Corrections**. A day already credited to payroll is
+locked (§2.4) and changes only through a **correction request**: a maker previews and submits it; a second admin
+(the checker) gets a fresh preview and approves or rejects it in the approvals queue (§4.7). On approval the
+day's facts are written and payroll posts the pay difference as `CORRECTION` credits, in one transaction: a
+saved credit never changes, a fix is a new credit, positive or negative (AS-2, AS-3; `docs/payroll-api.md`). The
+shapes are in §3.9, the queue item's `correction` in §3.8, and who may do what in §2.3.
+
+The flow:
+1. The maker opens a credited day (`credited: true`, §3.4) and fills in the corrected facts and a reason.
+2. **Preview** (`POST .../corrections/preview`): the day before and after, the pay difference, the months it is
+   paid in, whether submitting approves it at once, and a `fingerprint`. Nothing is written.
+3. **Submit** (`POST .../corrections`) with that `fingerprint`: the request is saved as a pending `CORRECTION`,
+   or approved at once when the maker may self-approve (§2.3).
+4. The checker finds it in the queue (`subject=CORRECTION`) and gets a **fresh preview**
+   (`GET /approvals/{approvalId}/correction-preview`): the amounts as they stand now.
+5. The checker **approves** it with that preview's `fingerprint` (`POST /approvals/{approvalId}/approve`,
+   §4.7), or **rejects** it with a reason, which changes nothing.
+
+**What a correction can change** (AS-45, AS-50, AS-52):
+- a worked day's check-in and check-out (both are always sent);
+- a Piece Rate day's units (left out: the day's approved units are kept);
+- the approved overtime minutes, in Manual overtime mode (left out: 0). In Auto mode the corrected times decide
+  them, by the check-out rule;
+- or "absent": a working day becomes an absence (`ABSENT_EXCUSED` when a leave application that isn't rejected
+  covers it, else `ABSENT_UNEXCUSED`, which counts toward the auto-exit), and one of the assignment's week-off
+  days becomes `WEEK_OFF`. The day loses its times, recorded overtime and units.
+
+It can't change a face-verified check-in or check-out (send it as the app shows it, to the minute, to keep it),
+and a day with a face-verified punch can't become absent: the punch proves the worker was there (AS-46). A paid
+leave day belongs to the leave flow, and there is no field for leave or festival work. A day that was never
+credited isn't corrected: enter it normally (§4.2). There is no age limit (AS-19); the preview shows the day's
+age (`dayAgeDays`) and the months the change is paid in (`paidInMonths`).
+
+#### POST `/api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview`
+
+**Permission:** `attendance.manual_entry`
+
+Path vars: `assignmentId` — the assignment (vacancy application) id; `date` — the attendance date,
+`yyyy-MM-dd`. A date, not an attendance id: a credited Salary week-off may have no row yet (AS-53).
+
+**Request:** `PreviewAttendanceCorrectionRequest` (§3.9) — `checkInAt` / `checkOutAt` (a worked day),
+`unitsCompleted`, `overtimeMinutes`, `absent`, and `reason` (required).
+
+**Response:** `ApiResponse<AttendanceCorrectionPreviewResponse>` (§3.9). **Status: 200 OK.** Writes nothing (a
+credited Salary week-off with no row is previewed as an unworked `WEEK_OFF` day).
+
+Refused, in this order:
+1. Bean Validation (400 `VALIDATION_ERROR`, `fieldErrors`): `reason` missing, blank or over 500 characters as
+   sent; `unitsCompleted` negative, or with more than 8 digits before the decimal point or 2 after it;
+   `overtimeMinutes` negative. The service checks the reason and the signs again, for callers that don't come
+   through HTTP: "reason is required: 1 to 500 characters once spaces at either end are removed." /
+   "unitsCompleted cannot be negative." / "overtimeMinutes cannot be negative."
+2. Unknown `assignmentId` → 404 "Vacancy application not found".
+3. The date isn't one of the assignment's employed days → 422, with the manual entry's texts (§4.2 rule 4): the
+   application was never accepted, the assignment ended as a day-1 no-show or has no working days, the date is
+   outside its working days, or after the day it ended.
+4. The day has no credit → 422 "1 Dec 2026 has no credit for this assignment, so there is nothing to correct:
+   enter the day normally."
+5. A paid leave day → 422 "1 Dec 2026 is a paid leave day; change it through the leave application, not a
+   correction." (no code writes `ON_LEAVE_PAID` today, §5).
+6. The facts' shape → 422, in this order:
+   - `absent` with a time, units or minutes — "A day marked absent carries no times, units or overtime
+     minutes.";
+   - a worked day without both times — "A worked day needs both the check-in and the check-out.";
+   - a check-out not after the check-in — "The check-out must be after the check-in.";
+   - units on a vacancy that isn't Piece Rate — "Units apply only to Piece rate vacancies.";
+   - minutes in Auto overtime mode — "The overtime mode is Auto, so the overtime minutes are worked out from
+     the times: leave them out.";
+   - a Piece Rate worked day with no approved units to keep (it was corrected to absent) and none sent — "A
+     Piece Rate day needs its units: 1 Dec 2026 has none approved to keep, so send them."
+7. A first entry's checks, for a worked day (AS-47), with the manual entry's texts (§4.2 rules 2 and 4 to 8): a
+   time still to come (400 "Attendance can't be recorded for a time still to come."); a check-in not before the
+   moment the assignment ended, or before the acceptance; a check-in outside the shift's check-in window; a
+   check-out after the day stopped taking check-outs, or after the ending; on a day that was a forgotten
+   check-out, a check-out after its limit (all 422). Units beyond their limits → 400 "unitsCompleted can have
+   at most 8 digits before the decimal point and 2 after it."
+8. Face-verified punches (AS-46) → 422: "1 Dec 2026 has a face-verified punch, which proves the worker was
+   there, so it can't be corrected to absent." / "The check-in at 09:02 on 1 Dec 2026 was verified by face, so
+   a correction can't change it." (the check-out the same way).
+9. Manual overtime mode, minutes above 0 (AS-50) → 422: a vacancy that doesn't pay overtime — "This vacancy
+   doesn't pay overtime; send 0 or leave the minutes out."; more than the time after the shift end — "The
+   overtime can be at most 45 minutes: the time from the shift end to the check-out."; fewer than the "starts
+   after" minimum — "Overtime counts only from 30 minutes after the shift end; send 0 for none."
+10. Another request of the day waiting (AS-49) → 422 "1 Dec 2026 has an overtime request waiting for a
+    decision. Decide it first, then correct the day." (named with its article: a manual entry, a forgotten
+    check-out, a late arrival, a normal day, an overtime, a week-off work or a units request). A pending
+    correction doesn't count: a new one replaces it.
+11. Nothing changes (AS-48) → 422 "These are the day's current facts, so there is nothing to correct." (both
+    days not worked, or the same times to the minute, the same paid units and, in Manual mode, the same paid
+    overtime minutes).
+12. Payroll's own refusals → 422 (payroll writes dates as `01-Dec-2026`), for example:
+    - "The festival work credit of 01-Dec-2026 can't be corrected yet: payroll doesn't work out festival pay,
+      so correcting the day would reverse it. Nothing was changed." (AS-37);
+    - "The vacancy's pay terms for 01-Dec-2026 changed after the day was paid, so it can't be corrected."
+      (AS-29);
+    - "The statutory rules for 01-Dec-2026 changed after the day was paid (a late government notice), so it
+      can't be corrected until arrears for that notice exist." (AS-29; arrears come in step 2a-3);
+    - "The day credit of 01-Dec-2026 can't be worked out again exactly from what it saved, so it can't be
+      corrected safely. Nothing was changed." (AS-5);
+    - "Can't work out the corrected day credit for 01-Dec-2026: " and the engine's reason.
+
+```jsonc
+// POST /api/v1/admin/attendance/assignments/a1111111-.../days/2026-12-01/corrections/preview
+{ "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z", "overtimeMinutes": 0,
+  "reason": "The worker stayed until 18:00 to finish the order." }
+
+// → 200: { "success": true, "data": { /* the AttendanceCorrectionPreviewResponse example of §3.9 */ } }
+
+// the day's own facts sent back unchanged → 422
+{ "success": false, "error": { "code": "BUSINESS_RULE_VIOLATION",
+    "message": "These are the day's current facts, so there is nothing to correct.",
+    "timestamp": "2026-12-25T05:35:00Z", "traceId": "..." } }
+```
+
+| Code | HTTP | Why |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Bean Validation (item 1, `fieldErrors`); a time still to come or units beyond their limits (item 7); a malformed `assignmentId` or `date` ("Invalid value for parameter 'date'"). |
+| `MALFORMED_REQUEST` | 400 | No body, or not valid JSON. |
+| `RESOURCE_NOT_FOUND` | 404 | Unknown `assignmentId`. |
+| `BUSINESS_RULE_VIOLATION` | 422 | Items 3 to 12 (but for item 7's two 400s). |
+
+#### POST `/api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections`
+
+**Permission:** `attendance.manual_entry`
+
+Path vars as the preview.
+
+**Request:** `SubmitAttendanceCorrectionRequest` (§3.9) — the same facts and `reason` as the preview, plus
+`fingerprint` (required): the `fingerprint` of the preview you reviewed.
+
+**Response:** `ApiResponse<AttendanceApprovalQueueItemResponse>` (§3.8) — the request as the approvals queue
+shows it, with `correction`. **Status: 200 OK.**
+
+Refused, in this order (every refusal writes nothing):
+1. The preview's 400s (its item 1), and a missing or malformed `fingerprint` (400: `fieldErrors` over HTTP; the
+   service's own text "fingerprint must be the 64 lower-case hexadecimal characters of the preview you
+   reviewed.").
+2. The preview's items 2 to 12; from item 4 on they are checked under the day's locks.
+3. The amounts changed since your preview (a month was released, or another change reached the day) →
+   `409 CONFLICT` "The amounts changed since they were reviewed (the month was released, or another change
+   reached this day). Review the correction again." Preview again and submit with the new `fingerprint`.
+
+What it saves:
+- A credited Salary week-off with no attendance row first gets the unworked `WEEK_OFF` row its paid day off
+  stands for, so the request has a day to belong to (AS-53). It moves no money, and it stays if the request is
+  rejected.
+- A `CORRECTION` request (§2.2) with you as `requestedBy`: the facts asked for, the day's prior facts, the
+  reason, the fingerprint and the previewed gross and net change (`correction`, §3.8). It replaces any pending
+  correction of the day, which becomes `CANCELLED` (AS-49).
+- When you may self-approve (§2.3: no other active admin holds `attendance.approve`, the gross change is at most
+  ₹5,000.00 either way, also with the day's earlier self-approved corrections added, and nothing new becomes
+  payable), it is `SELF_APPROVED` at once and applied in this same
+  call ("What approving a correction does", below): the answer carries `correction.posted`. Otherwise it is
+  `PENDING`, and the day stays paid as it was until a checker approves it. A pending correction holds nothing
+  (§2.2), and billing day never approves it (AS-17).
+
+```jsonc
+// POST /api/v1/admin/attendance/assignments/a1111111-.../days/2026-12-01/corrections
+{ "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z", "overtimeMinutes": 0,
+  "reason": "The worker stayed until 18:00 to finish the order.", "fingerprint": "7c4a8d09ca37..." }
+
+// → 200: waiting for a checker
+{ "success": true, "data": {
+    "approval": { "id": "b5555555-...", "attendanceId": "c5555555-...", "subject": "CORRECTION",
+                  "status": "PENDING",
+                  "requestedBy": { "id": "uuid", "name": "Priya Sharma", "userType": "ADMIN" },
+                  "requestedAt": "2026-12-25T05:40:00Z", "overdue": false },
+    "vacancyApplicationId": "a1111111-...", "vacancyId": "uuid", "companyId": "uuid", "workerId": "uuid",
+    "workerCode": "W-10234", "workerName": "Asha Devi", "attendanceDate": "2026-12-01",
+    "attendanceStatus": "PRESENT", "entryMethod": "MANUAL",
+    "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T11:30:00Z",   // the day as it is now
+    "checkOutPrefilled": false,
+    "correction": {
+      "reason": "The worker stayed until 18:00 to finish the order.",
+      "corrected": { "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z",
+                     "overtimeMinutes": 0, "absent": false },
+      "prior": { "status": "PRESENT", "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T11:30:00Z",
+                 "overtimeMinutes": 0, "absent": false },
+      "previewGrossChange": 88.888889, "previewNetChange": 88.888889,
+      "previewFingerprint": "7c4a8d09ca37...", "dayAgeDays": 24
+      // posted: left out while it waits
+    }
+} }
+```
+
+| Code | HTTP | Why |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | As the preview, plus `fingerprint` missing or not 64 lower-case hexadecimal characters. |
+| `MALFORMED_REQUEST` | 400 | No body, or not valid JSON. |
+| `RESOURCE_NOT_FOUND` | 404 | Unknown `assignmentId`. |
+| `BUSINESS_RULE_VIOLATION` | 422 | As the preview. |
+| `CONFLICT` | 409 | The amounts changed since the preview whose `fingerprint` you sent. |
+
+#### GET `/api/v1/admin/attendance/approvals/{approvalId}/correction-preview`
+
+**Permission:** `attendance.approve`
+
+Path var `approvalId` — the correction request's id (`approval.id` in the queue).
+
+**Response:** `ApiResponse<AttendanceCorrectionPreviewResponse>` (§3.9) — a fresh preview of the request's
+facts against the day as it stands now, in the same shape as the maker's. **Status: 200 OK.** Writes nothing.
+`selfApproval` is `{ "willSelfApprove": false }` (`waitsBecause` left out): you approve it. Approve with this
+preview's `fingerprint` (§4.7). Its amounts can differ from the maker's (`correction.previewGrossChange`), for
+example when a month was released in between: only the fresh one can be approved.
+
+Refused, in this order:
+1. Unknown `approvalId` → 404 "Attendance request not found".
+2. A request that isn't a correction → 422 "Only a correction request has a correction preview."
+3. One no longer pending (decided, cancelled, or replaced by a newer correction) → 422 "This correction is no
+   longer waiting for a decision."
+4. The day changed since the submit, so the request no longer applies → 422, with the preview's texts (its
+   items 5, 6 and 8 to 10): a paid leave day, the facts' shape (a Piece Rate day with no units to keep, say), a
+   face-verified punch it would change, overtime minutes outside the limits, another request of the day
+   waiting. A first entry's checks and "nothing changes" aren't checked again: the facts passed them at the
+   submit.
+5. Payroll's own refusals → 422 (the preview's item 12).
+
+It doesn't check who asks: the maker may look too, but approve refuses them (§2.3).
+
+| Code | HTTP | Why |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | A malformed `approvalId`. |
+| `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
+| `BUSINESS_RULE_VIOLATION` | 422 | Not a correction; no longer pending; the day changed so the request no longer applies; payroll's own refusals. |
+
+#### What approving a correction does
+
+A checker's approve (§4.7) and a self-approved submit do the same, in one transaction, in this order (plan §18
+AS-56, AS-59 to AS-61). A refusal on the way rolls everything back.
+
+1. The request is checked again against the day as it stands now (the checker's preview, item 4).
+2. The corrected facts are written to the day:
+   - a worked day gets its check-in and check-out, status `PRESENT`, and the overtime minutes the corrected
+     times record (by the check-out rule). A changed time is marked as entered by hand: `entryMethod` becomes
+     `MANUAL` (also on an `ONLINE_PUNCH` day whose face-verified time it keeps) and `recordedBy` the maker
+     (AS-60). `checkOutPrefilled` is kept: a day that was a forgotten check-out stays capped at its limit for every
+     later correction too (AS-47). A correction that changes only the units or the overtime minutes keeps the entry
+     method;
+   - changed Piece Rate units: the day's `unitsCompleted`, and a decided `UNITS` decision;
+   - Manual overtime mode, when the corrected times record overtime: a decided `OVERTIME` decision for the
+     recorded minutes, approved for the correction's minutes, or rejected with "Corrected to no overtime: " and
+     the reason when they are 0 (the day's current one is kept when it already says exactly that). Otherwise
+     (Auto mode, or no overtime recorded) the day's `OVERTIME` decision is retired, and the recorded minutes are
+     paid as after any check-out;
+   - a week-off newly worked in Manual week-off mode opens a `WEEK_OFF_WORK` request, self-approved by the rule
+     a manual entry uses (§2.3); otherwise it waits in the queue, and its extra credit follows its approval;
+   - "absent": the day becomes the absence (or `WEEK_OFF`) the preview showed, loses its times, recorded
+     overtime and units, and its current decisions are retired except `WEEK_OFF_WORK` (AS-52). A Salary
+     week-off corrected to absent keeps its paid day off and loses only its week-off work (AS-38). The uniform's
+     first free unlock is never taken back (AS-52).
+
+   The new decided decisions have the maker as `requestedBy` and the approver as `decidedBy` (§2.2).
+3. The request becomes `APPROVED` with you as `decidedBy` (a self-approved one is already `SELF_APPROVED`).
+4. Payroll posts the difference with the reviewed `fingerprint`: one `CORRECTION` credit per credit whose
+   amounts change, in its month and state (AS-6, AS-7), and an audit record with the reason, the maker, the
+   approver, whether it was self-approved, and a short change summary (AS-61). Examples: "Check-out 17:00 →
+   18:00", "Check-out 17:00 → 18:00; overtime 0 → 60 min", "Marked absent (was 09:00–17:00)", "Marked as an
+   unworked week-off (was 09:00–17:00)", "Worked 09:00–17:00 (was an unworked week-off)", "Units 40 → 44"
+   (times in India time; "Facts unchanged" when nothing changed). Amounts that changed since the preview give
+   `409 CONFLICT`, and nothing is written. A negative `RELEASED` correction is recorded "to recover"
+   (`toRecover`), never paid (AS-10). A day forfeited by a failed unpaid trial gets no correction credit: only
+   its attendance changes, and the preview lists it in `notCorrected` (AS-15, AS-54).
+5. One attendance adjustment per changed field (AS-59): `check_in_at`, `check_out_at` (times as ISO instants),
+   `status`, `units_completed`, `overtime_minutes` (the units and minutes the day pays); a missing value is
+   written `none`. `changedBy` is the approver (the maker when self-approved) and `reason` the correction's
+   reason. Read them with `GET /{attendanceId}/history` (§4.2).
+6. The day is offered to payroll again when it is final, so a credit type the day newly needs
+   (`newCreditTypes`: overtime that a later check-out first earns, say) is made by the normal crediting moments
+   later, in its own month and state (AS-33). This is skipped when payroll left a forfeited credit as it was.
+7. The assignment's settled mark moves back to the day before (§2.4). A day corrected to `ABSENT_UNEXCUSED` is
+   checked against the auto-exit (`AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row ends the assignment), as
+   after a rejected manual entry.
+
+Nobody is notified yet (AS-18).
+
+```jsonc
+// 1. the checker's fresh preview
+// GET /api/v1/admin/attendance/approvals/b5555555-.../correction-preview
+// → 200: as the §3.9 example, with "selfApproval": { "willSelfApprove": false }
+
+// 2. approve with its fingerprint
+// POST /api/v1/admin/attendance/approvals/b5555555-.../approve
+{ "fingerprint": "7c4a8d09ca37..." }
+
+// → 200: the queue item, now APPROVED, the day as corrected, and what payroll posted
+{ "success": true, "data": {
+    "approval": { "id": "b5555555-...", "attendanceId": "c5555555-...", "subject": "CORRECTION",
+                  "status": "APPROVED",
+                  "requestedBy": { "id": "uuid", "name": "Priya Sharma", "userType": "ADMIN" },
+                  "requestedAt": "2026-12-25T05:40:00Z",
+                  "decidedBy": { "id": "uuid", "name": "Arjun Mehta", "userType": "ADMIN" },
+                  "decidedAt": "2026-12-25T06:10:00Z", "overdue": false },
+    "attendanceDate": "2026-12-01", "attendanceStatus": "PRESENT", "entryMethod": "MANUAL",
+    "checkInAt": "2026-12-01T03:30:00Z", "checkOutAt": "2026-12-01T12:30:00Z",
+    "correction": { /* as in §3.8, with "posted" */ }
+    // the other queue-item fields as in the submit example
+} }
+
+// the fingerprint of an older preview (December was released in between, say) → 409; nothing is written
+{ "success": false, "error": { "code": "CONFLICT",
+    "message": "The amounts changed since they were reviewed (the month was released, or another change reached this day). Review the correction again.",
+    "timestamp": "2026-12-25T06:10:00Z", "traceId": "..." } }
+```
+
+---
+
 ## 5. Enum & state-machine reference
 
 | Enum | Values | Where it's used |
 |---|---|---|
-| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` | `status` on every attendance row (`attendanceStatus` in a queue item). Check-in and manual entry produce `PRESENT`. `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` are written by the absence close-out, which (since payroll step 1f) runs as the first step of the payroll sweep (§4.6; every night at 01:00 since step 1h-4, §2.5), and since step 1h-2 by a rejected manual entry (§4.7). `WEEK_OFF` (since step 1h-3, §2.4) is written only by a manual entry rejected on one of the assignment's week-off days: an unworked week-off, never an absence. `ON_LEAVE_PAID` is never written by anything today. Only `PRESENT` rows earn pay for work; a Salary week-off, with no row or a `WEEK_OFF` row, is paid as a day off by the sweep (§4.6). |
-| `EntryMethod` | `ONLINE_PUNCH`, `MANUAL`, `SYSTEM_DERIVED` | `entryMethod`. `ONLINE_PUNCH` is never overwritten (preserved even by forgotten-checkout, §4.2; a manual entry can't replace it); `MANUAL` is re-stamped on every manual entry and stays on a rejected one; `SYSTEM_DERIVED` marks the absence rows the close-out writes (first step of the payroll sweep, §4.6). |
-| `ApprovalSubject` | `MANUAL_ENTRY`, `FORGOTTEN_CHECKOUT`, `LATE_ARRIVAL`, `NORMAL_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `UNITS` | `approval.subject` — what a decision is about (§2.2). The first four hold the day; only `FORGOTTEN_CHECKOUT` can't be rejected. Replaces the old `ApprovalReason` enum. |
-| `ApprovalStatus` | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` | `approval.status` (§2.2). `PENDING` → `APPROVED` / `SELF_APPROVED` / `REJECTED` / `SYSTEM_APPROVED` (written since step 1h-4 by the billing-day approvals: a request still pending from an earlier month, approved as it stands, `decidedBy` "System", §2.2); `PENDING` → `CANCELLED` when retired before anyone decided it (replaced by a newer request, or no longer applying — §2.2); a decided status never changes again. The old `NOT_REQUIRED` / `PENDING_APPROVAL` values are gone — a day that needs nothing simply has `approvals: []`. (Payroll deductions keep their own, unrelated approval status, `docs/payroll-api.md`.) |
+| `AttendanceStatus` | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` | `status` on every attendance row (`attendanceStatus` in a queue item). Check-in and manual entry produce `PRESENT`. `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` are written by the absence close-out, which (since payroll step 1f) runs as the first step of the payroll sweep (§4.6; every night at 01:00 since step 1h-4, §2.5), and since step 1h-2 by a rejected manual entry (§4.7), and since step 2a-2 by a correction to absent (§4.8). `WEEK_OFF` (since step 1h-3, §2.4) is written by a manual entry rejected on one of the assignment's week-off days and, since step 2a-2, by a correction (a worked week-off corrected to absent, or the row a correction request creates for a credited Salary week-off with no row, §4.8): an unworked week-off, never an absence. `ON_LEAVE_PAID` is never written by anything today. Only `PRESENT` rows earn pay for work; a Salary week-off, with no row or a `WEEK_OFF` row, is paid as a day off by the sweep (§4.6). |
+| `EntryMethod` | `ONLINE_PUNCH`, `MANUAL`, `SYSTEM_DERIVED` | `entryMethod`. `ONLINE_PUNCH` is never overwritten by a manual entry or the forgotten-checkout flag (§4.2); since step 2a-2 an approved correction that changes a time stamps `MANUAL`, also on an `ONLINE_PUNCH` row whose face-verified time it keeps (§4.8, AS-60); `MANUAL` is re-stamped on every manual entry and stays on a rejected one; `SYSTEM_DERIVED` marks the absence rows the close-out writes (first step of the payroll sweep, §4.6). |
+| `ApprovalSubject` | `MANUAL_ENTRY`, `FORGOTTEN_CHECKOUT`, `LATE_ARRIVAL`, `NORMAL_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `UNITS`, `CORRECTION` (since step 2a-2) | `approval.subject` — what a decision is about (§2.2). The first four hold the day; `CORRECTION` (a correction of a day already credited to payroll, §4.8) holds nothing, and is never approved by the system or in bulk. Only `FORGOTTEN_CHECKOUT` can't be rejected. Replaces the old `ApprovalReason` enum. |
+| `ApprovalStatus` | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` | `approval.status` (§2.2). `PENDING` → `APPROVED` / `SELF_APPROVED` / `REJECTED` / `SYSTEM_APPROVED` (written since step 1h-4 by the billing-day approvals: a request still pending from an earlier month, approved as it stands, `decidedBy` "System", §2.2; never on a `CORRECTION`, since step 2a-2); `PENDING` → `CANCELLED` when retired before anyone decided it (replaced by a newer request, or no longer applying — §2.2); a decided status never changes again. The old `NOT_REQUIRED` / `PENDING_APPROVAL` values are gone — a day that needs nothing simply has `approvals: []`. (Payroll deductions keep their own, unrelated approval status, `docs/payroll-api.md`.) |
 | `ApprovalMode` | `AUTO`, `MANUAL` | `lateArrivalApprovalMode` / `overtimeApprovalMode` / `weekOffWorkApprovalMode` / `normalDayApprovalMode` on the company setting (§4.1). Platform default `AUTO`, except overtime `MANUAL` (since step 1h-2). |
 | `LeaveApplicationStatus` | `PENDING`, `APPROVED`, `REJECTED`, `SILENTLY_APPROVED` | `status` on a leave application. `SILENTLY_APPROVED` is kept distinct from `APPROVED` so the ledger can always tell an explicit decision apart from "nobody ever looked at it". Since step 1h-4 the nightly job writes it at 01:00 for every application still `PENDING` whose leave date has passed, with no `decidedBy` / `decidedAt` (§4.5). |
 
@@ -2113,7 +2698,9 @@ different places — reported exactly as found, not assumed either way:
   `GET /reports/monthly` (§4.4) — one shape, no split, since every field (the current `approvals` included) is
   cheap to batch-resolve once per page/range. `LeaveApplicationResponse` likewise backs `POST /` (create),
   `POST /decide`, **and** `GET /` (list) — a three-way share, for the identical "cheap per page, not per row"
-  reason. `AttendanceApprovalQueueItemResponse` backs the queue list **and** the approve/reject answers (§4.7).
+  reason. `AttendanceApprovalQueueItemResponse` backs the queue list **and** the approve/reject answers (§4.7),
+  and since step 2a-2 the correction submit's answer too (§4.8). `AttendanceCorrectionPreviewResponse` (§3.9)
+  backs both correction previews, the maker's and the checker's.
 - **One decision shape everywhere:** `AttendanceApprovalResponse` is the decision in `approvals` (check-in,
   check-out, `GET /{id}`, report rows), in `ManualAttendanceResponse.approvalHistory`, and as `approval` in a
   queue item.
@@ -2173,10 +2760,9 @@ different places — reported exactly as found, not assumed either way:
    mark the field required. Always send `true` or `false`. Confirm whether the error should name the field (a
    boxed `@NotNull Boolean`, as the payroll deduction decide has, answers `400 VALIDATION_ERROR` naming
    `approved`).
-7. **`AttendanceAdjustment.reason` is always empty.** The one code path that logs an adjustment (an approver
-   moving a forgotten check-out's time, §4.7) has no reason field to fill it from — the column and the response
-   field both exist, but there is currently no way to actually supply a reason through any endpoint in this
-   module.
+7. **Partly resolved in step 2a-2: `AttendanceAdjustment.reason`.** An approved correction's adjustments carry
+   the correction's reason (§4.8). The other code path that logs an adjustment (an approver moving a forgotten
+   check-out's time, §4.7) still has no reason field to fill it from, so its `reason` stays empty.
 8. **The permission-catalog seeding of `attendance.view` is split across two migrations** written
    concurrently (one explicitly skips re-inserting it because it discovered the other migration already
    does) — flagged in that migration's own comment as needing explicit confirmation it was resolved
@@ -2221,8 +2807,8 @@ different places — reported exactly as found, not assumed either way:
     report row, and the `row` of a day's detail — says whether a day is locked, but `AttendanceResponse`
     (check-in, check-out, `GET /{id}`) and the queue item (`AttendanceApprovalQueueItemResponse`) don't carry
     it, so a queue screen can't hide Approve / Reject up front on a credited day: it shows the `DAY_CREDITED`
-    message instead (only overtime and week-off work can still be decided there). Confirm whether the queue item
-    should carry it.
+    message instead (only overtime, week-off work and, since step 2a-2, correction requests can still be decided
+    there). Confirm whether the queue item should carry it.
 18. **Known limits of credits on events (step 1h-3, plan §18 AP-1, AP-4, AP-8):**
     - the answer of the request that makes a day final still says `credited: false`: the credit is made
       moments after it is saved, so re-fetch the day to show the lock;
@@ -2244,3 +2830,22 @@ different places — reported exactly as found, not assumed either way:
     applications after their date: a day that isn't a working day, or that the worker worked, has no absence to
     fill, and a part-day balance can't fill a whole day. Known limit: an EL day drawn by an approval made in
     advance is kept even if the worker then works that day. Confirm both with the owner.
+20. **Resolved in step 2a-2: changing a day already credited to payroll** (plan §18 AS-43 to AS-66). A
+    correction request (§4.8) changes a credited day's times, units or Manual-mode overtime minutes, or marks it
+    absent; a second admin approves it with the fingerprint of a fresh preview, and payroll posts the difference
+    as `CORRECTION` credits. Known limits:
+    - new pay types (`newCreditTypes`: overtime a later check-out first earns, say) aren't priced in the
+      preview: normal crediting makes them after the approval (AS-33), so the checker approves without seeing
+      their amount, and a correction that makes one is never self-approved (§2.3);
+    - nobody is notified of a correction (AS-18): it is data only until the notifications work;
+    - there is no age limit: any credited day can be corrected, however old (AS-19; a limit may come with the
+      lawyer's answer on record keeping);
+    - a correction that lowers pay already released is recorded "to recover" (`toRecover`), and no money moves
+      until the wallet exists (AS-10);
+    - refused until later steps: a day with a festival work credit (AS-37, until festival pay exists) and a day
+      whose statutory rules changed after it was paid (AS-29, until step 2a-3's arrears).
+21. **A correction's `reason` is counted before trimming over HTTP (step 2a-2).** The request's
+    `@Size(max = 500)` counts the reason as sent, spaces at either end included, while the service and the
+    reject reason (§4.7) count it after trimming. So a reason of 500 characters plus a trailing newline is
+    refused on a correction and accepted on a rejection. Confirm whether the correction should count it after
+    trimming too.

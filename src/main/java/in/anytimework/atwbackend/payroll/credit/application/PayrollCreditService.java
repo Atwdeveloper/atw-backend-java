@@ -39,6 +39,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -47,12 +48,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Real payroll credits on the new engine (plan §5, §16 step 1f): attendance hands over one day at a time (a day that
@@ -95,6 +98,11 @@ import java.util.UUID;
  * lines may be negative the running totals take the released lines signed, netted per row and never below zero
  * ({@link RunningTotals.Month#applySigned}); a forfeit ends it too.</p>
  *
+ * <p><b>Month net</b> (plan §18 AS-62): a day's new credits and a trial's release end with {@link MonthNetCheck}, which
+ * raises or resolves the worker's MONTH_NET_NEGATIVE for each payroll month they changed, in the same transaction and
+ * without a lock of its own. A release that can't take part of its lines off a month's running totals also raises
+ * RELEASE_SHORTFALL (AS-63).</p>
+ *
  * <p><b>Concurrency</b>: the ONE global lock order (plan §18 AP-6; attendance's {@code CreditedDayLock} holds the
  * same text): the assignment's day lock (attendance) -> the attendance row (FOR UPDATE) -> its attendance_approval
  * rows -> payroll's assignment advisory lock -> the assignment's exit marker ({@code payroll_exit_release}, read or
@@ -125,6 +133,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private static final String SYSTEM_AUDITOR = "system";
     /** Keeps a worker's lock key apart from an assignment's (both are folded UUIDs). */
     private static final long WORKER_LOCK_SALT = 0x5741474553L;
+    private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
 
     private final PayrollCreditRepository credits;
     private final PayrollCreditEarningRepository earnings;
@@ -135,6 +144,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private final PayrollExitReleaseRepository exitReleases;
     private final CreditDeductions deductions;
     private final PayrollAnomalyRepository anomalies;
+    private final MonthNetCheck monthNetCheck;
     private final StatutoryRateReader statutoryRates;
     private final Clock clock;
 
@@ -142,7 +152,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                          PayrollCreditStatutoryRepository statutoryLines, CreditRulesLoader rulesLoader,
                          RunningTotals runningTotals, PayrollMonths payrollMonths,
                          PayrollExitReleaseRepository exitReleases, CreditDeductions deductions,
-                         PayrollAnomalyRepository anomalies, StatutoryRateReader statutoryRates, Clock clock) {
+                         PayrollAnomalyRepository anomalies, MonthNetCheck monthNetCheck,
+                         StatutoryRateReader statutoryRates, Clock clock) {
         this.credits = credits;
         this.earnings = earnings;
         this.statutoryLines = statutoryLines;
@@ -152,6 +163,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.exitReleases = exitReleases;
         this.deductions = deductions;
         this.anomalies = anomalies;
+        this.monthNetCheck = monthNetCheck;
         this.statutoryRates = statutoryRates;
         this.clock = clock;
     }
@@ -189,7 +201,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
      * worked out again, so a repeat is safe, and a day sent again once its overtime or week-off work is decided gets
      * only that extra credit (spec §3.3). The credits count in the payroll month picked for the work date and start in
      * the money state of the start rule (see the class Javadoc); a day with nothing left to make takes no month lock
-     * and reads no exit marker.
+     * and reads no exit marker. Last, the worker's payroll month is checked for a net below zero (plan §18 AS-62,
+     * {@link MonthNetCheck}), unless every credit saved is HELD.
      *
      * @return how many credits were saved
      * @throws BusinessRuleException    when a rule the day needs is missing, or the engine can't work the day out
@@ -235,7 +248,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
 
         // One moment for all the day's credits: a credit that starts RELEASED is released at it.
         Instant writtenAt = clock.instant();
-        int created = 0;
+        List<PayrollCredit> saved = new ArrayList<>();
         boolean anyEpf = false;
         boolean anyEsic = false;
         for (CreditType type : todo) {
@@ -282,12 +295,14 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             raiseCreditAnomalies(credit, applied);
             anyEpf |= savedCategories.contains(EPF);
             anyEsic |= savedCategories.contains(ESIC);
-            created++;
+            saved.add(credit);
         }
-        if (created > 0) {
+        if (!saved.isEmpty()) {
             raiseWorkerAnomalies(request, rules, anyEpf, anyEsic);
+            // The payroll month's net (AS-62), once the day's credits are saved: the last step, after every lock.
+            monthNetCheck.checkPosted(saved);
         }
-        return created;
+        return saved.size();
     }
 
     /**
@@ -300,8 +315,10 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
      * assignment's exit marker (read once, under the assignment lock) covers the credit's own day, else PENDING.
      *
      * <p>The HELD credits include any HELD corrections (plan §18 AS), whose lines may be negative: the lines are
-     * applied signed, netted per row so the order of the credits never matters, and a total never goes below zero
-     * (a shortfall is logged).</p>
+     * applied signed, netted per row so the order of the credits never matters, and a total never goes below zero.
+     * A shortfall is logged and raised as RELEASE_SHORTFALL on the first credit released into that month, naming the
+     * components and amounts (plan §18 AS-63). Last, each month released into is checked for a net below zero (AS-62,
+     * {@link MonthNetCheck}).</p>
      */
     @Override
     @Transactional
@@ -352,15 +369,19 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                 if (!shortfall.isEmpty()) {
                     // Only a HELD correction's negative lines can do this: paid in a later month than its original,
                     // it is released into another month than the original, alone (plan §18 AS-27, AS-39). Its
-                    // snapshot can't change any more, so the log names the credits.
+                    // snapshot can't change any more, so the log names the credits, and the worklist keeps the
+                    // lasting record (AS-63).
                     List<UUID> released = entry.getValue().stream().map(PayrollCredit::getId).toList();
                     log.warn("Releasing credits {} into {} for worker {} could not take {} off the running totals"
                             + " (they stay at zero)", released, target.month(), workerId, shortfall);
+                    raiseReleaseShortfall(entry.getValue(), target.month(), shortfall, linesByCredit);
                 }
             }
             entry.getValue().forEach(c -> c.release(target.month(), target.earningsClosed(),
                     exit.map(m -> m.coversDay(c.getCreditDate())).orElse(false), releasedAt));
         }
+        // Each month released into (AS-62), oldest first: the last step, after every lock.
+        monthNetCheck.checkPosted(held);
     }
 
     /**
@@ -510,16 +531,59 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
 
     private void raiseCreditAnomalies(PayrollCredit credit, CreditDeductions.Applied applied) {
         if (applied.capped()) {
-            anomalies.save(new PayrollAnomaly(credit.getWorkerId(), credit.getCompanyId(), credit.getId(),
-                    PayrollAnomalyType.DEDUCTION_CAPPED, clock.instant(), "Requested deductions of "
+            raiseOnCredit(credit, PayrollAnomalyType.DEDUCTION_CAPPED, "Requested deductions of "
                     + PayText.inr(applied.requested()) + " capped to " + PayText.inr(applied.applied()) + " by the "
-                    + applied.wallText() + "."));
+                    + applied.wallText() + ".");
         }
         if (credit.getNetAmount().signum() < 0) {
-            anomalies.save(new PayrollAnomaly(credit.getWorkerId(), credit.getCompanyId(), credit.getId(),
-                    PayrollAnomalyType.NEGATIVE_NET, clock.instant(), "Net amount for this credit is negative: "
-                    + PayText.inr(credit.getNetAmount())));
+            raiseOnCredit(credit, PayrollAnomalyType.NEGATIVE_NET, "Net amount for this credit is negative: "
+                    + PayText.inr(credit.getNetAmount()));
         }
+    }
+
+    /**
+     * RELEASE_SHORTFALL (plan §18 AS-63, the lasting record of AS-39): a trial's release couldn't take part of the
+     * released lines' amounts off a month's running totals, which stay at zero. Raised on the first credit released
+     * into the month, naming each component with the amount it couldn't take off (the names come from the rate rows the
+     * released lines point at; this path is rare, so it reads them only here). Only an amount shortfall is raised: the
+     * running total's {@code baseUsed} is kept for information and feeds no figure, so a component that fell short only
+     * on its wages (a capped line's refund carries wages and no amount) stays in the caller's WARN log alone, and
+     * nothing is raised when every component is such a case (the 2a-2 review: the text showed it as "₹0.00").
+     */
+    private void raiseReleaseShortfall(List<PayrollCredit> released, YearMonth month,
+                                       Map<UUID, PayrollRunningTotal.Shortfall> allShortfalls,
+                                       Map<UUID, List<PayrollCreditStatutory>> linesByCredit) {
+        Map<UUID, PayrollRunningTotal.Shortfall> shortfall = new LinkedHashMap<>();
+        allShortfalls.forEach((componentId, s) -> {
+            if (s.amount().signum() != 0) {
+                shortfall.put(componentId, s);
+            }
+        });
+        if (shortfall.isEmpty()) {
+            return;
+        }
+        List<UUID> rateIds = released.stream()
+                .flatMap(c -> linesByCredit.getOrDefault(c.getId(), List.of()).stream())
+                .filter(l -> shortfall.containsKey(l.getStatutoryComponentId()))
+                .map(PayrollCreditStatutory::getStatutoryComponentRateId)
+                .distinct()
+                .toList();
+        Map<UUID, String> names = new HashMap<>();
+        statutoryRates.details(rateIds).values()
+                .forEach(rate -> names.putIfAbsent(rate.statutoryComponentId(), rate.name()));
+        String components = shortfall.entrySet().stream()
+                .map(e -> names.getOrDefault(e.getKey(), "statutory component " + e.getKey()) + ": "
+                        + PayText.inr(e.getValue().amount()))
+                .collect(Collectors.joining(", "));
+        raiseOnCredit(released.get(0), PayrollAnomalyType.RELEASE_SHORTFALL, "Releasing " + released.size()
+                + " trial credit(s) into " + MONTH_NAME.format(month) + " couldn't take " + components
+                + " off the month's running totals; they stay at zero. Check that month's PF/ESIC figures.");
+    }
+
+    /** Raises a credit-level anomaly on {@code credit} (its worker and company), its details cut to fit. */
+    private void raiseOnCredit(PayrollCredit credit, PayrollAnomalyType type, String details) {
+        anomalies.save(new PayrollAnomaly(credit.getWorkerId(), credit.getCompanyId(), credit.getId(), type,
+                clock.instant(), PayrollAnomaly.fitText(details)));
     }
 
     /** The worker's data gaps payroll noticed (AI-17), each raised once until it's resolved. */
