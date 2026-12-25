@@ -43,8 +43,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  *   <li>{@code payroll_credit.payroll_month} (plan §18 AP-2): a required date, always the 1st of a month and never
  *       before the month the day was worked in (two CHECKs), with the two indexes the pay slip and the month close /
  *       salary sheet / ECR read by (V82 reversed the second to (payroll_month, company_id), see
- *       {@code SalaryMoneyMigrationIntegrationTest}); the work-date indexes and the one-credit-per-day-and-type index
- *       stay.</li>
+ *       {@code SalaryMoneyMigrationIntegrationTest}); the work-date indexes stay, and so does the
+ *       one-credit-per-day-and-type index (V83 left corrections out of it, see
+ *       {@code CorrectionMigrationIntegrationTest}).</li>
  *   <li>{@code attendance_pay_progress} (plan §18 AP-5, the settled mark): one row per assignment (a unique
  *       constraint, which the mark's upsert relies on), going with its assignment ({@code ON DELETE CASCADE}: derived
  *       progress, not financial history).</li>
@@ -153,7 +154,9 @@ class CreditsOnEventsMigrationIntegrationTest {
      * ESIC file read one company's payroll month, by the index V82 (step 1i) put in place of V79's
      * {@code idx_payroll_credit_company_payroll_month}: the same two columns the other way round, so one month's
      * companies are read by it too. The earning calendar (worker, work date), the admin credit list (company, work
-     * date) and the one-credit-per-assignment-day-and-type index V79 keeps are still there.
+     * date) and the one-credit-per-assignment-day-and-type index V79 keeps are still there; V83 (step 2a-1) made the
+     * last one partial (corrections are left out, as a day may be corrected more than once) and added the plain
+     * (assignment, date) index for the reads by assignment.
      */
     @Test
     void thePayrollMonthIndexesExist_andTheWorkDateIndexesAreKept() {
@@ -169,7 +172,12 @@ class CreditsOnEventsMigrationIntegrationTest {
         assertThat(indexDefinition("idx_payroll_credit_company_date")).singleElement().asString()
                 .endsWith("(company_id, credit_date)");
         assertThat(indexDefinition("uq_payroll_credit_app_date_type")).singleElement().asString()
-                .startsWith("CREATE UNIQUE INDEX ").endsWith("(vacancy_application_id, credit_date, credit_type)");
+                .startsWith("CREATE UNIQUE INDEX ")
+                .contains("payroll_credit USING btree (vacancy_application_id, credit_date, credit_type) WHERE ")
+                .contains("'CORRECTION'");
+        assertThat(indexDefinition("idx_payroll_credit_app_date")).singleElement().asString()
+                .startsWith("CREATE INDEX ")
+                .endsWith("payroll_credit USING btree (vacancy_application_id, credit_date)");
     }
 
     // ============================================================================ attendance_pay_progress

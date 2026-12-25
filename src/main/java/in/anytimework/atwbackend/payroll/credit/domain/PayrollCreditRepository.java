@@ -23,11 +23,21 @@ import java.util.UUID;
  * <p><b>Payroll months</b> are passed as their 1st day, like the column. <b>Indexes</b> (plan §18 AR-16):
  * {@code idx_payroll_credit_payroll_month_company} (payroll_month, company_id) serves one company's month and one
  * month's companies; the partial {@code idx_payroll_credit_pending} (same columns, {@code WHERE status = 'PENDING'})
- * serves the reads of what still waits, so those queries spell {@code status = 'PENDING'} as a literal.</p>
+ * serves the reads of what still waits, so those queries spell {@code status = 'PENDING'} as a literal.
+ * {@code idx_payroll_credit_app_date} (vacancy_application_id, credit_date) serves every read by assignment (plan
+ * §18 AS): the partial unique index {@code uq_payroll_credit_app_date_type}, which leaves corrections out, can only
+ * serve a query that spells {@code credit_type <> 'CORRECTION'}, and none of these does.</p>
+ *
+ * <p><b>Corrections</b> (plan §18 AS) are credits too, so every read here sees them with their originals: a day's
+ * credits, the credited days, the HELD and PENDING credits of an assignment, and the month totals (a correction's
+ * amounts are signed, so the sums are what is owed).</p>
  */
 public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UUID>, JpaSpecificationExecutor<PayrollCredit> {
 
-    /** The credit types an assignment already has on a day (the sweep never makes the same type twice). */
+    /**
+     * The credit types an assignment already has on a day (the sweep never makes the same type twice; a CORRECTION in
+     * the list is never one the sweep makes). Uses {@code idx_payroll_credit_app_date}.
+     */
     @Query("select c.creditType from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId "
             + "and c.creditDate = :creditDate")
     List<CreditType> findCreditTypes(@Param("vacancyApplicationId") UUID vacancyApplicationId,
@@ -35,19 +45,31 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
 
     /**
      * Whether an assignment has any credit on a day, of any type and in any status: such a day is credited and its
-     * attendance is locked (plan §18 AJ-16). Uses {@code uq_payroll_credit_app_date_type}.
+     * attendance is locked (plan §18 AJ-16). A correction keeps its original's day, so it never credits a day on its
+     * own. Uses {@code idx_payroll_credit_app_date}.
      */
     boolean existsByVacancyApplicationIdAndCreditDate(UUID vacancyApplicationId, LocalDate creditDate);
 
     /**
      * The credited days of some assignments between two dates (both included), one row per (assignment, date) however
-     * many credits the day has: any type, any status. Uses {@code uq_payroll_credit_app_date_type}.
+     * many credits the day has: any type, any status. Uses {@code idx_payroll_credit_app_date}.
      */
     @Query("select distinct new in.anytimework.atwbackend.payroll.credit.domain.CreditedDay(c.vacancyApplicationId, "
             + "c.creditDate) from PayrollCredit c where c.vacancyApplicationId in :vacancyApplicationIds "
             + "and c.creditDate between :from and :to")
     List<CreditedDay> findCreditedDays(@Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds,
                                        @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /**
+     * One assignment's day chain (plan §18 AS): every credit of the day, the originals and their corrections, of any
+     * type and in any status, oldest first (ties by id, so the order is the same on every read). What is already posted
+     * for an original is the original plus its corrections ({@link PayrollCredit#getCorrectsCreditId()}); the credits
+     * of one correction header are those with its {@link PayrollCredit#getPayrollCorrectionId()}. Uses
+     * {@code idx_payroll_credit_app_date}.
+     */
+    @Query("select c from PayrollCredit c where c.vacancyApplicationId = :assignmentId and c.creditDate = :date "
+            + "order by c.createdAt asc, c.id asc")
+    List<PayrollCredit> findDayChain(@Param("assignmentId") UUID assignmentId, @Param("date") LocalDate date);
 
     /**
      * Serialises payroll writes for one assignment until the transaction ends ({@code pg_advisory_xact_lock}): two
@@ -287,7 +309,8 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
 
         /**
          * The number of distinct credit (work) dates (a worked week-off's two credits count as one day). A late day
-         * paid in this month counts too, so it can be more than the days of the month.
+         * paid in this month counts too, and so does the work date of a correction paid in this month (plan §18 AS), so
+         * it can be more than the days of the month.
          */
         Long getCreditDays();
 

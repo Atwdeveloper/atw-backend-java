@@ -9,16 +9,27 @@ package in.anytimework.atwbackend.payroll.domain;
  *       ({@code worker.application.lookup.WorkerLookupService#payrollProfile}) at the time a credit was
  *       computed for them. Worker-level, not credit-level - {@link PayrollAnomaly#getPayrollCreditId()} is
  *       null for these two and for {@link #MISSING_DOB} (see that field's own Javadoc).</li>
- *   <li>{@link #NEGATIVE_NET} - this specific credit's own {@code netAmount} computed below zero.</li>
+ *   <li>{@link #NEGATIVE_NET} - this specific credit's own {@code netAmount} computed below zero. Never
+ *       raised for a correction credit: its amounts are changes, and a negative change is how a correction
+ *       takes money back (plan §18 AS).</li>
  *   <li>{@link #DEDUCTION_CAPPED} - this specific credit's requested facility deductions exceeded the
  *       minimum-wage wall or the 50%-of-wages wall (Sec 9.1 step 3), so less than the full requested
  *       amount was actually applied.</li>
+ *   <li>{@link #CORRECTION_LIMITED} - a correction credit's statutory increase was cut because the worker's
+ *       month had already reached the row's monthly wage ceiling (plan §18 AS), so less was deducted than the
+ *       corrected day alone would take. The correction's statutory line says how much and why.</li>
+ *   <li>{@link #DEDUCTION_OVER_WALL} - after a correction lowered a day's pay, the deductions already taken
+ *       on that day no longer fit the minimum-wage wall or the 50%-of-wages wall (plan §18 AS). Deductions are
+ *       never refunded automatically: an admin decides.</li>
  * </ul>
+ * Every kind but the three worker-level ones names its credit: the table's
+ * {@code chk_payroll_anomaly_credit_required_for_type} refuses one without.
  *
  * <p>The spec's own second named example, "ESIC breach", is not a distinct detectable condition this
  * phase: ESIC is modeled as UNCAPPED per this codebase's own already-reviewed precedent (see
  * {@code PayrollCreditService}'s own Javadoc) - there is no ceiling to "breach". Purely internal to the
- * payroll module - no {@code @NamedInterface}.</p>
+ * payroll module - no {@code @NamedInterface}. Stored as text in {@code payroll_anomaly.anomaly_type}
+ * (VARCHAR(20), no list of values in the database), so a name is at most 20 characters.</p>
  */
 public enum PayrollAnomalyType {
     MISSING_UAN,
@@ -26,5 +37,9 @@ public enum PayrollAnomalyType {
     /** Worker-level (no credit): no date of birth on file, so the statutory age rules (e.g. EPS stops at 58) used 0. */
     MISSING_DOB,
     NEGATIVE_NET,
-    DEDUCTION_CAPPED
+    DEDUCTION_CAPPED,
+    /** A correction credit's statutory increase was cut by the month's wage ceiling (see the class Javadoc). */
+    CORRECTION_LIMITED,
+    /** After a correction, a day's deductions no longer fit the walls; nothing is refunded automatically. */
+    DEDUCTION_OVER_WALL
 }

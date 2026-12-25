@@ -56,7 +56,8 @@ import static org.awaitility.Awaitility.await;
 /**
  * Builds and removes the data of attendance's Salary release integration tests (payroll redesign step 1i):
  * {@code ExitReleaseIntegrationTest} and {@code NightlySalaryReleaseIntegrationTest}. Shaped like payroll's
- * {@code CreditTestFixture} (package-private in {@code payroll.credit}, so not usable from here).
+ * {@code CreditTestFixture}, which was written for payroll's own tests (step 2a-1 made part of it public for the
+ * correction replay test).
  *
  * <p><b>What it creates, and how.</b> A company, a worker and a published vacancy with the worker directly assigned go
  * through the real services an admin uses. Only what a real service always stamps with "today" is then moved with plain

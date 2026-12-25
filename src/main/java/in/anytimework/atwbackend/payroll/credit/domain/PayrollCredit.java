@@ -21,21 +21,22 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * One payroll credit (plan §5, §9.5): one (assignment, day, {@link CreditType}) earning worked out by the engine. The
- * pay itself is in the lines ({@link PayrollCreditEarning}, {@link PayrollCreditStatutory}, and the deduction lines);
- * this row keeps who, when, the totals, the money state, and the versions it used so it can always be explained later
- * (spec §0.2): the vacancy's lock period (which leads to the company's values), the Pay Structure version, the minimum
- * wage rate, and a JSON snapshot of the settings and facts.
+ * One payroll credit (plan §5, §9.5): one (assignment, day, {@link CreditType}) earning worked out by the engine, or a
+ * correction of one (see below). The pay itself is in the lines ({@link PayrollCreditEarning},
+ * {@link PayrollCreditStatutory}, and the deduction lines); this row keeps who, when, the totals, the money state, and
+ * the versions it used so it can always be explained later (spec §0.2): the vacancy's lock period (which leads to the
+ * company's values), the Pay Structure version, the minimum wage rate, and a JSON snapshot of the settings and facts.
  *
  * <p>{@code workerId}/{@code companyId} are copied from the assignment when the credit is made, so reports never join
  * across modules. Amounts keep 6 decimals: spec §9.1 says daily figures are kept to the paisa and rounded once at month
  * end, per worker, upward (the reports do that).</p>
  *
  * <p><b>Two dates</b> (plan §18 AJ-17, AL-9). {@code creditDate} is the day worked: it decides the rates, minimum wage,
- * settings and terms, and is part of the "one credit per assignment, day and type" key. {@code payrollMonth} is the
- * month the credit is paid in: the work month, or the first later month that isn't fully closed when the work month
- * already was when the credit was made (or released from HELD). The pay slip, salary sheet, ECR/ESIC file, month
- * release and the monthly running totals go by the payroll month. It is never before the work month.</p>
+ * settings and terms, and is part of the "one credit per assignment, day and type" key (which leaves corrections out: a
+ * day may be corrected more than once, plan §18 AS). {@code payrollMonth} is the month the credit is paid in: the
+ * work month, or the first later month that isn't fully closed when the work month already was when the credit was
+ * made (or released from HELD). The pay slip, salary sheet, ECR/ESIC file, month release and the monthly running
+ * totals go by the payroll month. It is never before the work month.</p>
  *
  * <p><b>Money state</b> (plan §18 AJ-19 to AJ-21, AR-1 to AR-3). The status is the credit's money state
  * ({@link PayrollCreditStatus}); a month's own stage lives only on {@code payroll_month_close}. A new credit, and a
@@ -46,6 +47,16 @@ import java.util.UUID;
  * month's state), so a PENDING credit only ever sits in a month that hasn't been released. A PENDING credit is
  * released later by a bulk UPDATE ({@code PayrollCreditRepository#releasePendingOfMonth},
  * {@code #releasePendingOfAssignment}), which also moves the row's version on.</p>
+ *
+ * <p><b>Corrections</b> (plan §18 AS; TRD TR-PAY-01, spec §0.4, §9.5). A saved credit and its lines are never updated
+ * or worked out again. When a credited day's facts change, each of the day's credits whose amounts change gets a new
+ * {@link CreditType#CORRECTION} credit ({@link #correction}): it copies the original's assignment, day, trial label and
+ * versions, points at the original ({@code correctsCreditId}) and at its {@link PayrollCorrection} header
+ * ({@code payrollCorrectionId}), and carries the change: what the day should pay minus what is already posted for that
+ * original, so its amounts may be negative. It takes no deductions. It starts by the same rule as any credit: HELD when
+ * the original is (an unpaid trial not decided yet), else RELEASED at once for Daily, Hourly and Piece Rate, and for
+ * Salary RELEASED at the exit when the exit marker covers the day, else PENDING. A forfeited credit is never
+ * corrected.</p>
  *
  * <p>Written once; afterwards only the status, its release time and kind, and (on release from HELD) the payroll month
  * change. The vacancy type it was paid under never changes.</p>
@@ -164,23 +175,40 @@ public class PayrollCredit extends BaseEntity {
     @Column(name = "release_kind", length = 20)
     private ReleaseKind releaseKind;
 
-    /** The credit a {@link CreditType#CORRECTION} fixes (Phase 2). */
+    /**
+     * The original credit a {@link CreditType#CORRECTION} credit corrects (never another correction); empty on every
+     * other credit (a CHECK holds it).
+     */
     @Column(name = "corrects_credit_id", updatable = false)
     private UUID correctsCreditId;
+
+    /**
+     * The {@link PayrollCorrection} header a {@link CreditType#CORRECTION} credit was posted under; empty on every
+     * other credit (a CHECK holds it).
+     */
+    @Column(name = "payroll_correction_id", updatable = false)
+    private UUID payrollCorrectionId;
 
     protected PayrollCredit() {
         // required by JPA
     }
 
     /**
-     * A new credit. A held draft starts {@link PayrollCreditStatus#HELD} (its month and exit flags don't matter yet:
-     * they are worked out again when it is released); any other starts by {@link #releaseKindFor}: RELEASED at
-     * {@link Draft#at()} with that kind, or PENDING.
+     * A new original credit. A held draft starts {@link PayrollCreditStatus#HELD} (its month and exit flags don't
+     * matter yet: they are worked out again when it is released); any other starts by {@link #releaseKindFor}: RELEASED
+     * at {@link Draft#at()} with that kind, or PENDING. A correction credit is made by {@link #correction} instead,
+     * which also sets its two links.
      *
      * @throws NullPointerException     when a required value is missing (its name is the message)
-     * @throws IllegalArgumentException when the payroll month is before the month the day was worked
+     * @throws IllegalArgumentException when the draft is a {@link CreditType#CORRECTION}, or the payroll month is
+     *                                  before the month the day was worked
      */
     public PayrollCredit(Draft d) {
+        this(requireOriginal(d), null, null);
+    }
+
+    /** Every credit is built here: the original's two links are empty, a correction's are both set. */
+    private PayrollCredit(Draft d, UUID correctsCreditId, UUID payrollCorrectionId) {
         Objects.requireNonNull(d, "draft");
         this.vacancyApplicationId = Objects.requireNonNull(d.vacancyApplicationId(), "vacancyApplicationId");
         this.workerId = Objects.requireNonNull(d.workerId(), "workerId");
@@ -212,6 +240,86 @@ public class PayrollCredit extends BaseEntity {
             Optional<ReleaseKind> kind = releaseKindFor(vacancyType, d.monthEarningsClosed(), d.exitReleased());
             payIn(kind, releaseTime(kind, d.at()));
         }
+        this.correctsCreditId = correctsCreditId;
+        this.payrollCorrectionId = payrollCorrectionId;
+    }
+
+    /**
+     * A correction of a saved original credit (plan §18 AS): the change the corrected day makes to it. It copies the
+     * original's assignment, worker, company, attendance row, work date, trial label, vacancy type and versions (the
+     * lock period, the Pay Structure version and the minimum wage rate: a correction is worked out with exactly the
+     * inputs the original used), and links to the original and to the header it is posted under.
+     *
+     * <ul>
+     *   <li><b>Amounts</b> are the changes, each either sign, kept to 6 decimals. The net is worked out the same way as
+     *       on every credit: gross − worker statutory − funds. A correction takes no deductions (0), and has no
+     *       overtime minutes (an overtime correction's minutes are in its snapshot).</li>
+     *   <li><b>Money state</b>, by the start rule: HELD when {@code held} (the original is HELD: an unpaid trial not
+     *       decided yet; the correction is released or forfeited with the trial); else RELEASED at once for Daily,
+     *       Hourly and Piece Rate; for Salary RELEASED at the exit when {@code exitReleased}, else PENDING. Never
+     *       RELEASED with its month: a correction is only ever paid in a month that isn't released yet.</li>
+     * </ul>
+     *
+     * @param original            the saved credit being corrected: not a correction, not forfeited
+     * @param payrollCorrectionId the header the correction is posted under
+     * @param payrollMonth        the month it is paid in: the original's payroll month while that isn't released, else
+     *                            the first later month that isn't (never before the work month)
+     * @param amounts             the changes
+     * @param settingsSnapshot    the correction's snapshot (JSON): the corrected facts and what the change was worked
+     *                            out from
+     * @param held                whether to save it HELD; must be exactly whether the original is HELD
+     * @param exitReleased        whether the assignment's exit marker covers the day (only Salary pay waits for it)
+     * @param at                  when the correction is written: a correction that starts RELEASED is released at it
+     * @throws NullPointerException     when a required value is missing (its name is the message)
+     * @throws IllegalArgumentException when the original isn't saved yet, is itself a correction, is forfeited, or
+     *                                  {@code held} doesn't match it; or when the payroll month is before the month the
+     *                                  day was worked
+     */
+    public static PayrollCredit correction(PayrollCredit original, UUID payrollCorrectionId, YearMonth payrollMonth,
+                                           CorrectionAmounts amounts, String settingsSnapshot, boolean held,
+                                           boolean exitReleased, Instant at) {
+        Objects.requireNonNull(original, "original");
+        Objects.requireNonNull(payrollCorrectionId, "payrollCorrectionId");
+        Objects.requireNonNull(amounts, "amounts");
+        if (original.getId() == null) {
+            throw new IllegalArgumentException("Only a saved credit can be corrected: the original has no id yet");
+        }
+        if (original.isCorrection()) {
+            throw new IllegalArgumentException("A correction corrects an original credit, never another correction: "
+                    + "credit " + original.getId() + " is a correction");
+        }
+        if (original.getStatus() == PayrollCreditStatus.FORFEITED) {
+            throw new IllegalArgumentException("A forfeited credit is never corrected: credit " + original.getId()
+                    + " belongs to a failed unpaid trial");
+        }
+        if (held != (original.getStatus() == PayrollCreditStatus.HELD)) {
+            throw new IllegalArgumentException("A correction is HELD exactly when the credit it corrects is: credit "
+                    + original.getId() + " is " + original.getStatus());
+        }
+        // Read through the getters, never the fields: a lazily loaded original is a proxy whose fields stay empty.
+        Draft draft = new Draft(original.getVacancyApplicationId(), original.getWorkerId(), original.getCompanyId(),
+                original.getAttendanceId(), original.getCreditDate(), payrollMonth, CreditType.CORRECTION,
+                original.isTrial(), original.getVacancyPayStructureId(), original.getPayStructureVersionId(),
+                original.getMinimumWageRateId(), settingsSnapshot, amounts.grossAmount(),
+                amounts.workerStatutoryTotal(), amounts.companyStatutoryTotal(), amounts.fundTotal(), BigDecimal.ZERO,
+                amounts.minWageTopUp(), amounts.belowMinimumWage(), null, original.getVacancyType(), held, false,
+                exitReleased, at);
+        return new PayrollCredit(draft, original.getId(), payrollCorrectionId);
+    }
+
+    /** Whether this is a {@link CreditType#CORRECTION} credit, linked to the credit it corrects and to its header. */
+    public boolean isCorrection() {
+        return getCreditType() == CreditType.CORRECTION;
+    }
+
+    /** A draft for the public constructor, which makes original credits only (a correction needs its two links). */
+    private static Draft requireOriginal(Draft d) {
+        Objects.requireNonNull(d, "draft");
+        if (d.creditType() == CreditType.CORRECTION) {
+            throw new IllegalArgumentException("A correction credit is made with PayrollCredit.correction, which links "
+                    + "it to the credit it corrects and to its correction header");
+        }
+        return d;
     }
 
     /**
@@ -286,7 +394,8 @@ public class PayrollCredit extends BaseEntity {
      * HELD → payable: the unpaid trial this credit waited on has passed. It moves into {@code payrollMonth}, the first
      * month from its own payroll month on that isn't fully closed (the credit writer picks it under the month lock),
      * and then starts by the same rule as a new credit ({@link #releaseKindFor}): RELEASED at {@code at}, or PENDING.
-     * Nothing changes when a check fails.
+     * Nothing changes when a check fails. A HELD correction is released this same way, with its trial's other HELD
+     * credits (plan §18 AS).
      *
      * @param monthEarningsClosed whether {@code payrollMonth} is already released (its earnings are closed)
      * @param exitReleased        whether the assignment's exit marker covers this credit's day
@@ -322,6 +431,8 @@ public class PayrollCredit extends BaseEntity {
      *
      * @param creditDate          the day worked
      * @param payrollMonth        the month the credit is paid in: the work month or a later one (never earlier)
+     * @param creditType          the kind of credit; never {@link CreditType#CORRECTION} for the public constructor
+     *                            (a correction is made with {@link PayrollCredit#correction})
      * @param vacancyType         the vacancy type the credit is paid under (the request's): only Salary pay waits
      * @param held                whether to save it HELD (an unpaid trial whose outcome isn't known yet) instead of
      *                            payable; the next three components are then ignored
@@ -339,5 +450,23 @@ public class PayrollCredit extends BaseEntity {
                         BigDecimal minWageTopUp, boolean belowMinimumWage, Integer overtimeMinutes,
                         PayStructureType vacancyType, boolean held, boolean monthEarningsClosed, boolean exitReleased,
                         Instant at) {
+    }
+
+    /**
+     * The money a correction credit carries ({@link #correction}): each value is the change against what is already
+     * posted for the original credit, so any of them may be negative. Every total is the sum of the correction's own
+     * lines (its arrears earning lines and correction statutory lines), as on every credit.
+     *
+     * @param grossAmount           the change in gross: every arrears earning line added up
+     * @param workerStatutoryTotal  the change in the worker's statutory (the correction lines the worker pays)
+     * @param companyStatutoryTotal the change in the company's statutory (the lines the company pays)
+     * @param fundTotal             the change in the part paid into funds (the arrears lines sent to a fund)
+     * @param minWageTopUp          the change in the minimum-wage top-up
+     * @param belowMinimumWage      whether the corrected day earns less than the minimum wage before any top-up (the
+     *                              engine's "low day" for the corrected facts)
+     */
+    public record CorrectionAmounts(BigDecimal grossAmount, BigDecimal workerStatutoryTotal,
+                                    BigDecimal companyStatutoryTotal, BigDecimal fundTotal, BigDecimal minWageTopUp,
+                                    boolean belowMinimumWage) {
     }
 }

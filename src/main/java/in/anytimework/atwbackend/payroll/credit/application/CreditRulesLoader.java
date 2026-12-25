@@ -92,24 +92,64 @@ class CreditRulesLoader {
         int age = profile.dateOfBirth() == null ? 0 : StatutoryAge.forRules(profile.dateOfBirth(), date);
         StatutoryEligibilityService.Result decided = eligibility.decide(request.workerId(), date, law.law());
         BigDecimal hours = type == PayStructureType.SALARY ? null : hours(request);
-        BigDecimal units = null;
-        if (type == PayStructureType.PIECE_RATE) {
-            units = request.day().unitsCompleted();
-            if (units == null) {
-                throw new BusinessRuleException("The units for " + PayText.date(date) + " aren't approved yet.");
-            }
-        }
-        BigDecimal overtimeHours = request.day().overtimeMinutes() == null ? BigDecimal.ZERO
-                : BigDecimal.valueOf(request.day().overtimeMinutes()).divide(SIXTY, PayCalculator.MC).stripTrailingZeros();
-        boolean worked = request.day().kind() == DayKind.WORKED;
-        BigDecimal share = worked ? request.shift().share(request.day().minutesInShift()) : BigDecimal.ONE;
-        // A Salary day has a worked shift only when the worker was there for some of it (a week-off worked after the
-        // shift ended is paid like a day off, with no shift Extra Pay).
-        boolean shiftWorked = worked && request.day().minutesInShift() > 0;
+        BigDecimal units = type == PayStructureType.PIECE_RATE ? pieceRateUnits(request.day()) : null;
         return new CreditRules(request, terms, law, engine, monthDays, minimumWage.rate().id(),
-                minimumWage.rate().minDailyRate(), profile, age, decided, hours, units, overtimeHours,
+                minimumWage.rate().minDailyRate(), profile, age, decided, hours, units,
+                overtimeHours(request.day().overtimeMinutes()),
                 window.overlaps(request.shift().start(), request.shift().end()), date.lengthOfMonth(),
-                shiftWorked ? 1 : 0, share, objectMapper);
+                workedShifts(request.day()), dayShare(request), objectMapper);
+    }
+
+    // ---- the day's facts as the engine takes them -------------------------------------------------------------------
+    // The ONE place each formula lives: a new credit (load) and a correction's target (CreditReplayLoader, plan §18 AS)
+    // both use them, so a corrected day is worked out exactly the way the day itself would have been.
+
+    /**
+     * The units a Piece Rate day is paid for: its approved units (0 when they were rejected).
+     *
+     * @throws BusinessRuleException when the day's units aren't decided yet
+     */
+    static BigDecimal pieceRateUnits(PayrollIngestionRequest.Day day) {
+        if (day.unitsCompleted() == null) {
+            throw new BusinessRuleException("The units for " + PayText.date(day.date()) + " aren't approved yet.");
+        }
+        return day.unitsCompleted();
+    }
+
+    /** Approved overtime minutes as hours, exactly (minutes ÷ 60); none counts as 0. */
+    static BigDecimal overtimeHours(Integer overtimeMinutes) {
+        return overtimeMinutes == null ? BigDecimal.ZERO
+                : BigDecimal.valueOf(overtimeMinutes).divide(SIXTY, PayCalculator.MC).stripTrailingZeros();
+    }
+
+    /**
+     * The day's share of the shift (plan §18 AJ-8): a worked day's minutes inside the shift over the shift's span; a
+     * paid day off is a whole day (1). An absence earns nothing for its time, so nothing asks for its share.
+     */
+    static BigDecimal dayShare(PayrollIngestionRequest request) {
+        return request.day().kind() == DayKind.WORKED ? request.shift().share(request.day().minutesInShift())
+                : BigDecimal.ONE;
+    }
+
+    /**
+     * The worked shifts of a Salary day: 1 only when the worker was there for some of the shift (a week-off worked
+     * after the shift ended is paid like a day off, with no shift Extra Pay), else 0.
+     */
+    static int workedShifts(PayrollIngestionRequest.Day day) {
+        return day.kind() == DayKind.WORKED && day.minutesInShift() > 0 ? 1 : 0;
+    }
+
+    /**
+     * The share one credit of a day pays: the day's share, except an overtime credit (per hour on the whole day's rate)
+     * and a Salary week-off's own day (a week-off is paid whole whether or not the worker came, plan §18 AI-3, so
+     * working part of it never pays less than staying home; only its Week-off Work credit follows the share). Both
+     * are 1.
+     */
+    static BigDecimal shareOf(CreditKind kind, boolean weekOff, BigDecimal dayShare) {
+        if (kind == CreditKind.OVERTIME || (kind == CreditKind.SALARY_DAY && weekOff)) {
+            return BigDecimal.ONE;
+        }
+        return dayShare;
     }
 
     /**
@@ -175,17 +215,9 @@ class CreditRulesLoader {
             return Optional.ofNullable(law.rateIdByComponentId().get(statutoryComponentId));
         }
 
-        /**
-         * The share a credit of this day pays: the day's share, except an overtime credit (per hour on the whole day's
-         * rate) and a Salary week-off's own day (a week-off is paid whole whether or not the worker came, plan §18 AI-3,
-         * so working part of it never pays less than staying home; only its Week-off Work credit follows the share).
-         * Both are 1.
-         */
+        /** The share a credit of this day pays ({@link CreditRulesLoader#shareOf(CreditKind, boolean, BigDecimal)}). */
         BigDecimal shareOf(CreditKind kind) {
-            if (kind == CreditKind.OVERTIME || (kind == CreditKind.SALARY_DAY && request.day().weekOff())) {
-                return BigDecimal.ONE;
-            }
-            return share;
+            return CreditRulesLoader.shareOf(kind, request.day().weekOff(), share);
         }
 
         /** The credit's snapshot as JSON (plan §18 AI-20). */

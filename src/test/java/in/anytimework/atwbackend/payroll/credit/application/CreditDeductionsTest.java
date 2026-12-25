@@ -143,6 +143,45 @@ class CreditDeductionsTest {
         verify(deductionLookup).claimOneTime(advance.deductionId());
     }
 
+    // ---- how far the walls reach, for a correction (plan §18 AS, Q13) -------------------------------------------
+
+    @Test
+    void maxAllowedOn_isTheMinimumWageWall_whenItIsTheLowerOne() {
+        assertThat(creditDeductions.maxAllowedOn(DATE, WAGES, FLOOR)).isEqualByComparingTo("17.00");
+        assertThat(creditDeductions.wallTextOn(DATE)).isEqualTo("minimum-wage/50%-of-wages wall");
+        verifyNoInteractions(deductionLookup, lines);
+    }
+
+    @Test
+    void maxAllowedOn_withTheMinimumWageWallOff_isTheFiftyPercentWall() {
+        when(settings.getChoice(PayrollSettingKey.MIN_WAGE_WALL, DATE)).thenReturn("OFF");
+
+        assertThat(creditDeductions.maxAllowedOn(DATE, WAGES, FLOOR)).isEqualByComparingTo("150");
+        assertThat(creditDeductions.wallTextOn(DATE)).isEqualTo("50%-of-wages wall");
+    }
+
+    @Test
+    void maxAllowedOn_isNeverBelowZero() {
+        // Wages under the minimum wage, and a day that no longer pays anything (a correction to an absence).
+        assertThat(creditDeductions.maxAllowedOn(DATE, new BigDecimal("280"), FLOOR)).isEqualByComparingTo("0");
+        assertThat(creditDeductions.maxAllowedOn(DATE, BigDecimal.ZERO, BigDecimal.ZERO)).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void maxAllowedOn_isExactlyWhatTakeLetsThrough() {
+        // The same arithmetic: what take applies is what was asked, cut to maxAllowedOn.
+        BigDecimal[][] cases = {{new BigDecimal("300.00"), FLOOR}, {new BigDecimal("1000"), FLOOR},
+                {new BigDecimal("123.456789"), new BigDecimal("100")}, {new BigDecimal("50"), FLOOR}};
+        active(recurring("Canteen", "200"));
+        for (BigDecimal[] c : cases) {
+            CreditDeductions.Applied applied = creditDeductions.take(WORKER, COMPANY, DATE, c[0], c[1]);
+
+            assertThat(applied.applied()).as("wages %s, floor %s", c[0], c[1])
+                    .isEqualByComparingTo(applied.requested().min(creditDeductions.maxAllowedOn(DATE, c[0], c[1])));
+            assertThat(applied.wallText()).isEqualTo(creditDeductions.wallTextOn(DATE));
+        }
+    }
+
     // ---- which deductions count ---------------------------------------------------------------------------------
 
     @Test

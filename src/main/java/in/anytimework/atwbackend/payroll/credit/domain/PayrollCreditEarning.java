@@ -12,6 +12,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -21,6 +22,10 @@ import java.util.UUID;
  * (spec §9.1: daily figures to the paisa, rounded once at month end). The component's name is not copied: it lives on
  * the credit's Pay Structure version ({@code pay_structure_component}), which never changes once active. Written once,
  * never edited.
+ *
+ * <p>An original credit has {@link EarningLineKind#COMPONENT} lines ({@link #component}), never negative; a correction
+ * credit has {@link EarningLineKind#ARREARS} lines ({@link #arrears}), the change on one component, either sign
+ * (plan §18 AS).</p>
  */
 @Getter
 @Entity
@@ -76,5 +81,30 @@ public class PayrollCreditEarning extends BaseEntity {
         return new PayrollCreditEarning(payrollCreditId, Objects.requireNonNull(line.componentId(), "componentId"),
                 EarningLineKind.COMPONENT, line.section(), line.insidePayRate(), line.extraPayPart(), line.goesTo(),
                 line.amount());
+    }
+
+    /**
+     * A correction credit's change on one component ({@link EarningLineKind#ARREARS}; plan §18 AS): what the component
+     * should pay on the corrected day minus what is already posted for it, so it may be negative. The section, the
+     * place in the pay rate and the destination are the component line's own, so reports total the change with the
+     * component. The amount is kept to 6 decimals, like the column, so the line in memory is exactly the line saved.
+     *
+     * @param payComponentId the component (an arrears line always names one: reports total by component)
+     * @param amount         the change, either sign
+     * @throws NullPointerException     when a required value is missing (its name is the message)
+     * @throws IllegalArgumentException when the change is zero at 6 decimals: a component whose amount doesn't change
+     *                                  gets no line
+     */
+    public static PayrollCreditEarning arrears(UUID payrollCreditId, UUID payComponentId, PaySection section,
+                                               boolean insidePayRate, boolean extraPayPart, PayDestination goesTo,
+                                               BigDecimal amount) {
+        Objects.requireNonNull(payComponentId, "payComponentId");
+        BigDecimal change = Objects.requireNonNull(amount, "amount").setScale(6, RoundingMode.HALF_UP);
+        if (change.signum() == 0) {
+            throw new IllegalArgumentException("An arrears line carries a change, so it can't be zero (component "
+                    + payComponentId + ")");
+        }
+        return new PayrollCreditEarning(payrollCreditId, payComponentId, EarningLineKind.ARREARS, section,
+                insidePayRate, extraPayPart, goesTo, change);
     }
 }
