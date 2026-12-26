@@ -12,13 +12,13 @@ import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.masterdata.api.admin.AdminDesignationController;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
@@ -114,7 +114,7 @@ class AdminVacancyControllerIntegrationTest {
     @Autowired
     private SkillCategoryService skillCategoryService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private AdminVacancyPayTermsController payTermsController;
     @Autowired
@@ -209,7 +209,7 @@ class AdminVacancyControllerIntegrationTest {
 
     /** Always a fresh (stateId, skillCategoryId) pair in the caller - a fixed effectiveFrom literal is therefore always collision-safe, same reasoning as MinimumWageRateAdminIntegrationTest. */
     private void createMinimumWageRate(UUID stateId, UUID skillCategoryId, BigDecimal minDailyRate) {
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, minDailyRate, LocalDate.of(2020, 1, 1)));
+        minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateId, skillCategoryId, minDailyRate, LocalDate.of(2020, 1, 1)));
     }
 
     private record CompanyFixture(UUID companyId, UUID addressId, UUID stateId) {

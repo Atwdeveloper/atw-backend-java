@@ -102,8 +102,14 @@ public class AdminStatutoryController {
             changes in plain words, the warnings, and every row worked out on a sample monthly base \
             (`sampleMonthlyBase`, default 10000) before and after - e.g. switching off Admin Charges saves the \
             company ₹50 a month on ₹10,000. The sample is simple: no age rules, no 50% add-back, no caps across \
-            companies. Counts of affected vacancies, workers and companies are not built yet: they come with \
-            Phase 2's impact previews and notices to companies.""")
+            companies.
+
+            `impact` says who and what the change touches: the running vacancies (published, ending on or after \
+            the change's date) whose Pay Structure and designation have the category switched on, their workers \
+            assigned today and their companies (the top 10 by workers); `statutoryMoney`, the monthly money \
+            worked out from last month's credits (each row's amount × new rate ÷ old rate, moved when Paid by \
+            changes; what it leaves out is listed in `notEstimated`); and for a late notice `alreadyCredited`, the \
+            credits already made from its date. Saving the change emails the owner of each company counted.""")
     public ApiResponse<StatutoryPreviewResponse> preview(
             @PathVariable UUID id,
             @Parameter(description = "Monthly base for the sample (above 0). Default 10000.")
@@ -131,7 +137,10 @@ public class AdminStatutoryController {
             A late notice that only changes rates gets arrears: right after the save, payroll posts one \
             correction credit per credit already made for its dates (saved base × the rate difference), and \
             checks again every night; any other change to credits already made is settled by hand (the \
-            warning says which, and `GET /api/v1/admin/payroll/late-notices` shows the progress).""")
+            warning says which, and `GET /api/v1/admin/payroll/late-notices` shows the progress).
+
+            Right after the save, the owner of each company with a running vacancy the change touches is emailed \
+            (a late notice too); `GET /api/v1/admin/payroll/change-notices` shows who was told.""")
     public ApiResponse<StatutoryChangeResponse> changeFromDate(@PathVariable UUID id,
                                                                @Valid @RequestBody StatutoryVersionRequest request) {
         return ApiResponse.ok(StatutoryChangeResponse.from(statutoryService.changeFromDate(id, toProposal(request))));
@@ -144,7 +153,8 @@ public class AdminStatutoryController {
 
             Only a change whose date is still ahead, and never the category's only version. The version is kept \
             with `status: CANCELLED` (audit trail) and its date is free again. A version already in force can't \
-            be cancelled - replace it with a newer change.""")
+            be cancelled - replace it with a newer change. The companies that were emailed about the change are \
+            told it is withdrawn.""")
     public ApiResponse<StatutoryChangeResponse> cancel(@PathVariable UUID id, @PathVariable UUID versionId) {
         return ApiResponse.ok(StatutoryChangeResponse.from(statutoryService.cancelFutureVersion(id, versionId)));
     }

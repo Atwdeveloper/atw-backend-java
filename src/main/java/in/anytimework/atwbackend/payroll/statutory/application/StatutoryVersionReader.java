@@ -84,6 +84,22 @@ public class StatutoryVersionReader {
     public record LateNoticeWithNeighbours(LateNotice notice, StatutoryVersionView previous, LocalDate nextLiveDate) {
     }
 
+    /**
+     * A statutory version as payroll's change notices tell it (payroll redesign step 2d): the version with its category,
+     * and what it changes in plain lines.
+     *
+     * @param version the version (any status) with every row and its category
+     * @param changes what it changes against the live version it replaced ({@link #previousLive}), worded by
+     *                {@link StatutoryChangeDescriber}; for a category's first version, each of its rows. Empty when it
+     *                changes nothing
+     */
+    public record VersionChange(LateNotice version, List<String> changes) {
+
+        public VersionChange {
+            changes = List.copyOf(changes);
+        }
+    }
+
     /** One version (any status) with its rows and its category; empty when no version has this id. */
     public Optional<LateNotice> version(UUID versionId) {
         return versions.findById(versionId).map(v -> {
@@ -182,6 +198,22 @@ public class StatutoryVersionReader {
                 .map(v -> nextDateAfter(liveOfCategory(v.getStatutoryCategoryId()), v.getEffectiveFrom()));
     }
 
+    /**
+     * One version (any status) with its category and what it changes against the live version it replaced, in plain
+     * lines (the change notices, step 2d); empty when no version has this id. A cancelled version is compared with the
+     * live version before its date, like a live one.
+     */
+    public Optional<VersionChange> versionChange(UUID versionId) {
+        Optional<LateNotice> found = version(versionId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        StatutoryVersionView previous = previousLive(versionId).orElse(null);
+        List<String> changes = StatutoryChangeDescriber.describe(previous == null ? null : snapshotOf(previous),
+                snapshotOf(found.get().version()));
+        return Optional.of(new VersionChange(found.get(), changes));
+    }
+
     /** The identities of every statutory row the category has ever had (any version). */
     public Set<UUID> componentIds(UUID categoryId) {
         return components.findByStatutoryCategoryId(categoryId).stream()
@@ -235,6 +267,16 @@ public class StatutoryVersionReader {
         return categories.findAllById(shown.stream().map(StatutoryCategoryVersion::getStatutoryCategoryId)
                         .distinct().toList()).stream()
                 .collect(Collectors.toMap(StatutoryCategory::getId, Function.identity()));
+    }
+
+    /** A saved version as the plain value {@link StatutoryChangeDescriber} compares (its rows in display order). */
+    private static StatutorySnapshot snapshotOf(StatutoryVersionView view) {
+        List<StatutorySnapshot.Row> rows = view.rows().stream()
+                .map(r -> new StatutorySnapshot.Row(r.componentId(), r.name(), r.paidBy(), r.reportField(), r.active(),
+                        r.ratePercent(), r.wageCeiling(), r.stopAtAge(), r.moveToComponentId(), r.rounding()))
+                .toList();
+        return new StatutorySnapshot(view.categoryActive(), view.eligibilityRule(), view.wageLimit(),
+                view.eligibilityPeriod(), view.applyFiftyPercentRule(), rows);
     }
 
     private static LateNotice lateNotice(StatutoryCategoryVersion v, Map<UUID, StatutoryCategory> categoryById,

@@ -571,7 +571,7 @@ public class VacancyService {
     }
 
     /** The vacancy as payroll's quote needs it; {@code VacancyType} and {@code PayStructureType} share constant names. */
-    private static VacancyPayFacts toPayFacts(Vacancy vacancy) {
+    static VacancyPayFacts toPayFacts(Vacancy vacancy) {
         return new VacancyPayFacts(payType(vacancy.getVacancyType()), vacancy.getCompanyId(),
                 vacancy.getCompanyAddressId(), vacancy.getDesignationId(), vacancy.getPayRate(),
                 vacancy.getShiftStartTime(), vacancy.getShiftEndTime(), vacancy.getLunchDurationMinutes(),

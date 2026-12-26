@@ -1,6 +1,11 @@
 package in.anytimework.atwbackend.payroll.settings.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactService;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.SettingImpactScope;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.engine.CancellationCompensation;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.engine.SalaryMonth;
@@ -19,6 +24,7 @@ import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,6 +54,13 @@ import java.util.UUID;
  * <p><b>Transactions:</b> reads are read-only. Each write is one transaction that first takes the settings advisory
  * lock, so two Super Admins changing settings at once run one after the other and the cross-row checks (one live row
  * per date, the grace period's minimum ≤ default ≤ maximum on every date) stay correct. Rows are never edited.</p>
+ *
+ * <p><b>Impact and notices to companies</b> (payroll redesign step 2d): the preview also counts the running vacancies,
+ * workers and companies the change reaches ({@link ChangeImpactService#settingPreview}, by the setting's
+ * {@link SettingImpactScope}). Scheduling a change of a setting that reaches running vacancies publishes
+ * {@link PayrollChangeSavedEvent}, and cancelling one {@link PayrollChangeWithdrawnEvent}, in the same transaction;
+ * payroll's change notices email the companies after it commits. A setting of scope NONE (used only for new Pay
+ * Structures, new vacancies or internal checks) publishes nothing.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -73,16 +86,21 @@ public class PayrollSettingService {
     private final PayrollSettingReader reader;
     private final AdminActorLookupService adminActorLookup;
     private final OvertimeReachWarnings overtimeReachWarnings;
+    private final ChangeImpactService impacts;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public PayrollSettingService(PayrollSettingRepository settings, PayrollSettingValues values,
                                  PayrollSettingReader reader, AdminActorLookupService adminActorLookup,
-                                 OvertimeReachWarnings overtimeReachWarnings, Clock clock) {
+                                 OvertimeReachWarnings overtimeReachWarnings, ChangeImpactService impacts,
+                                 ApplicationEventPublisher events, Clock clock) {
         this.settings = settings;
         this.values = values;
         this.reader = reader;
         this.adminActorLookup = adminActorLookup;
         this.overtimeReachWarnings = overtimeReachWarnings;
+        this.impacts = impacts;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -110,8 +128,9 @@ public class PayrollSettingService {
 
     /**
      * The impact preview: runs the same checks as {@link #schedule} except the reason (422 with the problems), then
-     * says in plain words what changes, with a worked example where the mockup has one, and lists the warnings
-     * {@link #schedule} would give ({@link OvertimeReachWarnings}). Saves nothing.
+     * says in plain words what changes, with a worked example where the mockup has one, lists the warnings
+     * {@link #schedule} would give ({@link OvertimeReachWarnings}), and counts the running vacancies, workers and
+     * companies the change reaches ({@link ChangeImpactService#settingPreview}, step 2d). Saves nothing.
      */
     public PayrollSettingPreviewView preview(ScheduleSettingChangeCommand command) {
         Evaluation evaluation = evaluate(command, false);
@@ -124,7 +143,8 @@ public class PayrollSettingService {
         return new PayrollSettingPreviewView(key, command.effectiveFrom(),
                 evaluation.before() == null ? null : values.apiValue(evaluation.before()), before,
                 values.apiValue(evaluation.value()), after, text,
-                overtimeReachWarnings.warnings(key, evaluation.value(), evaluation.before(), command.effectiveFrom()));
+                overtimeReachWarnings.warnings(key, evaluation.value(), evaluation.before(), command.effectiveFrom()),
+                impacts.settingPreview(key, evaluation.before(), evaluation.value(), command.effectiveFrom()));
     }
 
     // ================================================================================================== writes
@@ -132,7 +152,9 @@ public class PayrollSettingService {
     /**
      * "Schedule a change": a new row for {@code key} from a future date, with a reason. Its warnings never block: a
      * lower forgotten check-out cut-off or a higher earliest check-in that leaves published vacancies with overtime that
-     * can never be recorded is named ({@link OvertimeReachWarnings}, plan §18 AO-Q2's reverse case).
+     * can never be recorded is named ({@link OvertimeReachWarnings}, plan §18 AO-Q2's reverse case). When the setting
+     * reaches running vacancies ({@link SettingImpactScope#notifiesCompanies()}), it publishes
+     * {@link PayrollChangeSavedEvent} in this transaction, so their companies are emailed once it commits (step 2d).
      */
     @Transactional
     public PayrollSettingChangeResult schedule(ScheduleSettingChangeCommand command) {
@@ -144,14 +166,21 @@ public class PayrollSettingService {
         PayrollSettingValues.Columns columns = values.encode(evaluation.value());
         PayrollSetting row = new PayrollSetting(command.key(), columns.number(), columns.text(), columns.json(),
                 command.effectiveFrom(), PayText.cleanName(command.reason()));
-        settings.save(row);
+        PayrollSetting saved = settings.save(row);
+        if (SettingImpactScope.of(command.key()).notifiesCompanies()) {
+            events.publishEvent(new PayrollChangeSavedEvent(ChangeSourceKind.PAYROLL_SETTING, saved.getId()));
+        }
         String message = command.key().label() + " changes to " + PayrollSettingValues.display(command.key(),
                 evaluation.value()) + " from " + PayText.date(command.effectiveFrom())
                 + ". Until then the current value stays.";
         return new PayrollSettingChangeResult(viewNow(command.key()), message, warnings);
     }
 
-    /** Cancels a change whose date is still ahead (plan §11 Settings rule 3). Kept as CANCELLED for the history. */
+    /**
+     * Cancels a change whose date is still ahead (plan §11 Settings rule 3). Kept as CANCELLED for the history. When
+     * the setting reaches running vacancies, it publishes {@link PayrollChangeWithdrawnEvent} in this transaction, so
+     * the companies told about the change hear that it is withdrawn once the cancel commits (step 2d).
+     */
     @Transactional
     public PayrollSettingChangeResult cancel(UUID id) {
         settings.acquireWriteLock(WRITE_LOCK_KEY);
@@ -174,6 +203,9 @@ public class PayrollSettingService {
                 .toList();
         row.cancel();
         settings.save(row);
+        if (SettingImpactScope.of(row.getSettingKey()).notifiesCompanies()) {
+            events.publishEvent(new PayrollChangeWithdrawnEvent(ChangeSourceKind.PAYROLL_SETTING, row.getId()));
+        }
         return new PayrollSettingChangeResult(viewNow(row.getSettingKey()), CANCELLED_MESSAGE, warnings);
     }
 

@@ -683,7 +683,8 @@ approved correction moves it back the same way.
 ### 2.5 The background jobs (since step 1h-4)
 
 Plan `docs/payroll-redesign-plan.md` §18 AJ-13, AJ-15, AJ-18, AJ-20, AL-7; migration `V81`. Three timers run inside
-the backend, always at India time (IST), whatever the server's own zone. However many copies of the backend run,
+the backend (a fourth since step 2d, the change-notice reminders: built and tested 26 Dec 2026 (V87, V88), not yet
+on Azure dev), always at India time (IST), whatever the server's own zone. However many copies of the backend run,
 only one copy runs each job each time. They have no endpoint and no response of their own: the screens see what
 they did.
 
@@ -692,6 +693,7 @@ they did.
 | Forgotten check-outs | at 5 past every hour | flags every open day (checked in, never checked out) whose closing time has passed, and every open day of an ended assignment (§2.1) | the day's pre-filled check-out (`checkOutPrefilled: true`) and a pending `FORGOTTEN_CHECKOUT` request with no `requestedBy`, within about an hour of the closing time |
 | Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling, and (since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085) each Salary month's Fixed month-end adjustment at its last employed day (nothing in Calendar mode); **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. **(6) the late-notice arrears** (since step 2a-3, V85, plan §18 AT-5; on Azure dev since 26 Dec 2026) — a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates (`docs/payroll-api.md` §6.14); it runs last, so a long run never delays the Salary release, and a day that fails is counted in its text and tried again the next night without failing this one. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2), late-notice arrears posted (since step 2a-3) |
 | Retries (the outbox) | every 15 minutes | sends again the background work that failed after a request was saved — a day's credit (§2.4), an ending's flags (§2.1), since step 2b a Salary month's month-end adjustment check after a correction or an EL draw — 15 to 30 minutes later, then less and less often: 8 tries over about 16 hours | `credited` turns `true` on a day whose credit had failed, once the cause is fixed (a missing Payroll Setting set, say) |
+| Change-notice reminders (since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev) | at 09:00 every day | emails a reminder to the owner of each company whose running vacancies a statutory change, Payroll Setting change or minimum wage touches, 3 days before the change starts (`docs/payroll-api.md` §6.15); none for a late government notice, a change saved inside those 3 days or a change withdrawn meanwhile; a missed day is caught up while the change is still ahead | nothing on the attendance screens: the payroll change-notices list (`GET /api/v1/admin/payroll/change-notices`) shows each `REMINDER` notice and the companies it went to |
 
 Things to know:
 
@@ -709,8 +711,10 @@ Things to know:
   Salary pay on billing day when nobody did, step (4) above; it still never fully closes a month.)* Two parts
   have a manual twin: the hourly flagging (the flag action, §4.2) and the payroll walk ("retry now", §4.6).
   Silent leave approval and the billing-day approvals can't be run by hand.
-- A local backend runs the jobs too, at the same times; `JOBS_ENABLED=false` switches all three off on that copy
-  (the tests and the `seed` profile do so; `HANDOVER.md` lists every timer setting).
+- A local backend runs the jobs too, at the same times; `JOBS_ENABLED=false` switches them all off on that copy
+  (the tests and the `seed` profile do so; `HANDOVER.md` lists every timer setting). The change-notice reminders
+  also need the change-notice switch on (`ATW_CHANGE_NOTICES_ENABLED`, on by default; off, no change notice is sent
+  at all, `docs/payroll-api.md` §6.15).
 - Before step 1h-4 none of this ran on its own: the close-out, the Salary week-offs, trial forfeits and settling
   waited for "retry now", a running assignment's forgotten check-out waited for the worker's next punch (or the
   flag action), leave was never silently approved, nothing wrote `SYSTEM_APPROVED`, and a failed background credit

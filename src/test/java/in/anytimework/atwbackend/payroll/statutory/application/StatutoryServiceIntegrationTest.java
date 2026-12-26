@@ -1,5 +1,9 @@
 package in.anytimework.atwbackend.payroll.statutory.application;
 
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactView;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -21,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code @Transactional}: every test rolls back, so the seeds are all each test sees and nothing leaks into the
  * shared test database. That also holds for a late notice (step 2a-3): its {@link StatutoryLateNoticeSavedEvent} is
  * recorded here ({@code @RecordApplicationEvents}), but the save never commits, so payroll's after-commit listener never
- * runs an arrears pass on the law the other tests share.
+ * runs an arrears pass on the law the other tests share. The same goes for the change-notice events of step 2d: no
+ * company is ever emailed from here.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -473,6 +479,43 @@ class StatutoryServiceIntegrationTest {
         assertThat(events.stream(StatutoryLateNoticeSavedEvent.class)).as("nothing more").hasSize(1);
     }
 
+    /**
+     * Every save of a change, from a future date or as a late notice, publishes {@link PayrollChangeSavedEvent} naming
+     * the saved version, so the companies it reaches are emailed once it commits (step 2d); cancelling a change still
+     * ahead publishes {@link PayrollChangeWithdrawnEvent} naming it. A preview, a new category (it starts OFF in every
+     * Pay Structure, so it reaches no vacancy) and a refused save publish neither.
+     */
+    @Test
+    void savingAndCancellingAChange_publishTheChangeNoticeEvents() {
+        StatutoryCategoryView epf = epf();
+        StatutoryVersionView current = epf.inForce();
+        StatutoryProposal ahead = proposal(current, today().plusDays(30), false,
+                change(rows(current), "EDLI", r -> rate(r, "0.6")));
+
+        service.preview(epf.id(), ahead, null);
+        service.createCategory(new CreateStatutoryCategoryCommand("NOTICE_TEST", "Notice Category Test",
+                newCategoryVersion(today().plusDays(10), newRow("Notice Test Row", PaidBy.COMPANY, "1"))));
+        assertThatThrownBy(() -> service.changeFromDate(epf.id(), proposal(current, today(), false, rows(current))))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("a preview, a new category, a refused save")
+                .isEmpty();
+
+        StatutoryChangeResult future = service.changeFromDate(epf.id(), ahead);
+        StatutoryChangeResult late = service.changeFromDate(epf.id(), proposal(current, today().minusDays(10), true,
+                change(rows(current), "EDLI", r -> rate(r, "0.75"))));
+
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).containsExactly(
+                new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, future.version().id()),
+                new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, late.version().id()));
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).isEmpty();
+
+        service.cancelFutureVersion(epf.id(), future.version().id());
+
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).containsExactly(
+                new PayrollChangeWithdrawnEvent(ChangeSourceKind.STATUTORY_VERSION, future.version().id()));
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("nothing more").hasSize(2);
+    }
+
     // ================================================================================================ cancel
 
     @Test
@@ -606,6 +649,53 @@ class StatutoryServiceIntegrationTest {
         assertThat(preview.sample().companyCostAfter()).isEqualByComparingTo("1250");
         assertThat(preview.sample().workerDeductionAfter()).isEqualByComparingTo("1200");
         assertThat(service.history(epf.id())).hasSize(versionsBefore);
+    }
+
+    /**
+     * The preview also says who and what the change touches (step 2d): the running vacancies with EPF switched on from
+     * its date, counted; the companies are emailed when it is saved; last month's money, where only EDLI changes, so
+     * the workers' deductions don't move and the companies' cost can only rise; and for a late notice the credits
+     * already made from its date to today (a change from a future date has none yet). Credits made by this test's own
+     * data are checked in {@code ChangeImpactServiceIntegrationTest}.
+     */
+    @Test
+    void thePreview_saysWhoAndWhatTheChangeTouches() {
+        StatutoryCategoryView epf = epf();
+        StatutoryVersionView current = epf.inForce();
+        LocalDate future = today().plusDays(30);
+        LocalDate past = today().minusDays(10);
+
+        ChangeImpactView ahead = service.preview(epf.id(), proposal(current, future, false,
+                change(rows(current), "EDLI", r -> rate(r, "0.6"))), null).impact();
+        ChangeImpactView late = service.preview(epf.id(), proposal(current, past, true,
+                change(rows(current), "EDLI", r -> rate(r, "0.75"))), null).impact();
+
+        assertThat(ahead.countedOn()).isEqualTo(future);
+        assertThat(ahead.scope()).isEqualTo("Running vacancies whose Pay Structure and designation have EPF switched"
+                + " on");
+        assertThat(ahead.companiesNotified()).isTrue();
+        assertThat(ahead.companies()).isLessThanOrEqualTo(ahead.vacancies());
+        assertThat(ahead.topCompanies()).hasSizeLessThanOrEqualTo(10);
+        assertThat(ahead.minimumWageMoney()).isNull();
+        assertThat(ahead.alreadyCredited()).as("a change from a future date").isNull();
+        assertThat(ahead.statutoryMoney()).satisfies(money -> {
+            YearMonth lastMonth = YearMonth.now(clock).minusMonths(1);
+            assertThat(money.basedOn()).isEqualTo(lastMonth);
+            assertThat(money.from()).isEqualTo(lastMonth.atDay(1));
+            assertThat(money.to()).isEqualTo(lastMonth.atEndOfMonth());
+            assertThat(money.workerDeductionChange()).isEqualByComparingTo("0");
+            assertThat(money.companyCostChange()).isGreaterThanOrEqualTo(BigDecimal.ZERO);
+            assertThat(money.notEstimated()).isEmpty();
+        });
+        assertThat(ahead.notes()).hasSize(2);
+
+        assertThat(late.countedOn()).isEqualTo(past);
+        assertThat(late.alreadyCredited()).isNotNull().satisfies(credited -> {
+            assertThat(credited.from()).isEqualTo(past);
+            assertThat(credited.to()).isEqualTo(today());
+            assertThat(credited.text()).contains(" already made for ")
+                    .contains(", from " + date(past) + " to " + date(today()) + ", ");
+        });
     }
 
     @Test

@@ -481,6 +481,60 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
                                            @Param("source") String source, Pageable pageable);
 
     /**
+     * The credits a statutory late notice reaches back to (payroll redesign step 2d, its impact preview): dated from
+     * {@code from} to {@code to} (both included), worked out with any of these statutory rows (a CALCULATED line on one
+     * of them), with how many workers and companies they are for. Originals only: a correction or a month-end
+     * adjustment is never a day of its own. FORFEITED credits are left out (never paid). Always one row (zeros when
+     * none).
+     *
+     * <p>The credits are found through {@code idx_payroll_credit_payroll_month_company}: a credit is paid in the month
+     * its day was worked or a later one, never an earlier one (a held trial credit moves later when it is released, a
+     * day approved after its month was closed goes to the next open month; V79's
+     * {@code chk_payroll_credit_payroll_month_not_before_work_month} holds it for every credit, and
+     * {@link PayrollCredit} checks it too), and {@code payroll_month} is always the 1st of its month. So
+     * {@code payroll_month} from the 1st of {@code from}'s month on keeps every credit the dates keep, and the earlier
+     * months are never read. The lines are found through {@code uq_payroll_credit_statutory_credit_component} (the
+     * credit first). Never pass an empty collection.</p>
+     */
+    @Query(value = """
+            SELECT COUNT(*) AS credits, COUNT(DISTINCT c.worker_id) AS workers,
+                   COUNT(DISTINCT c.company_id) AS companies
+            FROM payroll_credit c
+            WHERE c.payroll_month >= CAST(date_trunc('month', CAST(:from AS timestamp)) AS date)
+              AND c.credit_date BETWEEN :from AND :to
+              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
+              AND c.status <> 'FORFEITED'
+              AND EXISTS (SELECT 1 FROM payroll_credit_statutory s
+                          WHERE s.payroll_credit_id = c.id AND s.line_kind = 'CALCULATED'
+                            AND s.statutory_component_id IN (:componentIds))
+            """, nativeQuery = true)
+    CreditReach countCreditedWithStatutory(@Param("componentIds") Collection<UUID> componentIds,
+                                           @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /**
+     * The credits a minimum wage late notice reaches back to (payroll redesign step 2d, its impact preview): dated from
+     * {@code from} to {@code to} (both included), worked out with any of these minimum wage rows (one state and skill
+     * category's), with how many workers and companies they are for. Originals only, FORFEITED left out, as in
+     * {@link #countCreditedWithStatutory}. Always one row (zeros when none). The credits are found through
+     * {@code idx_payroll_credit_payroll_month_company}, by the same rule as there: a credit is never paid in a month
+     * before the one its day was worked in (V79's {@code chk_payroll_credit_payroll_month_not_before_work_month}), so
+     * {@code payroll_month} from the 1st of {@code from}'s month on keeps every credit the dates keep. Never pass an
+     * empty collection.
+     */
+    @Query(value = """
+            SELECT COUNT(*) AS credits, COUNT(DISTINCT c.worker_id) AS workers,
+                   COUNT(DISTINCT c.company_id) AS companies
+            FROM payroll_credit c
+            WHERE c.payroll_month >= CAST(date_trunc('month', CAST(:from AS timestamp)) AS date)
+              AND c.credit_date BETWEEN :from AND :to
+              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
+              AND c.status <> 'FORFEITED'
+              AND c.minimum_wage_rate_id IN (:rateIds)
+            """, nativeQuery = true)
+    CreditReach countCreditedWithMinimumWage(@Param("rateIds") Collection<UUID> rateIds,
+                                             @Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /**
      * One worker's summed credit totals ({@link #sumByWorker}); amounts are the exact 6-decimal sums.
      * Spring Data fills it from the query's column aliases.
      */
@@ -589,6 +643,19 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
 
         /** The sum of the net of the row's RELEASED credits that are below zero, as a positive amount (0 when none). */
         BigDecimal getToRecover();
+    }
+
+    /**
+     * How many credits a late notice reaches back to, and for how many different workers and companies
+     * ({@link #countCreditedWithStatutory}, {@link #countCreditedWithMinimumWage}).
+     */
+    interface CreditReach {
+
+        Long getCredits();
+
+        Long getWorkers();
+
+        Long getCompanies();
     }
 
     /** One (company, payroll month) pair; the month is its 1st day. */

@@ -13,14 +13,16 @@ same day, and step 1i (V82) since 25 Dec 2026. Step 2a-1 (V83) adds no endpoint 
 since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon (section 1.5 says what the deployed
 atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), runs there since 26 Dec 2026;
 its new view has no mockup yet. Step 2b, the Fixed-mode month-end adjustment (Flyway V86, section 1.7), is built and
-tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085.
+tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. Step 2d, impact previews, change notices and the
+minimum-wage date rules (Flyway V87 and V88, section 1.8), is built and tested 26 Dec 2026, not yet on Azure dev; it
+has no mockup yet.
 
 Read this list together with:
 
 | Document | What it gives you |
 |---|---|
 | `FRONTEND_HANDOVER.md` | The entry point: Azure dev, login, Postman, Swagger, reading order |
-| `docs/frontend-api-changes.md` | Every removed, changed and new endpoint (old V66 → new V80); step 1h-4 (V81) in its §1.7; step 1i (V82) in its §1.8; step 2a-2 (V84) in its §1.9; step 2a-3 (V85) in its §1.10; step 2b (V86) in its §1.11 |
+| `docs/frontend-api-changes.md` | Every removed, changed and new endpoint (old V66 → new V80); step 1h-4 (V81) in its §1.7; step 1i (V82) in its §1.8; step 2a-2 (V84) in its §1.9; step 2a-3 (V85) in its §1.10; step 2b (V86) in its §1.11; step 2d (V87, V88) in its §1.12 |
 | `docs/payroll-ui-guide.md` | Screen by screen: route, API binding, states, errors, permissions, design kit |
 | `docs/payroll-redesign-mockup.html` | Setup mockup. Screens `ps`, `stat`, `ded`, `set`, `vac`, `terms`, `slip` |
 | `docs/payroll-operations-mockup.html` | Operations mockup (v1.2). Screens `aq` (S1), `day` (S2), `daily` (S3a), `reg` (S3b), `entry` (S4), `cred` (S5), `corr` (S5b), `sweep` (S6), `close` (S7), `rep` (S8), `desig` (S9) |
@@ -82,6 +84,9 @@ vacancy type rules, which sit inside `vac`); in this list, P0, P1 and P2 are **p
 - The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still
   pending from November 2026 or earlier (`SYSTEM_APPROVED`, section 1.3). It also silently approves every pending leave
   application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
+- Step 2d (V87, V88; built and tested 26 Dec 2026, not yet on Azure dev) changes the minimum wage rules under the
+  current minimum wage screen: from its deploy, that screen gets 422 for a rate dated today or earlier, for switching a
+  rate back on and for switching off a rate that has started. Ship P1-17 with that deploy or soon after (section 1.8).
 
 ### 1.2 Rules for every change
 
@@ -269,6 +274,48 @@ existing row. On Azure dev (since 26 Dec 2026), nothing is posted while Month da
 adjustment, a Super Admin schedules Fixed from a coming 1st, on test data only, and a Salary month under Fixed has to
 end. `creditTypes=MONTH_END_ADJUSTMENT` works on Azure dev since the V86 deploy; a server before V86 answers 400.
 
+### 1.8 Step 2d: impact previews, change notices and the minimum-wage date rules (V87, V88)
+
+Step 2d (Flyway V87 and V88) does three things. The statutory and Payroll Settings previews, and a new minimum-wage
+preview, say who a change touches. Saving a change emails the owners of the affected companies. And a minimum wage now
+starts tomorrow or later, unless a Super Admin saves it as a late government notice. `docs/frontend-api-changes.md`
+§1.12 has the full before and after, with every field and server text.
+**Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.** **Nothing is removed or renamed, but the minimum
+wage screen breaks at the deploy**: a rate dated today or earlier, switching a rate back on, and switching off a rate
+that has started all answer 422. The label maps need the new change-notice codes (P0-4).
+
+- **What payroll does.** A moment after a statutory version, a Payroll Settings change that reaches running vacancies
+  or a minimum wage is saved, payroll emails the owner of each company with a running vacancy the change touches, and
+  records who was told. It sends a reminder 3 days before the change starts (09:00 India time), and a "withdrawn"
+  email when a change is cancelled before its date. Nobody presses anything, and a failed email never undoes the
+  change. The email shows the reason of a statutory or minimum wage change, never a Payroll Settings change's (that
+  one is internal, kept for the audit trail). A late minimum wage posts nothing for the credits already made: staff
+  settle them by hand.
+- **No new permission.** The minimum-wage preview uses `minimum_wage.create`; the change-notices list uses
+  `payroll.setup_view`, and a notice's detail, which shows the owners' emails, needs `payroll.setup_view` and
+  `company.view` (403 when either is missing). A minimum wage late notice also needs a Super Admin (the server
+  answers 403 otherwise).
+- **No mockup yet.** The setup mockup v3.4 still marks the statutory counts and notices "Coming later (Phase 2)", and
+  no mockup shows the minimum wage rules or a change-notices screen. Follow the server, `docs/frontend-api-changes.md`
+  §1.12 and the UI guide.
+
+| Screen | What changes | Item |
+|---|---|---|
+| Enum and label maps | New maps: the change notice's `sourceKind` (`STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`), `noticeKind` (`CHANGE`, `REMINDER`, `WITHDRAWN`) and `status` (`PENDING`, `DONE`) | P0-4 |
+| Minimum wage: form | The date from tomorrow (India date). For a Super Admin only, a "Late government notice" option that allows today or earlier and makes a reason required (at most 500 characters); otherwise an optional reason. A Preview step (`POST .../minimum-wage-rates/preview`) with the change line, the warnings and the impact box, and a confirm that says the affected companies are emailed | P1-17 |
+| Minimum wage: list and history | A "Late notice" tag (`lateNotice`), the reason, and on a late notice the rate it replaced (`replacesRateId`). "Switch off" only on an ACTIVE rate whose date is after today; no "Switch on" on an INACTIVE rate; bulk status shows each refused id's reason | P1-17 |
+| Payroll Setup: Statutory and Payroll Settings previews | An impact box from the new `impact` block: the scope, the counts, the top 10 companies, the money (statutory only), the credits already made (late notice only) and the notes. The confirm says when saving emails the companies (`companiesNotified`) | P1-5 |
+| Change notices (new, no mockup yet) | `GET /admin/payroll/change-notices` and `.../{id}`: a read-only list under Payroll Setup, with a detail of who was told (the detail also needs `company.view`: it shows the owners' emails) | P1-18 |
+
+V87 adds three columns to the minimum wage rates, with their checks (every existing rate reads `lateNotice: false`).
+V88 adds the two change-notice tables and the email template. Neither changes an existing row. **Once V87 and V88 are
+on Azure dev, the emails are real** (ZeptoMail): every statutory save or cancel, every save or cancel of a setting
+that tells companies, and every minimum wage save or switch-off emails the owners of the test companies with running
+vacancies. Make such changes there only when that is meant, and check the change-notices list for who was told.
+The notices are on unless the server switch `ATW_CHANGE_NOTICES_ENABLED` is set to false (Azure dev needs no new
+setting). While it is off, no notice is recorded or emailed and no reminder runs, and a change saved then is never
+told later, so the list has no row for it.
+
 ---
 
 ## 2. Checklist
@@ -280,7 +327,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | **P0-1** | **Show every problem of a 422 (do this first)** | `src/api/javaApi.js`, `admin/components/engine/ui.jsx` | — | [ ] |
 | P0-2 | Approving attendance is impossible: the old approve calls are gone | `api/attendanceAPI.js`, `DailyAttendance.jsx`, `AttendanceModals.jsx` | `aq` | [ ] |
 | P0-3 | Daily attendance and monthly register lose their approval data | `DailyAttendance.jsx`, `MonthlyRegister.jsx` | `daily`, `reg` | [ ] |
-| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2, and step 2a-3's `ARREARS_NOT_AUTOMATIC`, `ARREARS` line kind, correction source and late-notice status, and step 2b's `MONTH_END_ADJUSTMENT` credit type and adjustment trigger) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
+| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2, and step 2a-3's `ARREARS_NOT_AUTOMATIC`, `ARREARS` line kind, correction source and late-notice status, and step 2b's `MONTH_END_ADJUSTMENT` credit type and adjustment trigger, and step 2d's change-notice `sourceKind`, `noticeKind` and `status`) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
 | P0-5 | Attendance modals: result texts and the raw-record dialog | `AttendanceModals.jsx` | `entry`, `day` | [ ] |
 | P0-6 | Company Settings: grace range from a removed API; normal-day mode | `AttendanceSettings.jsx` | — | [ ] |
 | P0-7 | Deduction create → 400 | `DeductionModal.jsx`, `api/payrollAPI.js` | — | [ ] |
@@ -295,7 +342,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-2 | Attendance day view: history, the credited lock and "Correct this day" (step 2a-2) | new drawer | `day` | [ ] |
 | P1-3 | Daily attendance and monthly register: decisions, lock, counts | `DailyAttendance.jsx`, `MonthlyRegister.jsx` | `daily`, `reg` | [ ] |
 | P1-4 | Manual entry, units, forgotten check-out, face punch | `AttendanceModals.jsx` | `entry` | [ ] |
-| P1-5 | Payroll Setup: Pay Structures, Statutory, Deduction Types, Payroll Settings | new pages, routes, `api/payrollSetupAPI.js` | `ps`, `stat`, `ded`, `set` | [ ] |
+| P1-5 | Payroll Setup: Pay Structures, Statutory, Deduction Types, Payroll Settings, with the impact box on the Statutory and Settings previews (step 2d) | new pages, routes, `api/payrollSetupAPI.js` | `ps`, `stat`, `ded`, `set` (step 2d's counts not shown yet) | [ ] |
 | P1-6 | Designation: statutory switches and the gross pay cap | both `EditDesignation.jsx` | `desig` | [ ] |
 | P1-7 | Vacancy form: pay options, live cost, type rules, trial unit | `VacancyForm.jsx`, `vacancyUtils.js` | `vac` | [ ] |
 | P1-8 | Vacancy view: pay terms, cost from the quote, publish | `VacancyViewModal.jsx` | `terms`, `vac` | [ ] |
@@ -307,6 +354,8 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-14 | Corrections list (step 2a-2), with the Source column and filter (step 2a-3) | new page or a tab on `PayrollCredits.jsx`, `api/payrollAPI.js` | `corr` | [ ] |
 | P1-15 | Payroll anomalies: the four new types, and the one that resolves by itself (step 2a-2); `ARREARS_NOT_AUTOMATIC` (step 2a-3) | `PayrollAnomalies.jsx` | — | [ ] |
 | P1-16 | Late notices / arrears (step 2a-3) | a new tab next to the corrections list, `api/payrollAPI.js` | no mockup yet | [ ] |
+| P1-17 | Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d; **breaks at its deploy**) | the existing minimum wage pages and their API wrappers (not analysed at `8a28662`) | no mockup yet | [ ] |
+| P1-18 | Change notices: list and detail (step 2d) | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -505,6 +554,10 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 - **Step 2b (V86, on Azure dev since 26 Dec 2026, revision 0000085)** adds the credit type `MONTH_END_ADJUSTMENT` and the adjustment's `trigger`
   (`WALK`, `CHECK`, `CORRECTION`, `EL_DRAW`, `DAY_CREDITED`; section 1.7). Like `SALARY_DAY`, the credit type renders
   as blank in `MetaTag` and can't be filtered until it is in the maps. It appears only with Month days Fixed.
+- **Step 2d (V87, V88; built and tested 26 Dec 2026, not yet on Azure dev)** adds the change notice's `sourceKind`
+  (`STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`), `noticeKind` (`CHANGE`, `REMINDER`, `WITHDRAWN`) and
+  `status` (`PENDING`, `DONE`; section 1.8). They are used only by the new change-notices screen (P1-18), so nothing
+  existing breaks; add them before that screen.
 
 **Fix**
 
@@ -522,6 +575,9 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 | New `MONTH_END_TRIGGER_META` (step 2b) | `WALK`, `CHECK`, `CORRECTION`, `EL_DRAW`, `DAY_CREDITED`: what asked payroll to check the month (the UI guide §4.3 recommends the labels). Shown on the credit detail's month-end adjustment block (P1-9); show nothing when `trigger` is left out |
 | New `CORRECTION_SOURCE_META` (step 2a-3) | `ATTENDANCE` "Attendance" (an approved correction request), `LATE_NOTICE` "Late notice" (arrears posted by payroll). Used by the corrections list's filter and column (P1-14) and the credit detail (P1-9) |
 | New `LATE_NOTICE_STATUS_META` (step 2a-3) | `NOT_STARTED` "Not started" neutral, `PENDING` "In progress" warning, `DONE` "Done" success, `NOT_AUTOMATIC` "Settle by hand" danger (P1-16) |
+| New `CHANGE_SOURCE_KIND_META` (step 2d) | `STATUTORY_VERSION` "Statutory", `PAYROLL_SETTING` "Payroll setting", `MINIMUM_WAGE_RATE` "Minimum wage" (a recommendation). The change-notices filter and column (P1-18) |
+| New `CHANGE_NOTICE_KIND_META` (step 2d) | `CHANGE` "Change", `REMINDER` "Reminder", `WITHDRAWN` "Withdrawn" (a recommendation; P1-18) |
+| New `CHANGE_NOTICE_STATUS_META` (step 2d) | `PENDING` "Sending" warning, `DONE` "Done" success (a recommendation; P1-18). Not the same list as the late-notice status |
 | `ANOMALY_TYPES` (`api/payrollAPI.js:16`) and `ANOMALY_TYPE_META` (`engineMeta.js:163-168`) | Add `MISSING_DOB` to **both in the same commit**, and with step 2a-2 `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL` (P1-15), and with step 2a-3 `ARREARS_NOT_AUTOMATIC`. `PayrollAnomalies.jsx:44` reads `ANOMALY_TYPE_META[t].label` and throws for a type that has no meta |
 | New `SWEEP_WAITING_REASON_META` | `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING`, `FIRST_DAY_PENDING` (texts in P1-10) |
 | New `EARNING_SECTION_META` | `PAY_RATE_BREAKUP`, `BENEFITS`, `EXTRA_PAY` |
@@ -928,6 +984,13 @@ prepares the ground is named where there is one.
       more (texts in `docs/frontend-api-changes.md` §1.10). The preview gives the same one. Show them as sent, never
       block on them, and after the save offer a link to the late-notices view (P1-16): payroll posts the arrears in the
       background a moment later.
+    - **Since step 2d** (section 1.8), the preview also returns `impact`. Show it as an impact box under the sample:
+      `scope`, the counts (`vacancies`, `workers`, `companies` on `countedOn`), `topCompanies` (up to 10), the
+      monthly money from `statutoryMoney` (`workerDeductionChange` and `companyCostChange` for a month like
+      `basedOn`, with each `notEstimated[]` line), `alreadyCredited.text` on a late notice, and `notes[]`. Show the
+      figures as sent; never add them up. On the confirm step, say that saving emails the owner of each company
+      counted (always, for a statutory change), with the version's reason, and on Cancel that the companies told get
+      a "withdrawn" email. This replaces the mockup's "Coming later (Phase 2)" line under the sample.
   - **Settings:** build the table from `GET /admin/payroll/settings` (27 keys). The `type` field picks the editor:
     `NUMBER`, `CHOICE`, `MONTH_DAYS`, `TIME_WINDOW` or `CANCELLATION_WINDOWS`. Send codes, not labels.
     - Step 1h-4 added the **Billing day** row (`BILLING_DAY`, group Billing): seeded 5 and shown as "5 of the
@@ -945,6 +1008,13 @@ prepares the ground is named where there is one.
       the Fixed month-end adjustment arrives (Phase 2)." It is part of `text`, not a warning: show it as sent. The
       `set` mockup still shows the old note. Don't build its Month days calculator card: it computes money in the
       browser (UI guide P4).
+    - **Since step 2d** (section 1.8), the preview also returns `impact`, with no money: `scope`, the counts, the top
+      10 companies and `notes[]`. `companiesNotified` says whether saving emails those companies. When it is false
+      (8 settings that only new Pay Structures, new vacancies or internal checks use), every count is 0: show the
+      scope text and say that no company is told. When it is true, say on the confirm step that saving emails the owner
+      of each company counted (the email doesn't show the change's reason: it stays internal, for the audit trail),
+      and on Cancel that the companies told get a "withdrawn" email. Read the reach from the response; don't hardcode
+      which setting reaches which vacancies.
   - **Deduction Types:** `needsApproval` is required. Use a Yes/No choice with no default. Disable "No" for anyone who
     is not a Super Admin.
 - **Wrappers** (in their style; Pay Structures, Statutory and Settings go in `api/payrollSetupAPI.js`):
@@ -1444,6 +1514,79 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
   (hide the tab without `payroll.view_credits`).
 - **Permissions:** `payroll.view_credits`, as for the credits list.
 
+### P1-17. Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d)
+
+- **API:** `docs/frontend-api-changes.md` §1.12 (every field and server text). **Mockup: no mockup yet.** Built and
+  tested 26 Dec 2026 (V87, V88), not yet on Azure dev. **It breaks at the deploy**: the current screen gets 422 for a
+  rate dated today or earlier, for switching a rate back on and for switching off a rate that has started.
+- **Where:** the existing minimum wage pages (Masterdata) and their API wrappers. They were not analysed at
+  `8a28662`: find them by their calls to `/admin/masterdata/minimum-wage-rates`.
+- **Wrappers:** the create wrapper also sends `lateNotice` and `reason`. Add `previewMinimumWageRateAPI(body)`:
+  `POST /admin/masterdata/minimum-wage-rates/preview` with the same body as create.
+- **The form:**
+  - The date: tomorrow or later (India date), unless the late-notice option is on.
+  - "Late government notice" (`lateNotice: true`): show it **only to a Super Admin** (`isSuperAdmin`, section 6.3).
+    With it on, the date is today or earlier and the reason is required.
+  - The reason (`reason`): optional otherwise, at most 500 characters; suggest "the government notification's number
+    and date". The change notice email shows it to the owners of the affected companies: say so under the field (a
+    recommendation).
+  - **Preview** (before Save): show `changes[0]` ("Minimum wage, Rajasthan · Skilled: ₹650.00 → ₹700.00 a day, from
+    1 Apr 2027."), each `warnings[]` text as a yellow notice that never blocks, and the impact box from `impact`:
+    `scope`, the counts on `countedOn`, `topCompanies`, `minimumWageMoney` (`vacanciesBelow` and `workersBelow`;
+    `companyBillChangePerDay` and `workerWagesChangePerDay` only when present; `vacanciesQuoted`,
+    `vacanciesNotQuoted` and its `notes[]`), `alreadyCredited.text` on a late notice, and `notes[]`. Show the figures
+    as sent.
+  - **Confirm:** say that saving emails the owner of each company counted. **Save** sends the same body.
+  - Errors: show the 400, 403, 409 and 422 texts as sent (the 403 is the usual "You do not have permission to perform
+    this action").
+- **The list and the rate's history:**
+  - a "Late notice" tag when `lateNotice` is true, the `reason`, and on a late notice the rate it replaced
+    (`replacesRateId`: open it with `GET /admin/masterdata/minimum-wage-rates/{id}`). A replaced rate shows as
+    INACTIVE.
+  - **"Switch off"** only on an ACTIVE rate whose `effectiveFrom` is after today (India date), with a confirm that the
+    companies told about it get a "withdrawn" email. **No "Switch on"** on an INACTIVE rate: it stays off.
+  - **Bulk status:** switching on can no longer turn anything on, so offer only "Switch off" (a recommendation). Show
+    each `failures[].reason` next to its row; the other rows still change.
+- **States:** the 422s and the 409 as sent; a preview with `vacancies` 0 (say that no running vacancy is affected:
+  saving then emails nobody).
+- **Permissions:** `minimum_wage.view` (the list), `minimum_wage.create` (create and preview), and
+  `minimum_wage.toggle_status` (status and bulk status), as today. The late-notice option also needs a Super Admin.
+
+### P1-18. Change notices: list and detail (step 2d)
+
+- **API:** `docs/frontend-api-changes.md` §1.12. **Mockup: no mockup yet.** Built and tested 26 Dec 2026 (V87, V88),
+  not yet on Azure dev.
+- **Where:** a "Change notices" page under Payroll Setup (a recommendation; section 7), for example
+  `admin/pages/payrollSetupV1/ChangeNotices.jsx` and `app/payroll-setup/change-notices/page.js`.
+- **Wrappers** in `api/payrollSetupAPI.js`:
+  - `getPayrollChangeNoticesAPI(params)`: `GET /admin/payroll/change-notices` with `sourceKind`, `noticeKind`,
+    `page`, `size` and `sort`, answering a page;
+  - `getPayrollChangeNoticeAPI(id)`: `GET /admin/payroll/change-notices/{id}`.
+- **Filters:** `sourceKind` and `noticeKind` (P0-4's maps). Sort by `createdAt` (the default, newest first),
+  `effectiveFrom`, `completedAt` or `title`; any other key gives 400.
+- **Columns** (row `{id, sourceKind, sourceId, noticeKind, title, effectiveFrom, lateNotice, status,
+  companiesNotified, lastSummary, createdAt, completedAt}`):
+  - `title` (for example "Minimum wage change: Rajasthan · Skilled") and the notice kind badge;
+  - a "Late government notice" tag when `lateNotice` is true;
+  - `effectiveFrom`, the status badge, `companiesNotified` (the companies emailed so far) and `lastSummary` (left
+    out before the first run ends);
+  - `createdAt` and `completedAt` (left out while PENDING).
+- **A row opens** the detail: the same fields plus `recipients[]` (by company name): `companyName`, `email`,
+  `vacancyCount` and `queuedAt` (when the email was put in the email outbox; delivery isn't shown). The detail shows
+  the owners' emails, so it also needs `company.view` (403 without it): check `hasPermission("company", "view")`
+  before opening it, and otherwise show the list alone (a recommendation). The list shows no email.
+- **No actions.** The server sends, reminds and retries by itself: offer no "send", "retry" or "resend" button. A
+  PENDING notice right after a save is normal. One that stays PENDING has a `lastSummary` such as "Queued 3 emails;
+  1 failed and will be tried again." A reminder left PENDING is closed by itself, DONE with the companies it had
+  told, once its change is withdrawn ("Closed: the change was withdrawn before the reminder finished.") or has
+  started ("Closed: the change started before the reminder finished."). A run that failed for a company and then met
+  the change's withdrawal is DONE too, and its `lastSummary` says "1 failed" without "will be tried again".
+- **States:** an empty list ("No change notices yet"; a server with the change-notice switch off records none); a
+  loading state; a 404 on a detail ("Payroll change notice not found"); the 403 of a missing permission (hide the menu
+  entry without `payroll.setup_view`, and don't open the detail without `company.view`).
+- **Permissions:** `payroll.setup_view` for the list, as for the other Payroll Setup screens; `payroll.setup_view`
+  and `company.view` for the detail.
+
 ---
 
 ## 5. P2: cleanup
@@ -1543,7 +1686,7 @@ No code was renamed.
 
 | Code | Grants | Check it at |
 |---|---|---|
-| `payroll.setup_view` (V68) | Reading Pay Structures (Try it included), Statutory Components, Payroll Settings and the designation switches | The Pay Structures, Statutory and Settings menu items and pages (P1-5), the grace range (P0-6), the designation card (P1-6) |
+| `payroll.setup_view` (V68) | Reading Pay Structures (Try it included), Statutory Components, Payroll Settings and the designation switches; since step 2d, also the change-notices list, and with `company.view` a notice's detail (it shows the owners' emails) | The Pay Structures, Statutory and Settings menu items and pages (P1-5), the grace range (P0-6), the designation card (P1-6), the Change notices menu item and page (P1-18; the detail also checks `company.view`) |
 | `payroll.deduction_type_manage` (V71) | Adding, editing and (de)activating deduction types | The Deduction Types menu item (with `deduction.view` / `deduction.create`) and its write buttons (P1-5) |
 
 **No role has these codes after the deploy.** A Super Admin grants them in Roles. The role form lists the permission
@@ -1558,6 +1701,8 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 - **Attendance:** `PUT /admin/attendance/settings/{companyId}` (already gated at `AttendanceSettings.jsx:123`).
 - **Deduction types:** a type that needs **no** approval, on create, or when switching `needsApproval` from true to
   false.
+- **Minimum wage (step 2d, P1-17):** a late government notice (`lateNotice: true`) on create and preview. The call
+  itself still needs `minimum_wage.create`.
 
 ### 6.4 Codes still valid that the new screens reuse
 
@@ -1572,6 +1717,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 | `vacancy.view` | Type rules, pay options, both cost previews, pay terms |
 | `vacancy_application.view` | The assignment picker of manual entry |
 | `designation.view` | Reading the gross pay cap |
+| `minimum_wage.view`, `minimum_wage.create`, `minimum_wage.toggle_status` | Unchanged. Since step 2d, `minimum_wage.create` also reads the new minimum-wage preview (P1-17) |
 
 ---
 
@@ -1586,6 +1732,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 | KEEP | Payroll → Credits, Anomalies, Deductions, Month Close, Payroll Reports | :183-212 | Routes and permissions unchanged |
 | ADD (P1-14, if it is a page) | Payroll → **"Corrections"** (step 2a-2), or a tab on Credits instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | ADD (P1-16, if it is a page) | Payroll → **"Late notices"** (step 2a-3), or a tab next to the corrections list instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
+| ADD (P1-18) | Payroll Setup → **"Change notices"** (step 2d; a recommendation) | the new Payroll Setup section | `requiredPermission {payroll, setup_view}`. Path `/admin/payroll-setup/change-notices`. A notice's detail also needs `{company, view}` (P1-18) |
 | KEEP | Attendance → "Company Settings" | :162-167 | Same route. It gains "Normal day" (P0-6) |
 | QUESTION | Vacancy → "Demo Dash" | :109-114 | Demo data only. Keeping or dropping it is a product call |
 | LEGACY | The legacy "Payroll" (`id: "deductionsettings"`) | :362-386 | Hidden. Delete it with P2-4 |
@@ -1622,7 +1769,6 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 |---|---|
 | Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
 | Vacancy pay terms "Move to a newer version" and "Break a lock" | Phase 2 |
-| Statutory impact counts (companies, vacancies, workers) and notices to companies | Phase 2 |
 | Payslip rounding lines ("Net before rounding", the per-line rupee rounding) | Step 2c (the month-end rounding) |
 | The festival calendar, the per-festival multiplier, `FESTIVAL_WORK` credits | Phase 2 |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
@@ -1639,6 +1785,9 @@ Step 2a-2 took correction credits (`CORRECTION`) and changing a credited day off
 (section 1.5). Step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85), took arrears for a late statutory notice
 off it (section 1.6, P1-16). Step 2b took the Month days "Fixed" month-end adjustment line off it: built and tested
 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (section 1.7, P1-9, P1-12). The mockups still badge it "Coming later".
+Step 2d took the statutory impact counts (companies, vacancies, workers) and the notices to companies off it: built
+and tested 26 Dec 2026 (V87, V88), not yet on Azure dev (section 1.8, P1-5, P1-17, P1-18). The setup mockup still
+marks them "Coming later (Phase 2)".
 
 ---
 
@@ -1662,8 +1811,8 @@ close in the wrong state answering 500 was fixed by step 1i: P1-11.)
 |---|---|---|
 | A: shared code and attendance | P0-1, P0-4, P0-2, P0-3, P0-5, P0-6, then P1-1 to P1-4, then P1-13 (step 2a-2) | Merge **P0-1 first**: everyone shows errors through it. Do all of P0-4 in one early PR, because `engineMeta.js`, `api/attendanceAPI.js` and `api/payrollAPI.js` are shared |
 | B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3), then the step 2b parts of P1-9 and P1-12 | Needs P0-4 for the credit types |
-| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6 | Needs P0-1 for the publish and save errors |
-| D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5, then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists |
+| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen) | Needs P0-1 for the publish and save errors. Ship P1-17 with the V87 deploy or soon after: the current minimum wage screen breaks then |
+| D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5 (with step 2d's impact box), then P1-18 (step 2d), then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists, and P0-4 for the change-notice codes |
 
 **Release order:** ship all P0 items together, with the deploy or after it. The minimum Approvals queue of P0-2
 belongs in that release. The P1 items can ship one by one.
@@ -1696,6 +1845,13 @@ belongs in that release. The P1 items can ship one by one.
 - **Step 2b (V86)**, in section 1.7 and the items it names (P0-4, P1-5, P1-9, P1-12), was checked against the backend
   code on 26 Dec 2026 (read, not run): the controllers' and DTOs' texts, the report service and the settings preview.
   No clone was re-read for it, and no mockup shows it yet; its labels are the UI guide's recommendations.
+- **Step 2d (V87, V88)**, in section 1.8 and the items it names (P0-4, P1-5, P1-17, P1-18), was checked against the
+  backend code on 26 Dec 2026 (read, not run): the minimum wage controller, DTOs and service, the change-notice
+  controller, DTOs, services and email texts, and the impact and money estimators. No clone was re-read for it: the
+  minimum wage pages of atw-admin were never analysed, so P1-17 names no file. No mockup shows it yet; its labels are
+  recommendations. It was re-checked the same day after the step 2d review fixes (read, not run): the detail's
+  `company.view`, the change-notice switch, the reminders' closing summaries, the email's reason and withdrawn
+  wording, the same-amount later-rate warning and the money estimators.
 
 ### 11.2 Doubts
 

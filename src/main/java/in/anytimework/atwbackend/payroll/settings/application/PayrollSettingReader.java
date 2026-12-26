@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Reads Payroll Settings as of a date for payroll's own code (plan §4.4, design D3 of step 1b). It never throws for a
@@ -55,6 +56,19 @@ public class PayrollSettingReader {
     /** The typed value in force on {@code date}, if any. */
     public Optional<SettingValue> valueOn(PayrollSettingKey key, LocalDate date) {
         return rowOn(key, date).flatMap(values::decode);
+    }
+
+    /**
+     * One row by its id, whatever its status (payroll's change notices read the row they tell about, step 2d); empty
+     * when no row has this id.
+     */
+    public Optional<PayrollSetting> row(UUID id) {
+        return settings.findById(Objects.requireNonNull(id, "id"));
+    }
+
+    /** A row's typed value; empty when the row's columns don't fit its key's type (logged as a data bug). */
+    public Optional<SettingValue> value(PayrollSetting row) {
+        return values.decode(Objects.requireNonNull(row, "row"));
     }
 
     public Optional<BigDecimal> number(PayrollSettingKey key, LocalDate date) {

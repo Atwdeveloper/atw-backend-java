@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.settings.application;
 
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactView;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 
 import java.time.LocalDate;
@@ -15,10 +16,12 @@ import java.util.List;
  *                      settings
  * @param warnings      what saving would warn about (never blocks): published vacancies whose overtime could no longer
  *                      be recorded (payroll redesign step 1h-4); usually empty
+ * @param impact        who the change touches (payroll redesign step 2d): the running vacancies, workers and companies
+ *                      it reaches by the setting's scope, and whether saving it emails those companies; no money
  */
 public record PayrollSettingPreviewView(PayrollSettingKey key, LocalDate effectiveFrom, Object valueBefore,
                                         String displayBefore, Object valueAfter, String displayAfter, String text,
-                                        List<String> warnings) {
+                                        List<String> warnings, ChangeImpactView impact) {
 
     public PayrollSettingPreviewView {
         warnings = List.copyOf(warnings);
