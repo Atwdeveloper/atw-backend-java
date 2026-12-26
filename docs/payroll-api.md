@@ -31,7 +31,7 @@ started and it only changes rates, payroll gives each credit already made for it
 progress. **Step 2b (26 Dec 2026)** adds the Fixed-mode month-end adjustment: when Month days is set to Fixed, each
 Salary worker's month gets a `MONTH_END_ADJUSTMENT` credit that makes each unpaid absence cost salary ÷ N instead
 of salary ÷ days in month, shown on the credit detail, the pay slip, the salary sheet and the earning calendar
-(`V86`; built and tested 26 Dec 2026, not yet on Azure dev). Read the "Changes in step 2b", "Changes in step
+(`V86`; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085). Read the "Changes in step 2b", "Changes in step
 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in step 1h-4", "Changes in step 1h-3",
 "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes in step 1g" and "Breaking
 changes in step 1f" boxes below first.
@@ -41,7 +41,7 @@ changes in step 1f" boxes below first.
   (it runs the payroll redesign, migration `V80`, since 24 Dec 2026, and step 1h-4, migration `V81`, since the
   same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
   `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026; step 2b, migration `V86`, is built
-  and tested 26 Dec 2026, not yet on Azure dev).
+  and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -54,7 +54,7 @@ changes in step 1f" boxes below first.
 > ## Changes in step 2b (26 Dec 2026)
 >
 > The Fixed-mode month-end adjustment (plan `docs/payroll-redesign-plan.md` §18 AU; migration `V86`). **Built and
-> tested 26 Dec 2026 (V86), not yet on Azure dev.** With Month days set to Fixed (Payroll Setting `MONTH_DAYS`,
+> tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.** With Month days set to Fixed (Payroll Setting `MONTH_DAYS`,
 > §6.6) an unpaid absence must cost salary ÷ N, but every Salary day credit is worth salary ÷ days in month, so a
 > missing Salary day cuts less. Once a month's employed days have ended, payroll now posts the difference as one
 > `MONTH_END_ADJUSTMENT` credit per Salary assignment and work month, either sign. Calendar mode (the default, and

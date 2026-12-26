@@ -267,7 +267,7 @@ those.
 > `docs/payroll-redesign-plan.md` §18 AT.
 
 > **Payroll redesign step 2b (26 Dec 2026) — the Fixed month-end adjustment** (plan §18 AU; migration `V86`).
-> **Built and tested 26 Dec 2026 (V86), not yet on Azure dev.** What changed, in short:
+> **Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.** What changed, in short:
 > - **Fixed Month days now changes pay:** in Fixed mode (Payroll Setting `MONTH_DAYS` = Fixed N) an unpaid absence
 >   costs salary ÷ N instead of salary ÷ days in the month (the Salary day credit it doesn't get). At the month's
 >   end payroll posts the difference as one new credit, `MONTH_END_ADJUSTMENT`, per Salary assignment and work month:
@@ -356,7 +356,7 @@ outbox timer is `OutboxMaintenanceJob` → `OutboxMaintenance` (in `shared/outbo
 | When (India time) | Job (its `scheduled_job` name) | What it does |
 |---|---|---|
 | Every hour, at 5 past | Forgotten check-outs (`attendance.forgotten-checkouts`) | Flags as a forgotten check-out every open day (checked in, never checked out) whose check-out has closed, pre-filled for an approver, and every open day of an ended assignment (§3.3). A 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4), and *(since step 2b; built and tested 26 Dec 2026, not yet on Azure dev)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day (§4.10); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
+| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4), and *(since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day (§4.10); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
 | Every 15 minutes | Outbox (`outbox.maintenance`) | Retries the after-commit events whose listener failed (a day's credit, an ending's forgotten check-outs, an email, a KYC result) with a back-off, moves the hopeless ones to `event_publication_dead_letter`, and deletes finished ones after 7 days (§4.4). |
 
 **One app copy at a time.** Azure can run several copies of the app, and every copy's timer fires.
@@ -1376,7 +1376,7 @@ step 1h-4). The ones this guide's flows read:
 | `SALARY_MIN_WAGE_CHECK_DAYS` | 26 | days used in the SALARY minimum-wage check and SALARY↔hourly conversions (was `STANDARD_MONTH_DAYS`) |
 | `NORMAL_WORKING_DAY_HOURS` | 8 | used in SALARY/DAILY↔hourly conversions |
 | `NIGHT_SHIFT_WINDOW` | 22:00–06:00 | the night window for transport safety (§2.5) — no longer hardcoded |
-| `MONTH_DAYS` | Calendar | Salary month days. The Salary day credits always use calendar days; since step 2b (`V86`; built and tested 26 Dec 2026, not yet on Azure dev) Fixed N adds a month-end adjustment per Salary assignment and month that cuts each unpaid absence at salary ÷ N (§4.10). It carries no statutory yet, so keep Calendar in production: the impact preview of a change to Fixed ends with "Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production." (it said "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2)." before) |
+| `MONTH_DAYS` | Calendar | Salary month days. The Salary day credits always use calendar days; since step 2b (`V86`; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085) Fixed N adds a month-end adjustment per Salary assignment and month that cuts each unpaid absence at salary ÷ N (§4.10). It carries no statutory yet, so keep Calendar in production: the impact preview of a change to Fixed ends with "Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production." (it said "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2)." before) |
 | `MAX_TOTAL_DEDUCTION_PERCENT` / `MIN_WAGE_WALL` | 50% / On | the deduction walls (§4.7) |
 | `BONUS_EL_PAYOUT_OTHER` / `BONUS_EL_PAYOUT_SALARY` | With each credit / Into the fund | where Bonus and EL go: the wallet (Daily/Hourly/Piece Rate) or their fund (Salary), §4.5 |
 | `PIECE_RATE_MIN_WAGE_TOP_UP` | Off | whether a Piece Rate day is topped up to the minimum wage (§4.5) |
@@ -1536,7 +1536,7 @@ One run does this (full API: `docs/attendance-api.md` §4.6):
    * **The settled mark** (since step 1h-3, AP-5) moves forward over the unbroken run of settled days the walk
      began with and stops before the first day that isn't; it is moved also when a day fails, before the failure
      is reported.
-   * **The month-end adjustment** (since step 2b, `V86`; built and tested 26 Dec 2026, not yet on Azure dev;
+   * **The month-end adjustment** (since step 2b, `V86`; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085;
      §4.10): on a Salary assignment, right after a pass walks a month's last employed day (the month's end, or the
      leaving day or the vacancy's end date when that comes first), the month's Fixed month-end adjustment is checked
      (`SalaryMonthPoster`), in both passes, even while that day or an earlier one still waits. It runs before that
@@ -1696,7 +1696,7 @@ when needed, a note. A row that comes out ₹0 because of a cap or the age-58 mo
   date that has already started never re-prices a saved credit. When it only changes rates, the credits already made
   for its dates get arrears: one `CORRECTION` credit each, with an `ARREARS` line per changed row worth the saved
   base × the rate difference (base 0, so the ECR/ESIC wages don't change; §4.10).
-* **The Fixed month-end adjustment** (since step 2b; built and tested 26 Dec 2026, not yet on Azure dev; §4.10)
+* **The Fixed month-end adjustment** (since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; §4.10)
   carries no statutory line for now: PF, ESIC and the other rows stay worked out on the Salary day credits (the
   calendar-day pay), a late notice gives it no arrears, and the ECR/ESIC wages don't include it. Whether
   statutory, the ceilings, Bonus and EL should follow the adjusted month pay is a CA question (plan §17 item 38,
@@ -1959,7 +1959,7 @@ payroll posts the difference as arrears:
   and the ECR/ESIC file (the amounts add; base 0 adds no wages; whether EPFO's arrear columns are needed is a CA
   question, plan §17 item 37).
 
-**The Fixed month-end adjustment** (step 2b, plan §18 AU; `V86`, built and tested 26 Dec 2026, not yet on Azure dev;
+**The Fixed month-end adjustment** (step 2b, plan §18 AU; `V86`, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085;
 payroll's `MonthEndAdjuster` and `MonthEndAdjustmentCalculator`, attendance's `SalaryMonthPoster` and
 `SalaryMonthDays`). The Payroll Setting **Month days** (`MONTH_DAYS`, §4.2) is Calendar (the default) or Fixed with N
 days. A Salary month is paid as one `SALARY_DAY` credit per employed day except an unpaid absence, each worth salary ÷
@@ -2208,7 +2208,7 @@ the corrections list, and `idx_payroll_credit_updated_at` (`updated_at`), for th
 created or changed since its start. The month-net sum reads one worker's payroll month through `V79`'s
 `idx_payroll_credit_worker_payroll_month`, so it has no index of its own.
 
-Changed by `V86` (step 2b, plan §18 AU; built and tested 26 Dec 2026, not yet on Azure dev): the type
+Changed by `V86` (step 2b, plan §18 AU; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085): the type
 `MONTH_END_ADJUSTMENT` (`chk_payroll_credit_credit_type` re-created); the gross and fund-range CHECKs exempt it like
 `CORRECTION` (`chk_payroll_credit_gross_amount_non_negative`, `chk_payroll_credit_fund_total_range`, same names); the
 new `chk_payroll_credit_month_end_adjustment_shape` (a `SALARY` credit with no attendance row and a gross that isn't
@@ -2562,7 +2562,7 @@ confirmation — collected here in one place since you asked to be told about an
    an earlier one fails; the full close stays an admin action, allowed from billing day.)* *(Since step 2a-2 a
    fifth nightly step re-checks the month-net anomalies, §4.9.)* *(Since step 2a-3, which runs on Azure dev
    since 26 Dec 2026, a sixth posts late-notice arrears, §4.10.)* *(Since step 2b, built and tested 26 Dec 2026 and
-   not yet on Azure dev, the nightly walk also checks each Salary month's Fixed month-end adjustment, §4.4.)*
+   on Azure dev since 26 Dec 2026, revision 0000085, the nightly walk also checks each Salary month's Fixed month-end adjustment, §4.4.)*
 6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
    placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
    the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
@@ -2572,7 +2572,7 @@ confirmation — collected here in one place since you asked to be told about an
    this item also listed `CORRECTION`: since step 2a-2 an approved correction request posts `CORRECTION` credits,
    §3.3 and §4.10. Arrears for a late statutory notice run on Azure dev since 26 Dec 2026 (step 2a-3, V85), §4.10.
    The Fixed month-end adjustment, also listed here as Phase 2 before, is step 2b's `MONTH_END_ADJUSTMENT` credit
-   (V86, built and tested 26 Dec 2026, not yet on Azure dev), §4.10.)*
+   (V86, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085), §4.10.)*
 8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** Since step 1i `RELEASED`
    is payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`): correct money is computed, released
    and ready, but nothing yet moves it into a worker's wallet or bills the company. The future wallet must post
@@ -2690,7 +2690,7 @@ confirmation — collected here in one place since you asked to be told about an
     * Deploying `V85` is safe for the version still serving (it only adds), but rolling back to the `V84` image works
       only until the first arrears or `ARREARS_NOT_AUTOMATIC` exists (`HANDOVER.md`, "Deploying V85 and rolling back
       past it").
-16. **Step 2b's known limits** (`V86`, built and tested 26 Dec 2026, not yet on Azure dev; accepted for now,
+16. **Step 2b's known limits** (`V86`, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; accepted for now,
     `docs/payroll-redesign-plan.md` §18 AU):
     * The adjustment carries no PF, ESIC, Bonus or EL and isn't in the ECR/ESIC wages: an interim rule until the CA
       answers (plan §17 item 38; a "yes, statutory applies" answer is a code step). That is why production stays on

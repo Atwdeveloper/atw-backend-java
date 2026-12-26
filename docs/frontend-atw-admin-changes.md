@@ -13,7 +13,7 @@ same day, and step 1i (V82) since 25 Dec 2026. Step 2a-1 (V83) adds no endpoint 
 since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon (section 1.5 says what the deployed
 atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), runs there since 26 Dec 2026;
 its new view has no mockup yet. Step 2b, the Fixed-mode month-end adjustment (Flyway V86, section 1.7), is built and
-tested 26 Dec 2026, not yet on Azure dev.
+tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085.
 
 Read this list together with:
 
@@ -242,8 +242,8 @@ Step 2b (Flyway V86) makes the Month days setting's Fixed mode change Salary pay
 cost salary ÷ N, but the Salary day credits cut it at salary ÷ the days in the month, so payroll posts the difference
 as one signed month-end adjustment credit per Salary assignment and month (Example 4: ₹20,000, a 31-day month, 2
 unpaid absences, Fixed 26: −248.138958). `docs/frontend-api-changes.md` §1.11 has the full before and after; the
-fields are in its §7.2 and §7.4, the preview text in its §6.5. **Built and tested 26 Dec 2026 (V86), not yet on Azure
-dev.** **Nothing is removed or renamed, and there is no new endpoint, screen or permission, but the label maps need
+fields are in its §7.2 and §7.4, the preview text in its §6.5. **Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec
+2026, revision 0000085.** **Nothing is removed or renamed, and there is no new endpoint, screen or permission, but the label maps need
 the new credit type** (P0-4).
 
 - **What payroll does.** At a Salary month's end (the nightly walk, or Retry now), and again after a later change to
@@ -265,10 +265,9 @@ the new credit type** (P0-4).
 | Retry now, month close, anomalies, ECR/ESIC | Nothing to build. A refusal shows in Retry now's `problems[]` as sent; month close totals include the adjustments; no new anomaly type; an adjustment is never in the ECR/ESIC file | — |
 
 V86 adds a column, CHECKs and two unique indexes, rewrites three CHECKs and re-creates one unique index: it changes no
-existing row. Once it is on Azure dev, nothing is posted while Month days is Calendar (as seeded); to see an
+existing row. On Azure dev (since 26 Dec 2026), nothing is posted while Month days is Calendar (as seeded); to see an
 adjustment, a Super Admin schedules Fixed from a coming 1st, on test data only, and a Salary month under Fixed has to
-end. Until V86 is deployed, `creditTypes=MONTH_END_ADJUSTMENT` gives 400: ship that filter value with the deploy or
-after it.
+end. `creditTypes=MONTH_END_ADJUSTMENT` works on Azure dev since the V86 deploy; a server before V86 answers 400.
 
 ---
 
@@ -503,7 +502,7 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 - **Step 2a-3 (V85)** adds the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind
   `ARREARS`, the correction `source` (`ATTENDANCE`, `LATE_NOTICE`) and the late-notice `status` (`NOT_STARTED`,
   `PENDING`, `DONE`, `NOT_AUTOMATIC`; section 1.6). The anomaly type breaks the list as above.
-- **Step 2b (V86, not yet on Azure dev)** adds the credit type `MONTH_END_ADJUSTMENT` and the adjustment's `trigger`
+- **Step 2b (V86, on Azure dev since 26 Dec 2026, revision 0000085)** adds the credit type `MONTH_END_ADJUSTMENT` and the adjustment's `trigger`
   (`WALK`, `CHECK`, `CORRECTION`, `EL_DRAW`, `DAY_CREDITED`; section 1.7). Like `SALARY_DAY`, the credit type renders
   as blank in `MetaTag` and can't be filtered until it is in the maps. It appears only with Month days Fixed.
 
@@ -516,7 +515,7 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 | New `APPROVAL_SUBJECTS` (P0-2) and `APPROVAL_SUBJECT_META` | `MANUAL_ENTRY`, `FORGOTTEN_CHECKOUT`, `LATE_ARRIVAL`, `NORMAL_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `UNITS`, and `CORRECTION` since step 2a-2 (a correction of a credited day, section 1.5; the summary lists it last) |
 | `APPROVAL_REASON_META` (`engineMeta.js:111-117`) | Delete it once P0-3 and P0-5 have removed its uses: `AttendanceModals.jsx:39, :200, :289, :541`; `DailyAttendance.jsx:39, :211`; `MonthlyRegister.jsx:14, :144` |
 | `CREDIT_TYPES` (`api/payrollAPI.js:10`) and `CREDIT_TYPE_META` (`engineMeta.js:138-145`) | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `FESTIVAL_WORK`, `CORRECTION`, and since step 2b `MONTH_END_ADJUSTMENT` ("Month-end adjustment", section 1.7). Remove `TRIAL` (:142) and `FESTIVAL` (:143) |
-| `LIVE_CREDIT_TYPES` (`api/payrollAPI.js:12`) | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, and `CORRECTION` since step 2a-2 (made by an approved correction request, section 1.5), and `MONTH_END_ADJUSTMENT` since step 2b (only with Month days Fixed; until V86 is deployed, sending it gives 400; section 1.7). Nothing produces `FESTIVAL_WORK` yet. "Trial" becomes the separate `trial=true/false` filter (P1-9) |
+| `LIVE_CREDIT_TYPES` (`api/payrollAPI.js:12`) | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, and `CORRECTION` since step 2a-2 (made by an approved correction request, section 1.5), and `MONTH_END_ADJUSTMENT` since step 2b (only with Month days Fixed; a server before V86 answers 400 to it; section 1.7). Nothing produces `FESTIVAL_WORK` yet. "Trial" becomes the separate `trial=true/false` filter (P1-9) |
 | The credit status list and its meta map (search for `PENDING_WALLET_CREDIT`) | Step 1i (section 1.4): `HELD` "Held (trial)" neutral, `PENDING` "Pending" warning, `RELEASED` "Released" success, `FORFEITED` "Forfeited" danger. Remove the old values: one sent in `statuses` gives 400 |
 | New `RELEASE_KIND_META` | Step 1i: `AT_ONCE` "At once", `MONTH_RELEASE` "With the month", `EXIT` "At exit". Only a `RELEASED` credit has a `releaseKind` |
 | New line-kind labels (step 2a-2) | The credit detail's earning `lineKind`: `COMPONENT`, `MONTH_END_ADJUSTMENT` (produced since step 2b: "Month-end adjustment", the one line of an adjustment, with no component), `ARREARS` (a correction's change on a component). Since step 2b the pay slip's and salary sheet's `earnings[]` rows carry it too (P1-12). Its statutory `lineKind`: `CALCULATED`, `CORRECTION` (a correction's change on a row), and since step 2a-3 `ARREARS` ("Arrears": a late notice's rate change on a row, base 0) |
@@ -1639,7 +1638,7 @@ forgotten check-out job, the nightly close-out and Salary week-off credits, the 
 Step 2a-2 took correction credits (`CORRECTION`) and changing a credited day off the list too: they are built
 (section 1.5). Step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85), took arrears for a late statutory notice
 off it (section 1.6, P1-16). Step 2b took the Month days "Fixed" month-end adjustment line off it: built and tested
-26 Dec 2026 (V86), not yet on Azure dev (section 1.7, P1-9, P1-12). The mockups still badge it "Coming later".
+26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (section 1.7, P1-9, P1-12). The mockups still badge it "Coming later".
 
 ---
 

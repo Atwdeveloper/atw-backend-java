@@ -6,7 +6,7 @@ has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), an
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
 screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), followed on 25 Dec
 2026, ahead of its `atw-admin` changes: ship them soon (1.3). Step 2a-3, late-notice arrears (V85), followed on 26 Dec
-2026 (1.4). Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, not yet on Azure dev
+2026 (1.4). Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085
 (1.5).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
@@ -31,7 +31,7 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 ## 1. Start here: what changed on 24 and 25 Dec 2026
 
 The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3, and has
-built step 2b (not yet on Azure dev):
+built step 2b (on Azure dev since 26 Dec 2026, revision 0000085):
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -60,7 +60,7 @@ built step 2b (not yet on Azure dev):
 - **Late-notice arrears (step 2a-3, on Azure dev since 26 Dec 2026).** When a Super Admin saves a back-dated statutory
   rate change (a late government notice), payroll posts an arrears correction for every credit already made for its
   dates, by itself, and a new read-only view lists the notices and what was posted (1.4).
-- **Fixed-mode month-end adjustment (step 2b, built, not yet on Azure dev).** When the Month days setting is Fixed
+- **Fixed-mode month-end adjustment (step 2b, built, on Azure dev since 26 Dec 2026, revision 0000085).** When the Month days setting is Fixed
   (for example 26 days), an unpaid absence of a Salary worker costs salary ÷ 26 instead of salary ÷ the days in the
   month. Payroll posts the difference by itself as one signed "Month-end adjustment" credit per Salary assignment and
   month. With Calendar, the default and production's setting, nothing changes (1.5).
@@ -85,8 +85,8 @@ Step 1i adds 2 more endpoints, the month overview and "Release all", and changes
 answers (1.2). Step 2a-2 adds 4 more: the correction preview and the correction request, the approver's preview,
 and the corrections list. It also changes the approvals queue, the credit detail, the pay slip, the salary sheet and
 the anomalies (1.3). Step 2a-3 adds 1 more, the late-notices list, and changes the corrections list, the credit
-detail and the anomalies (1.4). The admin API now has 273 operations (272 before step 2a-3). Step 2b, not yet on Azure
-dev, adds no endpoint (still 273) and changes the credits list filter, the credit detail, the pay slip, the salary
+detail and the anomalies (1.4). The admin API now has 273 operations (272 before step 2a-3). Step 2b, on Azure dev since 26 Dec 2026
+(revision 0000085), adds no endpoint (still 273) and changes the credits list filter, the credit detail, the pay slip, the salary
 sheet, the earning calendar and the Month days preview text (1.5).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
@@ -125,7 +125,7 @@ later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built and on
 mockup v1.2 shows its correction parts with a blue "New in step 2a-2" badge, which means live like the green one.
 Arrears for a late-notice statutory change (step 2a-3, V85) run on Azure dev since 26 Dec 2026, but no mockup shows
 them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text. The Fixed-mode month-end adjustment
-(step 2b, V86) is built, not yet on Azure dev (1.5). The setup mockup v3.4 still badges it "Coming later (Phase 2)",
+(step 2b, V86) is built, on Azure dev since 26 Dec 2026, revision 0000085 (1.5). The setup mockup v3.4 still badges it "Coming later (Phase 2)",
 shows the old Month days note ("Payroll pays calendar days until the Fixed month-end adjustment arrives"), and its
 Month days calculator rounds Example 4's adjustment to −₹248.14, where the pay slip shows −₹248.13 for now: follow
 the server.
@@ -459,7 +459,7 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.10,
 
 ### 1.5 What changes with step 2b: the Fixed-mode month-end adjustment (V86)
 
-Step 2b (database version V86) is **built and tested 26 Dec 2026, not yet on Azure dev**. It makes the Month days
+Step 2b (database version V86) is **built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085**. It makes the Month days
 setting's Fixed mode change Salary pay. Nothing is removed or renamed, and there is no new endpoint, screen or
 permission, but the credits get one more type, and the credit detail, the pay slip, the salary sheet and the earning
 calendar show it.
@@ -544,8 +544,8 @@ which every working day was an unpaid absence can push the worker's month below 
   has ended and the nightly run or Retry now has walked its last employed day.
 - With Fixed, press Retry now before releasing a month by hand on the 1st or 2nd: a month released before the walk
   reaches its last day gets its adjustment in the next month (the money is right, a month late).
-- Until V86 is deployed, `creditTypes=MONTH_END_ADJUSTMENT` gives 400 "Invalid value for parameter 'creditTypes'",
-  like any unknown type: ship the filter option with the deploy or after it.
+- V86 is on Azure dev since 26 Dec 2026 (revision 0000085), so `creditTypes=MONTH_END_ADJUSTMENT` works there; a
+  server before V86 answers 400 "Invalid value for parameter 'creditTypes'", like any unknown type.
 
 Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.11,
 [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) S5, P7, S8, P4, S6 and S7,
@@ -917,7 +917,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
-| Statutory change impact counts and notices, payslip rounding lines | Phase 2; the payslip rounding lines come with step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, not yet on Azure dev: 1.5) |
+| Statutory change impact counts and notices, payslip rounding lines | Phase 2; the payslip rounding lines come with step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
