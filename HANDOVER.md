@@ -234,7 +234,7 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 | `ADMIN_OTP_IN_RESPONSE` | `false` | Test-only: puts the OTP directly in the login/resend-otp response instead of only emailing it. **Refused at startup outside local/test** — see §8. |
 | `ADMIN_FIXED_OTP` | *(unset)* | Pre-SMTP dev-slot-only: every issued OTP (login + resend) is this fixed value instead of a random code, so you can log in by typing a known code instead of reading logs/email. Must be exactly `ADMIN_OTP_LENGTH` numeric digits. **Refused at startup unless `SPRING_PROFILES_ACTIVE` includes `dev`** — see §8. |
 | `DOC_RECONCILE_STALE_AFTER` / `DOC_RECONCILE_INTERVAL` | `PT10M` / `PT5M` | How a background job self-heals a document upload that uploaded its blob but didn't finish committing |
-| `JOBS_ENABLED` | `true` | The background jobs (§11): three timers, and since step 2d (not yet on Azure dev) a fourth, the change-notice reminders, which also needs `ATW_CHANGE_NOTICES_ENABLED` on (below). `false` stops all of them on that app copy (the tests and the `seed` profile turn them off); the document upload clean-up above keeps running. |
+| `JOBS_ENABLED` | `true` | The background jobs (§11): three timers, and since step 2d (on Azure dev since 27 Dec 2026, revision 0000087) a fourth, the change-notice reminders, which also needs `ATW_CHANGE_NOTICES_ENABLED` on (below). `false` stops all of them on that app copy (the tests and the `seed` profile turn them off); the document upload clean-up above keeps running. |
 | `JOB_FORGOTTEN_CHECKOUTS_CRON` | `0 5 * * * *` | When the hourly forgotten check-out job runs (5 past every hour). |
 | `JOB_NIGHTLY_CRON` | `0 0 1-6 * * *` | When the nightly job runs: 01:00, with 02:00–06:00 as catch-up ticks that run only after a night that failed or found no app copy running. |
 | `JOB_OUTBOX_CRON` | `0 */15 * * * *` | When the outbox job runs (every 15 minutes). |
@@ -244,9 +244,9 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 | `ATW_OUTBOX_RETENTION` | `P7D` | Every finished event (its completion date is set, whatever its status) is deleted this long after it finished. ISO-8601 duration. |
 | `ATW_OUTBOX_BATCH_SIZE` | `100` | The most failed events retried per run (1–1000), fewer while earlier retries are still running. Each run looks for the due ones among the 1000 oldest failed events (§11). |
 | `ATW_LATE_NOTICE_SETTLE_TIME` | `PT10M` | Since step 2a-3 (V85; on Azure dev since 26 Dec 2026). Only a late-notice arrears pass that starts at least this long after the notice was saved may mark the notice done, so a day credited at the moment of the save is still caught by the nightly pass (§11, "Late-notice arrears"). ISO-8601 duration; the app refuses to start with a negative one. Leave it at the default. |
-| `JOB_CHANGE_NOTICE_REMINDERS_CRON` | `0 0 9 * * *` | Since step 2d (V87/V88; built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev). When the change-notice reminder job runs (09:00 every day). It emails the owners of the companies a payroll change touches a few days before the change starts (§11, "Change notices to companies"). |
-| `ATW_CHANGE_NOTICE_REMINDER_DAYS` | `3` | Since step 2d (not yet on Azure dev). How many days before a change starts its reminder goes out: with 3, a change from 1 Apr is reminded at 09:00 on 29 Mar (or on 30 or 31 Mar if that run was missed), and a change saved on 29 Mar or later gets no reminder. A whole number, **at least 1**: the app refuses to start with less. Leave it at the default. |
-| `ATW_CHANGE_NOTICES_ENABLED` | `true` | Since step 2d (not yet on Azure dev). The change-notice switch. `false`: no change notice is recorded or emailed (none at a save, a withdrawal or a reminder) and the reminder job doesn't run; a change saved while it is off is never told later (switching it back on sends nothing for it). The reminder job needs both this and `JOBS_ENABLED`. The tests turn it off (only the change-notice tests switch it on). Azure needs no new setting: the default is on. |
+| `JOB_CHANGE_NOTICE_REMINDERS_CRON` | `0 0 9 * * *` | Since step 2d (V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). When the change-notice reminder job runs (09:00 every day). It emails the owners of the companies a payroll change touches a few days before the change starts (§11, "Change notices to companies"). |
+| `ATW_CHANGE_NOTICE_REMINDER_DAYS` | `3` | Since step 2d (on Azure dev since 27 Dec 2026, revision 0000087). How many days before a change starts its reminder goes out: with 3, a change from 1 Apr is reminded at 09:00 on 29 Mar (or on 30 or 31 Mar if that run was missed), and a change saved on 29 Mar or later gets no reminder. A whole number, **at least 1**: the app refuses to start with less. Leave it at the default. |
+| `ATW_CHANGE_NOTICES_ENABLED` | `true` | Since step 2d (on Azure dev since 27 Dec 2026, revision 0000087). The change-notice switch. `false`: no change notice is recorded or emailed (none at a save, a withdrawal or a reminder) and the reminder job doesn't run; a change saved while it is off is never told later (switching it back on sends nothing for it). The reminder job needs both this and `JOBS_ENABLED`. The tests turn it off (only the change-notice tests switch it on). Azure needs no new setting: the default is on. |
 
 > **The nine background-job variables above (`JOBS_ENABLED` to `ATW_OUTBOX_BATCH_SIZE`, added 24 Dec
 > 2026) are all optional: no new env var is required for step 1h-4.** Their defaults are built into the
@@ -647,7 +647,7 @@ indexes, so the previous version keeps working while the revisions switch over; 
 can't read a posted adjustment, so check for them first ("Deploying V86 and rolling back past it"
 below).
 
-Since payroll redesign step 2d (migrations V87 and V88; built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev)
+Since payroll redesign step 2d (migrations V87 and V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)
 the app runs a fourth timer, the **change-notice reminders** (last row below), and three new background
 listeners (`payroll.change-notice.saved`, `payroll.change-notice.withdrawn` and
 `payroll.change-notice.minimum-wage`) email the owners of the companies a statutory change, a Payroll
@@ -665,7 +665,7 @@ back past them" below).
 | `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling, and *(since step 2b, V86; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day ("The Fixed month-end adjustment" below); (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
-| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
+| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
 
 Before 24 Dec, a failed event was retried only when the app restarted. That restart resend is now
 off (`EVENTS_REPUBLISH_ON_RESTART`, §3): the outbox job retries instead. So an event that was being
@@ -1059,7 +1059,7 @@ ContainerAppConsoleLogs_CL
 
 ### Change notices to companies (since step 2d, V87/V88)
 
-*Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.*
+*Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.*
 
 When a payroll change moves what companies pay or what workers get, the owner of each company it touches
 gets an email, and every email is recorded per company (plan `docs/payroll-redesign-plan.md` §18 AV).
@@ -1233,7 +1233,7 @@ nothing and emails nobody):
   dev seeder saves its rates (from 1 Jan 2026) straight through the repository, since the service now
   refuses a date that has started.
 
-**On Azure dev the emails are real** (ZeptoMail), once step 2d is deployed there: every statutory save or
+**On Azure dev the emails are real** (ZeptoMail) since 27 Dec 2026: every statutory save or
 cancel, every save or cancel of a setting that tells companies, and every minimum-wage save or switch-off
 emails the owners of the test companies whose running vacancies the change touches, at their owner
 login's email. Before such a change on Azure dev, agree it with the team, check that those owners' emails
@@ -1255,7 +1255,7 @@ never paid in a month before the one it was worked in), then filtered by date.
 
 **Step 2d's build record** (the rules: `docs/payroll-redesign-plan.md` §18 AV):
 
-- **Status:** built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.
+- **Status:** built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.
 - **What it adds:** the change notices above (three listeners, the reminder job, the two tables and the
   email template); one `impact` block on the statutory and Payroll Settings previews and on the new
   minimum-wage preview (`countedOn`, `scope`, `vacancies`, `workers`, `companies`, `companiesNotified`,
@@ -1708,7 +1708,7 @@ var. After it, the next free migration number is **V87**.
 
 ### Deploying V87/V88 and rolling back past them
 
-*Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.*
+*Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.*
 
 V87 and V88 (payroll redesign step 2d) only add. V87, on `minimum_wage_rate`: the columns `late_notice`
 (BOOLEAN NOT NULL, default false), `reason` (VARCHAR(500)) and `replaces_rate_id` (a reference to another
@@ -1732,7 +1732,16 @@ migration number is **V89**.
   100% of the traffic. At the next 09:00 the log shows `Job payroll.change-notice-reminders started for
   <date> on <replica name>` and its `finished` line (`0 change(s) due a reminder: ...` until a change saved
   after the deploy is due; with `ATW_CHANGE_NOTICES_ENABLED=false` the job doesn't run, so neither line
-  appears).
+  appears). The expected migration output, as Azure dev logged it on 27 Dec 2026 (revision 0000087), in
+  this order and with no ERROR or Exception line:
+
+  ```
+  Migrating schema "public" to version "87 - minimum wage late notice"
+  Migrating schema "public" to version "88 - payroll change notices"
+  Successfully applied 2 migrations to schema "public", now at version v88 (execution time 00:00.664s)
+  Started AtwBackendApplication in 24.339 seconds
+  ```
+
 - **Rolling back to the V86 image:** Flyway doesn't undo V87 or V88, and the older image still starts on
   them: it ignores the new columns, tables and template. What changes: it reads a late notice as an
   ordinary rate from its date (a rate the notice replaced stays switched off, so the notice's rate
@@ -1828,7 +1837,7 @@ After the V86 deploy (step 2b; built and tested 26 Dec 2026, on Azure dev since 
   the 01:00 walk), so the month's adjustments are posted before the release. One posted after its
   month's release is paid in the next month (the money is right, a month late).
 
-After the V87/V88 deploy (step 2d; built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev):
+After the V87/V88 deploy (step 2d; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087):
 
 - **V87 and V88 themselves** change no data: existing minimum wages keep their dates and status, and no
   notice is sent for any change saved before the deploy (nothing goes back over them).
@@ -1842,3 +1851,11 @@ After the V87/V88 deploy (step 2d; built and tested 26 Dec 2026 (V87, V88), not 
 - **Minimum wages:** creating one dated today or earlier now answers 422 unless a Super Admin saves it as a
   late government notice, and a started rate can no longer be switched off. The Postman requests
   (`ATW-Masterdata` → **Minimum Wage Rates**) use a future date.
+- **Checked on Azure dev on 27 Dec 2026** (PR #49, merged into develop as a7c457a; deploy run 51989822288):
+  revision ca-atw-be-dev-si-01--0000087 is Healthy with 100% of the traffic since 27 Dec 2026 (created 00:00
+  IST); its log shows the migrations to `87 - minimum wage late notice` and `88 - payroll change notices`, then
+  `Successfully applied 2 migrations to schema "public", now at version v88 (execution time 00:00.664s)` and
+  `Started AtwBackendApplication in 24.339 seconds`, with no ERROR or Exception line; readiness answers 200;
+  and `/v3/api-docs` answers 276 operations, with `POST /api/v1/admin/masterdata/minimum-wage-rates/preview`,
+  `GET /api/v1/admin/payroll/change-notices`, `GET /api/v1/admin/payroll/change-notices/{id}` and the `impact`
+  field on the statutory and Payroll Settings previews.

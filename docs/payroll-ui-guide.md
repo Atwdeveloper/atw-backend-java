@@ -5,18 +5,20 @@
 **Goal:** build every payroll and attendance screen so it looks and behaves like the two clickable mockups, while
 every number, label and message comes from the API.
 
-**Backend version:** Flyway V84 (payroll redesign Phase 1, steps 1a to 1i, and Phase 2 steps 2a-1 and 2a-2; V80
+**Backend version:** Flyway V88 (payroll redesign Phase 1, steps 1a to 1i, and Phase 2 steps 2a-1 to 2a-3, 2b and
+2d; V80
 starts each backfilled pay terms period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the
 Billing day setting, V82 is step 1i: Salary money Pending and Released, V83 is step 2a-1: the correction engine, and
-V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly). Azure dev runs
+V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly; V85 to V88 are below). Azure dev runs
 the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to step 2a-2 (V84) since 25 Dec 2026.
-Build against Azure dev; a local backend on V84 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
+Build against Azure dev; a local backend on V88 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
 view S5c, the corrections list's source) runs on Azure dev since 26 Dec 2026: build its parts against Azure dev too,
 or a local backend on V85. **Step 2b** (V86: the Fixed-mode month-end adjustment, no new screen) is built and tested
 (26 Dec 2026) and runs on Azure dev since 26 Dec 2026 (revision 0000085): build its parts against Azure dev too, or a
 local backend on V86. **Step 2d** (V87 and V88: the impact box of the statutory, Payroll Settings and minimum wage
 previews, the change notices to companies and their screen, and the minimum-wage date rules; P8) is built and tested
-26 Dec 2026 (V87, V88), not yet on Azure dev: build its parts against a local backend on V88, or wait for the deploy.
+26 Dec 2026 (V87, V88) and runs on Azure dev since 27 Dec 2026 (revision 0000087): build its parts against Azure dev
+too, or a local backend on V88.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -140,10 +142,10 @@ blue "New in step 2a-2" instead: they are live on Azure dev too.
 
 | Badge | Meaning | What you do |
 |---|---|---|
-| **Live on Azure dev** | Built in the backend (V84) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026 | Build it now |
+| **Live on Azure dev** | Built in the backend (V88) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026, step 2a-3 (V85) and step 2b (V86) since 26 Dec 2026, and step 2d (V87, V88) since 27 Dec 2026 | Build it now |
 | **New in step 2a-2** (blue, operations mockup only) | Built in step 2a-2 (V84) and running on Azure dev since 25 Dec 2026, like "Live on Azure dev": the badge only marks what is new | Build it now |
 | **Coming later (wallet)** | Paying Released pay into the worker's wallet, and recovering "to recover" amounts (the wallet isn't built) | Don't build it |
-| **Coming later (Phase 2)** | Pay terms Move and Break a lock, payslip rounding lines, festival calendar, Cancellation Compensation charges. (The statutory impact counts and notices carry this badge too, but are built in step 2d, not yet on Azure dev: P8) | Don't build it, except the step 2d parts (P8) |
+| **Coming later (Phase 2)** | Pay terms Move and Break a lock, payslip rounding lines, festival calendar, Cancellation Compensation charges. (The statutory impact counts and notices carry this badge too, but are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: P8) | Don't build it, except the step 2d parts (P8) |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
 | **Coming later (company portal)**, **Coming later (worker app)** | Needs the company or worker login, which doesn't exist yet. This guide writes "(portal)" for both | Don't build it |
 
@@ -182,7 +184,7 @@ blue "New in step 2a-2" instead: they are live on Azure dev too.
   adjustment (2.6), one more Retry now problem (S6) and one more cause of `MONTH_NET_NEGATIVE` (section 7). Month-end
   rounding stays "Coming later" (step 2c).
 - Step 2d (impact previews, change notices and the minimum-wage date rules, 26 Dec 2026) is built and tested 26 Dec
-  2026 (V87, V88), not yet on Azure dev (plan `docs/payroll-redesign-plan.md` §18 AV). **No mockup shows it yet**:
+  2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (plan `docs/payroll-redesign-plan.md` §18 AV). **No mockup shows it yet**:
   the setup mockup's "Coming later (Phase 2)" marks for the statutory impact counts and notices are out of date, and
   no mockup has the minimum wage form or a change notices screen. Where they differ, this guide wins. What it changes
   on screen: an impact box in the statutory preview (P2), the Payroll Settings preview (P4) and the new minimum wage
@@ -679,7 +681,7 @@ the API sends no `message` (each one is named in section 5).
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
 | 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
-| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026, and the one of step 2a-3 (S5c) since 26 Dec 2026. The three of step 2d (P8) are not yet on Azure dev: they fail there until its deploy |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026, and the one of step 2a-3 (S5c) since 26 Dec 2026. The three of step 2d (P8) are on Azure dev since 27 Dec 2026, revision 0000087 |
 | 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time; since step 2a-2, a correction whose amounts changed after the preview its `fingerprint` came from | `message`, then reload (3.7). For a correction: show `message` and preview again (S1, S2) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
@@ -948,7 +950,7 @@ All page paths are under `src/modules/admin/pages/` and all routes under `src/ap
 - A new section **"Payroll Setup"** with Pay Structures, Statutory Components, Deduction Types and Payroll Settings.
   Pay Structures, Statutory Components and Payroll Settings need `payroll.setup_view`. Deduction Types shows with
   any of `payroll.deduction_type_manage`, `deduction.view` or `deduction.create` (the API's read rule). Add the
-  section id to `ADMIN_V1_SECTIONS` and `PREFIX_SECTIONS` in `Sidebar.jsx`. Step 2d (not yet on Azure dev) adds
+  section id to `ADMIN_V1_SECTIONS` and `PREFIX_SECTIONS` in `Sidebar.jsx`. Step 2d (on Azure dev since 27 Dec 2026, revision 0000087) adds
   **"Change notices"** at the end of this section, also with `payroll.setup_view` (its detail drawer also needs
   `company.view`: P8c).
 - Attendance gets **"Approvals"** (`attendance.view`) with a pending-count badge from
@@ -1145,7 +1147,7 @@ No known difference with the setup mockup v3.4. Points that are easy to get wron
 ### P2. Statutory Components (`stat`)
 
 **Badge:** Live on Azure dev (impact counts and notices: Coming later (Phase 2) in the mockup, but built in step 2d,
-not yet on Azure dev: P8).
+on Azure dev since 27 Dec 2026, revision 0000087: P8).
 **Route:** `/admin/payroll-setup/statutory`.
 **Permissions:** read `payroll.setup_view`; every write and preview Super Admin.
 **Base path:** `/api/v1/admin/payroll/statutory-categories`.
@@ -1192,7 +1194,7 @@ not yet on Azure dev: P8).
 | Make whole category inactive… | `POST /{id}/versions` with `categoryActive: false` and every row as it stands | Dialog: date, reason, "Schedule" (danger). Toast (frontend text): "{name} becomes inactive from {date}." |
 | + New category | `POST /` `{code, name, firstVersion}` | `code`: up to 30 characters, capital letters, digits and `_`, starting with a letter. `name`: up to 100. `firstVersion`: a `StatutoryVersionRequest`. Toast (frontend text): "{name} created from {date}. It is OFF in every Pay Structure: switch it on in a new Pay Structure version." |
 | History | `GET /{id}/versions` | Newest first, cancelled ones included. Columns: From (`effectiveFrom`), Status (`CANCELLED` badge), Late notice, Reason, By (`createdBy.name`), When (`createdAt`), and an expandable row list. There is no "what changed" text per version |
-| Cancel a scheduled change | `DELETE /{id}/versions/{versionId}` | The answer has **no `message`**: toast (frontend text) "Scheduled change cancelled. It never took effect." Show `warnings[]`. Since step 2d (not yet on Azure dev) the companies told about the change get a withdrawn notice (P8) |
+| Cancel a scheduled change | `DELETE /{id}/versions/{versionId}` | The answer has **no `message`**: toast (frontend text) "Scheduled change cancelled. It never took effect." Show `warnings[]`. Since step 2d (on Azure dev since 27 Dec 2026, revision 0000087) the companies told about the change get a withdrawn notice (P8) |
 
 **The Change dialog sends a full snapshot** (`StatutoryVersionRequest`):
 
@@ -1210,7 +1212,7 @@ not yet on Azure dev: P8).
   default 10000; otherwise 400 `sampleMonthlyBase must be above 0.`). Show
   `changes[]` as a list, `warnings[]` in a `.box.b-warn`, and the `sample` as a table: row `name`, Paid by before
   and after, amount before and after, then `workerDeductionBefore/After` and `companyCostBefore/After`, then
-  `notes[]`. **New in step 2d** (not yet on Azure dev): the answer also has `impact`, always sent: show it in the
+  `notes[]`. **New in step 2d** (on Azure dev since 27 Dec 2026, revision 0000087): the answer also has `impact`, always sent: show it in the
   impact box (P8) under the sample. For a statutory change it carries `statutoryMoney` (a monthly estimate from last
   month's credits, not the sample) and, for a late notice, `alreadyCredited`; `companiesNotified` is always true.
 - **Save:** the answer `{categoryId, categoryCode, categoryName, version, warnings}` has **no `message`**. Toast
@@ -1260,12 +1262,12 @@ No known difference with the setup mockup v3.4, except one from step 2a-3 (on Az
 mockup's late-notice warning is the old text (`… which arrive in Phase 2.`), and its late-notice box says the API
 only warns. Show the server's warning as sent (above). Keep these as the mockup has them: several upcoming changes
 per category, each cancelled by its own id; the wage-limit input in the "+ New category" dialog; a change that is the
-same as the version in force only gives a warning and doesn't block the save. Since step 2d (not yet on Azure dev)
+same as the version in force only gives a warning and doesn't block the save. Since step 2d (on Azure dev since 27 Dec 2026, revision 0000087)
 the mockup's "Coming later (Phase 2)" counts and notices are built: no mockup shows them, so build the impact box
 from P8.
 
 The counts of affected companies, vacancies and workers, and the notices to companies, are built in step 2d (V87,
-V88), not yet on Azure dev: P8. Arrears for a late notice are built in step 2a-3, which runs on Azure dev since 26
+V88), on Azure dev since 27 Dec 2026, revision 0000087: P8. Arrears for a late notice are built in step 2a-3, which runs on Azure dev since 26
 Dec 2026 (V85): S5c.
 
 ---
@@ -1374,7 +1376,7 @@ default.
 - **Preview impact:** `POST /preview` with `{key, value, effectiveFrom}` (reason optional). Show
   "{displayBefore} → {displayAfter}" and `text` in a `.box.b-note`. For Month days, the cancellation windows and the
   Piece Rate one-day wage, `text` includes a worked example. Under it, show each of `warnings[]` (always sent,
-  usually empty) in a yellow `.box.b-warn`; show nothing when it is empty. **New in step 2d** (not yet on Azure dev):
+  usually empty) in a yellow `.box.b-warn`; show nothing when it is empty. **New in step 2d** (on Azure dev since 27 Dec 2026, revision 0000087):
   the answer also has `impact`, always sent: show it in the impact box (P8) under the warnings. A setting's `impact`
   has counts only, no money (the worked example stays in `text`). For the eight settings that reach no running
   vacancy, `companiesNotified` is false, every count is 0 and `scope` says that no notice is sent (P8).
@@ -1432,7 +1434,7 @@ Fixed on a dev backend only.
 | Action | Call | Notes |
 |---|---|---|
 | History | `GET /{key}/history` | Dialog table, newest date first, cancelled rows included: From (`effectiveFrom`), Value (`displayValue`), Reason, Status, By (`createdBy.name`), When (`createdAt`) |
-| Cancel a scheduled change | `DELETE /{id}` (the `upcoming[].id`) | Toast `message` `Scheduled change cancelled.`; show `warnings[]` (e.g. `The later change from … was scheduled while this one was, so check that it still makes sense.`). Since step 2d (not yet on Azure dev), for a setting that tells companies, the companies told about the change get a withdrawn notice (P8) |
+| Cancel a scheduled change | `DELETE /{id}` (the `upcoming[].id`) | Toast `message` `Scheduled change cancelled.`; show `warnings[]` (e.g. `The later change from … was scheduled while this one was, so check that it still makes sense.`). Since step 2d (on Azure dev since 27 Dec 2026, revision 0000087), for a setting that tells companies, the companies told about the change get a withdrawn notice (P8) |
 
 #### Server texts (422 unless noted)
 
@@ -1461,7 +1463,7 @@ Fixed on a dev backend only.
 - The setup mockup v3.4 still treats Fixed as "Coming later (Phase 2)": its Month days notes say payroll pays
   calendar days until the adjustment arrives, and its preview text ends with that old sentence. Out of date since
   step 2b: show the server's `text` (above).
-- The preview's impact box (step 2d, not yet on Azure dev) isn't in the mockup: build it from P8.
+- The preview's impact box (step 2d, on Azure dev since 27 Dec 2026, revision 0000087) isn't in the mockup: build it from P8.
 
 Everything else matches the setup mockup v3.4: the 27 keys of 4.2 (Billing day included) with their group labels
 and value shapes, the three grace rows, the two time inputs of the night window, Schedule and History on every row,
@@ -1721,8 +1723,8 @@ and rupee rounding per row.
 
 ### P8. Impact previews, the minimum wage form and change notices (no mockup yet; new in step 2d)
 
-**Badge:** built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev. **No mockup yet**: build it with the
-design kit (section 2). Until the deploy, Azure dev has none of it: build against a local backend on V88.
+**Badge:** Live on Azure dev since 27 Dec 2026 (V87, V88; revision 0000087). **No mockup yet**: build it with the
+design kit (section 2). Azure dev serves all of it: build against Azure dev, or a local backend on V88.
 **Parts:** P8a the impact box, shown by the statutory preview (P2), the Payroll Settings preview (P4) and the minimum
 wage preview; P8b the minimum wage form and list (a masterdata screen); P8c the Change notices screen (new).
 **Permissions:** the impact box follows its preview (P2 and P4: Super Admin; the minimum wage preview:
@@ -2541,8 +2543,8 @@ entry's working-day, window, acceptance and ending checks, with the same texts.
 **Route:** the existing `/admin/payroll/credits`.
 **Permission:** `payroll.view_credits` (read-only screen: no create, edit or delete).
 Each credit is one paid fact: a day, a Salary day, overtime or week-off work. Since step 2a-2 a `CORRECTION` credit
-is the signed change an approved attendance correction made to one of those credits. Since step 2b (V86, built, not
-yet on Azure dev) a `MONTH_END_ADJUSTMENT` credit is a Salary month's Fixed-mode month-end adjustment: a month line,
+is the signed change an approved attendance correction made to one of those credits. Since step 2b (V86, on Azure dev
+since 26 Dec 2026) a `MONTH_END_ADJUSTMENT` credit is a Salary month's Fixed-mode month-end adjustment: a month line,
 not a day (only with Month days Fixed, P4).
 
 #### List
@@ -3243,8 +3245,8 @@ build").
 | Government file templates | S8 | Phase 3 |
 | Company decisions, owner approval of a forgotten check-out, reminder e-mails, the company vacancy form, the worker payslip and overtime line | S1, P5, P7 | portal |
 
-The statutory impact counts and notices to companies (P2) left this list: they are built in step 2d, not yet on
-Azure dev (P8).
+The statutory impact counts and notices to companies (P2) left this list: they are built in step 2d, on Azure dev since
+27 Dec 2026, revision 0000087 (P8).
 
 ---
 
@@ -3296,7 +3298,7 @@ Use the design kit for these too.
   `payroll.setup_view` **(open question)**. Contract: [`docs/attendance-api.md`](attendance-api.md) §4.1.
 - **Legacy money pages** (`salaryCalculationUtils.js`, `salary/config`, `salary-structure`, `deductionsettings`, the
   legacy Payroll menu): delete them; never port them.
-- **Step 2d parts** (built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev): the impact box of the statutory,
+- **Step 2d parts** (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087): the impact box of the statutory,
   Payroll Settings and minimum wage previews, the minimum wage form and list, and the Change notices screen have no
   mockup. Everything is in P8.
 

@@ -8,7 +8,7 @@ screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction re
 2026, ahead of its `atw-admin` changes: ship them soon (1.3). Step 2a-3, late-notice arrears (V85), followed on 26 Dec
 2026 (1.4). Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085
 (1.5). Step 2d, the impact previews, the change notices to companies and the minimum-wage date rules, is built and
-tested 26 Dec 2026 (V87, V88), not yet on Azure dev (1.6). Step 2c, the month-end rounding, is not built yet.
+tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (1.6). Step 2c, the month-end rounding, is not built yet.
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -33,7 +33,7 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3, and has
 built step 2b (on Azure dev since 26 Dec 2026, revision 0000085) and step 2d (built and tested 26 Dec 2026 (V87, V88),
-not yet on Azure dev):
+on Azure dev since 27 Dec 2026, revision 0000087):
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -66,7 +66,7 @@ not yet on Azure dev):
   (for example 26 days), an unpaid absence of a Salary worker costs salary ÷ 26 instead of salary ÷ the days in the
   month. Payroll posts the difference by itself as one signed "Month-end adjustment" credit per Salary assignment and
   month. With Calendar, the default and production's setting, nothing changes (1.5).
-- **Impact previews and change notices (step 2d, built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev).**
+- **Impact previews and change notices (step 2d, built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087).**
   The statutory, Payroll Settings and minimum wage previews now say which running vacancies, workers and companies a
   change touches, with a money estimate for statutory and minimum wage changes. Saving such a change emails the owner
   of each company it touches (again 3 days before it starts, and when it is cancelled before its date), and a new
@@ -79,8 +79,8 @@ the same day. To check, open Swagger on Azure dev (section 2): it lists `/api/v1
 and `/api/v1/admin/payroll-rates` is gone. With step 1h-4, `GET /api/v1/admin/payroll/settings` also lists
 `BILLING_DAY`. With step 1i (V82), Swagger also lists `GET /api/v1/admin/payroll/month-close` (the month overview),
 with step 2a-2 (V84), `GET /api/v1/admin/payroll/corrections` (the corrections list), and with step 2a-3
-(V85), `GET /api/v1/admin/payroll/late-notices` (the late-notices list). Step 2d (V87, V88) is not yet on Azure dev:
-once it is, Swagger also lists `GET /api/v1/admin/payroll/change-notices` (the change notices) and
+(V85), `GET /api/v1/admin/payroll/late-notices` (the late-notices list). Step 2d (V87, V88) is on Azure dev since 27 Dec
+2026, revision 0000087: with it, Swagger also lists `GET /api/v1/admin/payroll/change-notices` (the change notices) and
 `POST /api/v1/admin/masterdata/minimum-wage-rates/preview` (the minimum wage preview).
 
 **How much changed, compared with the old API (V66):**
@@ -95,10 +95,10 @@ Step 1i adds 2 more endpoints, the month overview and "Release all", and changes
 answers (1.2). Step 2a-2 adds 4 more: the correction preview and the correction request, the approver's preview,
 and the corrections list. It also changes the approvals queue, the credit detail, the pay slip, the salary sheet and
 the anomalies (1.3). Step 2a-3 adds 1 more, the late-notices list, and changes the corrections list, the credit
-detail and the anomalies (1.4). The admin API now has 273 operations (272 before step 2a-3). Step 2b, on Azure dev since 26 Dec 2026
+detail and the anomalies (1.4). The admin API then had 273 operations (272 before step 2a-3). Step 2b, on Azure dev since 26 Dec 2026
 (revision 0000085), adds no endpoint (still 273) and changes the credits list filter, the credit detail, the pay slip, the salary
 sheet, the earning calendar and the Month days preview text (1.5). Step 2d, built and tested 26 Dec 2026 (V87, V88),
-not yet on Azure dev, adds 3 (276 operations): the minimum wage preview and the change notices list and detail. It
+on Azure dev since 27 Dec 2026, revision 0000087, adds 3 (276 operations): the minimum wage preview and the change notices list and detail. It
 also changes the minimum wage create and status rules and answers, and the statutory and Payroll Settings previews
 (1.6).
 
@@ -141,7 +141,7 @@ them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text. 
 (step 2b, V86) is built, on Azure dev since 26 Dec 2026, revision 0000085 (1.5). The setup mockup v3.4 still badges it "Coming later (Phase 2)",
 shows the old Month days note ("Payroll pays calendar days until the Fixed month-end adjustment arrives"), and its
 Month days calculator rounds Example 4's adjustment to −₹248.14, where the pay slip shows −₹248.13 for now: follow
-the server. No mockup shows step 2d (built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev) yet: the setup
+the server. No mockup shows step 2d (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087) yet: the setup
 mockup v3.4 still shows the statutory impact counts and notices as "Coming later (Phase 2)". Build the impact box,
 the minimum wage form's new parts and the Change notices screen from the UI guide with the design kit (1.6).
 
@@ -550,7 +550,7 @@ which every working day was an unpaid absence can push the worker's month below 
   October 2026 can't be worked out: attendance says 12 Oct 2026 was an unpaid absence, but payroll still pays a
   Salary day for it. Correct the day first."
 
-**On Azure dev, once it is deployed:**
+**On Azure dev (V86 deployed 26 Dec 2026, revision 0000085):**
 
 - V86 adds a column, checks and two unique indexes, rewrites three checks and re-creates one unique index; it changes
   no data.
@@ -569,7 +569,7 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.11,
 
 ### 1.6 What changes with step 2d: impact previews, change notices and the minimum-wage date rules (V87, V88)
 
-Step 2d (database versions V87 and V88) is **built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev**. It
+Step 2d (database versions V87 and V88) is **built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087**. It
 does three things. It adds no permission and no mockup screen, and it changes no credit, pay slip or month close:
 
 - The statutory, Payroll Settings and minimum wage previews gain an `impact` block: the running vacancies, workers
@@ -673,7 +673,7 @@ can't be edited or deleted, and `GET /current` and `GET /effective` work as befo
   withdrawn email opens "The change below, due from 1 Apr 2027, has been withdrawn. If a corrected change replaces
   it, you get a separate notice."
 
-**On Azure dev, once it is deployed:**
+**On Azure dev (V87 and V88 deployed 27 Dec 2026, revision 0000087):**
 
 - V87 adds three columns and three checks to the minimum wage table; V88 adds the two change notice tables and the
   `PAYROLL_CHANGE_NOTICE` email template. Neither changes existing data: every existing rate reads
@@ -684,8 +684,9 @@ can't be edited or deleted, and `GET /current` and `GET /effective` work as befo
   was told.
 - The reminder job runs every day at 09:00 IST. The notices need no new Azure setting: the switch (above) is on
   unless set to false.
-- Until it is deployed, Azure dev still accepts a minimum wage for any date and has no late-notice option, and the
-  three new endpoints fail there: build against a local backend on V88, or wait for the deploy.
+- V87 and V88 are on Azure dev since 27 Dec 2026 (revision 0000087), so the three new endpoints and the late-notice
+  option work there: build against Azure dev, or a local backend on V88. A server before V87 still accepts a minimum
+  wage for any date and has no late-notice option, and the three new endpoints fail there.
 
 Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.12,
 [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P8, P2, P4 and 4.3,
@@ -721,7 +722,7 @@ The decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §
 - **Shared data.** Everyone shares Azure dev's data. Some actions can't be undone: activating a Pay Structure draft,
   creating a statutory category, releasing or fully closing a month ("Release all" releases the month for every
   company), and posting an attendance correction (approving it, or sending one that approves itself; a later change
-  to that day is another correction). Try them only on data you created for the test. Step 2d (not yet on Azure dev)
+  to that day is another correction). Try them only on data you created for the test. Step 2d (on Azure dev since 27 Dec 2026, revision 0000087)
   adds one more: saving or cancelling a statutory, Payroll Settings or minimum wage change emails the owners of the
   companies it touches, for real (1.6).
 
@@ -920,7 +921,7 @@ Show each failure with its reason.
 
 - Deduction Types also need a Super Admin for a type that needs no approval: creating one with
   `needsApproval: false`, or switching approval off. The refusal is the same 403.
-- A minimum wage late government notice also needs a Super Admin (step 2d, not yet on Azure dev): `lateNotice: true`
+- A minimum wage late government notice also needs a Super Admin (step 2d, on Azure dev since 27 Dec 2026, revision 0000087): `lateNotice: true`
   on `POST /api/v1/admin/masterdata/minimum-wage-rates` or on its `/preview`, on top of `minimum_wage.create`. The
   refusal is the same 403 (10.3).
 - **Not Super Admin:** vacancy pay terms (`GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms`), the pay
@@ -1063,7 +1064,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
-| Payslip rounding lines | Phase 2, step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, not yet on Azure dev: 1.6) |
+| Payslip rounding lines | Phase 2, step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
@@ -1300,8 +1301,8 @@ answers `[{id, name}]` (districts; an unknown state gives `[]`, not 404).
   `GET /{id}` when you show the image, and don't store it. Lists never fill it in. A worker's photo
   (`PUT /api/v1/admin/workers/{id}/photo`) follows the same signed-link rule.
 
-**Minimum wage rates** (the rules of step 2d, built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev; until
-the deploy, Azure dev still takes any date and any status change, and has no preview). Reading needs
+**Minimum wage rates** (the rules of step 2d, built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec
+2026, revision 0000087). Reading needs
 `minimum_wage.view`, creating and the preview `minimum_wage.create`, and the status changes
 `minimum_wage.toggle_status`. A late notice also needs a Super Admin. The plan: `docs/payroll-redesign-plan.md`
 §18 AV (AV-5, AV-16).
@@ -1443,7 +1444,7 @@ POST /api/v1/admin/masterdata/minimum-wage-rates/preview
 | Face enrollment and Identify Face | `/api/v1/admin/workers/{workerId}/face-enrollment`, `/api/v1/admin/face-identify` | Swagger; `ATW-Worker-FaceAuth` |
 | Vacancies | `/api/v1/admin/vacancies` | [docs/vacancy-api.md](docs/vacancy-api.md); `ATW-Vacancy` |
 | Attendance, approvals, correction requests, leave, Retry now | `/api/v1/admin/attendance`, `/api/v1/admin/leave-applications`, `/api/v1/admin/payroll/credits/sweep` | [docs/attendance-api.md](docs/attendance-api.md); `ATW-Attendance` |
-| Payroll (with the corrections list, `/api/v1/admin/payroll/corrections`, and with step 2d, not yet on Azure dev, the change notices, `/api/v1/admin/payroll/change-notices`) and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
+| Payroll (with the corrections list, `/api/v1/admin/payroll/corrections`, and with step 2d, on Azure dev since 27 Dec 2026, revision 0000087, the change notices, `/api/v1/admin/payroll/change-notices`) and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
 | Uniform | `/api/v1/admin/uniform/...` | [docs/uniform-module-guide.md](docs/uniform-module-guide.md); `ATW-Uniform` |
 
 Worth knowing from the worker round (still true):
