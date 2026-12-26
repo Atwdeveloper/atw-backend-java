@@ -1,12 +1,12 @@
 # Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V85)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. Step 2a-3, late-notice arrears (V85), is built in step 2a-3 (V85), not yet on Azure dev. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. Step 2a-3, late-notice arrears (V85), runs there since 26 Dec 2026. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
 - Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
 - Updated on 24 Dec 2026 for step 1i, Salary money Pending and Released (V82). What it changes for the frontend is in §1.8: **it breaks the credits screen and the month close screen**, so release those changes as soon as you can (V82 runs on Azure dev since 25 Dec 2026).
 - Updated on 25 Dec 2026 for step 2a-2, attendance corrections (V84, on top of step 2a-1's V83). What it changes for the frontend is in §1.9: **a credited day can now be corrected through a correction request**, with 4 new endpoints, new fields on the approvals queue, the credit detail and the pay slip, and new codes. V84 runs on Azure dev since 25 Dec 2026, ahead of the atw-admin changes: ship them soon.
-- Updated on 26 Dec 2026 for step 2a-3, late-notice arrears (V85). What it changes for the frontend is in §1.10: **a late government notice's arrears are posted as correction credits**, with 1 new endpoint (the late-notices list), a `source` filter on the corrections list, and new fields and codes. Built in step 2a-3 (V85), not yet on Azure dev; the late-notices view has no mockup yet.
+- Updated on 26 Dec 2026 for step 2a-3, late-notice arrears (V85). What it changes for the frontend is in §1.10: **a late government notice's arrears are posted as correction credits**, with 1 new endpoint (the late-notices list), a `source` filter on the corrections list, and new fields and codes. V85 runs on Azure dev since 26 Dec 2026; the late-notices view has no mockup yet.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -52,9 +52,9 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 1i, Salary money Pending and Released (§1.8) | `feature-rahul` | Flyway V82 |
 | Then: step 2a-1, the payroll correction engine (no new endpoint or field) | `feature-rahul` | Flyway V83 |
 | Then: step 2a-2, attendance corrections (§1.9) | `feature-rahul` | Flyway V84 |
-| Then: step 2a-3, late-notice arrears (§1.10; built, not yet on Azure dev) | `feature-rahul` | Flyway V85 |
+| Then: step 2a-3, late-notice arrears (§1.10) | `feature-rahul` | Flyway V85 |
 
-- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) is built in step 2a-3 (V85), not yet on Azure dev: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10).
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
 - Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
@@ -140,7 +140,7 @@ These don't exist yet. Build none of them: no button, menu item or placeholder (
   - the festival calendar (`FESTIVAL_WORK` credits).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3: built in step 2a-3 (V85), not yet on Azure dev (§1.10).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -309,7 +309,7 @@ Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to p
 
 ### 1.10 Step 2a-3 (V85): late-notice arrears
 
-Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government notice. **Built in step 2a-3 (V85), not yet on Azure dev.** Build against this section; the new endpoint and fields answer on Azure dev only once V85 is deployed there.
+Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government notice. **On Azure dev since 26 Dec 2026 (V85).** Build against this section; the new endpoint and fields already answer there.
 
 **It removes and renames nothing.** It adds 1 endpoint (the late-notices list), a filter on the corrections list, and fields and codes on the credit detail, the corrections list and the anomalies. Add the new codes to every label map that looks a code up (atw-admin P0-4): the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind `ARREARS`, the correction sources `ATTENDANCE` and `LATE_NOTICE`, and the late-notice statuses `NOT_STARTED`, `PENDING`, `DONE` and `NOT_AUTOMATIC`.
 
@@ -360,7 +360,7 @@ Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government 
 5. **Anomalies:** a label for ARREARS_NOT_AUTOMATIC ("Arrears to settle by hand"), its `details`, and a link to the credit; it is resolved by hand like any other.
 6. **Attendance (S2):** nothing to build: the refusal text changes, and is shown as sent.
 
-**On Azure dev, once V85 is deployed there:**
+**On Azure dev:**
 - V85 adds columns, CHECKs, a unique key, a unique index and a table, and widens a column. It changes no existing row.
 - The first nightly run picks up any late notice saved before V85. All Azure dev data is test data.
 - Nothing is posted until a Super Admin saves a late notice. Right after the save the late-notices view shows it PENDING (or already DONE / NOT_AUTOMATIC when it reads no credit: a new category, names or report fields only, or more than rates); the nightly pass finishes it.
@@ -1741,7 +1741,7 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
   - A correction whose credits are paid in two months has a row in each. A correction with no correction credits isn't listed: one that changed no money (for example of a forfeited day), or one that only made new pay payable (for example overtime the day had none of: it is paid as its own OVERTIME credit, on the credits list).
 - To see a row's credits, list the credits (C-34) with its `vacancyApplicationId`, `creditTypes=CORRECTION` and `creditDateFrom` = `creditDateTo` = its `workDate`. Open one for the chain (C-35).
 
-**New in step 2a-3: `GET /admin/payroll/late-notices`** (`payroll.view_credits`): every late government notice and what payroll did about it (§1.10). Built in step 2a-3 (V85), not yet on Azure dev.
+**New in step 2a-3: `GET /admin/payroll/late-notices`** (`payroll.view_credits`): every late government notice and what payroll did about it (§1.10). On Azure dev since 26 Dec 2026 (V85).
 - No parameters; not paginated (a few a year). Newest saved first, then by id. An empty list when there is none. A cancelled notice isn't listed.
 - **Row** (`LateNoticeArrearsResponse`): `{statutoryCategoryVersionId, categoryId, categoryCode, categoryName, effectiveFrom, effectiveTo, reason, savedAt, savedBy, status, notAutomaticReason, rateChanges[], daysPosted, creditsPosted, workerStatutoryTotal, companyStatutoryTotal, lastRunAt, completedAt, lastSummary}`.
   - `statutoryCategoryVersionId` is the notice (its statutory version, as on the history A-20); LATE_NOTICE corrections and ARREARS_NOT_AUTOMATIC anomalies carry the same id.
@@ -2221,7 +2221,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 | Month-close rows (V82) | Kept. Who released and who fully closed them shows as System |
 | Payroll corrections (V83, step 2a-1) | New: the correction headers (one per approved correction, written even when no pay changes) and each CORRECTION credit's link to its header. Every existing statutory line reads `lineKind` CALCULATED. No existing value changes |
 | Attendance corrections (V84, step 2a-2) | New columns on attendance decisions (for the CORRECTION subject: the reason, the corrected and prior facts, the maker's preview), on correction headers (`changeSummary`) and on anomalies (`periodMonth`). They are empty on every existing row |
-| Late-notice arrears (V85, step 2a-3; not yet on Azure dev) | New: the notice column on correction headers and on anomalies, the ARREARS line kind, and the late notices' progress table. They are empty on every existing row; no existing value changes |
+| Late-notice arrears (V85, step 2a-3) | New: the notice column on correction headers and on anomalies, the ARREARS line kind, and the late notices' progress table. They are empty on every existing row; no existing value changes |
 
 **Right after the deploy:**
 1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`), or everyone waits for the first nightly run at 01:00 (step 1h-4), which runs the same walk. It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
@@ -2230,7 +2230,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 4. The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still pending from November 2026 or earlier (Billing day 5 has passed for December; `SYSTEM_APPROVED`, §1.7). It also silently approves every pending leave application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
 5. **The first nightly run after the V82 deploy releases November 2026 Salary pay** (and any older month still holding Pending pay) for every company that hasn't released it, with System as the actor (§1.8). December 2026 stays Pending until it is released. "Released" moves no money until the wallet exists.
 6. After the V84 deploy, nothing is corrected until an admin submits a correction request. From the first night, the nightly job's new "Month net" step checks the open MONTH_NET_NEGATIVE anomalies and the worker-months with a credit created or changed in the last 2 days (§1.9).
-7. After the V85 deploy (not yet on Azure dev), nothing is posted until a Super Admin saves a late notice. From the first night, the nightly job's new "Arrears" step picks up any late notice saved before V85, and every notice not finished (§1.10).
+7. After the V85 deploy of 26 Dec 2026, nothing is posted until a Super Admin saves a late notice. From the first night, the nightly job's new "Arrears" step picks up any late notice saved before V85, and every notice not finished (§1.10).
 
 Azure keeps 7 days of automatic database backups.
 
@@ -2336,5 +2336,5 @@ Azure keeps 7 days of automatic database backups.
   - `POST /admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` and `.../corrections`: preview and submit a correction request (§3.4).
   - `GET /admin/attendance/approvals/{approvalId}/correction-preview`: the checker's preview, before approving with A-3.
   - `GET /admin/payroll/corrections`: the corrections list (§7.2).
-- **Late-notice arrears (step 2a-3, not yet on Azure dev):**
+- **Late-notice arrears (step 2a-3):**
   - `GET /admin/payroll/late-notices`: the late-notices list (§7.2).

@@ -243,7 +243,7 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 | `ATW_OUTBOX_MAX_ATTEMPTS` | `8` | Tries, the first delivery included, before an event is moved to `event_publication_dead_letter` (at least 2; 8 tries take about 16 hours). |
 | `ATW_OUTBOX_RETENTION` | `P7D` | Every finished event (its completion date is set, whatever its status) is deleted this long after it finished. ISO-8601 duration. |
 | `ATW_OUTBOX_BATCH_SIZE` | `100` | The most failed events retried per run (1–1000), fewer while earlier retries are still running. Each run looks for the due ones among the 1000 oldest failed events (§11). |
-| `ATW_LATE_NOTICE_SETTLE_TIME` | `PT10M` | Since step 2a-3 (V85; built, not yet on Azure dev). Only a late-notice arrears pass that starts at least this long after the notice was saved may mark the notice done, so a day credited at the moment of the save is still caught by the nightly pass (§11, "Late-notice arrears"). ISO-8601 duration; the app refuses to start with a negative one. Leave it at the default. |
+| `ATW_LATE_NOTICE_SETTLE_TIME` | `PT10M` | Since step 2a-3 (V85; on Azure dev since 26 Dec 2026). Only a late-notice arrears pass that starts at least this long after the notice was saved may mark the notice done, so a day credited at the moment of the save is still caught by the nightly pass (§11, "Late-notice arrears"). ISO-8601 duration; the app refuses to start with a negative one. Leave it at the default. |
 
 > **The nine background-job variables above (`JOBS_ENABLED` to `ATW_OUTBOX_BATCH_SIZE`, added 24 Dec
 > 2026) are all optional: no new env var is required for step 1h-4.** Their defaults are built into the
@@ -618,7 +618,7 @@ switch over, and the V83 image starts on it after a rollback; but that image can
 request or the two new anomaly types, so check for them first ("Deploying V84 and rolling back past
 it" below).
 
-Since payroll redesign step 2a-3 (migration V85; built in step 2a-3, not yet on Azure dev) the
+Since payroll redesign step 2a-3 (migration V85; on Azure dev since 26 Dec 2026) the
 nightly job has a sixth and last step, the **late-notice arrears**, and a new background listener
 (`payroll.late-notice-arrears`) posts a late government notice's arrears right after the notice is
 saved ("Late-notice arrears" below). V85 only adds columns, CHECKs, a unique key, a unique index and
@@ -629,7 +629,7 @@ over; but the V84 image can't read posted arrears or the new anomaly type, so ch
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
 | `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling; (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; built, not yet on Azure dev)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
+| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling; (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
 
@@ -734,7 +734,7 @@ nothing; it is only in the WARN log ("could not take ... off the running totals"
 
 ### Late-notice arrears (since step 2a-3, V85)
 
-*Built in step 2a-3 (V85), not yet on Azure dev.*
+*On Azure dev since 26 Dec 2026 (V85).*
 
 A late government notice is a statutory change that a Super Admin saves with "late notice" for a
 date that has already started (for example Employee ESIC 0.75% → 1.00% from 1 April, saved on 20
@@ -885,7 +885,7 @@ Job attendance.nightly finished for 2026-12-26: Leave: 0 silently approved. Bill
 ```
 
 (The `Salary release:` part is there since step 1i, the `Month net:` part since step 2a-2, and the
-`Arrears:` part since step 2a-3, V85, once it is deployed.)
+`Arrears:` part since step 2a-3 (V85), which runs on Azure dev since 26 Dec 2026.)
 A failed run writes `Job <name> failed for
 <period>` at ERROR level, with the error. Since step 1i a nightly step that fails also writes `Nightly
 step <step> failed; the other steps still run` at ERROR, and the night's error then holds the whole
@@ -1093,7 +1093,7 @@ changes no data.
 
 ### Deploying V85 and rolling back past it
 
-*Built in step 2a-3 (V85), not yet on Azure dev.*
+*On Azure dev since 26 Dec 2026 (V85, revision 0000083).*
 
 V85 (payroll redesign step 2a-3) only adds: on `payroll_correction`, the column
 `statutory_category_version_id`, the source `LATE_NOTICE` (its CHECK re-created), the shape CHECKs
@@ -1176,7 +1176,7 @@ After the V84 deploy (step 2a-2):
 - **On billing day (5 Jan at 01:00):** the billing-day approvals skip correction requests, so one
   still waiting stays pending (and overdue in the queue) until an admin decides it.
 
-After the V85 deploy (step 2a-3; built, not yet on Azure dev):
+After the V85 deploy (step 2a-3; on Azure dev since 26 Dec 2026, revision 0000083):
 
 - **V85 itself** changes no data: existing corrections, credits and anomalies stay as they are.
 - **At 01:00 the first night after the deploy (nightly job, Arrears):** a pass for every live late
