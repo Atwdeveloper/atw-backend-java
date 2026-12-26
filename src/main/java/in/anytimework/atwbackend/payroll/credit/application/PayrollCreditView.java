@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * One payroll credit as the admin screens list it (design §20.4): who, which day, the month it is paid in, which kind
@@ -19,7 +20,10 @@ import java.util.UUID;
  * the stored 6 decimals (a single day is never rounded; the month reports round). Unmasked: the controller gates it with
  * {@code payroll.view_credits}. Built from a saved credit only ({@link #from}).
  *
- * @param creditDate            the day worked (the work date): it picks the rates, the minimum wage and the settings
+ * @param attendanceId          the attendance row the credit came from; empty for a Salary week-off without one and
+ *                              for a month-end adjustment
+ * @param creditDate            the day worked (the work date): it picks the rates, the minimum wage and the settings;
+ *                              for a month-end adjustment, the last employed day of the month it adjusts
  * @param payrollMonth          the month the credit is paid in (its pay slip, salary sheet, ECR / ESIC file and month
  *                              close): the work month, unless the company's work month was already fully closed when
  *                              the credit was made or released from HELD; then the first later month that isn't
@@ -27,7 +31,8 @@ import java.util.UUID;
  * @param vacancyType           the vacancy type the credit was paid under (SALARY, DAILY, HOURLY, PIECE_RATE): only
  *                              Salary pay waits for a release (plan §18 AJ-19)
  * @param trial                 whether the day falls in the vacancy's trial window (whether it is paid is the status:
- *                              HELD while an unpaid trial is undecided, FORFEITED if it failed)
+ *                              HELD while an unpaid trial is undecided, FORFEITED if it failed); a month-end adjustment
+ *                              is labelled trial exactly when it was saved HELD, with the month's undecided trial days
  * @param status                the money state (plan §18 AR-1): HELD, PENDING (Salary pay waiting for its month's
  *                              release or the worker's exit), RELEASED (officially credited; the future wallet reads
  *                              these) or FORFEITED
@@ -79,12 +84,50 @@ public record PayrollCreditView(
     }
 
     /**
-     * Whether a credit is "to recover" (plan §18 AS-10, AS-65): a RELEASED correction whose net is below zero, so pay
-     * already released is owed back. It is already inside the released totals, and no money moves until the wallet
-     * exists. Only a correction can have a negative net. The credit detail and the pay slip use this rule; the
-     * corrections list spells the same rule in its SQL ({@code PayrollCreditRepository#findCorrectionRows}).
+     * Whether a credit is "to recover" (plan §18 AS-10, AS-65): a RELEASED credit whose net is below zero and that
+     * lowers pay released before it, so that pay is owed back. It is already inside the released totals, and no money
+     * moves until the wallet exists. Only a correction and a month-end adjustment can have a negative net.
+     * <ul>
+     *   <li>A correction always lowers pay released before it (its original's).</li>
+     *   <li>A month-end adjustment (step 2b) only when some of its month's Salary day pay was released before it
+     *       was ({@code monthSalaryFirstReleasedAt} before its own release): a leaver's adjustment posted after the
+     *       exit released the month's days, or a difference posted after its month's release and paid in a later
+     *       month. One released in the same batch as the month's Salary days (the month's release, the exit, or a
+     *       trial's release: each stamps one time on everything it releases) was netted there, so nothing is owed
+     *       back.</li>
+     * </ul>
+     * The credit detail and the pay slip use this rule; the corrections list spells it for corrections in its SQL
+     * ({@code PayrollCreditRepository#findCorrectionRows}).
+     *
+     * @param monthSalaryFirstReleasedAt when the first Salary day credit of the adjustment's work month was released
+     *                                   ({@code PayrollCreditRepository#findFirstSalaryDayRelease}), {@code null} when
+     *                                   none is; asked only for a RELEASED month-end adjustment below zero
+     */
+    public static boolean isToRecover(PayrollCredit c, Supplier<Instant> monthSalaryFirstReleasedAt) {
+        if (c.getStatus() != PayrollCreditStatus.RELEASED || c.getNetAmount().signum() >= 0) {
+            return false;
+        }
+        if (c.isCorrection()) {
+            return true;
+        }
+        if (!c.isMonthEndAdjustment()) {
+            return false;
+        }
+        Instant firstSalaryRelease = monthSalaryFirstReleasedAt.get();
+        return firstSalaryRelease != null && firstSalaryRelease.isBefore(c.getReleasedAt());
+    }
+
+    /**
+     * {@link #isToRecover(PayrollCredit, Supplier)} for a credit that can't be a month-end adjustment (a correction's
+     * chain, the pay slip's Corrections block).
+     *
+     * @throws IllegalArgumentException for a month-end adjustment, whose answer needs its month's Salary pay
      */
     public static boolean isToRecover(PayrollCredit c) {
-        return c.isCorrection() && c.getStatus() == PayrollCreditStatus.RELEASED && c.getNetAmount().signum() < 0;
+        if (c.isMonthEndAdjustment()) {
+            throw new IllegalArgumentException("Whether month-end adjustment " + c.getId() + " is to recover depends on"
+                    + " its month's Salary day credits");
+        }
+        return isToRecover(c, () -> null);
     }
 }

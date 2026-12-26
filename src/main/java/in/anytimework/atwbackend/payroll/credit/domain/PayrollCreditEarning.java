@@ -25,7 +25,8 @@ import java.util.UUID;
  *
  * <p>An original credit has {@link EarningLineKind#COMPONENT} lines ({@link #component}), never negative; a correction
  * credit has {@link EarningLineKind#ARREARS} lines ({@link #arrears}), the change on one component, either sign
- * (plan §18 AS).</p>
+ * (plan §18 AS); a month-end adjustment credit has one {@link EarningLineKind#MONTH_END_ADJUSTMENT} line
+ * ({@link #monthEndAdjustment}), without a component, either sign (step 2b).</p>
  */
 @Getter
 @Entity
@@ -106,5 +107,27 @@ public class PayrollCreditEarning extends BaseEntity {
         }
         return new PayrollCreditEarning(payrollCreditId, payComponentId, EarningLineKind.ARREARS, section,
                 insidePayRate, extraPayPart, goesTo, change);
+    }
+
+    /**
+     * A month-end adjustment credit's one line ({@link EarningLineKind#MONTH_END_ADJUSTMENT}; step 2b): the whole
+     * adjustment, either sign. It names no component (the Salary month formula adjusts the salary as a whole, not one
+     * component of it), sits in the Pay Rate Breakup inside the pay rate, is not extra pay and goes to the wallet, as
+     * the database CHECKs require. Kept to 6 decimals, like the column, so the line in memory is exactly the line
+     * saved.
+     *
+     * @param amount the adjustment credit's gross, either sign
+     * @throws NullPointerException     when a required value is missing (its name is the message)
+     * @throws IllegalArgumentException when the amount is zero at 6 decimals: an adjustment that changes nothing is
+     *                                  never posted
+     */
+    public static PayrollCreditEarning monthEndAdjustment(UUID payrollCreditId, BigDecimal amount) {
+        BigDecimal change = Objects.requireNonNull(amount, "amount").setScale(6, RoundingMode.HALF_UP);
+        if (change.signum() == 0) {
+            throw new IllegalArgumentException("A month-end adjustment line carries a change, so it can't be zero"
+                    + " (credit " + payrollCreditId + ")");
+        }
+        return new PayrollCreditEarning(payrollCreditId, null, EarningLineKind.MONTH_END_ADJUSTMENT,
+                PaySection.PAY_RATE_BREAKUP, true, false, PayDestination.WALLET, change);
     }
 }

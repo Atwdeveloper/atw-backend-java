@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
 import in.anytimework.atwbackend.payroll.credit.application.DeductionBreakdownResolver;
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
+import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrection;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCorrectionRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
@@ -37,19 +38,23 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The four spec §9.4 outputs, built from the credit lines (design §6, §20.4): the pay slip and the earning calendar
@@ -80,6 +85,15 @@ import java.util.stream.Collectors;
  * zero (AS-64). The ECR / ESIC file needs no special case: a correction's statutory lines carry the base and amount
  * differences, so they count in the month the correction is paid.</p>
  *
+ * <p><b>Month-end adjustments</b> (step 2b, plan §18 AU): a Fixed-mode month-end adjustment is a credit of the month
+ * it is paid in, either sign, so every money figure includes it, and a RELEASED one below zero is "to recover" when
+ * some of its month's Salary day pay was released before it ({@link PayrollCreditView#isToRecover}; one query per such
+ * row). Its one earning line has no component, so the pay slip shows it
+ * as a row of its own per work month ("Month-end adjustment (Jan 2027)") and the salary sheet as one "Month-end
+ * adjustment" row per worker, both after the component rows and rounded like every month figure. It is a month line,
+ * never a day: the salary sheet's day count never counts it, and the earning calendar lists it last on its date (the
+ * month's last employed day). It carries no statutory line, so the ECR / ESIC file never sees it.</p>
+ *
  * <p>Permissions are checked by the controller ({@code payroll.view_reports}).</p>
  */
 @Service
@@ -100,6 +114,11 @@ public class PayrollReportService {
     private static final String UNKNOWN_CODE = "Unknown";
     private static final String UNKNOWN_WORKER = "Unknown worker";
     private static final String UNKNOWN_COMPANY = "Unknown company";
+
+    /** The name of a month-end adjustment row (step 2b); the pay slip adds the month it adjusts. */
+    static final String MONTH_END_ADJUSTMENT_NAME = "Month-end adjustment";
+    /** How the pay slip names the month a month-end adjustment row adjusts: "Jan 2027". */
+    private static final DateTimeFormatter ADJUSTED_MONTH = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH);
 
     /** Statutory rows on a report: by category, then by name. */
     private static final Comparator<StatutoryAmountView> STATUTORY_AMOUNT_ORDER = Comparator
@@ -158,7 +177,8 @@ public class PayrollReportService {
         BigDecimal net = ZERO;
         BigDecimal pendingNet = ZERO;
         BigDecimal releasedNet = ZERO;
-        // The net of the RELEASED corrections below zero (AS-10): already inside releasedNet, shown on its own.
+        // The net of the RELEASED corrections and month-end adjustments below zero (AS-10, step 2b): already inside
+        // releasedNet, shown on its own.
         BigDecimal recoverableNet = ZERO;
         for (PayrollCredit c : credits) {
             gross = gross.add(c.getGrossAmount());
@@ -172,7 +192,7 @@ public class PayrollReportService {
             } else {
                 releasedNet = releasedNet.add(c.getNetAmount());
             }
-            if (PayrollCreditView.isToRecover(c)) {
+            if (PayrollCreditView.isToRecover(c, () -> monthSalaryFirstReleasedAt(c))) {
                 recoverableNet = recoverableNet.add(c.getNetAmount());
             }
         }
@@ -183,8 +203,10 @@ public class PayrollReportService {
         List<PayslipView.Deduction> deductionRows = List.of();
         List<PayslipView.Correction> correctionRows = List.of();
         if (!creditIds.isEmpty()) {
-            earnings = payslipEarnings(credits, creditIds);
-            Map<StatutoryKey, StatutoryTotal> statutory = payslipStatutory(credits, creditIds);
+            Map<UUID, LocalDate> dateByCredit = credits.stream()
+                    .collect(Collectors.toMap(PayrollCredit::getId, PayrollCredit::getCreditDate));
+            earnings = payslipEarnings(credits, creditIds, dateByCredit);
+            Map<StatutoryKey, StatutoryTotal> statutory = payslipStatutory(creditIds, dateByCredit);
             workerRows = statutoryAmounts(statutory, PaidBy.WORKER);
             companyRows = statutoryAmounts(statutory, PaidBy.COMPANY);
             deductionRows = deductionBreakdown.totalsForCredits(creditIds).stream()
@@ -200,6 +222,16 @@ public class PayrollReportService {
                 roundUpAtMonthEnd(net), roundUpAtMonthEnd(pendingNet), roundUpAtMonthEnd(releasedNet),
                 roundUpAtMonthEnd(recoverableNet).negate(), correctionRows,
                 credits.stream().map(PayrollCreditView::from).toList());
+    }
+
+    /**
+     * When the first Salary day credit of a month-end adjustment's work month was released (one query, asked only for
+     * a RELEASED adjustment below zero: {@link PayrollCreditView#isToRecover(PayrollCredit, java.util.function.Supplier)}).
+     */
+    private Instant monthSalaryFirstReleasedAt(PayrollCredit adjustment) {
+        YearMonth workMonth = YearMonth.from(adjustment.getCreditDate());
+        return payrollCredits.findFirstSalaryDayRelease(adjustment.getVacancyApplicationId(), workMonth.atDay(1),
+                workMonth.atEndOfMonth());
     }
 
     /**
@@ -250,14 +282,25 @@ public class PayrollReportService {
         }).toList();
     }
 
-    /** The month's earning lines summed per (component, destination), labelled with the newest version's payslip name. */
-    private List<EarningAmountView> payslipEarnings(List<PayrollCredit> credits, List<UUID> creditIds) {
+    /**
+     * The month's earning lines summed per (component, destination), labelled with the newest version's payslip name.
+     * The month-end adjustment's lines (step 2b), which have no component, are summed per (work month, destination)
+     * instead: the work month is the month of their credit's date, so a difference posted after its month was released
+     * and paid here is a row of its own, named after the month it adjusts.
+     *
+     * @param dateByCredit each credit's date, by credit id
+     */
+    private List<EarningAmountView> payslipEarnings(List<PayrollCredit> credits, List<UUID> creditIds,
+                                                    Map<UUID, LocalDate> dateByCredit) {
         PayComponentNameReader.Names names = componentNames.read(credits.stream()
                 .map(PayrollCredit::getPayStructureVersionId).distinct().toList());
         Map<EarningKey, EarningTotal> totals = new LinkedHashMap<>();
         for (PayrollCreditEarning line : earningLines.findByPayrollCreditIdIn(creditIds)) {
-            totals.merge(new EarningKey(line.getPayComponentId(), line.getGoesTo()),
-                    new EarningTotal(line.getSection(), line.getAmount()), EarningTotal::plus);
+            EarningKey key = line.getLineKind() == EarningLineKind.MONTH_END_ADJUSTMENT
+                    ? EarningKey.ofAdjustment(YearMonth.from(dateByCredit.get(line.getPayrollCreditId())),
+                            line.getGoesTo())
+                    : EarningKey.ofComponent(line.getPayComponentId(), line.getGoesTo());
+            totals.merge(key, new EarningTotal(line.getSection(), line.getAmount()), EarningTotal::plus);
         }
         return earningAmounts(totals, names, ComponentName::payslipLabel);
     }
@@ -265,10 +308,11 @@ public class PayrollReportService {
     /**
      * The month's statutory lines summed per (statutory row, payer). Each row is named by the rate row of its latest
      * credit (a month that crosses a law change shows the newer name).
+     *
+     * @param dateByCredit each credit's date, by credit id
      */
-    private Map<StatutoryKey, StatutoryTotal> payslipStatutory(List<PayrollCredit> credits, List<UUID> creditIds) {
-        Map<UUID, LocalDate> dateByCredit = credits.stream()
-                .collect(Collectors.toMap(PayrollCredit::getId, PayrollCredit::getCreditDate));
+    private Map<StatutoryKey, StatutoryTotal> payslipStatutory(List<UUID> creditIds,
+                                                               Map<UUID, LocalDate> dateByCredit) {
         List<PayrollCreditStatutory> lines = statutoryLines.findByPayrollCreditIdIn(creditIds);
         Map<UUID, RateDetail> rates = statutoryRates.details(lines.stream()
                 .map(PayrollCreditStatutory::getStatutoryComponentRateId).distinct().toList());
@@ -297,11 +341,13 @@ public class PayrollReportService {
 
     /**
      * Spec §9.4 earning calendar: one row per credit for a day worked in the worker's month (by work date, whatever
-     * month it is paid in), any status (see {@link EarningCalendarRowView}), by date and then credit type (a
-     * correction, the last type, after the day's own credits; several corrections of one day by when they were posted).
-     * A correction row is marked and points at the credit it corrects (plan §18 AS-23). The deductions are the ones
-     * saved with each credit ({@link DeductionBreakdownResolver}), never worked out again. Queries: the credits, then
-     * one each for the company names, the deduction lines (3), the worker's statutory lines and their rate rows (3).
+     * month it is paid in), any status (see {@link EarningCalendarRowView}), by date and then credit type in
+     * {@link CreditType}'s order: a correction after the day's own credits, and a month-end adjustment (step 2b, the
+     * last type) after everything else on its date, the month's last employed day; several corrections of one day by
+     * when they were posted, several adjustments by their number. A correction row is marked and points at the credit
+     * it corrects (plan §18 AS-23). The deductions are the ones saved with each credit
+     * ({@link DeductionBreakdownResolver}), never worked out again. Queries: the credits, then one each for the company
+     * names, the deduction lines (3), the worker's statutory lines and their rate rows (3).
      */
     public List<EarningCalendarRowView> earningCalendar(UUID workerId, YearMonth yearMonth) {
         List<PayrollCredit> credits = new ArrayList<>(payrollCredits.findByWorkerIdAndCreditDateBetweenOrderByCreditDateAsc(
@@ -310,6 +356,8 @@ public class PayrollReportService {
             return List.of();
         }
         credits.sort(Comparator.comparing(PayrollCredit::getCreditDate).thenComparing(PayrollCredit::getCreditType)
+                .thenComparing(PayrollCredit::getAdjustmentSeq,
+                        Comparator.nullsFirst(Comparator.<Integer>naturalOrder()))
                 .thenComparing(PayrollCredit::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())));
         List<UUID> creditIds = credits.stream().map(PayrollCredit::getId).toList();
         Map<UUID, String> companyNames = resolveCompanyNames(credits.stream().map(PayrollCredit::getCompanyId).toList());
@@ -357,6 +405,10 @@ public class PayrollReportService {
      * a date counts only while its {@code DAY} or {@code SALARY_DAY} credit paid this month, plus its corrections paid
      * this month, nets above zero in gross. A worker whose month has money but no such date shows 0 days.</p>
      *
+     * <p>A month-end adjustment (step 2b) is in the worker's money figures and is one "Month-end adjustment" earnings
+     * row, after the component rows, adding up every adjustment paid this month whatever month it adjusts (the pay slip
+     * shows them per month). It never changes the days.</p>
+     *
      * @throws ResourceNotFoundException when the company doesn't exist
      */
     public List<SalarySheetRowView> salarySheet(UUID companyId, YearMonth yearMonth) {
@@ -373,9 +425,12 @@ public class PayrollReportService {
 
         Map<UUID, Map<EarningKey, EarningTotal>> earningsByWorker = new HashMap<>();
         for (WorkerComponentTotal t : earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)) {
+            // Only the month-end adjustment's line has no component (step 2b; the database's CHECKs hold it): one row
+            // per worker, every month it adjusts together.
+            EarningKey key = t.getPayComponentId() == null ? EarningKey.ofAdjustment(null, t.getGoesTo())
+                    : EarningKey.ofComponent(t.getPayComponentId(), t.getGoesTo());
             earningsByWorker.computeIfAbsent(t.getWorkerId(), k -> new LinkedHashMap<>())
-                    .merge(new EarningKey(t.getPayComponentId(), t.getGoesTo()),
-                            new EarningTotal(t.getSection(), t.getAmount()), EarningTotal::plus);
+                    .merge(key, new EarningTotal(t.getSection(), t.getAmount()), EarningTotal::plus);
         }
         PayComponentNameReader.Names names = componentNames.read(
                 payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE));
@@ -475,13 +530,17 @@ public class PayrollReportService {
     // =================================================================================================================
 
     /**
-     * Earning totals as report entries: by section, then the component's place on the newest version, then wallet
-     * before fund; each named (with {@code label}) and given its kind from the newest version used, and rounded up.
+     * Earning totals as report entries. The component rows come first: by section, then the component's place on the
+     * newest version, then wallet before fund; each named (with {@code label}) and given its kind from the newest
+     * version used. The month-end adjustment rows follow (step 2b): oldest work month first, then wallet before fund;
+     * named "Month-end adjustment" with the month it adjusts when the row has one (the pay slip), plain otherwise (the
+     * salary sheet). Every amount is rounded up like any month figure.
      */
     private static List<EarningAmountView> earningAmounts(Map<EarningKey, EarningTotal> totals,
                                                           PayComponentNameReader.Names names,
                                                           Function<ComponentName, String> label) {
-        return totals.entrySet().stream()
+        Stream<EarningAmountView> components = totals.entrySet().stream()
+                .filter(e -> !e.getKey().monthEndAdjustment())
                 .sorted(Comparator.comparingInt((Map.Entry<EarningKey, EarningTotal> e) -> e.getValue().section().ordinal())
                         .thenComparingInt(e -> names.newest(e.getKey().payComponentId())
                                 .map(ComponentName::displayOrder).orElse(Integer.MAX_VALUE))
@@ -492,8 +551,25 @@ public class PayrollReportService {
                     return new EarningAmountView(e.getKey().payComponentId(), name.map(label).orElse(null),
                             name.map(ComponentName::kind).orElse(null), e.getValue().section(), e.getKey().goesTo(),
                             roundUpAtMonthEnd(e.getValue().amount()));
-                })
-                .toList();
+                });
+        Stream<EarningAmountView> adjustments = totals.entrySet().stream()
+                .filter(e -> e.getKey().monthEndAdjustment())
+                .sorted(Comparator.comparing((Map.Entry<EarningKey, EarningTotal> e) -> e.getKey().workMonth(),
+                                Comparator.nullsFirst(Comparator.<YearMonth>naturalOrder()))
+                        .thenComparingInt(e -> e.getKey().goesTo().ordinal()))
+                .map(e -> new EarningAmountView(null, monthEndAdjustmentName(e.getKey().workMonth()), null,
+                        e.getValue().section(), e.getKey().goesTo(), roundUpAtMonthEnd(e.getValue().amount()),
+                        EarningLineKind.MONTH_END_ADJUSTMENT, e.getKey().workMonth()));
+        return Stream.concat(components, adjustments).toList();
+    }
+
+    /**
+     * A month-end adjustment row's name (step 2b): "Month-end adjustment (Jan 2027)" for one work month (the pay slip),
+     * "Month-end adjustment" when the row adds up every month (the salary sheet, {@code workMonth} empty).
+     */
+    static String monthEndAdjustmentName(YearMonth workMonth) {
+        return workMonth == null ? MONTH_END_ADJUSTMENT_NAME
+                : MONTH_END_ADJUSTMENT_NAME + " (" + ADJUSTED_MONTH.format(workMonth) + ")";
     }
 
     private void requireCompany(UUID companyId) {
@@ -533,8 +609,21 @@ public class PayrollReportService {
         return (value != null ? value : ZERO).setScale(3, RoundingMode.HALF_UP).setScale(2, RoundingMode.CEILING);
     }
 
-    /** One earning group: a component (empty for a system line) and where its money goes. */
-    private record EarningKey(UUID payComponentId, PayDestination goesTo) {
+    /**
+     * One earning group and where its money goes: a component (its lines, a correction's changes on it included), or
+     * the month-end adjustment's lines of one work month (step 2b; no component). The salary sheet leaves the work
+     * month empty: its one adjustment row adds up every month.
+     */
+    private record EarningKey(UUID payComponentId, PayDestination goesTo, boolean monthEndAdjustment,
+                              YearMonth workMonth) {
+
+        static EarningKey ofComponent(UUID payComponentId, PayDestination goesTo) {
+            return new EarningKey(payComponentId, goesTo, false, null);
+        }
+
+        static EarningKey ofAdjustment(YearMonth workMonth, PayDestination goesTo) {
+            return new EarningKey(null, goesTo, true, workMonth);
+        }
     }
 
     /** An earning group's running sum (the section is the component's, the same on every line). */

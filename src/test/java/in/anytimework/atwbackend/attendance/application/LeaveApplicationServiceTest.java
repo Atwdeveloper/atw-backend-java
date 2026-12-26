@@ -20,6 +20,7 @@ import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
@@ -65,7 +66,7 @@ class LeaveApplicationServiceTest {
 
     private LeaveApplicationService service() {
         return new LeaveApplicationService(leaveApplications, elBalances, attendances, vacancyApplicationLookup, workerLookup,
-                adminActorLookup, clock, transactionManager);
+                adminActorLookup, mock(ApplicationEventPublisher.class), clock, transactionManager);
     }
 
     private VacancyAssignmentSummary summary(VacancyType vacancyType) {

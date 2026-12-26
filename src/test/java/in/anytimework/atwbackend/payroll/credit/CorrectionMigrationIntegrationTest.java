@@ -198,7 +198,7 @@ class CorrectionMigrationIntegrationTest {
         assertThat(indexDefinition("payroll_credit", "uq_payroll_credit_app_date_type")).singleElement().asString()
                 .startsWith("CREATE UNIQUE INDEX ")
                 .contains("payroll_credit USING btree (vacancy_application_id, credit_date, credit_type) WHERE ")
-                .contains("<> 'CORRECTION'");
+                .contains("'CORRECTION'"); // V86 re-created it to leave out MONTH_END_ADJUSTMENT rows too
         assertThat(indexDefinition("payroll_credit", "idx_payroll_credit_app_date")).singleElement().asString()
                 .startsWith("CREATE INDEX ")
                 .endsWith("payroll_credit USING btree (vacancy_application_id, credit_date)");

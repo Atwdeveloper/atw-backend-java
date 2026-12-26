@@ -12,7 +12,8 @@ V84 is step 2a-2: attendance correction requests, the corrections list and the m
 the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to step 2a-2 (V84) since 25 Dec 2026.
 Build against Azure dev; a local backend on V84 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
 view S5c, the corrections list's source) runs on Azure dev since 26 Dec 2026: build its parts against Azure dev too,
-or a local backend on V85.
+or a local backend on V85. **Step 2b** (V86: the Fixed-mode month-end adjustment, no new screen) is built and tested
+(26 Dec 2026), not yet on Azure dev: build its parts against a local backend on V86, or wait for the deploy.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -20,7 +21,7 @@ guide is the UI part of it.
 | Document | What it gives you |
 |---|---|
 | [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) | Entry point: environments, login, order of work |
-| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9 and step 2a-3 (V85) in its §1.10 |
+| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10 and step 2b (V86) in its §1.11 |
 | [`docs/frontend-atw-admin-changes.md`](frontend-atw-admin-changes.md) | File-by-file change list for the `atw-admin` code (dev-test branch) |
 | [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits and the corrections list, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms |
 | [`docs/attendance-api.md`](attendance-api.md) | Attendance contract: approvals, manual entry, the credited lock, correction requests, reports, the sweep |
@@ -168,6 +169,15 @@ blue "New in step 2a-2" instead: they are live on Azure dev too.
   late-notices view (S5c, no mockup yet), a Source column and filter on the corrections list (S5b), the correction's
   source and the `ARREARS` statutory lines on the credit detail (S5), the late-notice warnings of the statutory form
   (P2), one more anomaly type (section 7), and one attendance refusal gone (S2).
+- Step 2b (the Fixed-mode month-end adjustment, 26 Dec 2026) is built and tested (plan
+  `docs/payroll-redesign-plan.md` §18 AU). V86 isn't on Azure dev yet. It adds no screen, and **no mockup shows it
+  yet**, so the mockups' "Coming later (Phase 2)" marks for the Fixed month-end adjustment are out of date: where they
+  differ, this guide wins. While Month days is Calendar (the default, and production's setting until the CA
+  answers) payroll makes no adjustment, so only the Month days preview note changes (P4). For a month with Month
+  days Fixed it adds: a new credit type and its working on the credit detail (S5), adjustment rows on the pay slip
+  (P7), the salary sheet and the earning calendar (S8), "To recover" on an adjustment (2.6), one more Retry now
+  problem (S6) and one more cause of `MONTH_NET_NEGATIVE` (section 7). Month-end rounding stays "Coming later"
+  (step 2c).
 
 ### 1.6 Mock-only: never copy these
 
@@ -464,11 +474,12 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Release kind (`releaseKind`, only on `RELEASED`) | `AT_ONCE`, `MONTH_RELEASE`, `EXIT` | - (small muted text under the status) | At once, With the month, At exit |
 | Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` | neutral | Day, Salary day, Overtime, Week-off work |
 | | `CORRECTION` (since step 2a-2: the signed change an approved attendance correction made to one of the day's credits) | info | Correction |
+| | `MONTH_END_ADJUSTMENT` (since step 2b: a Salary month's Fixed-mode month-end adjustment, either sign; a month line, not a day) | info | Month-end adjustment |
 | | `FESTIVAL_WORK` | - | Nothing produces it yet (Phase 2) |
 | Credit flags | `trial` | neutral | Trial |
 | | `belowMinimumWage` | warning | Below minimum wage |
 | | payroll month differs from the work date's month | warning | Paid later |
-| | `toRecover: true` (a `RELEASED` correction whose net is below zero: pay already released that is owed back). **New in step 2a-2.** | danger | To recover (title: "Already released, owed back. No money moves until the wallet exists.") |
+| | `toRecover: true` (a `RELEASED` correction whose net is below zero: pay already released that is owed back; since step 2b also a `RELEASED` month-end adjustment below zero, but only when some of its month's Salary day pay was released before it: S5 detail item 3). **New in step 2a-2.** | danger | To recover (title: "Already released, owed back. No money moves until the wallet exists.") |
 | Waiting reason (sweep) | all five | warning | see S6 |
 | Sweep problem | - | danger | - |
 | Month close state | `OPEN` (also a month with no close record), `EARNINGS_CLOSED`, `FULLY_CLOSED` | neutral, info, success | Open, Released (earnings closed), Fully closed |
@@ -489,7 +500,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | | `needsApproval: true` | warning | Yes, by a different admin |
 | ECR/ESIC | `uanNumber` or `esicNumber` missing | warning | missing |
 | Money | a negative amount | red text (`text-red-700`), no badge | - |
-| | a "to recover" amount (`toRecover` of the pay slip and of the corrections list: the net of `RELEASED` corrections below zero, sent as a positive amount). **New in step 2a-2.** | red text (`text-red-700`), no minus sign, no badge | To recover |
+| | a "to recover" amount (`toRecover` of the pay slip and of the corrections list: the net of `RELEASED` corrections below zero, sent as a positive amount; on the pay slip since step 2b also of such month-end adjustments). **New in step 2a-2.** | red text (`text-red-700`), no minus sign, no badge | To recover |
 
 ---
 
@@ -526,7 +537,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Missing (`null` or absent) | `—`, never `₹0.00` |
 | A real `0` from the API | `₹0.00` |
 | Negative | minus sign and red text: `−₹45.00` (the mockup uses the minus sign U+2212) |
-| A signed change (a `CORRECTION` credit's amounts; a correction's `grossChange`, `netChange` and the other `...Change` fields) | a plus sign for an increase (`+₹100.00`); a decrease like any negative **(recommendation)** |
+| A signed change (a `CORRECTION` credit's amounts; a correction's `grossChange`, `netChange` and the other `...Change` fields; since step 2b a `MONTH_END_ADJUSTMENT` credit's amounts and its report rows, either sign) | a plus sign for an increase (`+₹100.00`); a decrease like any negative **(recommendation)** |
 | Percentages and other numbers | as sent, no forced decimals: `12%`, `0.75%`, `8.33%`; settings use `displayValue` |
 
 ```js
@@ -811,7 +822,7 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 
 | # | API `key` | `label` | Group | `type` and limits | Note |
 |---|---|---|---|---|---|
-| 1 | `MONTH_DAYS` | Month days | Month & time | `MONTH_DAYS`: `{mode: "CALENDAR"}` or `{mode: "FIXED", days: 20-31}` | Changes only from the 1st of a month. Fixed is saved, but credits use calendar days until Phase 2 |
+| 1 | `MONTH_DAYS` | Month days | Month & time | `MONTH_DAYS`: `{mode: "CALENDAR"}` or `{mode: "FIXED", days: 20-31}` | Changes only from the 1st of a month. The Salary day credits always use calendar days; since step 2b (V86) Fixed moves each unpaid absence's cut to salary ÷ N through a month-end adjustment (P4, S5) |
 | 2 | `NORMAL_WORKING_DAY_HOURS` | Normal working-day hours | Month & time | `NUMBER`, hours, 1-24 | |
 | 3 | `NIGHT_SHIFT_WINDOW` | Night shift window | Month & time | `TIME_WINDOW`: `{start, end}` as `HH:mm`, may cross midnight | Two time inputs, not text |
 | 4 | `STATUTORY_MIN_BONUS_PERCENT` | Bonus legal minimum | Legal limits | `NUMBER`, %, 0-100 | |
@@ -847,24 +858,26 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | Approval status | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` (2.6) |
 | Attendance status | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` (2.6) |
 | Entry method | `ONLINE_PUNCH` Punch, `MANUAL` Manual, `SYSTEM_DERIVED` System |
-| Credit type | `DAY` Day, `SALARY_DAY` Salary day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `CORRECTION` Correction (made by an approved attendance correction since step 2a-2); `FESTIVAL_WORK` exists, but nothing produces it yet (2.6) |
+| Credit type | `DAY` Day, `SALARY_DAY` Salary day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `CORRECTION` Correction (made by an approved attendance correction since step 2a-2), `MONTH_END_ADJUSTMENT` Month-end adjustment (Month days Fixed only, since step 2b); `FESTIVAL_WORK` exists, but nothing produces it yet (2.6) |
 | Credit status | `HELD` Held (trial), `PENDING` Pending, `RELEASED` Released, `FORFEITED` Forfeited (2.6; step 1i) |
 | Release kind | `AT_ONCE` At once, `MONTH_RELEASE` With the month, `EXIT` At exit (only on a `RELEASED` credit) |
 | Vacancy type on a credit | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` (`vacancyType`: only Salary pay waits as Pending) |
 | Waiting reason (sweep) | `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING`, `FIRST_DAY_PENDING` (S6) |
 | Month close state | `OPEN` Open, `EARNINGS_CLOSED` Released (earnings closed), `FULLY_CLOSED` Fully closed |
 | Approval mode (company attendance settings) | `AUTO`, `MANUAL` |
-| Earning line kind (credit detail `earnings[].lineKind`) | `COMPONENT` Component (every line of an original credit), `ARREARS` Arrears (a `CORRECTION` credit's lines: signed changes); `MONTH_END_ADJUSTMENT` is reserved (Phase 2) |
+| Earning line kind (credit detail `earnings[].lineKind`; since step 2b also the pay slip's and salary sheet's `earnings[].lineKind`) | `COMPONENT` Component (every line of an original credit, and every component row of a report), `ARREARS` Arrears (a `CORRECTION` credit's lines: signed changes; credit detail only), `MONTH_END_ADJUSTMENT` Month-end adjustment (the one line of a `MONTH_END_ADJUSTMENT` credit, and its report rows: no component; new in step 2b) |
 | Statutory line kind (credit detail `statutory[].lineKind`; new in step 2a-2) | `CALCULATED` Calculated (every line of an original credit), `CORRECTION` Correction (a correction's change on that row, either sign), `ARREARS` Arrears (a late notice's rate change on that row, base 0; new in step 2a-3) |
 | Correction source (credit detail `correction.source`, corrections list `source`; new in step 2a-3) | `ATTENDANCE` Attendance (an approved correction request), `LATE_NOTICE` Late notice (arrears posted by payroll) |
 | Late-notice status (S5c; new in step 2a-3) | `NOT_STARTED` Not started, `PENDING` In progress, `DONE` Done, `NOT_AUTOMATIC` Settle by hand |
+| Month-end adjustment trigger (credit detail `monthEndAdjustment.trigger`; new in step 2b) | `WALK` Payroll walk at the month's end, `CHECK` Payroll walk, check before settling, `CORRECTION` Attendance correction approved, `EL_DRAW` Earned Leave drawn for a past day, `DAY_CREDITED` A day of the month credited late. Left out when the saved name is one the backend doesn't know: show nothing |
 | Anomaly type (section 7) | `MISSING_UAN` Missing UAN, `MISSING_ESIC` Missing ESIC number, `MISSING_DOB` Missing date of birth, `NEGATIVE_NET` Negative net, `DEDUCTION_CAPPED` Deduction capped, `CORRECTION_LIMITED` Correction cut by the ceiling, `DEDUCTION_OVER_WALL` Deductions over the wall, `MONTH_NET_NEGATIVE` Month net below zero, `RELEASE_SHORTFALL` Release shortfall, `ARREARS_NOT_AUTOMATIC` Arrears to settle by hand (the last five are new since step 2a; the last one in step 2a-3) |
 
 `engineMeta.js` still has old lists: approval statuses `NOT_REQUIRED` and `PENDING_APPROVAL`, attendance statuses
 without `WEEK_OFF`, credit types `TRIAL` and `FESTIVAL` (a 400 now), and anomaly types without `MISSING_DOB`. Replace
 them with the lists above, which since step 2a-2 also hold the `CORRECTION` subject and credit type and the four new
-anomaly types, and since step 2a-3 the `ARREARS` statutory line kind, the correction source, the late-notice status
-and `ARREARS_NOT_AUTOMATIC`.
+anomaly types, since step 2a-3 the `ARREARS` statutory line kind, the correction source, the late-notice status
+and `ARREARS_NOT_AUTOMATIC`, and since step 2b the `MONTH_END_ADJUSTMENT` credit type and line kind and the
+month-end adjustment trigger.
 
 ---
 
@@ -1348,6 +1361,26 @@ With several vacancies it reads "... on 12 published vacancies that allow it: ..
 published, so their “starts after” hours are locked. Publishing checks overtime ..." (the same last sentence). A
 window of zero reads "no check-out after the shift end" instead of "check-out taken until ...". Show it as sent.
 
+#### Month days: Fixed and the month-end adjustment (step 2b)
+
+Since step 2b (V86, built, not yet on Azure dev) Fixed changes pay. The Salary day credits still use the calendar
+days; at the month's end payroll adds a month-end adjustment credit to a Salary worker's month, which moves the cut
+for each unpaid absence from salary ÷ days in month to salary ÷ N (S5). A month with no unpaid absence needs none,
+and Calendar makes none.
+
+When the new value is Fixed, the preview's `text` ends with this note (a change back to Calendar has none):
+
+`Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how statutory treats it,
+the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production.`
+
+It replaces `Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2).` For Calendar → Fixed
+26 the `text` ends `… Example (salary ₹20,000, 31-day month, 2 unpaid absences): ₹18,709.68 now → ₹18,461.54.`, then
+the note. The note is part of `text`, not a warning (`warnings[]` stays empty): show it as sent in the `.box.b-note`.
+
+**Keep Month days on Calendar in production** until the CA answers. It is a process rule, not a setting: the server
+accepts Fixed with no refusal or warning, and the app adds no block or confirm of its own **(recommendation)**. Try
+Fixed on a dev backend only.
+
 #### Other actions
 
 | Action | Call | Notes |
@@ -1379,14 +1412,16 @@ window of zero reads "no check-out after the shift end" instead of "check-out ta
 - The two calculator cards ("See how the Month days setting works" and "See how Cancellation Compensation works")
   carry a Coming later badge in the mockup: don't build them. They compute money in the browser. The preview `text`
   gives the Month days worked example; the cancellation charge is Phase 2.
+- The setup mockup v3.4 still treats Fixed as "Coming later (Phase 2)": its Month days notes say payroll pays
+  calendar days until the adjustment arrives, and its preview text ends with that old sentence. Out of date since
+  step 2b: show the server's `text` (above).
 
 Everything else matches the setup mockup v3.4: the 27 keys of 4.2 (Billing day included) with their group labels
 and value shapes, the three grace rows, the two time inputs of the night window, Schedule and History on every row,
 and the yellow warning box of the preview (lower the cut-off to 1 hour in the mockup to see it).
 
-**Coming later:** the Fixed month days adjustment line (Phase 2; the preview `text` then ends with `Payroll pays
-calendar days until the Fixed month-end adjustment arrives (Phase 2).`); the Cancellation Compensation charge
-(Phase 2).
+**Coming later:** the Cancellation Compensation charge (Phase 2). The Fixed month-end adjustment is built in step 2b
+(V86, not yet on Azure dev): see above.
 
 ---
 
@@ -1574,6 +1609,16 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 2. **"Earnings"** (`.minihead`): `earnings[]` grouped by `section` (`tr.sec` rows; already in Pay Structure order;
    `name` is the payslip name). A line with `goesTo == FUND` gets "(into the fund)"; the other Benefits lines get
    "(paid with each credit)". Then "Gross earnings" = `totalGross` (`tr.total`).
+   - **Month-end adjustment rows (new in step 2b; Month days Fixed only):** after every component row (`lineKind`
+     `COMPONENT`), `earnings[]` can end with rows whose `lineKind` is `MONTH_END_ADJUSTMENT`: one per month adjusted,
+     oldest first, named by the server after that month, e.g. `Month-end adjustment (Oct 2026)`. `workMonth` holds
+     the month too: it is earlier than the slip's month for a difference posted after that month was released. No
+     `payComponentId` or `kind`; two assignments adjusting the same month share one row. Their `section` is
+     `PAY_RATE_BREAKUP` (`goesTo` `WALLET`), but show them as sent, after the last section's rows and just above
+     "Gross earnings", not inside that group **(recommendation)**.
+     The amount is signed, either way (3.2), and rounded like every month figure: Example 4 (₹20,000, a 31-day month,
+     2 unpaid absences, Fixed 26) shows −₹248.13 here, while its credit shows −₹248.14 (S5: 2 decimals of
+     −248.138958). Both are right; never "fix" either. `totalGross` and every total already include these rows.
 3. **"Deductions"** (`.minihead`): `deductions[]` (`payslipName`, `reason` as `.formula`, `amount` shown as a
    negative), then `workerStatutory[]` (`name`, `amount` as a negative). Then "Total deductions" =
    `totalDeductions`, "Total worker statutory" = `totalWorkerStatutory`, "Into the Bonus and EL funds" =
@@ -1583,7 +1628,8 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
    from `totalNet` by a paisa: show them as sent. "Released" moves no money yet (the wallet comes later). When
    `toRecover` isn't `0.00`, a third small row in red: "To recover" = `toRecover` (sent as a positive amount; show
    it without a minus sign), with the note "Pay already released that is owed back. It is already counted in
-   Released; no money moves until the wallet exists." **(recommendation for the note)**. **New in step 2a-2.**
+   Released; no money moves until the wallet exists." **(recommendation for the note)**. **New in step 2a-2.** Since
+   step 2b it also holds a month-end adjustment that is to recover (2.6, S5 detail item 3).
 4. **"Paid by the company, for information"** (`.minihead`; decided 24 Dec: show it): `companyStatutory[]` (`name`,
    `amount`), Gratuity included, with the `.formula` note "accrued for the worker, paid only on exit after
    eligibility" on the Gratuity line (`categoryCode == GRATUITY`). Then "Total" = `totalCompanyStatutory`
@@ -1596,9 +1642,10 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
    changes `grossChange`, `workerStatutoryChange` and `netChange` (6 decimals: 2 on screen, the exact value in the
    tooltip, 3.2), the `status` badge, and "To recover" (2.6) when `toRecover`. Like the slip, the block spans every
    company. A muted note under it: "Already included in the totals above." **(recommendation)**. Never add these
-   rows to the totals again.
+   rows to the totals again. Month-end adjustments aren't corrections: they are never in this block.
 6. **"Credits in this payslip"** (collapsed): `lineItems[]` with the S5 columns (correction credits included, with
-   the type Correction). Never re-add them into the totals.
+   the type Correction, and since step 2b month-end adjustments, with the type Month-end adjustment). Never re-add
+   them into the totals.
 
 #### States
 
@@ -1606,21 +1653,22 @@ No known difference with the setup mockup v3.4. The answer has no limits. To sho
 - No payable credits: 200 with every total `0` and empty lists. Show "No pay in this payroll month." instead of the
   empty payslip (the setup mockup's text) **(recommendation)**.
 - Unknown worker: 404. Missing inputs: 400 `Missing parameter 'workerId'` / `Missing parameter 'month'`.
-- No correction this month: `corrections` is an empty list and `toRecover` is `0.00`. Hide the block and the row.
+- No correction this month: `corrections` is an empty list: hide the block. Hide the "To recover" row whenever
+  `toRecover` is `0.00` (since step 2b it can be above 0 with no correction: a month-end adjustment).
 
 #### Differs from the mockup
 
 The setup mockup v3.4 has no "Corrections" block and no "To recover" row (step 2a-2): add them as above. The
-operations mockup v1.2 has both on its pay slip tab, the same screen (`?shot=rep-slip-correction`). Keep these as the
-setup mockup has them:
+operations mockup v1.2 has both on its pay slip tab, the same screen (`?shot=rep-slip-correction`). Neither mockup
+has a month-end adjustment row (step 2b): add it as above. Keep these as the setup mockup has them:
 
 - No UAN, vacancy type or Pay Structure version: a payslip spans every company and type the worker had credits under.
 - No "Days at each company" block: the API has no per-company summary, and summing in the browser is not allowed
   (open question 9). The salary sheet (S8) gives per-company totals.
 - One "Net to wallet" line. Worker statutory is rounded up to the paisa today, not to the rupee.
 
-**Coming later (Phase 2):** month-end rounding lines, the "paise left over from rounding each line" note and rupee
-rounding per row.
+**Coming later (Phase 2, step 2c):** month-end rounding lines, the "paise left over from rounding each line" note
+and rupee rounding per row.
 
 ---
 
@@ -1907,6 +1955,10 @@ preview's fingerprint, and a different admin approves it in S1. While it waits, 
 | Not corrected | `notCorrected[]`, as sent, in a `.box.b-warn` (for example a day forfeited when an unpaid trial wasn't passed) |
 | Who approves | `selfApproval.willSelfApprove` true: "No other admin can approve it, so it is approved and posted when you submit." **(recommendation)**. False: `selfApproval.waitsBecause`, exactly as sent |
 
+With Month days Fixed (step 2b), correcting a Salary day can also move its month's month-end adjustment. Payroll
+posts that difference by itself after the approval (for a month still running, at its end), as a new
+`MONTH_END_ADJUSTMENT` credit (S5), so it isn't in the preview's amounts.
+
 `waitsBecause` texts: `Another admin with the approve permission will review it.`; `The change in gross pay is
 ₹6,200.00, above ₹5,000, so another admin with the approve permission must approve it, and there is none yet: add
 one.`; `The correction makes new pay payable (overtime), which is worked out only after approval, so another admin
@@ -2152,7 +2204,9 @@ entry's working-day, window, acceptance and ending checks, with the same texts.
 **Route:** the existing `/admin/payroll/credits`.
 **Permission:** `payroll.view_credits` (read-only screen: no create, edit or delete).
 Each credit is one paid fact: a day, a Salary day, overtime or week-off work. Since step 2a-2 a `CORRECTION` credit
-is the signed change an approved attendance correction made to one of those credits.
+is the signed change an approved attendance correction made to one of those credits. Since step 2b (V86, built, not
+yet on Azure dev) a `MONTH_END_ADJUSTMENT` credit is a Salary month's Fixed-mode month-end adjustment: a month line,
+not a day (only with Month days Fixed, P4).
 
 #### List
 
@@ -2163,7 +2217,7 @@ is the signed change an approved attendance correction made to one of those cred
 | Company | `companyId` |
 | Worker | `workerId` |
 | Assignment | `vacancyApplicationId` |
-| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (step 2a-2). Hide `FESTIVAL_WORK`: nothing produces it yet |
+| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (step 2a-2), `MONTH_END_ADJUSTMENT` (step 2b; label "Month-end adjustment"). Hide `FESTIVAL_WORK`: nothing produces it yet |
 | Status (multi-select) | `statuses`: `HELD`, `PENDING`, `RELEASED`, `FORFEITED` (step 1i; any other value is a 400) |
 | Trial | `trial`: any, yes, no |
 | Work date | `creditDateFrom`, `creditDateTo` (each works on its own) |
@@ -2177,7 +2231,7 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 | Worker, Company | Names are **not** in the row (only `workerId`, `companyId`). Resolve each distinct id once per page with the existing `useEntityNames` hook; never call the detail once per row **(open question: backend follow-up)** |
 | Work date | `creditDate` |
 | Payroll month | `payrollMonth`; a "Paid later" badge when its month differs from `creditDate`'s month (a date comparison, not money) |
-| Type | `creditType` badge. A `CORRECTION` row's amounts are signed changes (3.2), and its `correctsCreditId` names the credit it corrects |
+| Type | `creditType` badge. A `CORRECTION` row's amounts are signed changes (3.2), and its `correctsCreditId` names the credit it corrects. A `MONTH_END_ADJUSTMENT` row (step 2b): the badge "Month-end adjustment" with the month it adjusts under it, e.g. "for October 2026" (the month of `creditDate`, which is that month's last employed day) **(recommendation)**. Its amounts are signed (3.2) and its net equals its gross (no statutory, fund, deduction or top-up for now). It has no `attendanceId`, so no link to S2. Its `trial` flag (the Trial badge) means it was saved `HELD` with the month's undecided unpaid-trial days, to be released or forfeited with them (the flag stays after that; `status` shows where it is now). A month can have several rows: the first, then one difference row per later change. Never add them up: the latest row's detail gives the month's figure (`target`) |
 | Trial | "Trial" badge when `trial` |
 | Status | `status` badge (2.6) |
 | Job type | `vacancyType` (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`; only Salary pay waits as Pending) |
@@ -2218,20 +2272,46 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
      `payrollMonth`, `status` badge, `grossAmount` and `netAmount` (signed changes), "To recover" when `toRecover`,
      and `createdAt`; each `id` opens that correction. `correction` and `original` are left out.
    - With `attendance.manual_entry`, an original credit may offer "Correct this day" (the S2 dialog, with
-     `vacancyApplicationId` and `creditDate`) **(recommendation)**.
-3. "Versions used": `versions {vacancyPayStructureId, payStructureVersionId, payStructureVersionNo,
-   minimumWageRateId}`.
-4. **Earnings** (`lineKind` is `COMPONENT` on an original credit and `ARREARS`, a signed change, on a correction): a
-   table grouped by `section` (`tr.sec`): `name`, `payslipName`, `kind`, `lineKind`, `amount`, with
-   badges "inside the pay rate" (`insidePayRate`), "extra pay part" (`extraPayPart`) and "→ fund" (`goesTo == FUND`).
-5. **Statutory** (`lineKind`, new in step 2a-2, is `CALCULATED` on an original credit and `CORRECTION`, a signed
+     `vacancyApplicationId` and `creditDate`) **(recommendation)**, never a `MONTH_END_ADJUSTMENT` (item 3).
+3. **Month-end adjustment (new in step 2b):** only on a `MONTH_END_ADJUSTMENT` credit, from `monthEndAdjustment`
+   (left out on every other credit, and also when its saved working can't be read: then skip this part). A small
+   formula breakdown, a `.kv` **(recommendation)**:
+   - "Month adjusted" `workMonth` ("October 2026"); "Checked because" `trigger` in plain words (4.3; nothing when
+     left out).
+   - The facts: salary S `salary`; days in the month D `daysInMonth`; Fixed N `fixedDays` ("Calendar" when left
+     out); one absence cut at salary ÷ M `absenceDivisor`; employed days E `employedDays`; unpaid absences U and paid
+     leave L, each as its count and its dates (`unpaidAbsenceDates`, `paidLeaveDates`); "Still waiting, not counted
+     yet" `waitingDates` (hide when empty).
+   - The working: "Paid for the month's Salary days" `paidSalary`; "Formula: U × S × (1 ÷ D − 1 ÷ M), never below a
+     month total of ₹0" `formulaAdjustment`; when `floorApplied`, the note "Limited to what the month's Salary days
+     paid: an adjustment never takes back more."; then "Month's figure" `target` − "Posted before" `postedBefore` =
+     "This row" `difference` (the credit's gross and net).
+   - Every amount as sent (3.2): work none of them out. Example 4: S ₹20,000.00, D 31, N and M 26, E 31, U 2, L 0,
+     paid ₹18,709.68, formula, figure and this row −₹248.14 (−248.138958 in the tooltip), posted before ₹0.00.
+   - "To recover" (item 1) shows only when `toRecover` is true: a `RELEASED` adjustment below zero is to recover only
+     when some of its month's Salary day pay was released before it (a leaver's adjustment posted after the exit, or
+     a difference posted after its month's release and paid in a later month). One released in the same release as
+     the month's Salary days (the month's release, the exit or a trial release) was netted there. Never work it out
+     from the status and the sign.
+   - No `attendanceId` (no link to S2), no statutory lines and no deductions (interim, until the CA answers): hide
+     those parts. `corrections` is always empty: when a day of the month changes, payroll posts a new difference row.
+   - **No action on it:** never offer "Correct this day" or any edit. It isn't a day: correcting its date corrects
+     that day's own credits, never the adjustment.
+4. "Versions used": `versions {vacancyPayStructureId, payStructureVersionId, payStructureVersionNo,
+   minimumWageRateId}` (a month-end adjustment shows those of its month's latest Salary day credit).
+5. **Earnings** (`lineKind` is `COMPONENT` on an original credit, `ARREARS`, a signed change, on a correction, and
+   since step 2b `MONTH_END_ADJUSTMENT` on a month-end adjustment, whose one line has no component: no `name`,
+   `payslipName` or `kind`, so label it "Month-end adjustment" **(recommendation)**): a table grouped by `section`
+   (`tr.sec`): `name`, `payslipName`, `kind`, `lineKind`, `amount`, with badges "inside the pay rate"
+   (`insidePayRate`), "extra pay part" (`extraPayPart`) and "→ fund" (`goesTo == FUND`).
+6. **Statutory** (`lineKind`, new in step 2a-2, is `CALCULATED` on an original credit and `CORRECTION`, a signed
    change, on a correction; when a monthly wage ceiling cut part of an increase, that line's `note` says how much
    and why; since step 2a-3 `ARREARS` on a late notice's arrears: label it "Arrears", `baseAmount` is 0 and the
    `note` shows the working, e.g. `Arrears: ₹500.00 × (1.00% − 0.75%), late government notice of 20-May-2026`):
    `statutory[]`: `name`, `lineKind`, `categoryCode`, `paidBy` (Worker info, Company neutral),
    `reportField`, `ratePercent`, `baseAmount`, `amount`, `note`. A ₹0 line with a `note` is kept on purpose: show it.
-6. **Deductions:** `deductions[]`: `deductionTypeName`, `amount`, `recurring`, `reason`.
-7. **"Engine snapshot (for support)":** a collapsed, read-only JSON view of `snapshot` (a JSON object). Don't build
+7. **Deductions:** `deductions[]`: `deductionTypeName`, `amount`, `recurring`, `reason`.
+8. **"Engine snapshot (for support)":** a collapsed, read-only JSON view of `snapshot` (a JSON object). Don't build
    logic on its inner keys.
 
 #### States and texts
@@ -2249,11 +2329,14 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
   badge, and leaves out Company statutory, Min-wage top-up and Below minimum wage. Follow the column table above.
 - Since v1.2 the mockup offers the `CORRECTION` type in the filter and shows the detail's correction chain
   (`?shot=cred-detail-correction`). Where it and detail item 2 differ, follow detail item 2.
+- No mockup shows a `MONTH_END_ADJUSTMENT` credit yet (step 2b): follow the Type column above and detail item 3.
 
 #### Do not
 
 - Add, subtract or re-round amounts; re-add `minWageTopUp` (it is inside the lines already).
 - Round the value in the tooltip: the table shows 2 decimals, the tooltip the exact value (3.2).
+- Offer "Correct this day" or any edit on a `MONTH_END_ADJUSTMENT`, link it to S2, or count it as a day.
+- Work out "To recover" from the status and the sign: show `toRecover` as sent.
 
 **Coming later (Phase 2):** `FESTIVAL_WORK` credits.
 
@@ -2290,6 +2373,8 @@ pay, per payroll month (plan `docs/payroll-redesign-plan.md` §18 AS-65, AT-28).
 - A correction with no correction credits isn't listed: one that changed no money (for example of a forfeited day),
   or one that only made new pay payable (for example overtime the day had none of: it is paid as its own `OVERTIME`
   credit, on S5).
+- Month-end adjustments (step 2b) aren't corrections and are never listed here: use S5 with
+  `creditTypes=MONTH_END_ADJUSTMENT`.
 
 #### Columns (`PayrollCorrectionRowResponse`)
 
@@ -2479,6 +2564,18 @@ night shift window isn't set in Payroll Settings on 05-Oct-2026.`, `The units fo
 for 05-Oct-2026: ...`, `Unexpected error; see the server logs.` A 500 `INTERNAL_ERROR` means the run itself couldn't
 start or finish.
 
+**The month-end adjustment's safety check (step 2b, built, not yet on Azure dev).** In a month with Month days Fixed,
+payroll refuses to post a month-end adjustment when attendance and payroll disagree about a day. That assignment's
+walk then stops at the month's last employed day, and Retry now lists it under Problems, for example: `The month-end
+adjustment for October 2026 can't be worked out: attendance says 20 Oct 2026 was an unpaid absence, but payroll still
+pays a Salary day for it. Correct the day first.` (several days: `… attendance says 20 Oct 2026, 21 Oct 2026 were
+unpaid absences, but payroll still pays a Salary day for them. Correct the day first.`). Nothing was posted (the
+adjustment would cut a day that payroll still pays), the assignment isn't settled, and every walk (the nightly run,
+or Retry now) tries again until the day is fixed. It should never appear, because the credited-day lock (S2) keeps
+attendance and payroll in step, so pass it to the backend team with the assignment **(recommendation)**. It never
+appears in Calendar mode. When the same check runs after a correction's approval, a refusal shows nowhere on screen:
+the system retries it.
+
 #### Differs from the mockup
 
 - The mockup gives Retry now its own screen, opened from a "Retry now…" button on the S5 toolbar. Here it is the
@@ -2600,6 +2697,10 @@ any more.
   pay released at exit (release kind At exit).
 - Known limit: fully closing a month on its billing day **before** that night's 01:00 run makes the requests the
   night approves count in the next month (Pending there).
+- Known limit (step 2b, Month days Fixed only): a month released before the walk has covered its last employed day
+  (for example "Release last month" just after midnight on the 1st, before the 01:00 run) gets its month-end
+  adjustments in the next month: the money is right, a month late. Before releasing on the 1st or 2nd, press Retry
+  now (S6) so they are posted first.
 - Known limit: "company suspended" ends no assignment today, so its workers' Pending pay waits for the monthly
   release (Phase 2).
 - Azure dev: the first nightly run after the V82 deploy releases November 2026 (and any older month still holding
@@ -2651,6 +2752,12 @@ OVERTIME credit gives two rows):
   day's own rows: `jobType` `CORRECTION`, `correction: true`, `correctsCreditId` (the credit it corrects), signed
   amounts (3.2) and its own `payrollMonth` (the corrected day's month, or a later one when that month was already
   released). Show a "Correction" badge and indent it under the day **(recommendation)**.
+- **Month-end adjustment rows (new in step 2b):** a `MONTH_END_ADJUSTMENT` credit is a row of its own dated on the
+  month's last employed day and listed last on that date, after the day's own rows and corrections (a later
+  difference row after the earlier ones): `jobType` `MONTH_END_ADJUSTMENT`, `correction: false`, signed amounts
+  (3.2), no statutory lines or deductions, and its own `payrollMonth` (a later one for a difference posted after its
+  month's release). Show a "Month-end adjustment" badge and set it apart from the day: it isn't a day worked
+  **(recommendation)**.
 - `creditId` opens the S5 detail. Check-in and check-out are not here on purpose: join S3b by date.
 - An unknown worker gives an empty list.
 - Empty: "No credits in this work month." **(recommendation)**.
@@ -2678,13 +2785,19 @@ Payable credits (pay slip, salary sheet, ECR/ESIC) are `PENDING` and `RELEASED` 
   only. Days of an earlier month paid this month count too. It is an interim rule, for the CA to confirm (plan
   `docs/payroll-redesign-plan.md` §18 AS-64). Show the number as sent.
 - Correction credits paid in the month are in every amount of the sheet, signed.
+- **Month-end adjustment (new in step 2b):** a row with adjustments paid this month has one more `earnings[]` entry
+  after the component entries: `Month-end adjustment` (`lineKind` `MONTH_END_ADJUSTMENT`, no `payComponentId`,
+  `kind` or `workMonth`), adding up every adjustment paid this month whatever month it adjusts (the pay slip shows
+  them per month). Put its column after the component columns **(recommendation)**. It is signed and rounded like
+  every month figure, and `creditDaysCount` never counts it.
 
 **ECR/ESIC data** (one row per worker with EPF or ESIC lines):
 
 - Columns: `workerCode`, `workerName`, `uanNumber`, `esicNumber` (a "missing" warning badge when absent; it is also
   a `MISSING_UAN` or `MISSING_ESIC` anomaly), then `fields[] {reportField, categoryCode, paidBy, wages, amount}`
   (EPF first, then ESIC). Since step 2a-2 a correction's statutory lines count in the month the correction is paid:
-  their signed base and amount differences are added to that month's `wages` and `amount`.
+  their signed base and amount differences are added to that month's `wages` and `amount`. A month-end adjustment
+  (step 2b) carries no statutory lines for now (interim, until the CA answers), so it is never in this data.
 - **Sensitive:** UAN and ESIC numbers come unmasked, because the files need them. Keep them masked on screen by
   default (all but the last 4 characters), as the operations mockup does **(recommendation)**. Show the full numbers
   only on this tab, never log them, and never put them in URLs.
@@ -2697,6 +2810,8 @@ Payable credits (pay slip, salary sheet, ECR/ESIC) are `PENDING` and `RELEASED` 
 
 - The mockup names the fourth tab "ECR and ESIC"; the app's existing name ("ECR / ESIC Data") is fine. Its salary
   sheet comes in three cards (see "Salary sheet" above).
+- No mockup shows the month-end adjustment rows of the earning calendar or the salary sheet yet (step 2b): add them
+  as above.
 
 #### Do not
 
@@ -2781,11 +2896,10 @@ build").
 | Item | Where it would appear | Step |
 |---|---|---|
 | Paying Released pay into the worker's wallet | S7 | wallet |
-| Recovering "to recover" amounts (released pay owed back after a correction) | P7, S5, S5b | wallet |
+| Recovering "to recover" amounts (released pay owed back after a correction or a month-end adjustment) | P7, S5, S5b | wallet |
 | Pay terms "Move to a newer version…" and "Break a lock…" | P6 | Phase 2 |
 | Statutory impact counts and notices to companies | P2 | Phase 2 |
-| Payslip month-end rounding lines and rupee rounding per row | P7 | Phase 2 |
-| Month days "Fixed" adjustment line | P4 | Phase 2 |
+| Payslip month-end rounding lines and rupee rounding per row | P7 | step 2c |
 | Cancellation Compensation calculator and charge | P1, P4 | Phase 2 |
 | Festival calendar, `FESTIVAL_WORK` credits | P5, S5 | Phase 2 |
 | Minimum-wage top-up billing and alerts; invoice data | S5 | Phase 2 |
@@ -2818,6 +2932,9 @@ Use the design kit for these too.
     resolve answers 422 `This anomaly resolves by itself once the worker's net for the month is back at zero or
     more, so it can't be resolved by hand.` Its `details` read, for example, `The worker's net pay for October 2026
     is ₹120.00 below zero after this credit. It resolves by itself once the month's net is back at zero or more.`
+    Since step 2b a month-end adjustment can raise it too: in a Fixed month where every working day was an unpaid
+    absence, the adjustment can take back all of the month's salary while the statutory already withheld on its paid
+    days stays (interim, until the CA answers). An adjustment never raises `NEGATIVE_NET`.
   - `RELEASE_SHORTFALL` (step 2a-2): a trial release couldn't take part of its lines off a month's running totals,
     which stay at zero. Its `details` name the components and amounts and end `Check that month's PF/ESIC
     figures.` Resolve it by hand once checked.
@@ -2868,6 +2985,8 @@ Build the workaround until each one is decided.
 | 18 | The day history's decisions (S2) carry no correction details (reason, facts) | Show a pending correction from S1 (`subject=CORRECTION`, `vacancyApplicationId`, `from` = `to` = the date); once approved, "Changes" carries its reason |
 | 19 | The late-notices view (S5c, step 2a-3) has no mockup yet | Build it from S5c with the design kit (section 2), as a tab next to the corrections list **(recommendation)** |
 | 20 | The corrections list (S5b) has no notice filter: `source=LATE_NOTICE` lists the arrears of every notice | Filter by `source` and month, and match rows to the notice by `statutoryCategoryVersionId` |
+| 21 | No mockup shows step 2b yet: the `MONTH_END_ADJUSTMENT` credit and its detail block (S5), the adjustment rows of the pay slip (P7), the salary sheet and the earning calendar (S8), and the new Month days note (P4) | Build them from those sections with the design kit (section 2) |
+| 22 | The month-end adjustment carries no PF, ESIC, Bonus or EL and isn't in the ECR/ESIC data: an interim rule until the CA answers (plan `docs/payroll-redesign-plan.md` §18 AU), so production keeps Month days on Calendar | Show the amounts as sent; build no switch or block for Fixed (P4) |
 
 ---
 
@@ -2889,3 +3008,5 @@ Build the workaround until each one is decided.
       new preview, and bulk approve never includes a `CORRECTION`.
 - [ ] Late notices (step 2a-3): nothing offers to run, retry or finish a pass, and a `LATE_NOTICE` correction shows
       "Posted by payroll", never an empty maker or checker.
+- [ ] Month-end adjustments (step 2b): no "Correct this day" or edit on one, no link to S2, never counted as a day,
+      and its amounts and "To recover" shown exactly as sent.

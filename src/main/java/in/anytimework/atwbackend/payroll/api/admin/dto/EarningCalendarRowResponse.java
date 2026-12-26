@@ -20,7 +20,8 @@ import java.util.UUID;
  */
 public record EarningCalendarRowResponse(
         UUID creditId,
-        @Schema(description = "The day worked; the calendar is by work date.")
+        @Schema(description = "The day worked; the calendar is by work date. A MONTH_END_ADJUSTMENT is dated on the "
+                + "last employed day of the month it adjusts (a month line, not a day worked).")
         LocalDate creditDate,
         @Schema(description = "The month the credit is paid in (yyyy-MM): its pay slip, salary sheet and ECR/ESIC "
                 + "file. Normally the work month; a credit made, or released from HELD, after the work month was "
@@ -28,14 +29,18 @@ public record EarningCalendarRowResponse(
         YearMonth payrollMonth,
         UUID companyId,
         String companyName,
-        @Schema(description = "The credit type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION).")
+        @Schema(description = "The credit type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION, "
+                + "MONTH_END_ADJUSTMENT). MONTH_END_ADJUSTMENT is the Fixed-mode month-end adjustment: one per Salary "
+                + "assignment and month, plus a difference row per later change; no statutory. It is listed after "
+                + "every other row of its date, either sign, and never counts as a day.")
         CreditType jobType,
         @Schema(description = "True for a correction credit (made by an approved attendance correction): a row of its "
                 + "own on the day it corrects, with signed amounts; payrollMonth is the month it is paid in.")
         boolean correction,
         @Schema(description = "The credit a correction row corrects; empty for every other row.", nullable = true)
         UUID correctsCreditId,
-        @Schema(description = "The day falls in the vacancy's trial window.")
+        @Schema(description = "The day falls in the vacancy's trial window. A MONTH_END_ADJUSTMENT row: it is held "
+                + "with the month's undecided unpaid-trial days (released or forfeited with them).")
         boolean trial,
         PayrollCreditStatus status,
         BigDecimal gross,

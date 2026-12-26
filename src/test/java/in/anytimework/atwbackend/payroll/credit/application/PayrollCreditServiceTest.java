@@ -187,7 +187,7 @@ class PayrollCreditServiceTest {
     private final JsonMapper json = new JsonMapper();
     private final PayrollCreditService service = new PayrollCreditService(credits, earnings, statutoryLines,
             rulesLoader, runningTotals, payrollMonths, exitReleases, deductions, anomalies, monthNetCheck,
-            statutoryRates, Clock.fixed(NOW, ZoneOffset.UTC));
+            statutoryRates, mock(MonthEndAdjuster.class), Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();

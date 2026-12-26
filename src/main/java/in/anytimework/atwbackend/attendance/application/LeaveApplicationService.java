@@ -8,6 +8,7 @@ import in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus;
 import in.anytimework.atwbackend.attendance.domain.WorkerElBalance;
 import in.anytimework.atwbackend.attendance.domain.WorkerElBalanceRepository;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -22,6 +23,7 @@ import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerSummary;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -33,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -43,7 +46,9 @@ import java.util.stream.Collectors;
 /**
  * Leave applications (apply/decide/the "no response within the window" silent-approval resolver) and the
  * EL-consumption side effect an approval (explicit or silent) triggers for a SALARY-type vacancy worker
- * (only for a working day not worked, with a whole EL day left - see {@link #applyElIfEligible}). Authorization ({@code leave_application.apply}/{@code .approve}/{@code .view})
+ * (only for a working day not worked, with a whole EL day left - see {@link #applyElIfEligible}; for a past day it also
+ * has the month's month-end adjustment checked again, step 2b).
+ * Authorization ({@code leave_application.apply}/{@code .approve}/{@code .view})
  * is left entirely to the admin controller - this codebase's standing "service layer has zero permission
  * checks" convention.
  *
@@ -79,20 +84,23 @@ public class LeaveApplicationService implements LeaveLookup {
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
+    /** Announces an EL draw for a past day ({@link SalaryMonthChangedEvent}, step 2b) in the deciding transaction. */
+    private final ApplicationEventPublisher events;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
     public LeaveApplicationService(LeaveApplicationRepository leaveApplications, WorkerElBalanceRepository elBalances,
                                    AttendanceRepository attendances,
                                    VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
-                                   AdminActorLookupService adminActorLookup, Clock clock,
-                                   PlatformTransactionManager transactionManager) {
+                                   AdminActorLookupService adminActorLookup, ApplicationEventPublisher events,
+                                   Clock clock, PlatformTransactionManager transactionManager) {
         this.leaveApplications = leaveApplications;
         this.elBalances = elBalances;
         this.attendances = attendances;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
+        this.events = events;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -243,6 +251,12 @@ public class LeaveApplicationService implements LeaveLookup {
      * of a day the worker came to work anyway, or of a balance under one day. Step 1h-4's review: the nightly job now approves such applications after their date, so none of
      * these draws EL - there is no absent working day to fill, and a part-day balance can't fill a whole day. Awaiting
      * the owner's confirmation (plan §18 AQ). A day worked after an approval made in advance keeps the EL drawn.</p>
+     *
+     * <p>An EL draw for a day before today (a decision or a silent approval made after the leave day) also publishes
+     * {@link SalaryMonthChangedEvent} ({@code EL_DRAW}) for the leave day's month, in the deciding transaction (payroll
+     * redesign step 2b, R7c): the day turns from an unpaid absence into paid leave, and the walk may already have
+     * checked the month's month-end adjustment, so it is checked again after the commit. A draw made in advance
+     * publishes nothing: the walk reads the EL flag when it checks the month.</p>
      */
     private void applyElIfEligible(LeaveApplication application) {
         VacancyAssignmentSummary summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
@@ -272,6 +286,11 @@ public class LeaveApplicationService implements LeaveLookup {
         balance.consume(ONE_DAY);
         elBalances.save(balance);
         application.markElApplied();
+        if (leaveDate.isBefore(LocalDate.now(clock))) {
+            // R7c: the month's adjustment may already count this day as an unpaid absence; check it after the commit.
+            events.publishEvent(SalaryMonthChangedEvent.of(summary.vacancyApplicationId(), YearMonth.from(leaveDate),
+                    MonthEndAdjustmentTrigger.EL_DRAW));
+        }
     }
 
     /** Whether the worker came to work on {@code date} on this assignment (its attendance record says present). */

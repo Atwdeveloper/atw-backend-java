@@ -61,10 +61,13 @@ public class AdminPayrollCreditController {
             `creditTypes` (multi-select): `DAY` (a worked day of a Daily, Hourly or Piece Rate vacancy), `SALARY_DAY` \
             (every employed day of a Salary month, worked days and week-offs alike), `OVERTIME`, `WEEK_OFF_WORK` (the \
             extra pay for working on a week-off, on top of the day's own credit), `FESTIVAL_WORK` (not produced until \
-            the festival calendar exists) and `CORRECTION`, made by an approved attendance correction (step 2a-2): \
-            its amounts are signed changes to the credit it corrects (`correctsCreditId`). **Breaking change in step \
-            1f:** the old `TRIAL` and `FESTIVAL` types are gone - a trial day is now a normal credit with \
-            `trial = true`.
+            the festival calendar exists), `CORRECTION`, made by an approved attendance correction (step 2a-2): \
+            its amounts are signed changes to the credit it corrects (`correctsCreditId`), and \
+            `MONTH_END_ADJUSTMENT` (step 2b), the Fixed-mode month-end adjustment: one per Salary assignment and \
+            month, plus a difference row per later change; no statutory. It is dated on the month's last employed \
+            day with no `attendanceId`, either sign (net = gross), and is a month line, never a day. **Breaking \
+            change in step 1f:** the old `TRIAL` and `FESTIVAL` types are gone - a trial day is now a normal credit \
+            with `trial = true`.
 
             `statuses` (multi-select) filters the money state: `HELD` (an unpaid trial's pay, not payable until the \
             trial is passed), `PENDING` (Salary pay waiting for its month's release or the worker's exit), \
@@ -92,6 +95,10 @@ public class AdminPayrollCreditController {
             `netAmount` (to the wallet = gross − worker statutory − fund total − deductions), all to 6 decimals. \
             **Breaking change in step 1i:** `payrollMonthCloseId` is gone (the company and `payrollMonth` name the \
             month's close).""")
+    @Parameter(name = "creditTypes", description = "Credit types to list (any of): `DAY`, `SALARY_DAY`, `OVERTIME`, "
+            + "`WEEK_OFF_WORK`, `FESTIVAL_WORK`, `CORRECTION`, `MONTH_END_ADJUSTMENT` (the Fixed-mode month-end "
+            + "adjustment: one per Salary assignment and month, plus a difference row per later change; no "
+            + "statutory). Any other value is a 400.")
     @Parameter(name = "statuses", description = "Money states to list (any of): `HELD`, `PENDING`, `RELEASED`, "
             + "`FORFEITED`. Any other value is a 400.")
     @Parameter(name = "payrollMonth", description = "Payroll month, `yyyy-MM`: only the credits paid in that month.")
@@ -141,7 +148,18 @@ public class AdminPayrollCreditController {
             **Late-notice arrears (step 2a-3).** A `CORRECTION` credit posted for a late government notice has \
             `correction.source` = `LATE_NOTICE` and `correction.statutoryCategoryVersionId` (the notice); it has no \
             approval and no maker or checker (payroll posts it itself), so those fields are left out and \
-            `selfApproved` is false. An attendance correction has `source` = `ATTENDANCE`.""")
+            `selfApproved` is false. An attendance correction has `source` = `ATTENDANCE`.
+
+            **Month-end adjustment (step 2b).** A `MONTH_END_ADJUSTMENT` credit also has `monthEndAdjustment`: how \
+            its amount was worked out - `workMonth`, `trigger`, `salary`, `daysInMonth`, `fixedDays`, \
+            `absenceDivisor`, `employedDays`, `unpaidAbsenceDates`, `paidLeaveDates`, `waitingDates`, \
+            `paidSalary`, `formulaAdjustment`, `floorApplied`, `target`, `postedBefore` and `difference` (this \
+            credit's amount = `target` − `postedBefore`). Its one earning line has `lineKind` = \
+            `MONTH_END_ADJUSTMENT` and no component; it has no statutory lines and no deductions, and its \
+            `corrections` list is always empty (a later change to the month posts a new difference row). Its \
+            `toRecover` is `true` when it is `RELEASED` with a net below zero and some of its month's Salary day \
+            pay was released before it was (a leaver's adjustment posted after the exit, or a difference paid \
+            after its month's release); one released together with the month's Salary days was netted there. Every other credit leaves `monthEndAdjustment` out.""")
     @Parameter(name = "id", description = "Payroll credit id.")
     @GetMapping("/{id}")
     @PreAuthorize("@authz.has('payroll.view_credits')")

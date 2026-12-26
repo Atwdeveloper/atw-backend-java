@@ -1,8 +1,11 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentResult;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
+import in.anytimework.atwbackend.payroll.application.lookup.SalaryMonthFactsSource;
 import in.anytimework.atwbackend.payroll.credit.application.CreditRulesLoader.CreditRules;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditedDay;
@@ -32,6 +35,7 @@ import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -98,6 +102,13 @@ import java.util.stream.Collectors;
  * lines may be negative the running totals take the released lines signed, netted per row and never below zero
  * ({@link RunningTotals.Month#applySigned}); a forfeit ends it too.</p>
  *
+ * <p><b>Month-end adjustment</b> (step 2b, plan §18 AU): in Fixed Month days mode a Salary month gets
+ * {@link CreditType#MONTH_END_ADJUSTMENT} credits, worked out and saved by {@link MonthEndAdjuster}
+ * ({@link #postMonthEndAdjustment}). They are month lines, never days: the day reads here ({@link #hasCreditOn},
+ * {@link #creditedDates}, the credit types a day already has) leave them out, so a day is credited as before. The money
+ * paths need no change: a HELD one is released or forfeited with the trial's other HELD credits, and an exit release
+ * releases a PENDING one like any Salary credit.</p>
+ *
  * <p><b>Month net</b> (plan §18 AS-62): a day's new credits and a trial's release end with {@link MonthNetCheck}, which
  * raises or resolves the worker's MONTH_NET_NEGATIVE for each payroll month they changed, in the same transaction and
  * without a lock of its own. A release that can't take part of its lines off a month's running totals also raises
@@ -110,8 +121,10 @@ import java.util.stream.Collectors;
  * rows -> the worker's running-total rows for the payroll month -> the worker's deduction lock. Release and forfeit of
  * HELD credits: the assignment lock -> the marker -> the month locks -> the running totals. A correction
  * ({@link PayrollCorrectionServiceImpl#correctDay}): the assignment lock -> the marker -> the month shared lock(s) of
- * the months it is paid in, ascending -> the running totals of those months, ascending. An exit release: the
- * assignment lock -> the marker -> the month shared locks, ascending -> one bulk UPDATE. A month's release or full
+ * the months it is paid in, ascending -> the running totals of those months, ascending. A month-end adjustment
+ * ({@link MonthEndAdjuster}): the assignment lock -> (attendance's facts, read without locks) -> the marker -> the
+ * month shared lock(s) of the month it is paid in. An exit release: the assignment lock -> the marker -> the month
+ * shared locks, ascending -> one bulk UPDATE. A month's release or full
  * close: its month's exclusive lock -> its payroll_month_close row -> (a release) one bulk UPDATE of that month's
  * PENDING credits. A path may skip a lock, never take one out of order, and never takes the day lock while holding a
  * row lock or a payroll lock; so two writers never wait for each other in a circle. Payroll itself never locks
@@ -146,6 +159,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private final PayrollAnomalyRepository anomalies;
     private final MonthNetCheck monthNetCheck;
     private final StatutoryRateReader statutoryRates;
+    private final MonthEndAdjuster monthEndAdjuster;
     private final Clock clock;
 
     PayrollCreditService(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
@@ -153,7 +167,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                          RunningTotals runningTotals, PayrollMonths payrollMonths,
                          PayrollExitReleaseRepository exitReleases, CreditDeductions deductions,
                          PayrollAnomalyRepository anomalies, MonthNetCheck monthNetCheck,
-                         StatutoryRateReader statutoryRates, Clock clock) {
+                         StatutoryRateReader statutoryRates, MonthEndAdjuster monthEndAdjuster, Clock clock) {
         this.credits = credits;
         this.earnings = earnings;
         this.statutoryLines = statutoryLines;
@@ -165,6 +179,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.anomalies = anomalies;
         this.monthNetCheck = monthNetCheck;
         this.statutoryRates = statutoryRates;
+        this.monthEndAdjuster = monthEndAdjuster;
         this.clock = clock;
     }
 
@@ -174,14 +189,20 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         return credits.existsByVacancyApplicationIdAndStatus(vacancyApplicationId, PayrollCreditStatus.HELD);
     }
 
-    /** Any credit on the date, of any type and in any status (the credited-day lock, plan §18 AJ-16). */
+    /**
+     * Any credit on the date, of any type but the month-end adjustment (a month line that credits no day) and in any
+     * status (the credited-day lock, plan §18 AJ-16).
+     */
     @Override
     @Transactional(readOnly = true)
     public boolean hasCreditOn(UUID vacancyApplicationId, LocalDate date) {
         return credits.existsByVacancyApplicationIdAndCreditDate(vacancyApplicationId, date);
     }
 
-    /** The credited dates of each assignment between two dates, in one query; none for no assignment. */
+    /**
+     * The credited dates of each assignment between two dates, in one query; none for no assignment. A month-end
+     * adjustment credits no date.
+     */
     @Override
     @Transactional(readOnly = true)
     public Map<UUID, Set<LocalDate>> creditedDates(Collection<UUID> vacancyApplicationIds, LocalDate from,
@@ -446,6 +467,19 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     }
 
     /**
+     * Posts what a Salary month's month-end adjustment still owes (step 2b), in the caller's READ COMMITTED
+     * transaction: worked out and saved by {@link MonthEndAdjuster}, which takes the assignment lock before it reads
+     * anything, the facts included.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public MonthEndAdjustmentResult postMonthEndAdjustment(UUID vacancyApplicationId, YearMonth workMonth,
+                                                           MonthEndAdjustmentTrigger trigger,
+                                                           SalaryMonthFactsSource facts) {
+        return monthEndAdjuster.post(vacancyApplicationId, workMonth, trigger, facts);
+    }
+
+    /**
      * The credits a day gets, in the order they're worked out: the day credit first (its statutory rows use the month's
      * totals before any Extra Pay credit of the same day). An absence gets none (plan §18 AS: only a correction sends
      * one, and every credit the day had is reversed). A correction asks the same question of the corrected facts, so a
@@ -517,7 +551,10 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         return categories;
     }
 
-    /** The credit type in words, for messages (a correction's messages use it too). */
+    /**
+     * The credit type in words, for messages, where it sits mid-sentence ("the Salary day credit of …"; a correction's
+     * and the month-end adjustment's messages use it too).
+     */
     static String label(CreditType type) {
         return switch (type) {
             case DAY -> "day";
@@ -526,6 +563,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             case WEEK_OFF_WORK -> "week-off work";
             case FESTIVAL_WORK -> "festival work";
             case CORRECTION -> "correction";
+            case MONTH_END_ADJUSTMENT -> "month-end adjustment";
         };
     }
 

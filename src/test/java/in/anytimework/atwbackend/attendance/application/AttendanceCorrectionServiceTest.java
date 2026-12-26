@@ -25,6 +25,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -105,11 +106,12 @@ class AttendanceCorrectionServiceTest {
     private final PayrollCorrectionService payrollCorrections = mock(PayrollCorrectionService.class);
     private final Clock clock = Clock.fixed(NOW, IST);
     private final AttendanceDayCreditor creditor = new AttendanceDayCreditor(attendances, approvals,
-            attendanceService, assignmentLookup, payroll, creditedDayLock, clock,
+            attendanceService, assignmentLookup, payroll, creditedDayLock, mock(SalaryMonthPoster.class), clock,
             mock(PlatformTransactionManager.class));
     private final AttendanceCorrectionService service = new AttendanceCorrectionService(attendances,
             approvalRepository, adjustments, approvals, approvalService, attendanceService, creditor,
-            creditedDayLock, settingService, assignmentLookup, payrollCorrections, clock);
+            creditedDayLock, settingService, assignmentLookup, payrollCorrections,
+            mock(ApplicationEventPublisher.class), clock);
 
     private final UUID assignmentId = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();

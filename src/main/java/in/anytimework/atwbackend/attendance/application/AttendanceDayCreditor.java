@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -27,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
@@ -57,6 +59,13 @@ import java.util.function.Supplier;
  * day's credit is built by, so a corrected day and a credited day can never be read differently. Its context
  * ({@link #correctionContextFor}) never reads the trial clock, so it is safe inside the correction's own transaction.</p>
  *
+ * <p><b>The month-end adjustment</b> (payroll redesign step 2b, plan §18 AU-8, rule R7d): after the day-final event's
+ * day is handled, the routine also checks the Fixed-mode month-end adjustment of the day's month on a Salary assignment
+ * ({@link SalaryMonthPoster}; nothing until that month's employed days have ended). A day of an ended month credited
+ * late - a late approval, or a correction's newly planned Salary day credited after the correction commits (AS-33) -
+ * changes what the month paid, and a settled assignment's month is never walked again. The walk checks each month
+ * itself, at its last employed day.</p>
+ *
  * <p><b>Transactions and locks</b> (the contract C1-C6 in {@link CreditedDayLock}'s Javadoc, and its global lock
  * order):</p>
  * <ul>
@@ -73,13 +82,18 @@ import java.util.function.Supplier;
  *       transaction would silently replace, and payroll's release runs in its own READ COMMITTED transaction (payroll
  *       refuses to pick a payroll month inside an older snapshot, AP-2). So none of these may run inside the walk's
  *       snapshot read.</li>
+ *   <li>The event's month check ({@link SalaryMonthPoster#post}) runs last, outside any transaction, after the day's
+ *       credit and the release have committed: the poster opens its own READ COMMITTED transaction (REQUIRES_NEW),
+ *       which payroll joins, so the check reads the day just credited.</li>
  * </ul>
  *
  * <p><b>Why a held credit is never left behind.</b> Let X be the day whose commit passes an unpaid trial. X's event
  * runs after that commit, and its release check releases every HELD credit committed by then (payroll's release takes
  * the assignment's lock first, so it waits for a credit in flight). A HELD credit committed later was made by a routine
  * that read the trial clock before X committed; that routine's own release check runs after its credit commits, sees
- * the trial passed, and releases it. Settlement releases or forfeits whatever is left.</p>
+ * the trial passed, and releases it. Settlement releases or forfeits whatever is left. A month-end adjustment (step 2b)
+ * is saved HELD only while one of its month's Salary day credits is HELD when it is posted (payroll decides under the
+ * assignment's lock), so it is released or forfeited together with them.</p>
  *
  * <p><b>Why a release never passes the PF ceiling.</b> A HELD credit is added to its month's running totals only when it
  * is released, as saved (plan §18 AI-14). So a day of a trial that is already passed is credited after the trial's held
@@ -98,6 +112,8 @@ class AttendanceDayCreditor {
     private final VacancyAssignmentLookupService assignmentLookup;
     private final PayrollCreditIngestionService payroll;
     private final CreditedDayLock creditedDayLock;
+    /** The month-end adjustment check (step 2b, R7d); it never depends on this class, so there is no cycle. */
+    private final SalaryMonthPoster salaryMonthPoster;
     private final Clock clock;
     /**
      * One day's transaction: REQUIRES_NEW at the default isolation (READ COMMITTED), so a day commits or rolls back on
@@ -107,7 +123,8 @@ class AttendanceDayCreditor {
 
     AttendanceDayCreditor(AttendanceRepository attendances, AttendanceApprovals approvals,
                           AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
-                          PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock, Clock clock,
+                          PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock,
+                          SalaryMonthPoster salaryMonthPoster, Clock clock,
                           PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -115,6 +132,7 @@ class AttendanceDayCreditor {
         this.assignmentLookup = assignmentLookup;
         this.payroll = payroll;
         this.creditedDayLock = creditedDayLock;
+        this.salaryMonthPoster = salaryMonthPoster;
         this.clock = clock;
         this.dayTransaction = new TransactionTemplate(transactionManager);
         this.dayTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -124,10 +142,16 @@ class AttendanceDayCreditor {
      * Handles one {@link AttendanceDayFinalizedEvent}: reads the assignment, works out its context, releases the unpaid
      * trial's held credits first when the context says the trial is passed (as the walk does before it walks), credits
      * the day ({@link #creditDay}), then releases the held credits if the trial is passed now
-     * ({@link #releaseHeldCreditsIfTrialPassed}). An application that no longer exists, or was never accepted, has
-     * nothing to credit: the event is done. Run outside any transaction (the listener has none).
+     * ({@link #releaseHeldCreditsIfTrialPassed}). Last, on a Salary assignment, it checks the month-end adjustment of
+     * the day's month ({@link SalaryMonthPoster#post}, {@code DAY_CREDITED}; step 2b, R7d), which does nothing until
+     * that month's employed days have ended. The check runs whether or not a credit was made now, so a resent event
+     * checks too; the month is the event's date's (a row's date never changes). An application that no longer exists,
+     * or was never accepted, has nothing to credit: the event is done. Run outside any transaction (the listener has
+     * none).
      *
-     * @throws RuntimeException whatever crediting the day threw (nothing was saved for it); the listener rethrows it
+     * @throws RuntimeException whatever crediting the day or checking its month threw (nothing was saved for that
+     *                          step; a day credited before its month's check failed stays credited, and a resend only
+     *                          checks again); the listener rethrows it
      */
     void creditFromEvent(AttendanceDayFinalizedEvent event) {
         VacancyAssignmentSummary assignment;
@@ -151,6 +175,11 @@ class AttendanceDayCreditor {
         log.debug("Attendance {} on {} for assignment {}: {} credit(s) made, waiting for {}", event.attendanceId(),
                 event.attendanceDate(), event.vacancyApplicationId(), credit.creditsCreated(), credit.waiting());
         releaseHeldCreditsIfTrialPassed(ctx);
+        if (ctx.salary()) {
+            // R7d: a late credit (or a correction's newly planned Salary day, AS-33) changes an ended month's facts,
+            // and a settled assignment is never walked again. Nothing happens while the month's employed days go on.
+            salaryMonthPoster.post(ctx, YearMonth.from(event.attendanceDate()), MonthEndAdjustmentTrigger.DAY_CREDITED);
+        }
     }
 
     /**
@@ -258,9 +287,11 @@ class AttendanceDayCreditor {
 
     /**
      * Releases the unpaid trial's HELD credits when {@code ctx} already says the trial is passed (no fresh read of the
-     * trial clock): the event does it before it credits its day, as the walk does before it walks.
+     * trial clock): the event does it before it credits its day, as the walk does before it walks, and
+     * {@link SalaryMonthChangedListener} before it checks a month (package-private for it). Run it outside any
+     * transaction (payroll's release runs in its own).
      */
-    private void releaseHeldCreditsOfPassedTrial(AssignmentPayContext ctx) {
+    void releaseHeldCreditsOfPassedTrial(AssignmentPayContext ctx) {
         UUID id = ctx.vacancyApplicationId();
         if (ctx.trialOn() && ctx.trialPassed() && !ctx.assignment().trialPeriodPaid() && payroll.hasHeldCredits(id)) {
             payroll.releaseHeldCredits(id);
@@ -269,9 +300,10 @@ class AttendanceDayCreditor {
 
     /**
      * Releases the assignment's HELD credits when its unpaid trial is passed now, reading the trial clock afresh. Run it
-     * after a day's credit has committed, outside any transaction (payroll's release runs in its own): a credit saved
-     * HELD a moment before the trial was passed is released by the check that follows it (see the class Javadoc).
-     * Nothing to do without an unpaid trial, or with nothing held.
+     * after a day's credit (or a month's adjustment, {@link SalaryMonthChangedListener}) has committed, outside any
+     * transaction (payroll's release runs in its own): a credit saved HELD a moment before the trial was passed is
+     * released by the check that follows it (see the class Javadoc). Nothing to do without an unpaid trial, or with
+     * nothing held.
      */
     void releaseHeldCreditsIfTrialPassed(AssignmentPayContext ctx) {
         if (!ctx.trialOn() || ctx.assignment().trialPeriodPaid()) {

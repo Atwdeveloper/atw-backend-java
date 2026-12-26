@@ -30,28 +30,40 @@ import java.util.UUID;
  * ({@code correction}: the approval record) and the credit it corrects ({@code original}); an original credit lists
  * the corrections posted against it ({@code corrections}). Each side leaves the other side's fields empty.</p>
  *
+ * <p><b>Month-end adjustments</b> (step 2b, plan §18 AU). A {@link CreditType#MONTH_END_ADJUSTMENT} credit also has
+ * {@code monthEndAdjustment}: how its amount was worked out, read from its snapshot. It has one earning line (no
+ * component), no statutory lines and no deductions, and nothing is posted against it (its {@code corrections} list is
+ * empty): a later change to the month posts a new difference row instead.</p>
+ *
  * @param credit              the header, exactly as the list shows it
  * @param payrollCorrectionId the correction header a CORRECTION credit was posted under; empty for every other credit
- * @param toRecover           a RELEASED correction with a negative net: pay already released that is owed back (plan
- *                            §18 AS-10, {@link PayrollCreditView#isToRecover}); always false for an original
+ * @param toRecover           a RELEASED correction or month-end adjustment with a negative net: pay already released
+ *                            that is owed back (plan §18 AS-10, {@link PayrollCreditView#isToRecover}); always false
+ *                            for every other credit
  * @param correction          CORRECTION credits only: the correction's approval record; empty for an original
  * @param original            CORRECTION credits only: the credit it corrects; empty for an original
  * @param corrections         original credits only: the CORRECTION credits posted against it, oldest first, an empty
  *                            list when none; empty ({@code null}) for a correction
  * @param versions            the rule versions the credit used
- * @param earnings            one line per Pay Structure component paid, in the version's screen order
+ * @param earnings            one line per Pay Structure component paid, in the version's screen order (a month-end
+ *                            adjustment: its one line, without a component)
  * @param statutory           one line per statutory row worked out (a ₹0 line is kept when its note explains it, e.g.
  *                            capped)
  * @param deductions          what each worker deduction actually took from this credit, with its reason (after the
  *                            walls)
+ * @param monthEndAdjustment  MONTH_END_ADJUSTMENT credits only: how the amount was worked out (step 2b); empty for
+ *                            every other credit, and when the saved snapshot can't be read as one (the raw
+ *                            {@code snapshot} still shows it)
  * @param snapshot            the JSON saved with the credit ({@code payroll_credit.settings_snapshot}): settings,
- *                            facts, statutory versions and eligibility decisions
+ *                            facts, statutory versions and eligibility decisions (a month-end adjustment: the month's
+ *                            facts and every step of its arithmetic)
  */
 public record PayrollCreditDetailView(PayrollCreditView credit, UUID payrollCorrectionId, boolean toRecover,
                                       CorrectionHeader correction, OriginalCredit original,
                                       List<CorrectionCredit> corrections, Versions versions,
                                       List<EarningLine> earnings, List<StatutoryLine> statutory,
-                                      List<DeductionAmount> deductions, JsonNode snapshot) {
+                                      List<DeductionAmount> deductions, MonthEndAdjustmentView monthEndAdjustment,
+                                      JsonNode snapshot) {
 
     /**
      * The versions a credit used (plan §18 AI-20).
@@ -67,7 +79,7 @@ public record PayrollCreditDetailView(PayrollCreditView credit, UUID payrollCorr
 
     /**
      * One earning line. {@code name}, {@code payslipName} and {@code kind} are the component's on the credit's own Pay
-     * Structure version (empty for a system line without a component, Phase 2).
+     * Structure version (empty for a line without a component: a month-end adjustment's, step 2b).
      *
      * @param insidePayRate whether the component is inside the pay rate (a breakup part) or paid on top
      * @param extraPayPart  whether this is the Extra Pay part of a component (paid by an Extra Pay credit)

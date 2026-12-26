@@ -16,6 +16,7 @@ import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionMeta;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionPreview;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionResult;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCorrectionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -24,6 +25,7 @@ import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,7 +55,8 @@ import java.util.stream.Collectors;
  * TR-PAY-01, spec §0.4, §9.5). A credited day's attendance is locked ({@link CreditedDayLock}); it changes only through a
  * correction request, which a maker previews, submits, and a second admin (the checker) approves. On approval the day's
  * facts are written and payroll posts the pay difference as CORRECTION credits ({@link PayrollCorrectionService}), in
- * one transaction.
+ * one transaction. On a Salary assignment the day's month then has its month-end adjustment checked again after the
+ * commit ({@link SalaryMonthChangedEvent}, payroll redesign step 2b).
  *
  * <p><b>What a correction may change</b> (AS-45): a worked day's check-in and check-out (both), a Piece Rate day's units
  * (left out: the day's approved units are kept), in Manual overtime mode the overtime minutes; or "absent". A
@@ -141,6 +144,8 @@ public class AttendanceCorrectionService {
     private final AttendanceSettingService settingService;
     private final VacancyAssignmentLookupService assignmentLookup;
     private final PayrollCorrectionService payrollCorrections;
+    /** Announces a corrected Salary month ({@link SalaryMonthChangedEvent}, step 2b) in the approval's transaction. */
+    private final ApplicationEventPublisher events;
     private final Clock clock;
     /** A first entry's checks and texts, shared with manual entry (AS-47). */
     private final ManualEntryRules rules;
@@ -151,7 +156,8 @@ public class AttendanceCorrectionService {
                                        AttendanceDayCreditor creditor, CreditedDayLock creditedDayLock,
                                        AttendanceSettingService settingService,
                                        VacancyAssignmentLookupService assignmentLookup,
-                                       PayrollCorrectionService payrollCorrections, Clock clock) {
+                                       PayrollCorrectionService payrollCorrections, ApplicationEventPublisher events,
+                                       Clock clock) {
         this.attendances = attendances;
         this.approvalRepository = approvalRepository;
         this.adjustments = adjustments;
@@ -163,6 +169,7 @@ public class AttendanceCorrectionService {
         this.settingService = settingService;
         this.assignmentLookup = assignmentLookup;
         this.payrollCorrections = payrollCorrections;
+        this.events = events;
         this.clock = clock;
         this.rules = new ManualEntryRules(attendanceService, attendances);
     }
@@ -304,6 +311,10 @@ public class AttendanceCorrectionService {
      *       reason;</li>
      *   <li>the day event is sent when the day is final, so new credit types are credited after the commit (AS-33) -
      *       not when payroll left a credit as it was (a forfeited trial day, AS-54);</li>
+     *   <li>on a Salary assignment, {@link SalaryMonthChangedEvent} ({@code CORRECTION}) is sent for the day's month,
+     *       so the month's month-end adjustment is checked again after the commit (payroll redesign step 2b, R7b): a
+     *       settled assignment is never walked again, and the walk may already have checked the month. The listener
+     *       does nothing while the month's employed days go on;</li>
      *   <li>the settled mark moves back before the day (P8), and an unexcused absence may end the assignment (AS-52).</li>
      * </ol>
      *
@@ -341,6 +352,10 @@ public class AttendanceCorrectionService {
 
         if (result.posted() == null || result.posted().notCorrected().isEmpty()) {
             attendanceService.publishIfFinal(row, assignment);
+        }
+        if (day.ctx().salary()) {
+            events.publishEvent(SalaryMonthChangedEvent.of(assignment.vacancyApplicationId(),
+                    YearMonth.from(row.getAttendanceDate()), MonthEndAdjustmentTrigger.CORRECTION));
         }
         attendanceService.reopenPayProgress(assignment.vacancyApplicationId(), row.getAttendanceDate());
         if (row.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED) {

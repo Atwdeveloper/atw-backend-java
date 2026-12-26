@@ -384,8 +384,7 @@ class PayrollSettingServiceIntegrationTest {
         assertThat(month.displayAfter()).isEqualTo("Fixed: 26 days");
         assertThat(month.text()).startsWith("Impact preview (example): Calendar (28–31) → Fixed: 26 days. Applies from "
                 + PayText.date(first) + " for all companies").contains("₹18,709.68 now → ₹18,461.54")
-                .endsWith("₹18,461.54. Payroll pays calendar days until the Fixed month-end adjustment arrives "
-                        + "(Phase 2).");
+                .endsWith("₹18,461.54. " + PayrollSettingService.FIXED_MONTH_DAYS_NOTE);
         assertThat(windows.text()).contains("₹2,500.00 now → ₹3,000.00");
         assertThat(piece.text()).contains("₹1,200.00 now → ₹1,400.00");
         assertThat(rows.count()).isEqualTo(before);
@@ -400,7 +399,7 @@ class PayrollSettingServiceIntegrationTest {
                 change(PayrollSettingKey.MONTH_DAYS, "{\"mode\":\"CALENDAR\"}", first.plusMonths(1), null));
 
         assertThat(month.text()).contains("Fixed: 26 days → Calendar (28–31)").contains("₹18,461.54 now → ₹18,709.68")
-                .doesNotContain("Phase 2");
+                .doesNotContain(PayrollSettingService.FIXED_MONTH_DAYS_NOTE).doesNotContain("month-end adjustment");
     }
 
     @Test

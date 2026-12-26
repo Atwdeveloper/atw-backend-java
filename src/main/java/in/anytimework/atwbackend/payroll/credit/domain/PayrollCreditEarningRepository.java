@@ -37,8 +37,9 @@ public interface PayrollCreditEarningRepository extends JpaRepository<PayrollCre
         UUID getWorkerId();
 
         /**
-         * Empty only for a system line without a component (the month-end adjustment, Phase 2). A correction's arrears
-         * line always names its component (a CHECK holds it), so its change is totalled with that component.
+         * Empty only for a system line without a component: the month-end adjustment (step 2b), whose lines are
+         * totalled together, per section and destination. A correction's arrears line always names its component (a
+         * CHECK holds it), so its change is totalled with that component.
          */
         UUID getPayComponentId();
 

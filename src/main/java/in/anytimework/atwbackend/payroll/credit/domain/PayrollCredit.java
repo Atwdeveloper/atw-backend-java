@@ -33,7 +33,8 @@ import java.util.UUID;
  *
  * <p><b>Two dates</b> (plan §18 AJ-17, AL-9). {@code creditDate} is the day worked: it decides the rates, minimum wage,
  * settings and terms, and is part of the "one credit per assignment, day and type" key (which leaves corrections out: a
- * day may be corrected more than once, plan §18 AS). {@code payrollMonth} is the month the credit is paid in: the
+ * day may be corrected more than once, plan §18 AS; and month-end adjustments, which are numbered per month instead).
+ * {@code payrollMonth} is the month the credit is paid in: the
  * work month, or the first later month that isn't fully closed when the work month already was when the credit was
  * made (or released from HELD). The pay slip, salary sheet, ECR/ESIC file, month release and the monthly running
  * totals go by the payroll month. It is never before the work month.</p>
@@ -58,6 +59,14 @@ import java.util.UUID;
  * Salary RELEASED at the exit when the exit marker covers the day, else PENDING. A forfeited credit is never
  * corrected.</p>
  *
+ * <p><b>Month-end adjustment</b> (step 2b, plan §18 AU). In Fixed Month days mode a Salary assignment's work month
+ * gets a {@link CreditType#MONTH_END_ADJUSTMENT} credit ({@link #monthEndAdjustment}): what Fixed changes in the cut
+ * for the month's unpaid absences, either sign, with one earning line. It is a month line, not a day: dated on the
+ * month's last employed day, with no attendance row, left out of every day-level read. It is never corrected or
+ * edited: a later change of the month posts a new adjustment for the difference, numbered on
+ * ({@link #getAdjustmentSeq()}). For now it carries no statutory, fund, deduction or minimum-wage top-up, so its net is
+ * its gross.</p>
+ *
  * <p>Written once; afterwards only the status, its release time and kind, and (on release from HELD) the payroll month
  * change. The vacancy type it was paid under never changes.</p>
  */
@@ -77,7 +86,8 @@ public class PayrollCredit extends BaseEntity {
 
     /**
      * The attendance row the credit came from; empty for a Salary week-off with no attendance row (the paid day off of
-     * an unworked {@code WEEK_OFF} row keeps that row's id, plan §18 AP-3).
+     * an unworked {@code WEEK_OFF} row keeps that row's id, plan §18 AP-3), and for a month-end adjustment (a month
+     * line, a CHECK holds it).
      */
     @Column(name = "attendance_id", updatable = false)
     private UUID attendanceId;
@@ -189,6 +199,15 @@ public class PayrollCredit extends BaseEntity {
     @Column(name = "payroll_correction_id", updatable = false)
     private UUID payrollCorrectionId;
 
+    /**
+     * A {@link CreditType#MONTH_END_ADJUSTMENT} credit's number within its assignment and work month, from 1 (step 2b):
+     * the month's first adjustment is 1, each difference row after it the next number. Unique per (assignment, work
+     * month, number) ({@code uq_payroll_credit_adjustment_seq}), the database's stop against posting the same
+     * difference twice. Empty on every other credit (a CHECK holds it).
+     */
+    @Column(name = "adjustment_seq", updatable = false)
+    private Integer adjustmentSeq;
+
     protected PayrollCredit() {
         // required by JPA
     }
@@ -197,18 +216,22 @@ public class PayrollCredit extends BaseEntity {
      * A new original credit. A held draft starts {@link PayrollCreditStatus#HELD} (its month and exit flags don't
      * matter yet: they are worked out again when it is released); any other starts by {@link #releaseKindFor}: RELEASED
      * at {@link Draft#at()} with that kind, or PENDING. A correction credit is made by {@link #correction} instead,
-     * which also sets its two links.
+     * which also sets its two links, and a month-end adjustment by {@link #monthEndAdjustment}, which numbers it.
      *
      * @throws NullPointerException     when a required value is missing (its name is the message)
-     * @throws IllegalArgumentException when the draft is a {@link CreditType#CORRECTION}, or the payroll month is
-     *                                  before the month the day was worked
+     * @throws IllegalArgumentException when the draft is a {@link CreditType#CORRECTION} or a
+     *                                  {@link CreditType#MONTH_END_ADJUSTMENT}, or the payroll month is before the
+     *                                  month the day was worked
      */
     public PayrollCredit(Draft d) {
-        this(requireOriginal(d), null, null);
+        this(requireOriginal(d), null, null, null);
     }
 
-    /** Every credit is built here: the original's two links are empty, a correction's are both set. */
-    private PayrollCredit(Draft d, UUID correctsCreditId, UUID payrollCorrectionId) {
+    /**
+     * Every credit is built here: the original's two links are empty, a correction's are both set; only a month-end
+     * adjustment has a number.
+     */
+    private PayrollCredit(Draft d, UUID correctsCreditId, UUID payrollCorrectionId, Integer adjustmentSeq) {
         Objects.requireNonNull(d, "draft");
         this.vacancyApplicationId = Objects.requireNonNull(d.vacancyApplicationId(), "vacancyApplicationId");
         this.workerId = Objects.requireNonNull(d.workerId(), "workerId");
@@ -242,6 +265,7 @@ public class PayrollCredit extends BaseEntity {
         }
         this.correctsCreditId = correctsCreditId;
         this.payrollCorrectionId = payrollCorrectionId;
+        this.adjustmentSeq = adjustmentSeq;
     }
 
     /**
@@ -304,7 +328,83 @@ public class PayrollCredit extends BaseEntity {
                 amounts.workerStatutoryTotal(), amounts.companyStatutoryTotal(), amounts.fundTotal(), BigDecimal.ZERO,
                 amounts.minWageTopUp(), amounts.belowMinimumWage(), null, original.getVacancyType(), held, false,
                 exitReleased, at);
-        return new PayrollCredit(draft, original.getId(), payrollCorrectionId);
+        return new PayrollCredit(draft, original.getId(), payrollCorrectionId, null);
+    }
+
+    /**
+     * A month-end adjustment of a Salary assignment's work month (step 2b, plan §18 AU): what Fixed Month days still
+     * changes in the month, as one new credit. It copies the assignment, worker, company, vacancy type and versions
+     * (the lock period, the Pay Structure version and the minimum wage rate) from the month's latest Salary day credit,
+     * the credit its salary and Month days were read from; it has no attendance row (a month line, not a day).
+     *
+     * <ul>
+     *   <li><b>Amounts</b>: the gross is the adjustment, either sign, kept to 6 decimals; every statutory, fund,
+     *       deduction and top-up amount is 0 (interim, until the CA confirms how statutory treats it), so the net is the
+     *       gross. Never below the minimum wage, no overtime minutes.</li>
+     *   <li><b>Money state</b>: HELD when {@code held} (one of the month's Salary day credits is HELD: an unpaid trial
+     *       not decided yet; the adjustment is released or forfeited with them), and the trial label follows it; else
+     *       RELEASED at the exit when {@code exitReleased}, else PENDING. Never RELEASED with its month: the month it is
+     *       paid in is never a released one.</li>
+     * </ul>
+     *
+     * @param latestSalaryDay  the month's latest Salary day credit (saved, not forfeited)
+     * @param creditDate       the adjustment's date: the last employed day of the month, in the month of
+     *                         {@code latestSalaryDay}
+     * @param payrollMonth     the month it is paid in: the work month while that isn't released, else the first later
+     *                         month that isn't (never before the work month)
+     * @param amount           the adjustment: the month's new figure minus what is already posted for it
+     * @param settingsSnapshot the adjustment's snapshot (JSON): what the figure was worked out from
+     * @param held             whether to save it HELD
+     * @param exitReleased     whether the assignment's exit marker covers {@code creditDate}
+     * @param at               when the adjustment is written: one that starts RELEASED is released at it
+     * @param adjustmentSeq    its number within the assignment and work month, from 1
+     * @throws NullPointerException     when a required value is missing (its name is the message)
+     * @throws IllegalArgumentException when the amount is zero at 6 decimals; when {@code latestSalaryDay} isn't a
+     *                                  saved Salary day credit of a Salary vacancy, or is forfeited; when
+     *                                  {@code creditDate} is in another month than it; when {@code adjustmentSeq} is
+     *                                  below 1; or when the payroll month is before the work month
+     */
+    public static PayrollCredit monthEndAdjustment(PayrollCredit latestSalaryDay, LocalDate creditDate,
+                                                   YearMonth payrollMonth, BigDecimal amount, String settingsSnapshot,
+                                                   boolean held, boolean exitReleased, Instant at,
+                                                   int adjustmentSeq) {
+        Objects.requireNonNull(latestSalaryDay, "latestSalaryDay");
+        Objects.requireNonNull(creditDate, "creditDate");
+        BigDecimal change = money(amount, "amount");
+        if (change.signum() == 0) {
+            throw new IllegalArgumentException("A month-end adjustment carries a change, so it can't be zero");
+        }
+        if (latestSalaryDay.getId() == null) {
+            throw new IllegalArgumentException("A month-end adjustment is read from a saved Salary day credit: the"
+                    + " credit has no id yet");
+        }
+        // Read through the getters, never the fields: a lazily loaded credit is a proxy whose fields stay empty.
+        if (latestSalaryDay.getCreditType() != CreditType.SALARY_DAY) {
+            throw new IllegalArgumentException("A month-end adjustment is read from a Salary day credit: credit "
+                    + latestSalaryDay.getId() + " is " + latestSalaryDay.getCreditType());
+        }
+        if (latestSalaryDay.getStatus() == PayrollCreditStatus.FORFEITED) {
+            throw new IllegalArgumentException("A month-end adjustment is never read from a forfeited credit: credit "
+                    + latestSalaryDay.getId() + " belongs to a failed unpaid trial");
+        }
+        if (latestSalaryDay.getVacancyType() != PayStructureType.SALARY) {
+            throw new IllegalArgumentException("Only a Salary vacancy has a month-end adjustment: credit "
+                    + latestSalaryDay.getId() + " was paid under " + latestSalaryDay.getVacancyType());
+        }
+        if (!YearMonth.from(creditDate).equals(YearMonth.from(latestSalaryDay.getCreditDate()))) {
+            throw new IllegalArgumentException("A month-end adjustment is dated in the month it adjusts: " + creditDate
+                    + " is not in the month of the Salary day credit of " + latestSalaryDay.getCreditDate());
+        }
+        if (adjustmentSeq < 1) {
+            throw new IllegalArgumentException("A month-end adjustment is numbered from 1, not " + adjustmentSeq);
+        }
+        Draft draft = new Draft(latestSalaryDay.getVacancyApplicationId(), latestSalaryDay.getWorkerId(),
+                latestSalaryDay.getCompanyId(), null, creditDate, payrollMonth, CreditType.MONTH_END_ADJUSTMENT, held,
+                latestSalaryDay.getVacancyPayStructureId(), latestSalaryDay.getPayStructureVersionId(),
+                latestSalaryDay.getMinimumWageRateId(), settingsSnapshot, change, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, null, latestSalaryDay.getVacancyType(), held,
+                false, exitReleased, at);
+        return new PayrollCredit(draft, null, null, adjustmentSeq);
     }
 
     /** Whether this is a {@link CreditType#CORRECTION} credit, linked to the credit it corrects and to its header. */
@@ -312,12 +412,24 @@ public class PayrollCredit extends BaseEntity {
         return getCreditType() == CreditType.CORRECTION;
     }
 
-    /** A draft for the public constructor, which makes original credits only (a correction needs its two links). */
+    /** Whether this is a {@link CreditType#MONTH_END_ADJUSTMENT} credit: a Salary month's line, never a day's. */
+    public boolean isMonthEndAdjustment() {
+        return getCreditType() == CreditType.MONTH_END_ADJUSTMENT;
+    }
+
+    /**
+     * A draft for the public constructor, which makes original credits only: a correction needs its two links, and a
+     * month-end adjustment its number.
+     */
     private static Draft requireOriginal(Draft d) {
         Objects.requireNonNull(d, "draft");
         if (d.creditType() == CreditType.CORRECTION) {
             throw new IllegalArgumentException("A correction credit is made with PayrollCredit.correction, which links "
                     + "it to the credit it corrects and to its correction header");
+        }
+        if (d.creditType() == CreditType.MONTH_END_ADJUSTMENT) {
+            throw new IllegalArgumentException("A month-end adjustment credit is made with "
+                    + "PayrollCredit.monthEndAdjustment, which numbers it within its assignment and work month");
         }
         return d;
     }
@@ -431,8 +543,9 @@ public class PayrollCredit extends BaseEntity {
      *
      * @param creditDate          the day worked
      * @param payrollMonth        the month the credit is paid in: the work month or a later one (never earlier)
-     * @param creditType          the kind of credit; never {@link CreditType#CORRECTION} for the public constructor
-     *                            (a correction is made with {@link PayrollCredit#correction})
+     * @param creditType          the kind of credit; never {@link CreditType#CORRECTION} or
+     *                            {@link CreditType#MONTH_END_ADJUSTMENT} for the public constructor (they are made with
+     *                            {@link PayrollCredit#correction} and {@link PayrollCredit#monthEndAdjustment})
      * @param vacancyType         the vacancy type the credit is paid under (the request's): only Salary pay waits
      * @param held                whether to save it HELD (an unpaid trial whose outcome isn't known yet) instead of
      *                            payable; the next three components are then ignored

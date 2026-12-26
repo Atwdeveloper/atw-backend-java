@@ -23,11 +23,14 @@ public record SalarySheetRowResponse(
                 + "is extra pay (e.g. overtime approved a month late) doesn't count; a worked week-off is one day. A "
                 + "correction paid in a later month never adds or removes a day here (a closed month never changes; "
                 + "the later month shows the money only). Days of an earlier month paid this month (credited after "
-                + "that month's full close) count too, so it can exceed the days in the month. Interim rule, for the "
-                + "CA to confirm.")
+                + "that month's full close) count too, so it can exceed the days in the month. A month-end adjustment "
+                + "is never a day. Interim rule, for the CA to confirm.")
         int creditDaysCount,
         BigDecimal totalGross,
-        @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used.")
+        @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used "
+                + "(lineKind COMPONENT). Then, when the worker has Fixed-mode month-end adjustments paid this month "
+                + "(step 2b), one \"Month-end adjustment\" entry adding them up whatever months they adjust: lineKind "
+                + "MONTH_END_ADJUSTMENT, no payComponentId, kind or workMonth, either sign.")
         List<EarningAmountView> earnings,
         @Schema(description = "The part of the gross paid into the funds (e.g. Salary Bonus and EL).")
         BigDecimal totalToFunds,

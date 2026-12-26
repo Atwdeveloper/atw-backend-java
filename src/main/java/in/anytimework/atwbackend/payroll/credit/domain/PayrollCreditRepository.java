@@ -25,40 +25,60 @@ import java.util.UUID;
  * month's companies; the partial {@code idx_payroll_credit_pending} (same columns, {@code WHERE status = 'PENDING'})
  * serves the reads of what still waits, so those queries spell {@code status = 'PENDING'} as a literal.
  * {@code idx_payroll_credit_app_date} (vacancy_application_id, credit_date) serves every read by assignment (plan
- * §18 AS): the partial unique index {@code uq_payroll_credit_app_date_type}, which leaves corrections out, can only
- * serve a query that spells {@code credit_type <> 'CORRECTION'}, and none of these does.</p>
+ * §18 AS): the partial unique index {@code uq_payroll_credit_app_date_type}, which leaves corrections and month-end
+ * adjustments out, can only serve a query that spells {@code credit_type NOT IN ('CORRECTION',
+ * 'MONTH_END_ADJUSTMENT')}, and none of these does.</p>
  *
  * <p><b>Corrections</b> (plan §18 AS) are credits too, so every read here sees them with their originals: a day's
  * credits, the credited days, the HELD and PENDING credits of an assignment, and the month totals (a correction's
  * amounts are signed, so the sums are what is owed). The salary sheet's day count is the one read that treats them
  * apart: a correction never is a day of its own, it only keeps or drops the day it corrects
  * ({@link #countSalarySheetDays}, AS-64).</p>
+ *
+ * <p><b>Month-end adjustments</b> (step 2b) are credits too, but a month line dated on the month's last employed day,
+ * never a day of their own. So the day-level reads leave them out: a day's credit types ({@link #findCreditTypes}),
+ * whether a day is credited ({@link #existsByVacancyApplicationIdAndCreditDate}), the credited days
+ * ({@link #findCreditedDays}), a day's chain ({@link #findDayChain}) and the distinct-day count of
+ * {@link #sumByWorker}; the salary sheet's day count only ever counts DAY and SALARY_DAY credits. Every read that moves
+ * or totals money keeps them (signed, like corrections): the bulk releases, an assignment's HELD credits, the month
+ * totals and overview, the pay slip and the earning calendar.</p>
  */
 public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UUID>, JpaSpecificationExecutor<PayrollCredit> {
 
     /**
      * The credit types an assignment already has on a day (the sweep never makes the same type twice; a CORRECTION in
-     * the list is never one the sweep makes). Uses {@code idx_payroll_credit_app_date}.
+     * the list is never one the sweep makes). A month-end adjustment dated on the day is left out: it is the month's
+     * line, not the day's. Uses {@code idx_payroll_credit_app_date}.
      */
     @Query("select c.creditType from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId "
-            + "and c.creditDate = :creditDate")
+            + "and c.creditDate = :creditDate "
+            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
     List<CreditType> findCreditTypes(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                      @Param("creditDate") LocalDate creditDate);
 
     /**
-     * Whether an assignment has any credit on a day, of any type and in any status: such a day is credited and its
-     * attendance is locked (plan §18 AJ-16). A correction keeps its original's day, so it never credits a day on its
-     * own. Uses {@code idx_payroll_credit_app_date}.
+     * Whether an assignment has any credit on a day, of any type but the month-end adjustment and in any status: such a
+     * day is credited and its attendance is locked (plan §18 AJ-16). A correction keeps its original's day, so it never
+     * credits a day on its own; a month-end adjustment never does either (it is dated on the month's last employed day,
+     * which it doesn't credit, so the day's attendance stays open until the day itself is credited). A query, not a
+     * derived finder, only to leave the adjustment out; the name is kept for its callers. Uses
+     * {@code idx_payroll_credit_app_date}.
      */
-    boolean existsByVacancyApplicationIdAndCreditDate(UUID vacancyApplicationId, LocalDate creditDate);
+    @Query("select count(c) > 0 from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId "
+            + "and c.creditDate = :creditDate "
+            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
+    boolean existsByVacancyApplicationIdAndCreditDate(@Param("vacancyApplicationId") UUID vacancyApplicationId,
+                                                      @Param("creditDate") LocalDate creditDate);
 
     /**
      * The credited days of some assignments between two dates (both included), one row per (assignment, date) however
-     * many credits the day has: any type, any status. Uses {@code idx_payroll_credit_app_date}.
+     * many credits the day has: any type but the month-end adjustment (a month line, which credits no day), any
+     * status. Uses {@code idx_payroll_credit_app_date}.
      */
     @Query("select distinct new in.anytimework.atwbackend.payroll.credit.domain.CreditedDay(c.vacancyApplicationId, "
             + "c.creditDate) from PayrollCredit c where c.vacancyApplicationId in :vacancyApplicationIds "
-            + "and c.creditDate between :from and :to")
+            + "and c.creditDate between :from and :to "
+            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
     List<CreditedDay> findCreditedDays(@Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds,
                                        @Param("from") LocalDate from, @Param("to") LocalDate to);
 
@@ -66,12 +86,40 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      * One assignment's day chain (plan §18 AS): every credit of the day, the originals and their corrections, of any
      * type and in any status, oldest first (ties by id, so the order is the same on every read). What is already posted
      * for an original is the original plus its corrections ({@link PayrollCredit#getCorrectsCreditId()}); the credits
-     * of one correction header are those with its {@link PayrollCredit#getPayrollCorrectionId()}. Uses
-     * {@code idx_payroll_credit_app_date}.
+     * of one correction header are those with its {@link PayrollCredit#getPayrollCorrectionId()}. A month-end
+     * adjustment dated on the day is not part of it: it belongs to the month, is never corrected, and a correction of
+     * the day only changes it through the month's next adjustment (step 2b). Uses {@code idx_payroll_credit_app_date}.
      */
     @Query("select c from PayrollCredit c where c.vacancyApplicationId = :assignmentId and c.creditDate = :date "
+            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT "
             + "order by c.createdAt asc, c.id asc")
     List<PayrollCredit> findDayChain(@Param("assignmentId") UUID assignmentId, @Param("date") LocalDate date);
+
+    /**
+     * One assignment's credits dated from {@code firstDay} to {@code lastDay} (both included; the month-end adjustment
+     * passes one work month): every type, in any status, by date, then when they were made, then id (so the order is
+     * the same on every read). The month-end adjustment reads the month's Salary day credits, their corrections and its
+     * own earlier rows here, in one query (step 2b). Uses {@code idx_payroll_credit_app_date}.
+     */
+    @Query("select c from PayrollCredit c where c.vacancyApplicationId = :assignmentId "
+            + "and c.creditDate between :firstDay and :lastDay "
+            + "order by c.creditDate asc, c.createdAt asc, c.id asc")
+    List<PayrollCredit> findCreditsOfMonth(@Param("assignmentId") UUID assignmentId,
+                                           @Param("firstDay") LocalDate firstDay, @Param("lastDay") LocalDate lastDay);
+
+    /**
+     * When the first of one assignment's Salary day credits dated from {@code firstDay} to {@code lastDay} was
+     * released, or {@code null} when none is RELEASED yet. A negative month-end adjustment released after this moment
+     * lowers pay already released, so it is "to recover" (step 2b, {@code PayrollCreditView#isToRecover}); one
+     * released in the same batch (a month release, an exit or a trial release stamps one time on all it releases) was
+     * netted there. Uses {@code idx_payroll_credit_app_date}.
+     */
+    @Query("select min(c.releasedAt) from PayrollCredit c where c.vacancyApplicationId = :assignmentId "
+            + "and c.creditDate between :firstDay and :lastDay "
+            + "and c.creditType = in.anytimework.atwbackend.payroll.credit.domain.CreditType.SALARY_DAY "
+            + "and c.status = in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.RELEASED")
+    Instant findFirstSalaryDayRelease(@Param("assignmentId") UUID assignmentId,
+                                      @Param("firstDay") LocalDate firstDay, @Param("lastDay") LocalDate lastDay);
 
     /**
      * The corrections of one original credit (plan §18 AS-65, the chain on the credit detail): every CORRECTION credit
@@ -131,10 +179,13 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     /**
      * Each worker's totals over a company's credits of one payroll month in these statuses (the salary sheet), summed
      * by the database: one row per worker, whatever the number of credits. A late day paid in this month counts here
-     * (plan §18 AJ-17). Pending and Released split the net by money state (plan §18 AR-12). Uses
+     * (plan §18 AJ-17). Pending and Released split the net by money state (plan §18 AR-12). Month-end adjustments are
+     * in every sum, but their date is never counted as a day ({@link WorkerTotals#getCreditDays()}). Uses
      * {@code idx_payroll_credit_payroll_month_company}.
      */
-    @Query("select c.workerId as workerId, count(distinct c.creditDate) as creditDays, sum(c.grossAmount) as gross, "
+    @Query("select c.workerId as workerId, count(distinct case when c.creditType <> "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT then c.creditDate end) "
+            + "as creditDays, sum(c.grossAmount) as gross, "
             + "sum(c.fundTotal) as fundTotal, sum(c.workerStatutoryTotal) as workerStatutory, "
             + "sum(c.companyStatutoryTotal) as companyStatutory, sum(c.totalDeductionsApplied) as deductions, "
             + "sum(c.netAmount) as net, "
@@ -438,11 +489,12 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
         UUID getWorkerId();
 
         /**
-         * The number of distinct credit (work) dates among the credits summed, of any type, corrections included (a
-         * worked week-off's two credits count as one day; a late day paid in this month counts too, so it can be more
-         * than the days of the month). The salary sheet doesn't show this count any more: its days follow plan §18
-         * AS-64 ({@link #countSalarySheetDays}), which counts a date only while its day pay, plus its corrections paid
-         * in the same month, is above zero.
+         * The number of distinct credit (work) dates among the credits summed, of any type but the month-end
+         * adjustment (a month line, whose date is not a day of its own), corrections included (a worked week-off's two
+         * credits count as one day; a late day paid in this month counts too, so it can be more than the days of the
+         * month). 0 for a worker whose only credits summed are adjustments. The salary sheet doesn't show this count
+         * any more: its days follow plan §18 AS-64 ({@link #countSalarySheetDays}), which counts a date only while its
+         * day pay, plus its corrections paid in the same month, is above zero.
          */
         Long getCreditDays();
 

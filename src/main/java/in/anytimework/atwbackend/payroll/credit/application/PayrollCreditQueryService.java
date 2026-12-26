@@ -20,14 +20,18 @@ import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.persistence.SortValidation;
 import in.anytimework.atwbackend.shared.persistence.Specifications;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -48,7 +52,7 @@ import java.util.UUID;
  * <p>Flow of the detail: {@code AdminPayrollCreditController.get} → {@link #get} → the credit row, then one query per
  * line table (earning, statutory, deduction lines), one for the component names of the credit's Pay Structure version
  * and one per statutory table for the rate rows used, then the correction chain (at most three more queries) →
- * {@link PayrollCreditDetailView}.</p>
+ * {@link PayrollCreditDetailView}. A month-end adjustment's block (step 2b) is read from its snapshot: no query.</p>
  *
  * <p>Flow of the corrections list: {@code AdminPayrollCorrectionController.list} → {@link #listCorrections} → one
  * grouped native query with its count query, then one batched admin-name lookup for the page →
@@ -57,6 +61,8 @@ import java.util.UUID;
 @Service
 @Transactional(readOnly = true)
 public class PayrollCreditQueryService {
+
+    private static final Logger log = LoggerFactory.getLogger(PayrollCreditQueryService.class);
 
     /** The columns the list can be sorted by: real scalar columns of {@code payroll_credit}. */
     static final Set<String> ALLOWED_SORT = Set.of("netAmount", "creditDate", "payrollMonth", "creditType", "status",
@@ -96,7 +102,8 @@ public class PayrollCreditQueryService {
 
     /**
      * One credit with its correction chain, versions, lines, deductions and snapshot (plan §18 AS-65: the chain goes on
-     * this existing detail and keeps its permission).
+     * this existing detail and keeps its permission), and for a month-end adjustment how its amount was worked out
+     * (step 2b).
      *
      * @throws ResourceNotFoundException when no credit has this id
      */
@@ -131,9 +138,30 @@ public class PayrollCreditQueryService {
                 credit.getMinimumWageRateId());
         Chain chain = chainOf(credit);
         return new PayrollCreditDetailView(PayrollCreditView.from(credit), credit.getPayrollCorrectionId(),
-                PayrollCreditView.isToRecover(credit), chain.correction(), chain.original(), chain.corrections(),
+                PayrollCreditView.isToRecover(credit, () -> monthSalaryFirstReleasedAt(credit)), chain.correction(),
+                chain.original(), chain.corrections(),
                 versions, earningLines, statutory, deductionBreakdown.resolveForCredit(id),
-                objectMapper.readTree(credit.getSettingsSnapshot()));
+                monthEndAdjustment(credit), objectMapper.readTree(credit.getSettingsSnapshot()));
+    }
+
+    /**
+     * A month-end adjustment's block (step 2b): how its amount was worked out, read from its snapshot
+     * ({@link MonthEndAdjustmentSnapshot#fromJson}); empty for every other credit. A snapshot that can't be read as one
+     * leaves the block empty and is logged, rather than failing the whole detail: the raw snapshot is still shown.
+     */
+    private MonthEndAdjustmentView monthEndAdjustment(PayrollCredit credit) {
+        if (!credit.isMonthEndAdjustment()) {
+            return null;
+        }
+        try {
+            MonthEndAdjustmentSnapshot snapshot = MonthEndAdjustmentSnapshot.fromJson(objectMapper,
+                    credit.getSettingsSnapshot());
+            return snapshot == null ? null : MonthEndAdjustmentView.from(snapshot);
+        } catch (JacksonException e) {
+            log.warn("Month-end adjustment credit {} has a snapshot that can't be read as one; its detail shows the"
+                    + " raw snapshot only", credit.getId(), e);
+            return null;
+        }
     }
 
     /**
@@ -236,6 +264,13 @@ public class PayrollCreditQueryService {
                 rate == null ? null : rate.name(), line.getLineKind(), line.getPaidBy(),
                 rate == null ? null : rate.reportField(), rate == null ? null : rate.ratePercent(),
                 line.getBaseAmount(), line.getAmount(), line.getNote());
+    }
+
+    /** When the first Salary day credit of a month-end adjustment's work month was released (one query). */
+    private Instant monthSalaryFirstReleasedAt(PayrollCredit adjustment) {
+        YearMonth workMonth = YearMonth.from(adjustment.getCreditDate());
+        return credits.findFirstSalaryDayRelease(adjustment.getVacancyApplicationId(), workMonth.atDay(1),
+                workMonth.atEndOfMonth());
     }
 
     /**

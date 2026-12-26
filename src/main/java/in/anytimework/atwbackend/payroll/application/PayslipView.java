@@ -29,10 +29,16 @@ import java.util.UUID;
  * shows each one on its own: the day it corrects, what changed and the amounts. It is a breakdown of what the totals
  * already hold, never added to them again.</p>
  *
+ * <p><b>Month-end adjustments</b> (step 2b, plan §18 AU). A Fixed-mode month-end adjustment paid in this month is a
+ * credit too (either sign), so the totals and the line items include it. Its earnings are rows of their own, one per
+ * month it adjusts ("Month-end adjustment (Jan 2027)", see {@link EarningAmountView}), and a RELEASED one below zero
+ * is in {@link #toRecover}.</p>
+ *
  * @param yearMonth        the payroll month (the month the credits are paid in)
  * @param earnings         one per (component, destination), labelled with the payslip name of the newest Pay
  *                         Structure version used; a Bonus or EL paid into its fund is its own entry with
- *                         {@code goesTo = FUND}
+ *                         {@code goesTo = FUND}. Then one per (month adjusted, destination) for the month-end
+ *                         adjustments paid this month, named after the month they adjust, with no component
  * @param workerStatutory  the worker's statutory rows (e.g. Employee PF, Employee ESIC), one per statutory row
  * @param companyStatutory the company's statutory rows (e.g. Employer EPF, EPS, Employer ESIC, Gratuity)
  * @param deductions       one per worker deduction applied this month, with its payslip name and reason
@@ -43,9 +49,11 @@ import java.util.UUID;
  * @param totalReleasedNet the part of the net Released, a month total rounded up on its own; with
  *                         {@code totalPendingNet} it can differ from {@code totalNet} by a paisa
  * @param toRecover        pay already released that is owed back (plan §18 AS-10, AS-65): the net of this month's
- *                         RELEASED correction credits that are below zero, as a positive amount; 0.00 when none. It is
- *                         already inside {@code totalReleasedNet}, and no money moves until the wallet exists. Rounded
- *                         like a negative net (toward zero, spec §9.1), then shown positive
+ *                         RELEASED correction and month-end adjustment credits that are below zero (an adjustment only
+ *                         when some of its month's Salary day pay was released before it: PayrollCreditView#isToRecover),
+ *                         as a positive amount; 0.00 when none. It
+ *                         is already inside {@code totalReleasedNet}, and no money moves until the wallet exists.
+ *                         Rounded like a negative net (toward zero, spec §9.1), then shown positive
  * @param corrections      this month's correction credits, one per credit, by work date (then when posted), unrounded
  *                         (6 decimals); an empty list when none
  * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals)
