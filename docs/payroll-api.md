@@ -27,7 +27,7 @@ the credit detail, a new corrections list (§6.13), the pay slip, the earning ca
 ECR/ESIC file; a worker's month whose net falls below zero is flagged (`V84`). **Step 2a-3 (26 Dec 2026)** posts
 arrears for a late government notice: when a Super Admin saves a statutory change for a date that has already
 started and it only changes rates, payroll gives each credit already made for its dates an arrears correction
-(`V85`; built in step 2a-3 (V85), not yet on Azure dev), and a new late-notices list (§6.14) shows each notice's
+(`V85`, on Azure dev since 26 Dec 2026), and a new late-notices list (§6.14) shows each notice's
 progress. Read the "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking
 changes in step 1g" and "Breaking changes in step 1f" boxes below first.
@@ -36,7 +36,7 @@ changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 - **Base URL (Azure dev):** `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`
   (it runs the payroll redesign, migration `V80`, since 24 Dec 2026, and step 1h-4, migration `V81`, since the
   same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
-  `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, is built in step 2a-3 (V85), not yet on Azure dev).
+  `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -49,7 +49,7 @@ changes in step 1g" and "Breaking changes in step 1f" boxes below first.
 > ## Changes in step 2a-3 (26 Dec 2026)
 >
 > Arrears for a late government notice (plan `docs/payroll-redesign-plan.md` §18 AT-1 to AT-31 and AS-22; migration
-> `V85`). **Built in step 2a-3 (V85), not yet on Azure dev.** A late notice is a statutory change saved with
+> `V85`). **On Azure dev since 26 Dec 2026 (V85).** A late notice is a statutory change saved with
 > `lateNotice: true` for a date that has already started (§6.9). One endpoint is new, the late-notices list, so the
 > admin API has 273 operations (it had 272). No endpoint was removed or renamed and no request body changed; the
 > responses only gain fields and values. The late-notices screen has no mockup yet.
@@ -3406,8 +3406,8 @@ isn't `ATTENDANCE` or `LATE_NOTICE`).
 
 ### 6.14 Late notices (read-only) — `/api/v1/admin/payroll/late-notices`
 
-**New in step 2a-3** (plan `docs/payroll-redesign-plan.md` §18 AT-1 to AT-31, AS-22, Example 9; built in step 2a-3
-(V85), not yet on Azure dev). `AdminPayrollLateNoticeController` (Swagger tag "Payroll - Late notices") lists every
+**New in step 2a-3** (plan `docs/payroll-redesign-plan.md` §18 AT-1 to AT-31, AS-22, Example 9; `V85`, on Azure dev
+since 26 Dec 2026). `AdminPayrollLateNoticeController` (Swagger tag "Payroll - Late notices") lists every
 late government notice and what payroll did about the credits already made for its dates. It only reads: payroll
 posts the arrears itself, and no endpoint starts, repeats or stops a pass. The screen has no mockup yet
 (`docs/payroll-ui-guide.md` S5c).

@@ -11,8 +11,8 @@ step 2a-2, attendance corrections (Flyway V84 on top of step 2a-1's V83, section
 landed on Azure dev on 24 Dec 2026 (V80), so Azure dev runs the **new** API. Step 1h-4 (V81) has run there since the
 same day, and step 1i (V82) since 25 Dec 2026. Step 2a-1 (V83) adds no endpoint or field; step 2a-2 (V84) runs there
 since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon (section 1.5 says what the deployed
-atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), is built in step 2a-3 (V85),
-not yet on Azure dev; its new view has no mockup yet.
+atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), runs there since 26 Dec 2026;
+its new view has no mockup yet.
 
 Read this list together with:
 
@@ -209,7 +209,7 @@ in the last 2 days.
 Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government notice (a statutory change with
 `lateNotice: true` for a date that has already started, for example Employee ESIC 0.75% → 1.00% from 1 April, saved on
 20 May). `docs/frontend-api-changes.md` §1.10 has the full before and after; the endpoints are in its §7.2 and §7.3.
-**Built in step 2a-3 (V85), not yet on Azure dev.** **Nothing is removed or renamed, but the label maps need the new
+**On Azure dev since 26 Dec 2026 (V85).** **Nothing is removed or renamed, but the label maps need the new
 codes** (P0-4). The late-notices view has **no mockup yet**: build it from the UI guide's S5c.
 
 - **What payroll does.** When the notice only changes rates, every credit already made for its dates gets one arrears
@@ -232,8 +232,8 @@ codes** (P0-4). The late-notices view has **no mockup yet**: build it from the U
 | Payroll reports | Nothing to build: the pay slip's Corrections block lists arrears too, with the rate change as "what changed" | — |
 
 V85 adds columns, CHECKs, a unique key, a unique index and a table, and widens a column: it changes no existing row.
-Once it is on Azure dev, nothing is posted until a Super Admin saves a late notice; the nightly job's new last step,
-"Arrears", picks up any notice not finished.
+Nothing is posted on Azure dev until a Super Admin saves a late notice; the nightly job's new last step, "Arrears",
+picks up any notice not finished.
 
 ---
 
@@ -465,7 +465,7 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 - **Step 2a-2 (V84)** adds the subject `CORRECTION` and four anomaly types (`CORRECTION_LIMITED`,
   `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE`, `RELEASE_SHORTFALL`; section 1.5). A new anomaly type renders as blank
   and titles the resolve dialog "Resolve undefined", as `MISSING_DOB` does.
-- **Step 2a-3 (V85, not yet on Azure dev)** adds the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind
+- **Step 2a-3 (V85)** adds the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind
   `ARREARS`, the correction `source` (`ATTENDANCE`, `LATE_NOTICE`) and the late-notice `status` (`NOT_STARTED`,
   `PENDING`, `DONE`, `NOT_AUTOMATIC`; section 1.6). The anomaly type breaks the list as above.
 
@@ -1344,8 +1344,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 
 ### P1-16. Late notices / arrears (step 2a-3)
 
-- **UI guide:** S5c, "Late notices (arrears)". **Mockup: no mockup yet.** Built in step 2a-3 (V85), not yet on Azure
-  dev.
+- **UI guide:** S5c, "Late notices (arrears)". **Mockup: no mockup yet.** On Azure dev since 26 Dec 2026 (V85).
 - **Where:** a "Late notices" tab next to the corrections list (P1-14), or its own page under Payroll (a
   recommendation; section 7).
 - **Wrapper:** add `getPayrollLateNoticesAPI()` to `api/payrollAPI.js`: `GET /admin/payroll/late-notices`, no
@@ -1565,8 +1564,8 @@ forgotten check-out job, the nightly close-out and Salary week-off credits, the 
 `SYSTEM_APPROVED` approvals and the settings warning about unreachable overtime.
 
 Step 2a-2 took correction credits (`CORRECTION`) and changing a credited day off the list too: they are built
-(section 1.5). Step 2a-3 took arrears for a late statutory notice off it: built in step 2a-3 (V85), not yet on Azure
-dev (section 1.6, P1-16).
+(section 1.5). Step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85), took arrears for a late statutory notice
+off it (section 1.6, P1-16).
 
 ---
 

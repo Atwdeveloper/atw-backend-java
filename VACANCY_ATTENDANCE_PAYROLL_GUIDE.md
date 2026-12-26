@@ -243,8 +243,8 @@ those.
 > `docs/payroll-api.md` ("Changes in step 2a-2"). Operations: `HANDOVER.md`, "Background jobs". The decisions:
 > `docs/payroll-redesign-plan.md` §18 AS.
 
-> **Payroll redesign step 2a-3 (26 Dec 2026) — late-notice arrears** (plan §18 AT; migration `V85`). **Built in step
-> 2a-3 (V85), not yet on Azure dev.** What changed, in short:
+> **Payroll redesign step 2a-3 (26 Dec 2026) — late-notice arrears** (plan §18 AT; migration `V85`). **On Azure dev
+> since 26 Dec 2026 (V85).** What changed, in short:
 > - **Arrears instead of a refusal:** when a Super Admin saves a late government notice (a statutory change for a date
 >   that has already started) that only changes rates, payroll posts, for every credit already made for its dates,
 >   one `CORRECTION` credit with a statutory line of the new kind `ARREARS` (base 0; the amount is the saved base ×
@@ -328,7 +328,7 @@ outbox timer is `OutboxMaintenanceJob` → `OutboxMaintenance` (in `shared/outbo
 | When (India time) | Job (its `scheduled_job` name) | What it does |
 |---|---|---|
 | Every hour, at 5 past | Forgotten check-outs (`attendance.forgotten-checkouts`) | Flags as a forgotten check-out every open day (checked in, never checked out) whose check-out has closed, pre-filled for an approver, and every open day of an ended assignment (§3.3). A 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; built, not yet on Azure dev)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
+| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
 | Every 15 minutes | Outbox (`outbox.maintenance`) | Retries the after-commit events whose listener failed (a day's credit, an ending's forgotten check-outs, an email, a KYC result) with a back-off, moves the hopeless ones to `event_publication_dead_letter`, and deletes finished ones after 7 days (§4.4). |
 
 **One app copy at a time.** Azure can run several copies of the app, and every copy's timer fires.
@@ -1638,7 +1638,7 @@ when needed, a note. A row that comes out ₹0 because of a cap or the age-58 mo
 * **ESIC eligibility** is decided once per worker, category and half-year and kept for the period
   (`statutory_eligibility`). Until the CA says which wage decides it (plan §17 item 3) everyone is eligible and
   the decision is saved as provisional.
-* **A late government notice** (since step 2a-3; built, not yet on Azure dev; plan §18 AT): a version saved for a
+* **A late government notice** (since step 2a-3; on Azure dev since 26 Dec 2026; plan §18 AT): a version saved for a
   date that has already started never re-prices a saved credit. When it only changes rates, the credits already made
   for its dates get arrears: one `CORRECTION` credit each, with an `ARREARS` line per changed row worth the saved
   base × the rate difference (base 0, so the ECR/ESIC wages don't change; §4.10).
@@ -1728,7 +1728,7 @@ day's own credit still pays the hours (plan §18 AJ-14, AL-3).
 | `DEDUCTION_OVER_WALL` | *(since step 2a-1)* after a correction lowered a day's pay, the deductions already taken that day no longer fit the walls; nothing is refunded automatically, an admin settles it by hand |
 | `MONTH_NET_NEGATIVE` | *(since step 2a-2)* the worker's payable net for one payroll month is below zero (below); resolves by itself |
 | `RELEASE_SHORTFALL` | *(since step 2a-2)* a trial release couldn't take part of its lines' amounts off a month's running totals, which stay at zero (a shortfall on the wages alone is only logged: `base_used` feeds no figure); an admin checks that month's PF/ESIC figures and resolves it by hand |
-| `ARREARS_NOT_AUTOMATIC` | *(since step 2a-3; built, not yet on Azure dev)* a late notice changes rates, but payroll couldn't work out this credit's arrears by itself (a line capped at a ceiling, moved at an age or cut by an earlier correction, the law the credit was last priced under differs from the notice in more than rates, or its saved calculation can't be read); raised on the original credit, naming the notice (`statutory_category_version_id`), at most once per notice and credit, resolved or not (`uq_payroll_anomaly_late_notice_credit`); the credit then gets no arrears on any row (all or none); staff settle it by hand and resolve it (§4.10) |
+| `ARREARS_NOT_AUTOMATIC` | *(since step 2a-3; on Azure dev since 26 Dec 2026)* a late notice changes rates, but payroll couldn't work out this credit's arrears by itself (a line capped at a ceiling, moved at an age or cut by an earlier correction, the law the credit was last priced under differs from the notice in more than rates, or its saved calculation can't be read); raised on the original credit, naming the notice (`statutory_category_version_id`), at most once per notice and credit, resolved or not (`uq_payroll_anomaly_late_notice_credit`); the credit then gets no arrears on any row (all or none); staff settle it by hand and resolve it (§4.10) |
 
 A worker-level anomaly is raised **once while unresolved**; a unique partial index makes this safe even when two
 sweeps run at the same time.
@@ -1855,7 +1855,7 @@ reproduce guard), and the preview's fingerprint must still match (else `409`).
   each correction as a row of its own, after the day's own rows. The corrections list
   (`GET /api/v1/admin/payroll/corrections`) has one row per correction and payroll month.
 
-**Late-notice arrears** (step 2a-3, plan §18 AT; built in step 2a-3 (V85), not yet on Azure dev;
+**Late-notice arrears** (step 2a-3, plan §18 AT; `V85` runs on Azure dev since 26 Dec 2026;
 `LateNoticeArrearsServiceImpl`, `LateNoticeArrearsListener`, `PayrollCorrectionServiceImpl.postArrearsDay`,
 `ArrearsCalculator`). A late government notice is a statutory category version saved with `late_notice` for a date
 that has already started. A saved credit is never worked out again, so when such a notice only changes rates,
@@ -2357,8 +2357,8 @@ confirmation — collected here in one place since you asked to be told about an
    day is step 1i. `POST /api/v1/admin/payroll/credits/sweep` stays as an optional "Retry now". *(Since step 1i
    the nightly job also releases last month on billing day when nobody did, and each nightly step runs even when
    an earlier one fails; the full close stays an admin action, allowed from billing day.)* *(Since step 2a-2 a
-   fifth nightly step re-checks the month-net anomalies, §4.9.)* *(Since step 2a-3, built but not yet on Azure dev,
-   a sixth posts late-notice arrears, §4.10.)*
+   fifth nightly step re-checks the month-net anomalies, §4.9.)* *(Since step 2a-3, which runs on Azure dev
+   since 26 Dec 2026, a sixth posts late-notice arrears, §4.10.)*
 6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
    placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
    the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
@@ -2366,8 +2366,8 @@ confirmation — collected here in one place since you asked to be told about an
 7. **The `FESTIVAL_WORK` credit type** is named in the schema/enum but has no wired caller yet (festival work
    waits for the company festival calendar; the Fixed month-days adjustment and EL-leave payouts from the EL fund
    are Phase 2). *(Through step 2a-1 this item also listed `CORRECTION`: since step 2a-2 an approved correction
-   request posts `CORRECTION` credits, §3.3 and §4.10. Arrears for a late statutory notice are built in step 2a-3
-   (V85), not yet on Azure dev, §4.10.)*
+   request posts `CORRECTION` credits, §3.3 and §4.10. Arrears for a late statutory notice run on Azure dev since
+   26 Dec 2026 (step 2a-3, V85), §4.10.)*
 8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** Since step 1i `RELEASED`
    is payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`): correct money is computed, released
    and ready, but nothing yet moves it into a worker's wallet or bills the company. The future wallet must post
@@ -2467,7 +2467,7 @@ confirmation — collected here in one place since you asked to be told about an
     * Deploying `V84` is safe for the version still serving (it only adds), but rolling back to the `V83` image works
       only while no correction request and no anomaly of the two new types exists (`HANDOVER.md`, "Background
       jobs").
-15. **Step 2a-3's known limits** (built in step 2a-3 (V85), not yet on Azure dev; accepted for now,
+15. **Step 2a-3's known limits** (`V85` runs on Azure dev since 26 Dec 2026; accepted for now,
     `docs/payroll-redesign-plan.md` §18 AT, "Known limits of step 2a-3"):
     * Only rate changes get arrears automatically: anything else a notice changes is settled by hand
       (`NOT_AUTOMATIC`; plan §17 item 16), and so is every row of a credit with a row whose lines aren't plain

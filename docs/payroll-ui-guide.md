@@ -11,8 +11,8 @@ Billing day setting, V82 is step 1i: Salary money Pending and Released, V83 is s
 V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly). Azure dev runs
 the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to step 2a-2 (V84) since 25 Dec 2026.
 Build against Azure dev; a local backend on V84 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
-view S5c, the corrections list's source) is built in step 2a-3 (V85), not yet on Azure dev: build its parts against
-a local backend on V85, or wait for the deploy.
+view S5c, the corrections list's source) runs on Azure dev since 26 Dec 2026: build its parts against Azure dev too,
+or a local backend on V85.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -162,8 +162,8 @@ blue "New in step 2a-2" instead: they are live on Azure dev too.
   Corrections block and "To recover" on the pay slip (P7), the correction rows of the earning calendar and the
   salary sheet's day rule (S8), and four more anomaly types (section 7). Arrears for a late notice stayed "Coming
   later" until step 2a-3 (next point).
-- Step 2a-3 (late-notice arrears, 26 Dec 2026) is built in step 2a-3 (V85), not yet on Azure dev (plan
-  `docs/payroll-redesign-plan.md` §18 AT). **No mockup shows it yet**, so the mockups' "Coming later (step 2a-3)"
+- Step 2a-3 (late-notice arrears, 26 Dec 2026) is built (plan `docs/payroll-redesign-plan.md` §18 AT). V85 runs on
+  Azure dev since 26 Dec 2026. **No mockup shows it yet**, so the mockups' "Coming later (step 2a-3)"
   marks for arrears are out of date: where they differ, this guide wins. What it changes on screen: the new
   late-notices view (S5c, no mockup yet), a Source column and filter on the corrections list (S5b), the correction's
   source and the `ARREARS` statutory lines on the credit detail (S5), the late-notice warnings of the statutory form
@@ -650,7 +650,7 @@ the API sends no `message` (each one is named in section 5).
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
 | 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
-| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, and the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026 |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026, and the one of step 2a-3 (S5c) since 26 Dec 2026 |
 | 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time; since step 2a-2, a correction whose amounts changed after the preview its `fingerprint` came from | `message`, then reload (3.7). For a correction: show `message` and preview again (S1, S2) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
@@ -1206,14 +1206,14 @@ No known difference with the setup mockup v3.4. Points that are easy to get wron
 
 #### Differs from the mockup
 
-No known difference with the setup mockup v3.4, except one from step 2a-3 (built, not yet on Azure dev): the
+No known difference with the setup mockup v3.4, except one from step 2a-3 (on Azure dev since 26 Dec 2026): the
 mockup's late-notice warning is the old text (`… which arrive in Phase 2.`), and its late-notice box says the API
 only warns. Show the server's warning as sent (above). Keep these as the mockup has them: several upcoming changes
 per category, each cancelled by its own id; the wage-limit input in the "+ New category" dialog; a change that is the
 same as the version in force only gives a warning and doesn't block the save.
 
 **Coming later (Phase 2):** the counts of affected companies, vacancies and workers, and notices to companies.
-Arrears for a late notice are built in step 2a-3 (V85), not yet on Azure dev: S5c.
+Arrears for a late notice are built in step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85): S5c.
 
 ---
 
@@ -2339,7 +2339,7 @@ the notice, to link to S5c.
 
 ### S5c. Late notices: arrears (no mockup yet; new in step 2a-3)
 
-**Badge:** built in step 2a-3 (V85), not yet on Azure dev. **No mockup yet**: build it with the design kit (section
+**Badge:** Live on Azure dev since 26 Dec 2026 (V85). **No mockup yet**: build it with the design kit (section
 2), like S5b.
 **Route:** a "Late notices" tab next to "Corrections" (S5b) on `/admin/payroll/credits` **(recommendation)**, or its
 own page `/admin/payroll/late-notices` under Payroll.
@@ -2821,7 +2821,7 @@ Use the design kit for these too.
   - `RELEASE_SHORTFALL` (step 2a-2): a trial release couldn't take part of its lines off a month's running totals,
     which stay at zero. Its `details` name the components and amounts and end `Check that month's PF/ESIC
     figures.` Resolve it by hand once checked.
-  - `ARREARS_NOT_AUTOMATIC` (step 2a-3, built, not yet on Azure dev): a late notice changes rates, but payroll
+  - `ARREARS_NOT_AUTOMATIC` (step 2a-3): a late notice changes rates, but payroll
     couldn't work out this credit's arrears by itself (a statutory line capped at a ceiling, moved at an age or cut by
     an earlier correction, a notice that changes more than rates for that credit, or a saved calculation that can't
     be read). None of its rows got arrears. `statutoryCategoryVersionId` (new in step 2a-3, on this type only) names the notice: link it to S5c.
