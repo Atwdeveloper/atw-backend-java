@@ -47,6 +47,41 @@ public interface VacancyRepository extends JpaRepository<Vacancy, UUID>, JpaSpec
         LocalTime getShiftEndTime();
     }
 
+    /**
+     * Every published vacancy that ends on or after {@code date}, by code, as plain values (no entity loaded): backs
+     * payroll's {@code RunningVacancyLookup} (the change impact previews and change notices, payroll redesign step 2d).
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.companyId as companyId, "
+            + "v.companyAddressId as companyAddressId, v.designationId as designationId, "
+            + "v.vacancyType as vacancyType, v.startDate as startDate, v.endDate as endDate, "
+            + "v.shiftStartTime as shiftStartTime, v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.endDate >= :date order by v.vacancyCode asc")
+    List<RunningVacancyRow> findPublishedEndingOnOrAfter(@Param("date") LocalDate date);
+
+    /** One row of {@link #findPublishedEndingOnOrAfter}. */
+    interface RunningVacancyRow {
+        UUID getId();
+
+        String getVacancyCode();
+
+        UUID getCompanyId();
+
+        UUID getCompanyAddressId();
+
+        UUID getDesignationId();
+
+        VacancyType getVacancyType();
+
+        LocalDate getStartDate();
+
+        LocalDate getEndDate();
+
+        LocalTime getShiftStartTime();
+
+        LocalTime getShiftEndTime();
+    }
+
     /** Atomic, gap-tolerant source for the human-facing vacancy_code - see CompanyService.generateCompanyCode's identical pattern. */
     @Query(value = "SELECT nextval('vacancy_code_seq')", nativeQuery = true)
     long nextVacancyCodeSequenceValue();

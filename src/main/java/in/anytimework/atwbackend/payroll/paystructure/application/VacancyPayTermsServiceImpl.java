@@ -164,7 +164,7 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         PayStructureVersion version = versionInForce(facts.vacancyType(), today);
         PayStructureSpec spec = loader.loadSpec(version.getId(), facts.vacancyType());
         refuse(VacancyPayQuoter.valueProblems(spec, facts.payValues()));
-        return quote(version, spec, facts, VacancyPayQuoter.valuesInForce(spec, facts.payValues()), today);
+        return quote(version, spec, facts, VacancyPayQuoter.valuesInForce(spec, facts.payValues()), today, null);
     }
 
     @Override
@@ -172,14 +172,33 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
     public VacancyPayQuote previewLocked(UUID vacancyId, VacancyPayFacts facts) {
         Objects.requireNonNull(vacancyId, "vacancyId");
         Objects.requireNonNull(facts, "facts");
-        LocalDate today = loader.today();
-        PayRulesReader.LockedTerms terms = payRules.lockedTerms(vacancyId, facts.vacancyType(), today)
-                .orElseThrow(() -> new BusinessRuleException(NO_PAY_TERMS));
-        PayStructureVersion version = versions.findById(terms.payStructureVersionId())
-                .orElseThrow(() -> new IllegalStateException("Locked version " + terms.payStructureVersionId()
-                        + " is missing"));
-        return quote(version, terms.spec(), facts, VacancyPayQuoter.valuesInForce(terms.spec(), terms.lockedValues()),
-                today);
+        return quoteLocked(vacancyId, facts, loader.today(), null);
+    }
+
+    /**
+     * {@link #previewLocked} on {@code asOf}, with {@code minimumDailyWage} in place of the minimum wage in force then
+     * (payroll redesign step 2d, owner decision Q4 of 26 Dec 2026): the vacancy's locked version and values in force
+     * on {@code asOf}, with the law and settings of {@code asOf}. The minimum wage change preview quotes each affected
+     * vacancy with the old and with the new rate and compares the two. Payroll's own: it is not on
+     * {@link VacancyPayTermsService}, so no other module can call it.
+     *
+     * <p>A refusal is the same {@link BusinessRuleException} as every quote's (no pay terms on {@code asOf}, a setting
+     * with no value then, …), and it leaves the caller's transaction usable ({@code noRollbackFor}): the preview quotes
+     * many vacancies in one read-only transaction and counts a refused one as not quoted, while an exception crossing a
+     * {@code @Transactional} proxy otherwise marks the caller's whole transaction rollback-only, so catching it still
+     * ends in a 500 at commit (the bug fixed in commit 0309b4b).</p>
+     *
+     * @param asOf             the quote's date: the locked terms, law and settings in force then
+     * @param minimumDailyWage the minimum daily wage to quote with, used instead of the one in force on {@code asOf}
+     */
+    @Transactional(readOnly = true, noRollbackFor = BusinessRuleException.class)
+    public VacancyPayQuote quoteLockedOn(UUID vacancyId, VacancyPayFacts facts, LocalDate asOf,
+                                         BigDecimal minimumDailyWage) {
+        Objects.requireNonNull(vacancyId, "vacancyId");
+        Objects.requireNonNull(facts, "facts");
+        Objects.requireNonNull(asOf, "asOf");
+        Objects.requireNonNull(minimumDailyWage, "minimumDailyWage");
+        return quoteLocked(vacancyId, facts, asOf, minimumDailyWage);
     }
 
     @Override
@@ -320,8 +339,32 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                         + " force on " + PayText.date(date) + "."));
     }
 
+    /**
+     * A published vacancy's quote on {@code asOf}, from its locked version and values in force then; 422 when it has
+     * no pay terms on that date. {@code minimumDailyWage} is the wage to quote with, or {@code null} to look up the one
+     * in force on {@code asOf} (see {@link #quote}).
+     */
+    private VacancyPayQuote quoteLocked(UUID vacancyId, VacancyPayFacts facts, LocalDate asOf,
+                                        BigDecimal minimumDailyWage) {
+        PayRulesReader.LockedTerms terms = payRules.lockedTerms(vacancyId, facts.vacancyType(), asOf)
+                .orElseThrow(() -> new BusinessRuleException(NO_PAY_TERMS));
+        PayStructureVersion version = versions.findById(terms.payStructureVersionId())
+                .orElseThrow(() -> new IllegalStateException("Locked version " + terms.payStructureVersionId()
+                        + " is missing"));
+        return quote(version, terms.spec(), facts, VacancyPayQuoter.valuesInForce(terms.spec(), terms.lockedValues()),
+                asOf, minimumDailyWage);
+    }
+
+    /**
+     * The quote on {@code asOf}, or a 422 listing every problem found.
+     *
+     * @param minimumDailyWageOverride the minimum daily wage to quote with ({@link #quoteLockedOn}); {@code null} looks
+     *                                 up the one in force on {@code asOf} for the address's state and the designation's
+     *                                 skill category, as every other quote does
+     */
     private VacancyPayQuote quote(PayStructureVersion version, PayStructureSpec spec, VacancyPayFacts facts,
-                                  List<VacancyPayQuoter.InForce> values, LocalDate asOf) {
+                                  List<VacancyPayQuoter.InForce> values, LocalDate asOf,
+                                  BigDecimal minimumDailyWageOverride) {
         List<ApiError.FieldError> problems = new ArrayList<>();
         if (facts.payRate().signum() <= 0) {
             problems.add(new ApiError.FieldError("payRate", "Enter a pay rate above 0."));
@@ -338,7 +381,8 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         if (facts.expectedUnits() != null && facts.expectedUnits().signum() < 0) {
             problems.add(new ApiError.FieldError("expectedUnits", "Enter the pieces made: 0 or more."));
         }
-        BigDecimal minimumDailyWage = minimumDailyWage(facts, asOf, problems);
+        BigDecimal minimumDailyWage = minimumDailyWageOverride != null ? minimumDailyWageOverride
+                : minimumDailyWage(facts, asOf, problems);
         PayStructureSettingsReader.EngineSettings engineSettings = settings.engineSettings(asOf, null);
         if (!engineSettings.complete()) {
             engineSettings.missingLabels().forEach(label -> problems.add(missing(label, asOf)));

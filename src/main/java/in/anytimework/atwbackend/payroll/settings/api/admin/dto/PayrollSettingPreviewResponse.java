@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.settings.api.admin.dto;
 
+import in.anytimework.atwbackend.payroll.changenotice.api.admin.dto.ChangeImpactResponse;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingPreviewView;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -28,10 +29,16 @@ public record PayrollSettingPreviewResponse(
         @Schema(description = "What saving would warn about; never blocks, usually empty. Today: lowering the "
                 + "forgotten check-out cut-off or raising the earliest check-in so that published vacancies' overtime "
                 + "could no longer be recorded (the same text `warnings` has after saving).")
-        List<String> warnings) {
+        List<String> warnings,
+        @Schema(description = "Who the change touches: the running vacancies, workers and companies its setting "
+                + "reaches (`scope` says which), and whether saving it emails those companies "
+                + "(`companiesNotified`: false for a setting that only new Pay Structures, new vacancies or internal "
+                + "checks use). No money block for a setting: `text` keeps the worked examples.")
+        ChangeImpactResponse impact) {
 
     public static PayrollSettingPreviewResponse from(PayrollSettingPreviewView view) {
         return new PayrollSettingPreviewResponse(view.key(), view.effectiveFrom(), view.valueBefore(),
-                view.displayBefore(), view.valueAfter(), view.displayAfter(), view.text(), view.warnings());
+                view.displayBefore(), view.valueAfter(), view.displayAfter(), view.text(), view.warnings(),
+                ChangeImpactResponse.from(view.impact()));
     }
 }

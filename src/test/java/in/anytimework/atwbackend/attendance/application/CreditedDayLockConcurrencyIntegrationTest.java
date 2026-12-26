@@ -14,13 +14,13 @@ import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.vacancy.application.CreateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
 import in.anytimework.atwbackend.vacancy.application.VacancyService;
@@ -151,7 +151,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
     @Autowired
     private DesignationService designationService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -194,7 +194,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
                 .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
         stateId = state.id();
         cityId = geography.listCities(stateId).get(0).id();
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, MIN_DAILY_WAGE,
+        minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateId, skillCategoryId, MIN_DAILY_WAGE,
                 LocalDate.of(2020, 1, 1)));
     }
 
@@ -250,6 +250,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
             }
             for (UUID companyId : companyIds) {
                 bestEffort("DELETE FROM attendance_setting WHERE company_id = ?", companyId);
+                bestEffort("DELETE FROM payroll_change_notice_recipient WHERE company_id = ?", companyId);
                 bestEffort("DELETE FROM company WHERE id = ?", companyId);
             }
         } finally {

@@ -1,6 +1,6 @@
-# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V86)
+# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V88)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. Step 2a-3, late-notice arrears (V85), runs there since 26 Dec 2026. Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. Step 2a-3, late-notice arrears (V85), runs there since 26 Dec 2026. Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. Step 2d, impact previews, change notices and the minimum-wage date rules (V87, V88), is built and tested 26 Dec 2026, not yet on Azure dev. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
 - Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
@@ -8,6 +8,7 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 25 Dec 2026 for step 2a-2, attendance corrections (V84, on top of step 2a-1's V83). What it changes for the frontend is in §1.9: **a credited day can now be corrected through a correction request**, with 4 new endpoints, new fields on the approvals queue, the credit detail and the pay slip, and new codes. V84 runs on Azure dev since 25 Dec 2026, ahead of the atw-admin changes: ship them soon.
 - Updated on 26 Dec 2026 for step 2a-3, late-notice arrears (V85). What it changes for the frontend is in §1.10: **a late government notice's arrears are posted as correction credits**, with 1 new endpoint (the late-notices list), a `source` filter on the corrections list, and new fields and codes. V85 runs on Azure dev since 26 Dec 2026; the late-notices view has no mockup yet.
 - Updated on 26 Dec 2026 for step 2b, the Fixed-mode month-end adjustment (V86). What it changes for the frontend is in §1.11: **in Fixed Month days mode each Salary month gets a signed month-end adjustment credit**, with no new endpoint, one more credit type (`MONTH_END_ADJUSTMENT`), a `monthEndAdjustment` block on the credit detail, `lineKind` and `workMonth` on the pay slip's and salary sheet's earning rows, and a new Month days preview note. Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.
+- Updated on 26 Dec 2026 for step 2d, impact previews, change notices and the minimum-wage date rules (V87, V88). What it changes for the frontend is in §1.12: **the statutory and Payroll Settings previews say who a change touches, saving a change emails the owners of the affected companies, and a minimum wage takes future dates only (a date already started is a Super Admin's late government notice)**, with 3 new endpoints (the minimum-wage preview, and the change-notices list and detail), an `impact` block on the two previews, new fields on the minimum wage rates, and new 422s on the minimum wage create and status calls. Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -55,8 +56,9 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 2a-2, attendance corrections (§1.9) | `feature-rahul` | Flyway V84 |
 | Then: step 2a-3, late-notice arrears (§1.10) | `feature-rahul` | Flyway V85 |
 | Then: step 2b, the Fixed-mode month-end adjustment (§1.11; built, on Azure dev since 26 Dec 2026, revision 0000085) | `feature-rahul` | Flyway V86 |
+| Then: step 2d, impact previews, change notices and the minimum-wage date rules (§1.12; built, not yet on Azure dev) | `feature-rahul` | Flyway V87, V88 |
 
-- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11).
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11). Step 2d (V87, V88) is built and tested 26 Dec 2026, not yet on Azure dev: it adds 3 endpoints, the `impact` block of the statutory and Payroll Settings previews and new fields on the minimum wage rates, and its minimum-wage date and status rules refuse calls the current minimum wage screen can make (§1.12).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
 - Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
@@ -88,6 +90,8 @@ Step 2a-2 (V84) adds 4 more, so the admin API has 272: the correction preview, t
 Step 2a-3 (V85) adds 1 more, so the admin API has 273: the late-notices list (§7.2); see §1.10.
 
 Step 2b (V86) adds none, so the admin API stays at 273; see §1.11.
+
+Step 2d (V87, V88) adds 3 more, so the admin API has 276: the minimum-wage preview, and the change-notices list and detail; see §1.12.
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -139,12 +143,11 @@ These don't exist yet. Build none of them: no button, menu item or placeholder (
 - **The wallet:** paying Released pay into the worker's wallet. Since step 1i a credit can be Released (§1.8), but no money moves yet.
 - **Phase 2:**
   - moving or breaking a vacancy's pay-terms lock;
-  - statutory impact counts and notices;
   - payslip rounding lines (step 2c, with the month-end rounding);
   - the festival calendar (`FESTIVAL_WORK` credits).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev (§1.12).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -425,6 +428,174 @@ Step 2b (Flyway V86) makes the Month days setting's Fixed mode change Salary pay
 - No backfill: months walked before V86 get no adjustment.
 - With Fixed, press Retry now before releasing a month by hand on the 1st or 2nd: a month released before the walk reaches its last day gets its adjustment in the next month (the money is right, a month late).
 
+### 1.12 Step 2d (V87, V88): impact previews, change notices and the minimum-wage date rules
+
+Step 2d (Flyway V87 and V88) says who a payroll change touches before it is saved, emails the owners of the affected companies once it is saved, and makes the minimum wage follow the statutory date rules: a future date, or a Super Admin's late government notice. **Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.** Build against this section; the new endpoints, fields and rules answer on Azure dev only once V87 and V88 are deployed there.
+
+**It removes and renames nothing, and adds no permission, but the minimum wage endpoints now refuse calls they used to accept** (below). It adds 3 endpoints (the minimum-wage preview, and the change-notices list and detail), an `impact` block on the statutory preview (A-23) and the Payroll Settings preview (A-45), `lateNotice` and `reason` on the minimum wage create body, and `lateNotice`, `reason` and `replacesRateId` on the minimum wage rate. Add the new codes to every label map that looks a code up (atw-admin P0-4): the change notice's `sourceKind` (STATUTORY_VERSION, PAYROLL_SETTING, MINIMUM_WAGE_RATE), `noticeKind` (CHANGE, REMINDER, WITHDRAWN) and `status` (PENDING, DONE).
+
+**The rule** (plan `docs/payroll-redesign-plan.md` §18 AV; AS-34 for the minimum wage):
+- **Minimum wage dates.** A new minimum wage starts tomorrow or later (India date). A date that has already started (today or earlier) is saved only as a **late government notice**: `lateNotice: true`, by a Super Admin (anyone else gets 403), with a `reason` such as the government notification's number and date. A late notice for a date that already has an ACTIVE rate **replaces** it in one step: that rate is switched off (INACTIVE) and the new one names it in `replacesRateId`. A rate equal to the one already in force on that date is refused.
+- **Credits already made keep their minimum wage.** The credits already made for the days a late notice reaches back to keep the minimum wage they were worked out with. Nothing is posted for them: staff settle them by hand (automatic minimum-wage arrears are a later step). The preview counts them (`alreadyCredited`).
+- **Minimum wage status.** Only a rate that hasn't started (its date is after today) can be switched off: a rate that has started is history for the days it covered. A rate switched off stays off: switching it back on is refused (create it again). Asking for the status a rate already has changes nothing. Bulk status applies the same rules to each id and changes the others.
+- **One `impact` block in three previews.** The statutory preview (A-23), the Payroll Settings preview (A-45) and the new minimum-wage preview answer the same shape: the running vacancies the change touches, their workers assigned today and their companies, the 10 companies with the most workers, and money where it is cheap to work out. A statutory change gets a monthly figure from last full month's credits (`statutoryMoney`), a minimum wage the change per day from the pay engine's quotes (`minimumWageMoney`), and a setting none (its `text` keeps the worked examples). A late notice's preview also counts the credits already made from its date (`alreadyCredited`).
+- **Which vacancies count.** A vacancy counts when it is PUBLISHED and its end date is on or after the change's date; its workers are the ones assigned to it today. The counts are a forecast from today's vacancies and assignments, not a promise: a vacancy published or a worker assigned later is not in them.
+  - A statutory change: the running vacancies whose locked Pay Structure version on that date has the category switched on, and whose designation has it switched on then.
+  - A minimum wage: the running vacancies whose designation is in the skill category and whose company address is in the state, both as they are today.
+  - A Payroll Setting: by the setting's reach. The preview says it (`scope`, `companiesNotified`), so don't hardcode this table:
+
+| Reach | Keys | `impact.scope` |
+|---|---|---|
+| Every running vacancy | NORMAL_WORKING_DAY_HOURS, BONUS_BASE_CEILING, MAX_TOTAL_DEDUCTION_PERCENT, MIN_WAGE_WALL, CANCELLATION_WINDOWS, GRACE_PERIOD_DEFAULT_MINUTES, GRACE_PERIOD_MIN_MINUTES, GRACE_PERIOD_MAX_MINUTES, EARLIEST_CHECK_IN_HOURS, FORGOTTEN_CHECKOUT_CUTOFF_HOURS, AUTO_EXIT_ABSENCE_DAYS, GST_PERCENT, BILLING_DAY | "Every running vacancy"; for BONUS_BASE_CEILING "Every running vacancy (the bonus base ceiling counts only where Statutory Bonus uses the government ceiling)" |
+| The Salary vacancies | MONTH_DAYS, BONUS_EL_PAYOUT_SALARY | "Running Salary vacancies" |
+| The Daily, Hourly and Piece Rate vacancies | BONUS_EL_PAYOUT_OTHER | "Running Daily, Hourly and Piece Rate vacancies" |
+| The Piece Rate vacancies | PIECE_RATE_MIN_WAGE_TOP_UP, CANCELLATION_PIECE_RATE_DAY_WAGE | "Running Piece Rate vacancies" |
+| The vacancies whose shift touches the old or the new night window (a shift without times counts) | NIGHT_SHIFT_WINDOW | "Running vacancies whose shift overlaps the night shift window, before or after the change" |
+| None: these only set limits for new Pay Structures or vacancies, or internal checks. They tell nobody (`companiesNotified: false`, every count 0) | STATUTORY_MIN_BONUS_PERCENT, STATUTORY_MIN_OVERTIME_MULTIPLIER, STATUTORY_MIN_EL_DAYS_SALARY, SALARY_MIN_WAGE_CHECK_DAYS, GROSS_PAY_CAP_ENFORCEMENT, AUTO_REFILL_MIN_DAYS_REMAINING, TRIAL_MAX_DAYS_SALARY, TRIAL_MAX_HOURS_OTHER | "This setting is used only for new Pay Structures, new vacancies or internal checks: no running vacancy changes, and no notice is sent." |
+
+- **Change notices.** These saves email the owner of every affected company, a moment after the save commits: a statutory version, future or late (A-22); a change of a setting that reaches running vacancies (A-44); a minimum wage rate. A notice that fails never undoes the change: it stays PENDING and the background outbox job runs it again. Each notice is recorded per company, so the change-notices list shows who was told, at which email and when. The responses of the saves don't change.
+  - `CHANGE`: when the change is saved. A late government notice is told the same way, after the fact, with its own wording (`lateNotice: true`).
+  - `REMINDER`: 3 days before the change starts, by a daily job at 09:00 India time (both are server settings), to the companies the change touches on that day (worked out again). None for a late notice, for a change saved inside those 3 days (it was just told) or for a withdrawn change. A missed day is caught up while the change is still ahead, and so is a reminder that a failed run left PENDING. Such a reminder is closed (DONE, with the companies it had told) once its change is withdrawn, or by the first daily run on or after the change's date (the `lastSummary` texts are below).
+  - `WITHDRAWN`: when a change the companies were told about is cancelled before its date: deleting a future statutory version (A-24), cancelling a future change of a setting that tells companies (A-46), or switching off a minimum wage that hasn't started. It goes to the companies told before (by the change notice and its reminder), at the email they were told at. A change cancelled before its notice went out tells nobody. A rate replaced by a late notice gets no withdrawn notice: the late notice's own notice tells the companies.
+  - Who is emailed: the ACTIVE owner login of each ACTIVE company (with several owners, the earliest created). A company without one is skipped and counted in the notice's `lastSummary`. A company gets one email per notice, never two, even when a run is retried.
+  - The email's subject is "Anytime Work: <title> from <d MMM yyyy>", with " (late government notice)" on a late notice, and "Reminder: " or "Withdrawn: " in front. It lists the change in words, the reason of a statutory or minimum wage change when one was saved (usually the government notification; a Payroll Settings change's reason is internal, kept for the audit trail, and never sent) and the company's affected vacancy codes (the first 20, then "and N more"). A withdrawn email lists only the change: it opens "The change below, due from <d MMM yyyy>, has been withdrawn. If a corrected change replaces it, you get a separate notice." and closes "No action is needed. This is an automatic message from Anytime Work."
+  - **The switch.** The server setting `atw.payroll.change-notices.enabled` (environment variable `ATW_CHANGE_NOTICES_ENABLED`) is on unless set to false, so Azure dev needs no new setting. While it is off, no change notice is recorded or emailed and no reminder runs. A change saved while it is off is never told later (switching it back on sends nothing for it), so the change-notices list has no row for it. The reminder job runs only while both the background jobs (`JOBS_ENABLED`) and this switch are on.
+- **Told nobody:** a new statutory category (A-21: it starts OFF in every Pay Structure), a designation's statutory switches (A-13, A-14), and the 8 settings that reach no vacancy (above).
+
+**Before and after:**
+
+| What | Before (V86) | After (V88) |
+|---|---|---|
+| Minimum wage create (`POST /admin/masterdata/minimum-wage-rates`) | Body `{stateId, skillCategoryId, minDailyRate, effectiveFrom}`; any date, past included | Body adds `lateNotice` and `reason`. `effectiveFrom` is tomorrow or later; today or earlier only as a late notice (Super Admin, with a reason), which replaces the ACTIVE rate of its date. A rate equal to the one in force on that date: 422 |
+| A normal rate on the date of an ACTIVE rate | 409 "An active rate for this state/skill-category already exists effective from <yyyy-MM-dd>. Deactivate it first if this is a correction, then create the new version." | Still 409, with a new text (below). A rate that has started can't be switched off and created again any more: a late notice replaces it |
+| The minimum wage rate (every minimum wage endpoint that returns a rate) | `{id, stateId, stateName, skillCategoryId, skillCategoryName, minDailyRate, effectiveFrom, status}` | Adds `lateNotice` (always present), `reason` and `replacesRateId` (left out when empty) |
+| Minimum wage status (`POST .../{id}/status`) | Any rate on or off | `INACTIVE` switches off an ACTIVE rate only before its date (422 once it has started); `ACTIVE` on a rate that was switched off: 422; the status a rate already has changes nothing |
+| Minimum wage bulk status (`POST .../bulk-status`) | Only an unknown id failed ("Not found") | Each refused id is in `failures` with the refusal text; the others still change |
+| Minimum wage preview | None | **New:** `POST /admin/masterdata/minimum-wage-rates/preview` (`minimum_wage.create`) |
+| Statutory preview (A-23) | `{changes[], warnings[], sample}` | Adds `impact` |
+| Payroll Settings preview (A-45) | `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text, warnings[]}` | Adds `impact` |
+| Saving or cancelling a statutory version (A-22, A-24), a setting change (A-44, A-46) or a minimum wage | Told no company | Emails the owners of the affected companies a moment later (not for the 8 settings that reach no vacancy). The responses don't change |
+| Change notices | None | **New:** `GET /admin/payroll/change-notices` (`payroll.setup_view`; no email address) and `GET /admin/payroll/change-notices/{id}` (`payroll.setup_view` and `company.view`: it shows the owners' emails) |
+
+**The minimum wage endpoints:**
+
+**Create, `POST /admin/masterdata/minimum-wage-rates`** (`minimum_wage.create`; a late notice also needs a Super Admin)
+- Body: `{stateId, skillCategoryId, minDailyRate, effectiveFrom, lateNotice, reason}`. The first four are unchanged: `stateId` and `skillCategoryId` must exist, and `minDailyRate` is at least 0.01, with up to 8 integer and 2 fraction digits.
+  - `lateNotice` (boolean, optional): leave it out or send `false` for a normal rate, from tomorrow. `true` saves a late government notice, for today or earlier.
+  - `reason` (optional, at most 500 characters; longer gives 400 "Request validation failed" with a field error on `reason`): why the rate is saved, for example the government notification's number and date. It is trimmed, and blank counts as none. Required for a late notice; kept when sent with a normal rate. The change notice email shows it to the owners of the affected companies.
+- The checks, in this order: an unknown state or skill category (400 "Unknown state." or "Unknown skill category."); a late notice from anyone who isn't a Super Admin (403); a late notice for a future date (422); a late notice without a reason (422); a normal rate for today or earlier (422); a normal rate on the date of an ACTIVE rate (409); the rate already in force on that date (422). The texts are below.
+- Returns the rate (below). A late notice that replaced a rate carries `replacesRateId`, and the replaced rate is now INACTIVE.
+
+```json
+{"stateId": "3a000000-0000-0000-0000-000000000001", "skillCategoryId": "3b000000-0000-0000-0000-000000000002", "minDailyRate": 700.00, "effectiveFrom": "2026-12-01", "lateNotice": true, "reason": "Labour Department notification F.12(3)/2026 of 20 Dec 2026"}
+```
+
+**The rate** (`MinimumWageRateResponse`, from the list, `/current`, `/{id}`, `/effective`, create and status): `{id, stateId, stateName, skillCategoryId, skillCategoryName, minDailyRate, effectiveFrom, status, lateNotice, reason, replacesRateId}`.
+- `status`: ACTIVE (in force from its date), or INACTIVE (switched off, or replaced by a late notice).
+- `lateNotice`: always present; true on a rate saved as a late government notice.
+- `reason`: left out when none was given; always present on a late notice.
+- `replacesRateId`: only on a late notice that replaced a rate: the replaced rate's `id`.
+
+**Preview, `POST /admin/masterdata/minimum-wage-rates/preview`** (new; `minimum_wage.create`; a late notice also needs a Super Admin)
+- The create body, with the same checks in the same order and the same errors (400, 403, 409, 422). It saves nothing.
+- Returns `{stateId, stateName, skillCategoryId, skillCategoryName, effectiveFrom, lateNotice, rateBefore, rateAfter, replacesRateId, changes[], warnings[], impact}`:
+  - `rateBefore`: the rate in force on that date until now (for a late notice that replaces a rate, the replaced rate); left out when there was none. `rateAfter`: the new rate.
+  - `replacesRateId`: the ACTIVE rate of the same date that this late notice would switch off; left out otherwise.
+  - `changes[]`: one text, for example "Minimum wage, Rajasthan · Skilled: ₹650.00 → ₹700.00 a day, from 1 Apr 2027." ("none" in place of the old rate when there was none).
+  - `warnings[]`: what to know before saving. They never block. Up to three texts (below): a late notice, a replaced rate, a later rate already saved.
+  - `impact`: the block below, with `minimumWageMoney`, and `alreadyCredited` on a late notice. Never `statutoryMoney`.
+
+```json
+{"stateId": "3a000000-0000-0000-0000-000000000001", "stateName": "Rajasthan", "skillCategoryId": "3b000000-0000-0000-0000-000000000002", "skillCategoryName": "Skilled", "effectiveFrom": "2027-04-01", "lateNotice": false, "rateBefore": 650.00, "rateAfter": 700.00, "changes": ["Minimum wage, Rajasthan · Skilled: ₹650.00 → ₹700.00 a day, from 1 Apr 2027."], "warnings": [], "impact": {"countedOn": "2027-04-01", "scope": "Running vacancies whose designation is in this skill category, at a company address in this state", "vacancies": 12, "workers": 85, "companies": 4, "companiesNotified": true, "topCompanies": [{"companyId": "3c000000-0000-0000-0000-000000000003", "companyName": "Acme Packaging Pvt Ltd", "vacancies": 3, "workers": 40}], "minimumWageMoney": {"vacanciesBelow": 2, "workersBelow": 18, "companyBillChangePerDay": 1450.00, "workerWagesChangePerDay": 1260.00, "vacanciesQuoted": 12, "vacanciesNotQuoted": 0, "notes": ["Per day: each quoted vacancy's cost quote on 01-Apr-2027 with the new minimum wage minus the quote with the old one, times the workers assigned to it today (a Salary quote is for a month, so it is divided by the quote's days in the month). The company bill includes GST."]}, "notes": ["Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today.", "A vacancy counts by its designation's skill category and its company address's state as they are today."]}}
+```
+
+**Status, `POST /admin/masterdata/minimum-wage-rates/{id}/status`** (`minimum_wage.toggle_status`; body `{status}` as before)
+- `INACTIVE` on an ACTIVE rate whose date is after today switches it off, and the companies told about it get a "withdrawn" email. On a rate whose date is today or earlier: 422.
+- `ACTIVE` on an INACTIVE rate: 422 (it stays off).
+- The status a rate already has: 200 with the rate as it is, and nothing is emailed.
+
+**Bulk status, `POST /admin/masterdata/minimum-wage-rates/bulk-status`** (`minimum_wage.toggle_status`; body `{ids, status}` as before). Each id follows the rules above. `successCount` counts the ids that changed or already had that status. `failures[]` lists each refused id as `{id, reason}` with the refusal text, and an unknown id with "Not found". The others still change.
+
+**The `impact` block** (A-23, A-45 and the minimum-wage preview, with the same field names in all three; a block that doesn't apply is left out): `{countedOn, scope, vacancies, workers, companies, companiesNotified, topCompanies[], statutoryMoney, minimumWageMoney, alreadyCredited, notes[]}`.
+- `countedOn`: the change's start date; the counts are for that date. `scope`: which vacancies count, in words (texts in the rule above and below).
+- `vacancies`, `workers`, `companies`: the running vacancies the change touches, their distinct workers assigned today, and their distinct companies.
+- `companiesNotified`: whether saving the change emails those companies' owners. Always true for a statutory change and a minimum wage; false, with every count 0, for the 8 settings that reach no vacancy.
+- `topCompanies[]`: up to 10 `{companyId, companyName, vacancies, workers}`, most workers first, then by name; empty when nothing is touched. `companyName` is "(company not found)" for a company that no longer exists.
+- `statutoryMoney` (A-23 only): `{basedOn, from, to, credits, workerDeductionChange, companyCostChange, notEstimated[]}`.
+  - `basedOn` is the last full month before today (`yyyy-MM`); `from` and `to` are its first and last days; `credits` counts that month's credits with a line of the category (forfeited ones left out).
+  - `workerDeductionChange` and `companyCostChange`: how much the workers' statutory deductions and the companies' statutory cost change in a month like that one. 2 decimals; above 0 is more money, below 0 less.
+  - How they are worked out: from that month's statutory lines of the category, grouped by row, payer and rate row (a late notice's ARREARS lines are left out). Each group is re-priced from the rate it was worked out at to the row's rate before the change and to its new rate; the side that pays the row before the change gives up the first amount, and the side that pays it after takes on the second (with the same Paid by, that side changes by the difference). A group worked out at 0% has nothing to scale: its own credits' base × the rate ÷ 100 stands in. A row that had no line that month (while the category had some) adds nothing when its rate or Paid by changes or it is switched off; a row switched on, or a new one, with no line is its new rate of the category base. A category switched off takes away every row active before, at its rate before.
+  - `notEstimated[]`: what the two figures leave out (a wage ceiling, an age rule, rounding, the eligibility rules, the 50% rule, a category switched on from off, a row with no line last month), and each row worked out from the credits' base instead of last month's amounts.
+- `minimumWageMoney` (the minimum-wage preview only): `{vacanciesBelow, workersBelow, companyBillChangePerDay, workerWagesChangePerDay, vacanciesQuoted, vacanciesNotQuoted, notes[]}`.
+  - `vacanciesBelow` and `workersBelow`: the quoted vacancies whose quote with the new minimum wage fails the minimum wage check that publishing a vacancy runs, and their workers assigned today.
+  - `companyBillChangePerDay` (with GST) and `workerWagesChangePerDay`: the change per day, all affected workers together, at 2 decimals. Both are left out when no change is worked out: no rate was in force before, or a later rate already starts by the quote date.
+  - `vacanciesQuoted` and `vacanciesNotQuoted`: at most 200 vacancies are quoted, by vacancy code. A vacancy that ended before the quote date (only on a late notice, which is quoted on today) is not quoted: its cost per day doesn't change, and its workers aren't in `workersBelow`. Piece Rate is not quoted while its minimum-wage top-up is Off. `notes[]` says why.
+- `alreadyCredited` (late notices only): `{from, to, credits, workers, companies, text}`: the credits already made from the notice's date up to today, or up to the day before the next change when that comes first. Original credits only (no corrections or month-end adjustments), forfeited ones left out. A statutory late notice's credits are settled as its late-notice warning says (§1.10); a minimum wage's by hand.
+- `notes[]`: caveats in words.
+
+A statutory preview's `impact` (trimmed):
+
+```json
+{"countedOn": "2027-04-01", "scope": "Running vacancies whose Pay Structure and designation have ESIC switched on", "vacancies": 9, "workers": 61, "companies": 3, "companiesNotified": true, "topCompanies": [{"companyId": "3c000000-0000-0000-0000-000000000003", "companyName": "Acme Packaging Pvt Ltd", "vacancies": 4, "workers": 30}], "statutoryMoney": {"basedOn": "2026-11", "from": "2026-11-01", "to": "2026-11-30", "credits": 1840, "workerDeductionChange": 0.00, "companyCostChange": -912.40, "notEstimated": []}, "notes": ["Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today.", "The money is a monthly estimate from the category's statutory lines on every credit of 01-Nov-2026 to 30-Nov-2026: each row's lines are scaled from the rate they were worked out at to the row's rate before this change and to its new rate; the side paying the row before the change gives up the first amount and the side paying it after takes on the second."]}
+```
+
+**The change-notices endpoints** (new; the list needs `payroll.setup_view`, the detail `payroll.setup_view` and `company.view`):
+
+**`GET /admin/payroll/change-notices`**
+- Query: `sourceKind` (STATUTORY_VERSION, PAYROLL_SETTING or MINIMUM_WAGE_RATE) and `noticeKind` (CHANGE, REMINDER or WITHDRAWN), both optional (a bad value gives 400 "Invalid value for parameter 'sourceKind'"), plus `page`, `size` and `sort`.
+- Sort keys: `createdAt` (the default, newest first), `effectiveFrom`, `completedAt`, `title`. Another gives 400 "Cannot sort by 'x'. Allowed fields: completedAt, createdAt, effectiveFrom, title".
+- A page of `{id, sourceKind, sourceId, noticeKind, title, effectiveFrom, lateNotice, status, companiesNotified, lastSummary, createdAt, completedAt}`:
+  - `sourceKind` and `sourceId` name the change: a statutory category version (the `id` of a version in A-19 and A-20), a Payroll Settings change (the `id` of a change row in A-42 and A-43) or a minimum wage rate (its `id`). Only the minimum wage rate can be read by id (`GET /admin/masterdata/minimum-wage-rates/{id}`, `minimum_wage.view`).
+  - `title`: "Statutory change: <category>", "Payroll setting change: <setting label>" or "Minimum wage change: <state> · <skill category>". The email's subject starts with it.
+  - `effectiveFrom`: the date the change starts (or was due to start). `lateNotice`: true on the notice of a late government notice, never on a reminder.
+  - `status`: PENDING while the notice is going out, DONE once every affected company was handled. A run that failed for a company stays PENDING and is tried again; a company already told is never emailed twice. A REMINDER left PENDING that no run can finish any more is closed: DONE once its change is withdrawn, or at the first daily run on or after the change's date, with the companies it had told (`lastSummary` says which).
+  - `companiesNotified`: the companies emailed so far. `lastSummary`: what the last run did (texts below); left out before the first run ends. `completedAt`: left out while PENDING.
+
+**`GET /admin/payroll/change-notices/{id}`**
+- Needs `payroll.setup_view` **and** `company.view`: it shows the company owners' emails, which otherwise only the company screens show (under `company.view`). 403 `ACCESS_DENIED` when either is missing. The list needs only `payroll.setup_view` and shows no email.
+- The same fields, plus `recipients[]` by company name: `{companyId, companyName, email, vacancyCount, queuedAt}`. That is the company (its name when it was told), the owner email the notice went to (as it was then), how many of its running vacancies the change touched, and when the email was put in the email outbox. Whether an email was delivered isn't shown: that is in the outbox and the mail provider.
+- An unknown id gives 404 `RESOURCE_NOT_FOUND` "Payroll change notice not found".
+
+```json
+{"id": "3d000000-0000-0000-0000-000000000004", "sourceKind": "MINIMUM_WAGE_RATE", "sourceId": "3e000000-0000-0000-0000-000000000005", "noticeKind": "CHANGE", "title": "Minimum wage change: Rajasthan · Skilled", "effectiveFrom": "2027-04-01", "lateNotice": false, "status": "DONE", "companiesNotified": 3, "lastSummary": "Queued 3 emails; 1 affected company has no active owner to email.", "createdAt": "2026-12-26T10:15:02Z", "completedAt": "2026-12-26T10:15:04Z", "recipients": [{"companyId": "3c000000-0000-0000-0000-000000000003", "companyName": "Acme Packaging Pvt Ltd", "email": "owner@example.com", "vacancyCount": 3, "queuedAt": "2026-12-26T10:15:03Z"}]}
+```
+
+**The new server texts** (names, dates and amounts change):
+- Minimum wage create and preview, 422 `BUSINESS_RULE_VIOLATION` unless noted:
+  - A normal rate for today or earlier: "A minimum wage starts from tomorrow (27 Dec 2026) or later. A date that has already started is saved only as a late government notice (Super Admin, with a reason)."
+  - A late notice for a future date: "A late government notice starts today or earlier. For a future date, leave the late-notice option off."
+  - A late notice without a reason: "A late government notice needs a reason, for example the government notification's number and date."
+  - The rate already in force on that date: "₹650.00 a day is already the minimum wage in force on 1 Apr 2027."
+  - A normal rate on the date of an ACTIVE rate, 409 `CONFLICT`: "An active rate for this state and skill category already starts on 1 Apr 2027. Switch it off first (only a rate that hasn't started can be switched off), then create the new one."
+  - A late notice from anyone who isn't a Super Admin, 403 `ACCESS_DENIED`: the usual "You do not have permission to perform this action" (the server's own reason isn't sent).
+- Minimum wage status and bulk status (422, or a bulk failure's `reason`):
+  - Switching off a rate that has started: "A minimum wage that has already started can't be switched off: it is history for the days it covered. To correct it, a Super Admin saves a late government notice for the same date."
+  - Switching on a rate that was switched off: "A minimum wage that was switched off stays off. Create it again with a future date, or a Super Admin saves a late government notice."
+- The minimum-wage preview's `warnings[]`:
+  - "This is a late government notice: the new rate counts from 1 Dec 2026, a date that has already started. Credits already made from that date keep the old minimum wage; nothing is posted automatically, so staff settle them by hand."
+  - "It replaces the rate of ₹650.00 a day saved for the same date."
+  - "A later rate already starts on 1 Apr 2027: this one counts only until the day before." When that later rate (the next ACTIVE one) is the same amount as the new one, instead: "A later rate already starts on 1 Apr 2027 and is also ₹700.00 a day, so it would change nothing then: switch it off if it is no longer needed."
+- `impact.scope`: a statutory change "Running vacancies whose Pay Structure and designation have ESIC switched on"; a minimum wage "Running vacancies whose designation is in this skill category, at a company address in this state"; a setting, the texts in the table above.
+- `impact.notes[]` starts with "Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today.", then a note on the money or the reach. A setting that reaches no vacancy has one note: "No running vacancy is counted, and saving the change emails no company."
+- `alreadyCredited.text`, for example "310 credits already made for 25 workers of 3 companies, from 01-Dec-2026 to 26-Dec-2026, were worked out with the old minimum wage. Nothing is posted automatically: staff settle them by hand." A statutory late notice's ends "… were worked out under the old rates; the late-notice warning says how they are settled."
+- `statutoryMoney.notEstimated[]`, for example "Employee PF: a wage ceiling change isn't in this figure.", "Employer ESIC: no lines last month, so its change isn't in this figure.", "The category is off before this change, so last month has no lines to start from: what switching it on costs isn't in this figure." or "There is no earlier version to compare with, so no money is worked out."
+- `minimumWageMoney.notes[]`, for example "No minimum wage was in force before on 01-Apr-2027, so no change per day is worked out; the vacancies below the new rate are still counted.", "2 Piece Rate vacancies are not quoted. Piece Rate gets no top-up while its switch is Off: such days go on the below-minimum-wage list instead.", "Only the first 200 vacancies by vacancy code are quoted; 3 more are not." or, on a late notice, "1 vacancy ended before 26-Dec-2026: no change per day."
+- A change notice's `lastSummary`: "Queued 4 emails; 1 affected company has no active owner to email.", "No running vacancy is affected: no company to tell.", "The change was cancelled before its notice went out.", "No company had been told." (a withdrawn notice when nobody had been told), or while PENDING "Queued 3 emails; 1 failed and will be tried again." A run that failed for a company and then met the change's withdrawal ends DONE, without "will be tried again": "Queued 2 emails; 1 failed; the change was withdrawn meanwhile, so no other company was told." A reminder left unfinished is closed with "Closed: the change was withdrawn before the reminder finished." or "Closed: the change started before the reminder finished."
+
+**What to build** (screens: [docs/payroll-ui-guide.md](payroll-ui-guide.md) P2 and P4, plus the minimum wage screen and the new change-notices screen; files: [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md) §1.8). **No mockup shows step 2d yet**: the setup mockup still marks the statutory counts and notices "Coming later (Phase 2)".
+1. **Label maps (P0-4):** `sourceKind`, `noticeKind` and the notice `status` (PENDING, DONE).
+2. **Minimum wage form (P1-17):** the date from tomorrow (India date); for a Super Admin only, a "Late government notice" option that allows today or earlier and makes the reason required; an optional reason otherwise (at most 500 characters). "Preview" shows `changes`, `rateBefore` → `rateAfter`, the `warnings` as yellow notices that never block, and the impact box; "Save" sends the same body. Say on the confirm step that saving emails the owners of the affected companies. Show the 400, 403, 409 and 422 texts as sent.
+3. **Minimum wage list and history (P1-17):** a "Late notice" tag from `lateNotice`, the `reason`, and on a late notice the rate it replaced (`replacesRateId`). "Switch off" only on an ACTIVE rate whose date is after today, with a confirm (the companies told get a "withdrawn" email); no "Switch on" on an INACTIVE rate. Bulk status: show each `failures[].reason` next to its row.
+4. **Statutory (P2) and Payroll Settings (P4) previews (P1-5):** an impact box from `impact`: the scope, the counts on `countedOn`, the top companies, `statutoryMoney` on a statutory change (with `notEstimated`), `alreadyCredited.text` on a late notice, and the notes. When `companiesNotified` is true, say on the confirm step that saving emails the owner of each company counted, and that cancelling a future change emails a "withdrawn" notice. Show the figures as sent: never add them up.
+5. **Change notices (P1-18, new, read-only):** a list with the two filters, newest first: the title, the notice kind, "Late government notice" when `lateNotice` is true, the date, the status, `companiesNotified` and `lastSummary`. A row opens the detail with `recipients[]`, only for an admin who also has `company.view` (the detail shows the owners' emails; 403 otherwise). No action buttons: the server sends, reminds and retries by itself.
+
+**On Azure dev, once V87 and V88 are deployed there:**
+- V87 adds three columns to the minimum wage rates, with three CHECKs: every existing rate reads `lateNotice: false`, with no `reason` and no `replacesRateId`. V88 adds the two change-notice tables and the email template `PAYROLL_CHANGE_NOTICE`. Neither changes an existing row.
+- **The emails are real.** Every statutory save or cancel, every save or cancel of a setting that tells companies, and every minimum wage save or switch-off emails the owners of the test companies with running vacancies, through the real mail provider (ZeptoMail). Make such changes there only when that is meant, and check the change-notices list for who was told.
+- The reminder job runs every day at 09:00 India time. Changes saved before the deploy told nobody, so they get no reminder, and cancelling one emails nobody.
+- The notices need no new Azure setting: the switch `ATW_CHANGE_NOTICES_ENABLED` is on unless set to false (the change notices rule above).
+- From the deploy, the current minimum wage screen gets a 422 for a rate dated today or earlier, for switching a rate back on, and for switching off a rate that has started. Ship P1-17 with the deploy or soon after.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -455,6 +626,8 @@ What the current atw-admin (dev-test) hits on deploy day. Exact files and lines 
 Step 1i (V82) breaks the credits screen and month close once more: the list of its changes is in §1.8.
 
 Step 2a-2 (V84) removes and renames nothing. Its new codes show blank, or throw in a filter, until the label maps have them: the subject `CORRECTION` and four anomaly types (§1.9).
+
+Step 2d (V87, V88; built and tested 26 Dec 2026, not yet on Azure dev) removes and renames nothing either, but from its deploy the current minimum wage screen gets 422 for a rate dated today or earlier, for switching a rate back on and for switching off a rate that has started, and bulk status lists those ids in `failures` (§1.12).
 
 ---
 
@@ -1340,6 +1513,7 @@ How the old statutory mapping is replaced:
   - `rounding`.
 - Returns `{categoryId, categoryCode, categoryName, version, warnings[]}`.
 - **Errors:** the field shape is checked first. A missing `reason`, `effectiveFrom` or row `name`, a text over its length, more than 50 rows, or a `ratePercent` with more than 4 decimals gives 400 "Request validation failed". The rules give 422 with `fieldErrors` (for example `rows[2].ratePercent`, or `wageLimit` missing with WAGE_LIMIT). Non-blocking warnings come back in `warnings`.
+- **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), a moment after the save the owner of each company with a running vacancy the change reaches is emailed, a late notice too. The email shows the version's `reason` (usually the government notification). The response doesn't change; the change-notices list shows who was told.
 - **Since step 2a-3, a late notice** (`lateNotice: true`) gets one of three warnings saying what payroll does with the credits already made (texts in §1.10), the same on the preview (A-23). Saving one starts payroll's arrears pass right after it commits: show the warnings as sent, and offer a link to the late-notices list (§7.2).
 
 ```json
@@ -1359,10 +1533,12 @@ How the old statutory mapping is replaced:
 - Returns `{changes[], warnings[], sample}`.
   - `changes[]` and `warnings[]` are texts.
   - `sample` is `{monthlyBase, rows[{componentId, name, paidByBefore, paidByAfter, amountBefore, amountAfter}], workerDeductionBefore, workerDeductionAfter, companyCostBefore, companyCostAfter, notes[]}`.
+  - **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), also `impact`: the running vacancies, workers and companies the change reaches, the top 10 companies, `statutoryMoney` (a monthly estimate from last full month's credits) and, for a late notice, `alreadyCredited`. `companiesNotified` is always true here.
 - It gives the same 422s as A-22.
 
 **A-24, cancel a future version.**
 - The version is kept, as CANCELLED. Returns the A-22 shape.
+- **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), the companies emailed about the version get a "withdrawn" email a moment later.
 - **Errors:**
   - 422 when the version is already in force, or is the category's only version.
   - 404 for an unknown version.
@@ -1606,6 +1782,7 @@ Enum values used on these screens:
   - `reason` is required, at most 500 characters.
 - Returns `{setting, message, warnings[]}`, for example the message "Normal working-day hours changes to 9 hours from 01-Jan-2027. Until then the current value stays."
   - Since step 1h-4, `warnings[]` can hold the overtime warning described under A-45. It never blocks: the change is saved.
+- **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), a moment after the save the owner of each company with a running vacancy the setting reaches is emailed. Not for the 8 settings that reach no vacancy: their preview says `companiesNotified: false`. The email doesn't show the change's `reason`: it is internal, kept for the audit trail. The response doesn't change.
 - **Errors:** 422 with `fieldErrors`. The cases are:
   - a value outside its limits;
   - a second change on the same date;
@@ -1620,6 +1797,7 @@ Enum values used on these screens:
 - The same body; `reason` is not needed. It saves nothing.
 - Returns `{key, effectiveFrom, valueBefore, displayBefore, valueAfter, displayAfter, text, warnings[]}`. `text` includes a worked example for Month days and Cancellation.
   - **Since step 2b** (§1.11), when the new Month days value is Fixed, `text` ends with "Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production." It used to end with "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2)." A change back to Calendar has no note. Show `text` as sent.
+- **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), also `impact`: the running vacancies the setting reaches (`scope` says which), their workers and companies, the top 10 companies, and `companiesNotified` (whether saving emails those companies). No money: `text` keeps the worked examples.
 - **`warnings[]`** (new in step 1h-4) is always present and usually empty. It lists what saving would warn about; A-44 returns the same texts after the save. Show them as yellow notices on the preview step and after the save, and never disable Save for them.
   - Today there is one warning. It appears when lowering the Forgotten check-out cut-off (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`), or raising the Earliest check-in (`EARLIEST_CHECK_IN_HOURS`: more hours before the shift start), would leave PUBLISHED vacancies that allow overtime, and still run then, unable to record it: their overtime "starts after" hours no longer fall inside the check-out window (§11.6).
   - It names only the vacancies whose overtime could be recorded before the change and can't after it: up to 10 codes, then "and K more". The company's grace and later scheduled changes of either setting are not counted.
@@ -1628,6 +1806,7 @@ Enum values used on these screens:
 
 **A-46, cancel a future change.**
 - The change is kept, as CANCELLED. Returns `{setting, message, warnings[]}`.
+- **Since step 2d** (§1.12; built and tested 26 Dec 2026, not yet on Azure dev), the companies emailed about the change get a "withdrawn" email a moment later.
 - **Errors:**
   - 404 "Payroll setting change not found".
   - 422 "This change was already cancelled."
@@ -1995,14 +2174,14 @@ Every error uses the envelope from §1.4.
 | `MALFORMED_REQUEST` | 400 | The body is missing or can't be parsed: "Request body is missing or malformed". This includes an unknown enum value inside the JSON body, and a plain `boolean` or `integer` field left out of the body, which Swagger may not list as required (for example `lunchPaid` in the cost preview and the vacancy form): always send those fields. |
 | `UNAUTHENTICATED` | 401 | Not signed in: "Authentication is required" |
 | `UNAUTHORIZED` | 401 | Raised by the auth flows (unchanged) |
-| `ACCESS_DENIED` | 403 | A missing permission; a non-Super Admin on a Super Admin endpoint; or a deduction type with `needsApproval: false` without a Super Admin. The message is always "You do not have permission to perform this action". |
+| `ACCESS_DENIED` | 403 | A missing permission; a non-Super Admin on a Super Admin endpoint; a deduction type with `needsApproval: false` without a Super Admin; or, since step 2d, a minimum wage create or preview with `lateNotice: true` without a Super Admin (§1.12). The message is always "You do not have permission to perform this action". |
 | `MUST_CHANGE_PASSWORD` | 403 | A forced password change is pending (unchanged) |
 | `RESOURCE_NOT_FOUND` | 404 | An unknown record, for example "Deduction type not found", "This Pay Structure has no draft. Start one first.", "Designation switch change not found", "Payroll setting change not found", or no pay terms (A-10) |
 | `NOT_FOUND` | 404 | An unknown endpoint: "No such endpoint". This includes the removed ones (see the note below). |
 | `METHOD_NOT_ALLOWED` | 405 | "HTTP method not supported for this endpoint" |
-| `CONFLICT` | 409 | A duplicate ("This conflicts with an existing record ..."), an optimistic lock ("This record was changed by someone else just now - please refresh and try again"), or a stale Pay Structure `expectedRevision` or a second draft. **New in step 2a-2:** a correction submitted or approved after its amounts changed: "The amounts changed since they were reviewed (the month was released, or another change reached this day). Review the correction again." (§1.9) |
+| `CONFLICT` | 409 | A duplicate ("This conflicts with an existing record ..."), an optimistic lock ("This record was changed by someone else just now - please refresh and try again"), or a stale Pay Structure `expectedRevision` or a second draft. **New in step 2a-2:** a correction submitted or approved after its amounts changed: "The amounts changed since they were reviewed (the month was released, or another change reached this day). Review the correction again." (§1.9) **Since step 2d:** a normal minimum wage on the date of an ACTIVE rate has a new text (§1.12). |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | "Content-Type must be application/json" |
-| `BUSINESS_RULE_VIOLATION` | 422 | A business rule refused the request. **It can now carry `fieldErrors`**: one entry per problem, and `field` may be left out. Used by vacancy `payValues`, `overtimeAllowed` and publish; Statutory; Pay Structures; Settings; designation switches; and deduction types. With several problems, the message is "The change has N problems. Fix them and try again." (or the vacancy wording in §4.2). |
+| `BUSINESS_RULE_VIOLATION` | 422 | A business rule refused the request. **It can now carry `fieldErrors`**: one entry per problem, and `field` may be left out. Used by vacancy `payValues`, `overtimeAllowed` and publish; Statutory; Pay Structures; Settings; designation switches; and deduction types. Since step 2d, also the minimum wage date and status rules, without `fieldErrors` (§1.12). With several problems, the message is "The change has N problems. Fix them and try again." (or the vacancy wording in §4.2). |
 | `DAY_CREDITED` | 422 | **New.** The day is credited to payroll, so its attendance is locked (§9.2) |
 | `CHECK_IN_CLOSED` | 422 | **New.** A check-in outside every shift's check-in window. Nothing is saved. |
 | `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time (also once the hourly job has flagged the day, while that flag waits for a decision), or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
@@ -2048,6 +2227,7 @@ How to handle errors:
 - Step 2a-2 adds no code: correction requests reuse `attendance.manual_entry` (the maker) and `attendance.approve` (the checker), and the corrections list reuses `payroll.view_credits` (§10.2).
 - Step 2a-3 adds no code: the late-notices list reuses `payroll.view_credits` (§10.2).
 - Step 2b adds no code: the month-end adjustments show on the credits screens (`payroll.view_credits`) and the reports (`payroll.view_reports`), and the Month days preview stays Super Admin only.
+- Step 2d adds no code: the minimum-wage preview reuses `minimum_wage.create`, the change-notices list reuses `payroll.setup_view`, and a change notice's detail, which shows the owners' emails, needs `payroll.setup_view` and `company.view` (§10.2). A minimum wage late notice also needs a Super Admin (§10.3).
 
 ### 10.2 Endpoint to permission
 
@@ -2065,7 +2245,10 @@ How to handle errors:
 | Vacancy | Assign; remove | `vacancy_application.assign`; `vacancy_application.remove` |
 | Masterdata | Designations; skill categories; worker filter options | `designation.*`; `skill_category.*`; `workers.view` (unchanged) |
 | Masterdata | Designation statutory switches GET (A-12) | `payroll.setup_view` |
+| Masterdata | Minimum wage reads; create and the new preview (step 2d, §1.12); status and bulk status | `minimum_wage.view`; `minimum_wage.create`; `minimum_wage.toggle_status` (unchanged codes). A late notice also needs a Super Admin. |
 | Payroll Setup | Statutory reads (A-19, A-20); Pay Structure reads (A-25 to A-28) and Try it (A-41); settings reads (A-42, A-43) | `payroll.setup_view` |
+| Payroll Setup | Change-notices list (step 2d, §1.12) | `payroll.setup_view` |
+| Payroll Setup | Change-notice detail (step 2d, §1.12; it shows the owners' emails) | `payroll.setup_view` AND `company.view` |
 | Payroll Setup | Deduction types list (A-15) | `payroll.deduction_type_manage` OR `deduction.view` OR `deduction.create` |
 | Payroll Setup | Deduction types add, edit, status (A-16 to A-18) | `payroll.deduction_type_manage`. Choosing `needsApproval: false` also needs a Super Admin. |
 | Payroll | Retry now (C-33) | `payroll.run_sweep` |
@@ -2087,6 +2270,7 @@ These endpoints check for a Super Admin, not a permission code. A role can't gra
 - A-29 to A-40: every Pay Structure draft write, validate, activation check and activate.
 - A-44 to A-46: settings change, preview and cancel.
 - `POST /admin/uniform/settings` and `POST /admin/uniform/settings/{id}/status` (unchanged).
+- Since step 2d (§1.12): a minimum wage create or preview with `lateNotice: true`. The call itself needs `minimum_wage.create`; the late notice also needs a Super Admin.
 
 Everyone else gets 403 `ACCESS_DENIED`. Hide or disable these buttons for anyone who is not a Super Admin.
 
@@ -2309,6 +2493,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 | Attendance corrections (V84, step 2a-2) | New columns on attendance decisions (for the CORRECTION subject: the reason, the corrected and prior facts, the maker's preview), on correction headers (`changeSummary`) and on anomalies (`periodMonth`). They are empty on every existing row |
 | Late-notice arrears (V85, step 2a-3) | New: the notice column on correction headers and on anomalies, the ARREARS line kind, and the late notices' progress table. They are empty on every existing row; no existing value changes |
 | Month-end adjustment (V86, step 2b; on Azure dev since 26 Dec 2026, revision 0000085) | New: the MONTH_END_ADJUSTMENT credit type and its checks, and the adjustment number column (`adjustment_seq`, empty on every existing row). No existing value changes, and no month walked before V86 gets an adjustment (no backfill) |
+| Minimum wage date rules and change notices (V87, V88, step 2d; not yet on Azure dev) | V87: three new columns on the minimum wage rates (`lateNotice` false, no `reason`, no `replacesRateId` on every existing rate), with their checks. V88: the two change-notice tables (empty) and the email template `PAYROLL_CHANGE_NOTICE`. No existing value changes |
 
 **Right after the deploy:**
 1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`), or everyone waits for the first nightly run at 01:00 (step 1h-4), which runs the same walk. It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
@@ -2319,6 +2504,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 6. After the V84 deploy, nothing is corrected until an admin submits a correction request. From the first night, the nightly job's new "Month net" step checks the open MONTH_NET_NEGATIVE anomalies and the worker-months with a credit created or changed in the last 2 days (§1.9).
 7. After the V85 deploy of 26 Dec 2026, nothing is posted until a Super Admin saves a late notice. From the first night, the nightly job's new "Arrears" step picks up any late notice saved before V85, and every notice not finished (§1.10).
 8. Since the V86 deploy (26 Dec 2026, revision 0000085), nothing is posted while Month days is Calendar (as seeded). An adjustment appears only once a Super Admin has scheduled Fixed (from a coming 1st) and a Salary month under Fixed has ended and been walked (§1.11).
+9. After the V87 and V88 deploy (not yet on Azure dev), nobody is emailed until a change is saved or cancelled. From then on, every statutory save or cancel, every save or cancel of a setting that tells companies, and every minimum wage save or switch-off emails the owners of the test companies with running vacancies, for real (§1.12), unless the change-notice switch is set off (`ATW_CHANGE_NOTICES_ENABLED=false`; it is on by default, so Azure dev needs no new setting). Changes saved before the deploy told nobody: they get no reminder, and cancelling one emails nobody.
 
 Azure keeps 7 days of automatic database backups.
 
@@ -2427,3 +2613,7 @@ Azure keeps 7 days of automatic database backups.
 - **Late-notice arrears (step 2a-3):**
   - `GET /admin/payroll/late-notices`: the late-notices list (§7.2).
 - **Fixed-mode month-end adjustment (step 2b, on Azure dev since 26 Dec 2026, revision 0000085):** no new endpoint. It changes C-34, C-35, C-38, C-40, C-41 and the A-45 preview text (§1.11).
+- **Impact previews, change notices and the minimum-wage date rules (step 2d; built and tested 26 Dec 2026, not yet on Azure dev):**
+  - `POST /admin/masterdata/minimum-wage-rates/preview`: the minimum-wage preview (§1.12).
+  - `GET /admin/payroll/change-notices` and `GET /admin/payroll/change-notices/{id}`: the change-notices list and detail; the detail also needs `company.view` (§1.12).
+  - It also changes A-23 and A-45 (the `impact` block), and the minimum wage create, status and bulk status calls and the rate's fields (§1.12).

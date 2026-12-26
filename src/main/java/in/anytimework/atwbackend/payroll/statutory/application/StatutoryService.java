@@ -1,5 +1,9 @@
 package in.anytimework.atwbackend.payroll.statutory.application;
 
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactService;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategory;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryRepository;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryVersion;
@@ -51,6 +55,13 @@ import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryF
  * with the version it replaces ({@link LateNoticeComparison}), so the warning says whether credits already made get
  * automatic arrears. Saving one publishes {@link StatutoryLateNoticeSavedEvent} in the same transaction; payroll posts
  * the arrears after it commits.</p>
+ *
+ * <p><b>Impact and notices to companies</b> (step 2d): the preview also says who and what the change touches
+ * ({@link ChangeImpactService#statutoryPreview}: the running vacancies, workers and companies it reaches, its monthly
+ * money from last month's credits, and for a late notice the credits already made). Every saved change, future or late,
+ * publishes {@link PayrollChangeSavedEvent} and every cancelled one {@link PayrollChangeWithdrawnEvent}, in the same
+ * transaction; payroll's change notices email the companies after it commits. A new category publishes nothing: it
+ * starts off in every Pay Structure, so it reaches no vacancy yet.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -71,17 +82,20 @@ public class StatutoryService {
     private final StatutoryComponentRepository components;
     private final StatutoryComponentRateRepository rates;
     private final StatutoryVersionViews versionViews;
+    private final ChangeImpactService impacts;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public StatutoryService(StatutoryCategoryRepository categories, StatutoryCategoryVersionRepository versions,
                             StatutoryComponentRepository components, StatutoryComponentRateRepository rates,
-                            StatutoryVersionViews versionViews, ApplicationEventPublisher events, Clock clock) {
+                            StatutoryVersionViews versionViews, ChangeImpactService impacts,
+                            ApplicationEventPublisher events, Clock clock) {
         this.categories = categories;
         this.versions = versions;
         this.components = components;
         this.rates = rates;
         this.versionViews = versionViews;
+        this.impacts = impacts;
         this.events = events;
         this.clock = clock;
     }
@@ -127,7 +141,8 @@ public class StatutoryService {
 
     /**
      * The impact preview of a change (plan §4.2): runs the same checks as the save (a problem gives 422), then lists
-     * what changes and works out each row on a sample monthly base. Saves nothing.
+     * what changes, works out each row on a sample monthly base, and says who and what the change touches
+     * ({@link ChangeImpactService#statutoryPreview}, step 2d). Saves nothing.
      */
     public StatutoryPreviewView preview(UUID categoryId, StatutoryProposal proposal, BigDecimal sampleMonthlyBase) {
         BigDecimal base = sampleMonthlyBase != null ? sampleMonthlyBase : DEFAULT_SAMPLE_BASE;
@@ -140,7 +155,9 @@ public class StatutoryService {
         return new StatutoryPreviewView(
                 StatutoryChangeDescriber.describe(evaluation.previous(), proposal.snapshot()),
                 evaluation.warnings(),
-                StatutorySample.compute(evaluation.previous(), proposal.snapshot(), base));
+                StatutorySample.compute(evaluation.previous(), proposal.snapshot(), base),
+                impacts.statutoryPreview(categoryId, evaluation.previous(), proposal.snapshot(),
+                        proposal.effectiveFrom(), proposal.lateNotice()));
     }
 
     // ================================================================================================== writes
@@ -186,7 +203,9 @@ public class StatutoryService {
     /**
      * "Change from a date": a new version of the whole category (rules + every row). A late notice also publishes
      * {@link StatutoryLateNoticeSavedEvent} in this transaction, so payroll posts its arrears once the save commits
-     * (step 2a-3, plan §18 AT-5); a save that rolls back publishes nothing.
+     * (step 2a-3, plan §18 AT-5). Every save, future or late, publishes {@link PayrollChangeSavedEvent} in this
+     * transaction too, so the affected companies are emailed once it commits (step 2d). A save that rolls back
+     * publishes nothing.
      */
     @Transactional
     public StatutoryChangeResult changeFromDate(UUID categoryId, StatutoryProposal proposal) {
@@ -199,10 +218,15 @@ public class StatutoryService {
         if (proposal.lateNotice()) {
             events.publishEvent(new StatutoryLateNoticeSavedEvent(version.getId()));
         }
+        events.publishEvent(new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, version.getId()));
         return changeResult(category, version, evaluation.warnings());
     }
 
-    /** Cancels a change whose date is still ahead. A version in force can only be replaced by a newer change. */
+    /**
+     * Cancels a change whose date is still ahead. A version in force can only be replaced by a newer change. Publishes
+     * {@link PayrollChangeWithdrawnEvent} in this transaction, so the companies told about the change hear that it is
+     * withdrawn once the cancel commits (step 2d).
+     */
     @Transactional
     public StatutoryChangeResult cancelFutureVersion(UUID categoryId, UUID versionId) {
         categories.acquireWriteLock(WRITE_LOCK_KEY);
@@ -228,6 +252,7 @@ public class StatutoryService {
                 .toList();
         version.cancel();
         versions.save(version);
+        events.publishEvent(new PayrollChangeWithdrawnEvent(ChangeSourceKind.STATUTORY_VERSION, version.getId()));
         return changeResult(category, version, warnings);
     }
 

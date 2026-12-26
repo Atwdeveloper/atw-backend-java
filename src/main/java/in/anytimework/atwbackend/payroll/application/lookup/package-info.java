@@ -37,6 +37,10 @@
  *   <li><b>Vacancy pay terms and quote</b> ({@link VacancyPayTermsService}, {@link VacancyPayFacts},
  *       {@link VacancyPayValue}, {@link VacancyPayQuote}): checking a vacancy's pay values, the cost box quote, and
  *       locking the pay terms at publish (step 1e, plan §8.2 flow 4).</li>
+ *   <li><b>Running vacancies</b> ({@link RunningVacancyLookup}): the published vacancies still running on or after a
+ *       date, with the workers assigned to them now, and the quote facts of each, for the change impact previews and
+ *       the change notices (step 2d). A separated interface, like {@link PublishedOvertimeVacancyLookup}: payroll
+ *       declares it and the vacancy module implements it, because payroll never reads vacancies itself.</li>
  *   <li><b>Designation statutory switches</b> ({@link DesignationStatutoryLookup},
  *       {@link DesignationStatutorySwitches}): the statutory categories a designation has switched off on a
  *       date.</li>

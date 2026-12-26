@@ -26,7 +26,8 @@ public record ScheduleSettingChangeRequest(
         @Schema(description = "From this date (a future date; Month days only from the 1st of a month).",
                 example = "2027-01-01")
         LocalDate effectiveFrom,
-        @Schema(description = "Why (required to save; the preview doesn't need it).",
+        @Schema(description = "Why (required to save; the preview doesn't need it). Kept for the audit trail; not sent "
+                + "to companies.",
                 example = "Factories moved to 9-hour shifts")
         @Size(max = 500) String reason) {
 }
