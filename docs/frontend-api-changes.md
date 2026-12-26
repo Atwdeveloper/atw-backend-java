@@ -1,11 +1,12 @@
-# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V84)
+# Frontend API changes: Azure dev before the deploy (V66) to the payroll redesign deploy (V80, then V81 to V85)
 
-This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. For each change it says what the frontend must change, remove or add.
+This is the API change guide for the atw-admin (Next.js) team. It lists every admin API change between what Azure dev ran before the payroll redesign deploy (V66) and the redesign itself. Azure dev runs the redesign (V80) since the deploy of 24 Dec 2026, and step 1h-4, the background jobs (V81), since the same day. Step 1i, Salary money Pending and Released (V82), runs there since 25 Dec 2026. Step 2a-1, the payroll correction engine (V83), adds no endpoint or field. Step 2a-2, attendance corrections (V84), runs there since 25 Dec 2026 too. Step 2a-3, late-notice arrears (V85), is built in step 2a-3 (V85), not yet on Azure dev. For each change it says what the frontend must change, remove or add.
 
 - Written on 23 Dec 2026 from the backend code on `feature-rahul` (HEAD 31e4a19).
 - Updated on 24 Dec 2026 for step 1h-4, the background jobs (V81). What it changes for the frontend is in §1.7.
 - Updated on 24 Dec 2026 for step 1i, Salary money Pending and Released (V82). What it changes for the frontend is in §1.8: **it breaks the credits screen and the month close screen**, so release those changes as soon as you can (V82 runs on Azure dev since 25 Dec 2026).
 - Updated on 25 Dec 2026 for step 2a-2, attendance corrections (V84, on top of step 2a-1's V83). What it changes for the frontend is in §1.9: **a credited day can now be corrected through a correction request**, with 4 new endpoints, new fields on the approvals queue, the credit detail and the pay slip, and new codes. V84 runs on Azure dev since 25 Dec 2026, ahead of the atw-admin changes: ship them soon.
+- Updated on 26 Dec 2026 for step 2a-3, late-notice arrears (V85). What it changes for the frontend is in §1.10: **a late government notice's arrears are posted as correction credits**, with 1 new endpoint (the late-notices list), a `source` filter on the corrections list, and new fields and codes. Built in step 2a-3 (V85), not yet on Azure dev; the late-notices view has no mockup yet.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -51,8 +52,9 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 1i, Salary money Pending and Released (§1.8) | `feature-rahul` | Flyway V82 |
 | Then: step 2a-1, the payroll correction engine (no new endpoint or field) | `feature-rahul` | Flyway V83 |
 | Then: step 2a-2, attendance corrections (§1.9) | `feature-rahul` | Flyway V84 |
+| Then: step 2a-3, late-notice arrears (§1.10; built, not yet on Azure dev) | `feature-rahul` | Flyway V85 |
 
-- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9).
+- **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) is built in step 2a-3 (V85), not yet on Azure dev: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
 - Release them as soon as they are ready. The old and new APIs can't run side by side, so until then the current atw-admin hits the breaks in §2.
 - Azure dev host: `https://ca-atw-be-dev-si-01.mangocliff-a44a4caf.southindia.azurecontainerapps.io`.
@@ -80,6 +82,8 @@ The admin API grows from 248 to 266 endpoints:
 Step 1i (V82) adds 2 more endpoints, so the admin API has 268: the month overview and "Release all" (§1.8, §7.5).
 
 Step 2a-2 (V84) adds 4 more, so the admin API has 272: the correction preview, the correction submit, the checker's correction preview (§3.4) and the corrections list (§7.2); see §1.9. Step 2a-1 (V83) adds none.
+
+Step 2a-3 (V85) adds 1 more, so the admin API has 273: the late-notices list (§7.2); see §1.10.
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -132,11 +136,11 @@ These don't exist yet. Build none of them: no button, menu item or placeholder (
 - **Phase 2:**
   - moving or breaking a vacancy's pay-terms lock;
   - statutory impact counts and notices;
-  - arrears for a late statutory notice (now step 2a-3) and payslip rounding lines;
+  - payslip rounding lines;
   - the festival calendar (`FESTIVAL_WORK` credits).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3: built in step 2a-3 (V85), not yet on Azure dev (§1.10).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -178,7 +182,7 @@ No endpoint was added, removed or renamed, and no request body changed. The resp
    - Pay never waited for it: the close-out already treats a pending leave like an approved one.
 6. **Retry now is optional.** `POST /admin/payroll/credits/sweep` (C-33) keeps its path, permission, request and response. The nightly job runs the same walk at 01:00, so nobody has to press it every day. Keep the "Retry now" button as an optional action for an admin who wants the credits sooner, for example right after fixing a missing setting (§7.1).
 
-Step 1i (§1.8) adds one more step to the nightly job: from billing day, it releases last month's Salary pay for every company that hasn't released it. *(Step 2a-2 adds a fifth step, "Month net", §1.9.)* The jobs never fully close a month: that stays manual (§7.5). Where a mockup still marks one of the items above "Coming later (1h-4)", it is built now. On Azure dev, the first nightly run after the step 1h-4 deploy approves the attendance requests still pending from November 2026 or earlier, and silently approves the pending leave dated up to the day before (§12).
+Step 1i (§1.8) adds one more step to the nightly job: from billing day, it releases last month's Salary pay for every company that hasn't released it. *(Step 2a-2 adds a fifth step, "Month net", §1.9, and step 2a-3 a sixth and last, "Arrears", §1.10.)* The jobs never fully close a month: that stays manual (§7.5). Where a mockup still marks one of the items above "Coming later (1h-4)", it is built now. On Azure dev, the first nightly run after the step 1h-4 deploy approves the attendance requests still pending from November 2026 or earlier, and silently approves the pending leave dated up to the day before (§12).
 
 ### 1.8 Step 1i (V82): Salary money Pending and Released
 
@@ -250,7 +254,7 @@ Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to p
 - **Billing day never approves a correction**, and bulk approve refuses it. It waits for an admin, and shows as overdue after 24 hours like any decision.
 - A correction to an unexcused absence counts like any absence: it can end the assignment by the auto-exit rule.
 - **Pay taken back.** A RELEASED correction whose net is below zero is "to recover" (`toRecover: true`): pay already released that is owed back. It is already inside the released totals, and no money moves until the wallet exists. When a worker's payable net for a payroll month goes below zero, a `MONTH_NET_NEGATIVE` anomaly opens. It resolves by itself once the month's net is back at zero or more.
-- Arrears for a late statutory notice are not built: they come in step 2a-3. Until then, a day whose statutory rules changed after it was paid can't be corrected.
+- Arrears for a late statutory notice are not built: they come in step 2a-3. Until then, a day whose statutory rules changed after it was paid can't be corrected. *(Since step 2a-3, §1.10: arrears are built, and such a day is corrected under the law it was last priced under.)*
 
 **Before and after:**
 
@@ -302,6 +306,64 @@ Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to p
 - The new endpoints answer only once the new revision serves: reload after the deploy.
 - Nothing is corrected until an admin submits a correction request. The maker and the checker are two different admins, unless the submit self-approves (above).
 - From the first night after the deploy, the nightly job runs the "Month net" step.
+
+### 1.10 Step 2a-3 (V85): late-notice arrears
+
+Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government notice. **Built in step 2a-3 (V85), not yet on Azure dev.** Build against this section; the new endpoint and fields answer on Azure dev only once V85 is deployed there.
+
+**It removes and renames nothing.** It adds 1 endpoint (the late-notices list), a filter on the corrections list, and fields and codes on the credit detail, the corrections list and the anomalies. Add the new codes to every label map that looks a code up (atw-admin P0-4): the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind `ARREARS`, the correction sources `ATTENDANCE` and `LATE_NOTICE`, and the late-notice statuses `NOT_STARTED`, `PENDING`, `DONE` and `NOT_AUTOMATIC`.
+
+**The rule** (spec §0.4; plan `docs/payroll-redesign-plan.md` §18 AT-1 to AT-31 and AS-22, Example 9):
+- A **late notice** is a statutory change saved with `lateNotice: true` for a date that has already started (A-22), for example Employee ESIC 0.75% → 1.00% from 1 April, saved on 20 May. A saved credit is never worked out again, so the credits already made for those dates still carry the old rate.
+- When the notice **only changes rates**, each of those credits gets one **arrears correction**: a CORRECTION credit pointing at it (`correctsCreditId`), with one statutory line per changed row, `lineKind` ARREARS, `baseAmount` 0 and `amount` = the base the credit saved for that row × (new rate − old rate) ÷ 100, of either sign. It has no earning lines and no deductions, so its gross is 0. A second notice adds only its own change.
+- It is paid in the first month that isn't released, with any correction's money state: HELD with an unpaid trial's held credit (it moves with the trial), Daily, Hourly and Piece Rate RELEASED at once, Salary PENDING (RELEASED after the exit). A RELEASED one whose net is below zero is "to recover". A FORFEITED credit gets none.
+- Payroll posts them **in the background right after the save** (a moment later, not in the save's response) and checks again **every night** (the nightly job's new sixth and last step, "Arrears"). Running it again posts nothing new.
+- A notice that changes **more than rates** (a ceiling, who is eligible, the wage limit, the 50% rule, Paid by, a row added, removed or switched off, an age rule, rounding) gets no automatic arrears: it is NOT_AUTOMATIC with the reasons, and staff settle what the credits owe by hand. A notice that changes only names or report fields changes no money. A new category's back-dated first version changes nothing (it starts OFF everywhere).
+- A credit with a line that isn't exactly base × rate (capped at a ceiling, moved at an age or cut by an earlier correction), or whose saved calculation can't be read, gets no arrears on any of its rows and one ARREARS_NOT_AUTOMATIC anomaly for staff (once per notice and credit, even after it was resolved).
+- The day's arrears share one correction header: `source` LATE_NOTICE, with the notice's `statutoryCategoryVersionId`, and no approval, maker or checker (payroll posts it).
+- **Attendance corrections:** a day whose statutory rules a late notice changed is no longer refused. It is priced under the law the day was last priced under (the notice's, once its arrears are posted).
+
+**Before and after:**
+
+| What | Before (V84) | After (V85) |
+|---|---|---|
+| Saving a late notice (A-22) | Saved the version. Warning: "Back-dated change (late government notice): credits already made from <date> will be corrected with arrears lines, which arrive in Phase 2." The credits already made kept the old rate | Payroll posts the arrears right after the save and checks every night. The warning is one of three new texts (below); the preview (A-23) gives the same one |
+| New endpoint | None | `GET /admin/payroll/late-notices` (`payroll.view_credits`): each notice's status, rate changes, what was posted and its last run (§7.2) |
+| Corrections list (`GET /admin/payroll/corrections`) | Every row was an attendance correction | New optional `source` filter (`ATTENDANCE` or `LATE_NOTICE`; a bad value gives 400). Rows add `source` and `statutoryCategoryVersionId`. A LATE_NOTICE row has no maker or checker (`requestedBy…` and `approvedBy…` left out, `selfApproved` false) |
+| Credit detail (C-35) `correction` | `{id, attendanceApprovalId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}` | `{id, source, attendanceApprovalId, statutoryCategoryVersionId, reason, …}`. A LATE_NOTICE record has `statutoryCategoryVersionId` and no `attendanceApprovalId`, maker or checker |
+| Statutory `lineKind` (C-35) | CALCULATED or CORRECTION | Adds ARREARS: `baseAmount` 0, the rate row and `ratePercent` of the notice, and a note with the working |
+| Pay slip (C-40) Corrections block | Attendance corrections only | Arrears too: `changeSummary` is the rate change, `grossChange` 0 |
+| ECR/ESIC (C-39) | A correction's differences count in the month it is paid | ARREARS amounts count the same way; they add no wages (base 0) |
+| Anomalies (C-36, C-37) | 9 types | 10: adds ARREARS_NOT_AUTOMATIC. The response adds `statutoryCategoryVersionId` (on that type only) |
+| Attendance correction (§3.4) of a day whose statutory rules a late notice changed | 422 "The statutory rules for <dd-MMM-yyyy> changed after the day was paid (a late government notice), so it can't be corrected until arrears for that notice exist." | Allowed. Only a day where a category started or stopped applying is refused, with a new text (below) |
+| The nightly job (01:00) | 5 steps | Adds a 6th and last, "Arrears": a pass for every late notice not finished |
+
+**The new server texts** (names, rates and dates change):
+- The late-notice warning on the save and the preview, one of (`<range>` is "from 01-Apr-2026", plus " to 30-Jun-2026" when a later version is saved):
+  - "Back-dated change (late government notice): credits already made <range> get arrears for the rate change (Employee ESIC 0.75% → 1.00%), one correction credit per credit, paid in the first month that isn't released. Payroll posts them right after you save and checks again every night."
+  - "Back-dated change (late government notice): only names or report fields change, so no credit already made changes."
+  - "Back-dated change (late government notice) that isn't only a rate change (the wage ceiling of Employee PF changed): payroll works out no arrears for credits already made <range>. Settle what they owe by hand (CA list item 16)."
+  - A new category's first version keeps its text: "Back-dated from <date> (late government notice). The new category starts OFF in every Pay Structure, so no credit already made changes."
+- The attendance correction refusal that replaces the old one, 422: "The statutory rules for <dd-MMM-yyyy> changed after the day was paid in a way a correction can't follow (a category started or stopped applying), so it can't be corrected."
+- ARREARS_NOT_AUTOMATIC `details`, one of:
+  - "The late government notice of 20-May-2026 for EPF (from 01-Apr-2026) changes rates, but this credit's Employee PF was capped at a ceiling, moved at an age or cut by an earlier correction, so no arrears were worked out automatically for any of this credit's rows: settle them by hand." (several rows: "Employee PF and Employer EPS were …")
+  - "The late government notice of <date> for <category> (from <date>) changes more than rates for this credit (<reasons>), so its arrears weren't worked out automatically: settle them by hand."
+  - "The late government notice of <date> for <category> (from <date>) can't be applied to this credit automatically: its saved calculation can't be read or doesn't match its statutory lines, so its arrears weren't worked out: settle them by hand."
+- An arrears line's `note`: "Arrears: ₹500.00 × (1.00% − 0.75%), late government notice of 20-May-2026". The header's `reason`: "Late government notice (ESIC from 01-Apr-2026): <the notice's reason>"; its `changeSummary`: "Arrears: Employee ESIC 0.75% → 1.00% from 01-Apr-2026".
+- The late-notices list: `notAutomaticReason` "Not only a rate change: <reasons>"; `lastSummary` like "42 day(s) posted (42 credit(s)), 0 line(s) not automatic, 0 failed.", "New category: no credit already made changes." or "Only names or report fields changed: no credit already made changes."; right after the save, a rate notice stays PENDING and its summary ends "The next nightly run checks once more for days credited while the notice was being saved."
+
+**What to build** (screens: [docs/payroll-ui-guide.md](payroll-ui-guide.md) S5c, S5b, S5, P2 and §7; files: [docs/frontend-atw-admin-changes.md](frontend-atw-admin-changes.md) §1.6). **The late-notices view has no mockup yet.**
+1. **Late notices (new, S5c):** a "Late notices" tab on the corrections screen **(recommendation)**. One row per notice: the category, the dates, the reason, who saved it and when, the status badge, the rate changes (old → new), `daysPosted`, `creditsPosted`, the two totals and the last run. On NOT_AUTOMATIC, show `notAutomaticReason` and "Settle by hand". A row opens the corrections list filtered to `source=LATE_NOTICE`. No action buttons: payroll runs the passes itself.
+2. **Corrections list (S5b):** a Source column and filter ("Attendance" / "Late notice"). On a LATE_NOTICE row show "Payroll (late notice)" where the maker and checker go.
+3. **Credit detail (S5):** the correction's source; on LATE_NOTICE, the notice (a link to the late-notices view) and no maker or checker; the label "Arrears" for the statutory `lineKind` ARREARS, with its `note`.
+4. **Statutory form (P2):** show the warnings as sent; after saving a late notice, offer a link to the late-notices view.
+5. **Anomalies:** a label for ARREARS_NOT_AUTOMATIC ("Arrears to settle by hand"), its `details`, and a link to the credit; it is resolved by hand like any other.
+6. **Attendance (S2):** nothing to build: the refusal text changes, and is shown as sent.
+
+**On Azure dev, once V85 is deployed there:**
+- V85 adds columns, CHECKs, a unique key, a unique index and a table, and widens a column. It changes no existing row.
+- The first nightly run picks up any late notice saved before V85. All Azure dev data is test data.
+- Nothing is posted until a Super Admin saves a late notice. Right after the save the late-notices view shows it PENDING (or already DONE / NOT_AUTOMATIC when it reads no credit: a new category, names or report fields only, or more than rates); the nightly pass finishes it.
 
 ---
 
@@ -747,7 +809,7 @@ What to do for C-6 to C-8:
      - "Overtime counts only from <n> minutes after the shift end; send 0 for none."
   10. 422 "<d MMM yyyy> has an overtime request waiting for a decision. Decide it first, then correct the day." The words name the waiting request: a manual entry, a forgotten check-out, a late arrival, a normal day, an overtime, a week-off work or a units request. A pending correction doesn't count: a new one replaces it.
   11. 422 "These are the day's current facts, so there is nothing to correct."
-  12. 422, payroll's own refusals. For example: "The statutory rules for <dd-MMM-yyyy> changed after the day was paid (a late government notice), so it can't be corrected until arrears for that notice exist."
+  12. 422, payroll's own refusals. For example: "The vacancy's pay terms for <dd-MMM-yyyy> changed after the day was paid, so it can't be corrected." Since step 2a-3 (§1.10) a day whose statutory rules a late notice changed is no longer refused; only one where a category started or stopped applying is: "The statutory rules for <dd-MMM-yyyy> changed after the day was paid in a way a correction can't follow (a category started or stopped applying), so it can't be corrected." The old text ("… so it can't be corrected until arrears for that notice exist.") is gone.
   - Before the 404, the server also checks that an admin is signed in: 422 "Only a signed-in admin can correct attendance." (not expected from the admin app).
 
 The preview of a Daily day whose check-in is corrected from 13:00 to 09:00 (trimmed):
@@ -1218,6 +1280,7 @@ How the old statutory mapping is replaced:
   - `rounding`.
 - Returns `{categoryId, categoryCode, categoryName, version, warnings[]}`.
 - **Errors:** the field shape is checked first. A missing `reason`, `effectiveFrom` or row `name`, a text over its length, more than 50 rows, or a `ratePercent` with more than 4 decimals gives 400 "Request validation failed". The rules give 422 with `fieldErrors` (for example `rows[2].ratePercent`, or `wageLimit` missing with WAGE_LIMIT). Non-blocking warnings come back in `warnings`.
+- **Since step 2a-3, a late notice** (`lateNotice: true`) gets one of three warnings saying what payroll does with the credits already made (texts in §1.10), the same on the preview (A-23). Saving one starts payroll's arrears pass right after it commits: show the warnings as sent, and offer a link to the late-notices list (§7.2).
 
 ```json
 {"effectiveFrom": "2027-04-01", "reason": "New ESIC rates notified", "categoryActive": true, "eligibilityRule": "WAGE_LIMIT", "wageLimit": 21000, "eligibilityPeriod": "HALF_YEAR", "applyFiftyPercentRule": true, "rows": [{"componentId": "5f000000-0000-0000-0000-000000000006", "name": "Employee ESIC", "paidBy": "WORKER", "reportField": "ESIC file: IP share", "active": true, "ratePercent": 0.75, "rounding": "UP"}, {"componentId": "5f000000-0000-0000-0000-000000000007", "name": "Employer ESIC", "paidBy": "COMPANY", "reportField": "ESIC file: employer share", "active": true, "ratePercent": 3.25, "rounding": "UP"}]}
@@ -1229,7 +1292,7 @@ How the old statutory mapping is replaced:
   - `name` is at most 100 characters.
   - `firstVersion` has the A-22 body shape. It must be active, with a future date unless `lateNotice` is true.
 - Returns the A-22 shape.
-- The new category starts **OFF** in every Pay Structure.
+- The new category starts **OFF** in every Pay Structure. A late-notice first version changes no credit already made (its warning says so); since step 2a-3 the late-notices list shows it DONE after the next nightly run.
 
 **A-23, preview.**
 - The body is the same as A-22. `sampleMonthlyBase` defaults to 10000. It saves nothing.
@@ -1654,34 +1717,47 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
     - `goesTo` is WALLET or FUND.
   - `statutory[]`: `{statutoryComponentId, statutoryComponentRateId, categoryCode, name, lineKind, paidBy, reportField, ratePercent, baseAmount, amount, note}`.
     - **New in step 2a-2:** `lineKind` is CALCULATED (worked out by the engine: every line of an original credit, never negative) or CORRECTION (a correction's change on that row, either sign). Every line saved before V83 is CALCULATED.
+    - **New in step 2a-3:** `lineKind` ARREARS, a late notice's rate change on that row (either sign): `baseAmount` is always 0, the rate row and `ratePercent` are the notice's, and `note` shows the working, e.g. "Arrears: ₹500.00 × (1.00% − 0.75%), late government notice of 20-May-2026". Label it "Arrears".
   - `deductions[]`: `{deductionId, deductionTypeId, deductionTypeName, amount, recurring, reason}`. The old `type` field is removed.
   - `snapshot`: the settings and facts the engine used (`settings`, `monthDays`, `facts`, `statutoryVersions`, `eligibility`, `structureNotes`). Show it as a collapsed, read-only JSON view for support, and build no logic on its inner keys. Its `facts` hold a part day's `minutesInShift` and `share` (§11.8).
 - **New in step 2a-2, the correction chain** (after `createdAt`; a field that doesn't apply is left out):
   - `payrollCorrectionId`: on a CORRECTION credit, the correction it was posted under (the corrections list's `payrollCorrectionId`).
   - `toRecover`: true for a RELEASED correction whose net is below zero: pay already released that is owed back. It is already inside the released totals, and no money moves until the wallet exists. Always false for a credit that isn't a correction.
-  - `correction` (CORRECTION only): the approval record, `{id, attendanceApprovalId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}`. `requestedBy` (the maker) and `approvedBy` (the checker) are actor objects; an admin no longer found shows as "Unknown admin".
+  - `correction` (CORRECTION only): the approval record, `{id, source, attendanceApprovalId, statutoryCategoryVersionId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}`. `requestedBy` (the maker) and `approvedBy` (the checker) are actor objects; an admin no longer found shows as "Unknown admin". **New in step 2a-3:** `source` is ATTENDANCE or LATE_NOTICE. A LATE_NOTICE record (a late notice's arrears, §1.10) has `statutoryCategoryVersionId` (the notice), the reason "Late government notice (<category> from <date>): <the notice's reason>" and the rate changes as `changeSummary`; it has no `attendanceApprovalId`, maker or checker, and `selfApproved` is false.
   - `original` (CORRECTION only): the credit it corrects, `{id, creditType, creditDate, payrollMonth, status, grossAmount, netAmount}`.
   - `corrections[]` (every other credit): the corrections posted against it, oldest first, each `{id, payrollCorrectionId, payrollMonth, status, grossAmount, netAmount, toRecover, createdAt}`. An empty list when none.
 - What to do: show the earnings, statutory rows and deductions as lists built from the data. Never recompute an amount. Since step 2a-2, show the chain: on a correction, its approval record and a link to `original`; on any other credit, its `corrections[]` with links, and "To recover" where `toRecover` is true.
 
 **New in step 2a-2: `GET /admin/payroll/corrections`** (`payroll.view_credits`): the posted corrections (§1.9).
-- Parameters: `companyId` and `month` (a payroll month, `yyyy-MM`), both optional; `page` and `size` (default 100, at most 500).
-- The order is fixed: newest `postedAt` first, then `payrollCorrectionId`, then `payrollMonth`. A `sort` is ignored. A bad `companyId` or `month` gives 400.
-- **Row** (`PayrollCorrectionRowResponse`), one per posted correction and payroll month: `{payrollCorrectionId, payrollMonth, companyId, vacancyApplicationId, workerId, workDate, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt, status, creditCount, grossChange, netChange, toRecover}`.
+- Parameters: `companyId` and `month` (a payroll month, `yyyy-MM`), both optional; since step 2a-3 also `source` (ATTENDANCE or LATE_NOTICE, optional: left out, both); `page` and `size` (default 100, at most 500).
+- The order is fixed: newest `postedAt` first, then `payrollCorrectionId`, then `payrollMonth`. A `sort` is ignored. A bad `companyId`, `month` or `source` gives 400.
+- **Row** (`PayrollCorrectionRowResponse`), one per posted correction and payroll month: `{payrollCorrectionId, source, statutoryCategoryVersionId, payrollMonth, companyId, vacancyApplicationId, workerId, workDate, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt, status, creditCount, grossChange, netChange, toRecover}`.
   - `status` is the status the row's credits share (a correction's credits of one month move together): PENDING or RELEASED are payable and on the pay slip; HELD waits for an unpaid trial's release; FORFEITED is never paid. Left out if mixed (never expected).
   - `workDate` is the corrected day. `changeSummary` says what changed (times in IST).
   - `requestedBy` (the maker) and `approvedBy` (the checker) are actor objects; an admin no longer found shows as "Unknown admin".
+  - **New in step 2a-3:** `source` is ATTENDANCE (an approved attendance correction) or LATE_NOTICE (a late notice's arrears, posted by payroll: one per notice, assignment and day). A LATE_NOTICE row has `statutoryCategoryVersionId` (the notice) and leaves the four admin fields out, with `selfApproved` false.
   - `creditCount`, `grossChange` and `netChange` sum the row's correction credits in any status (signed, 6 decimals).
   - `toRecover` is the net of the row's RELEASED credits that are below zero, as a positive amount (0 when none). It is already inside the released totals.
   - A correction whose credits are paid in two months has a row in each. A correction with no correction credits isn't listed: one that changed no money (for example of a forfeited day), or one that only made new pay payable (for example overtime the day had none of: it is paid as its own OVERTIME credit, on the credits list).
 - To see a row's credits, list the credits (C-34) with its `vacancyApplicationId`, `creditTypes=CORRECTION` and `creditDateFrom` = `creditDateTo` = its `workDate`. Open one for the chain (C-35).
+
+**New in step 2a-3: `GET /admin/payroll/late-notices`** (`payroll.view_credits`): every late government notice and what payroll did about it (§1.10). Built in step 2a-3 (V85), not yet on Azure dev.
+- No parameters; not paginated (a few a year). Newest saved first, then by id. An empty list when there is none. A cancelled notice isn't listed.
+- **Row** (`LateNoticeArrearsResponse`): `{statutoryCategoryVersionId, categoryId, categoryCode, categoryName, effectiveFrom, effectiveTo, reason, savedAt, savedBy, status, notAutomaticReason, rateChanges[], daysPosted, creditsPosted, workerStatutoryTotal, companyStatutoryTotal, lastRunAt, completedAt, lastSummary}`.
+  - `statutoryCategoryVersionId` is the notice (its statutory version, as on the history A-20); LATE_NOTICE corrections and ARREARS_NOT_AUTOMATIC anomalies carry the same id.
+  - `effectiveTo` is the day before the category's next live version; left out while open. `savedBy` is an actor object.
+  - `status`: NOT_STARTED (not picked up yet), PENDING (started, not finished: days to look at, the 10-minute settle time not over, or a failed day retried every night), DONE (every credit got its arrears, needed none, or was flagged for staff) or NOT_AUTOMATIC (it isn't only a rate change: settle by hand). `notAutomaticReason` (NOT_AUTOMATIC only): "Not only a rate change: <reasons>".
+  - `rateChanges[]`: `{componentId, name, paidBy, oldRatePercent, newRatePercent}`, in display order; also on a NOT_AUTOMATIC notice; empty for a new category.
+  - `daysPosted` (one correction per assignment and day) and `creditsPosted` (one per credit, FORFEITED not counted); `workerStatutoryTotal` and `companyStatutoryTotal` are the signed changes over those credits (6 decimals, 0.000000 when none).
+  - `lastRunAt`, `completedAt` (DONE or NOT_AUTOMATIC) and `lastSummary` (what the **last** pass did) are left out before the first pass. The nightly pass that finishes a notice usually finds nothing left, so show `daysPosted` and `creditsPosted` as the totals.
+- What to do: a read-only table (§1.10 "What to build"). A row links to the corrections list with `source=LATE_NOTICE`.
 
 ### 7.3 Anomalies
 
 **C-36 `GET /admin/payroll/anomalies`, C-37 `POST /admin/payroll/anomalies/{id}/resolve`** (`payroll.manage_anomalies`)
 - The `anomalyType` filter and the response add **MISSING_DOB**.
 - Its text: "No date of birth on file for this worker, so the statutory age rules (e.g. EPS stops at 58) used age 0."
-- All types: MISSING_UAN, MISSING_ESIC, MISSING_DOB, NEGATIVE_NET, DEDUCTION_CAPPED, CORRECTION_LIMITED, DEDUCTION_OVER_WALL, MONTH_NET_NEGATIVE, RELEASE_SHORTFALL.
+- All types: MISSING_UAN, MISSING_ESIC, MISSING_DOB, NEGATIVE_NET, DEDUCTION_CAPPED, CORRECTION_LIMITED, DEDUCTION_OVER_WALL, MONTH_NET_NEGATIVE, RELEASE_SHORTFALL, and since step 2a-3 ARREARS_NOT_AUTOMATIC.
 - **New in steps 2a-1 and 2a-2** (§1.9). Each names its credit (`payrollCreditId`). Show `details` as sent; the texts are below, with the amounts, names and months the server fills in.
   - CORRECTION_LIMITED (step 2a-1): a correction's statutory increase was cut by the month's wage ceiling. Text: "A correction's statutory increase was cut by the month's wage ceiling: <amount> not deducted: the worker's <row> for <Month yyyy> is at its ceiling (<amount> a month)." (several notes are joined with "; ").
   - DEDUCTION_OVER_WALL (step 2a-1): after a correction lowered a day's pay, the deductions already taken that day no longer fit the wall. Nothing is refunded automatically. Text: "The day's deductions of <amount> no longer fit the <wall> after this correction (<amount> allowed). Refunds aren't automatic yet: settle the difference by hand."
@@ -1690,6 +1766,7 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
     - Resolving it by hand (C-37) gives 422 "This anomaly resolves by itself once the worker's net for the month is back at zero or more, so it can't be resolved by hand."
   - RELEASE_SHORTFALL (step 2a-2): a trial's release couldn't take part of the released lines off a month's running totals. Text: "Releasing <n> trial credit(s) into <Month yyyy> couldn't take <component>: <amount>, … off the month's running totals; they stay at zero. Check that month's PF/ESIC figures." An admin checks that month's figures and resolves it by hand.
   - The response adds `periodMonth` (`yyyy-MM`): the payroll month of a MONTH_NET_NEGATIVE, left out for every other type. There is no `periodMonth` filter.
+- **New in step 2a-3** (§1.10): ARREARS_NOT_AUTOMATIC names the credit whose late-notice arrears payroll couldn't work out by itself (a line capped at a ceiling, moved at an age or cut by an earlier correction, a notice that changes more than rates for that credit, or a saved calculation that can't be read; the credit then gets no arrears on any row). Staff settle that credit's arrears by hand, then resolve it (C-37). A notice raises it at most once per credit, even after it was resolved. Its texts are in §1.10. The response adds `statutoryCategoryVersionId`: the notice, on this type only.
 
 ### 7.4 Reports
 
@@ -1884,6 +1961,7 @@ How to handle errors:
 - The deleted codes are **not** remapped. Roles that held them simply lose them, along with the menu entries they gated.
 - **The two new codes are granted to no role.** Until a Super Admin grants them (§10.5), only a Super Admin can open Payroll Setup or the Deduction Types screen.
 - Step 2a-2 adds no code: correction requests reuse `attendance.manual_entry` (the maker) and `attendance.approve` (the checker), and the corrections list reuses `payroll.view_credits` (§10.2).
+- Step 2a-3 adds no code: the late-notices list reuses `payroll.view_credits` (§10.2).
 
 ### 10.2 Endpoint to permission
 
@@ -1907,6 +1985,7 @@ How to handle errors:
 | Payroll | Retry now (C-33) | `payroll.run_sweep` |
 | Payroll | Credits list and detail | `payroll.view_credits` |
 | Payroll | Corrections list (step 2a-2, §7.2) | `payroll.view_credits` |
+| Payroll | Late-notices list (step 2a-3, §7.2) | `payroll.view_credits` |
 | Payroll | Anomalies list and resolve | `payroll.manage_anomalies` |
 | Payroll | Reports | `payroll.view_reports` |
 | Payroll | Month close: the overview, one company's month, Release, Release all, close fully, challan | `payroll.close_month` |
@@ -2142,6 +2221,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 | Month-close rows (V82) | Kept. Who released and who fully closed them shows as System |
 | Payroll corrections (V83, step 2a-1) | New: the correction headers (one per approved correction, written even when no pay changes) and each CORRECTION credit's link to its header. Every existing statutory line reads `lineKind` CALCULATED. No existing value changes |
 | Attendance corrections (V84, step 2a-2) | New columns on attendance decisions (for the CORRECTION subject: the reason, the corrected and prior facts, the maker's preview), on correction headers (`changeSummary`) and on anomalies (`periodMonth`). They are empty on every existing row |
+| Late-notice arrears (V85, step 2a-3; not yet on Azure dev) | New: the notice column on correction headers and on anomalies, the ARREARS line kind, and the late notices' progress table. They are empty on every existing row; no existing value changes |
 
 **Right after the deploy:**
 1. One admin presses **Retry now** once (`POST /admin/payroll/credits/sweep`), or everyone waits for the first nightly run at 01:00 (step 1h-4), which runs the same walk. It re-credits the existing attendance on the new engine and records the missing absences. Those absences then end the assignments whose workers stopped coming (`AUTO_EXIT_ABSENCE` after `AUTO_EXIT_ABSENCE_DAYS` missed working days in a row, 3 as seeded; `DAY1_NO_SHOW`): on Azure dev, expect stale test assignments to end. Tested on a copy of real local data (470 attendance days): 473 credits, 0 problems, 22 absences, 10 assignments ended, 11 settled, 3 days waiting (2 for an approval, 1 for its Piece Rate units).
@@ -2150,6 +2230,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 4. The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still pending from November 2026 or earlier (Billing day 5 has passed for December; `SYSTEM_APPROVED`, §1.7). It also silently approves every pending leave application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
 5. **The first nightly run after the V82 deploy releases November 2026 Salary pay** (and any older month still holding Pending pay) for every company that hasn't released it, with System as the actor (§1.8). December 2026 stays Pending until it is released. "Released" moves no money until the wallet exists.
 6. After the V84 deploy, nothing is corrected until an admin submits a correction request. From the first night, the nightly job's new "Month net" step checks the open MONTH_NET_NEGATIVE anomalies and the worker-months with a credit created or changed in the last 2 days (§1.9).
+7. After the V85 deploy (not yet on Azure dev), nothing is posted until a Super Admin saves a late notice. From the first night, the nightly job's new "Arrears" step picks up any late notice saved before V85, and every notice not finished (§1.10).
 
 Azure keeps 7 days of automatic database backups.
 
@@ -2221,12 +2302,12 @@ Azure keeps 7 days of automatic database backups.
 | C-32 | `GET /admin/workers/filter-options` | Same | `designations[]` loses the three flags |
 | C-33 | `POST /admin/payroll/credits/sweep` | Same | Optional since step 1h-4 (the nightly job runs it at 01:00): label it "Retry now". Show the result object (counters, problems, waiting). |
 | C-34 | `GET /admin/payroll/credits` | Same | New types; the `trial` and `payrollMonth` filters; the new money columns; since step 1i the money-state statuses, `vacancyType`, `releaseKind` and `releasedAt`, and no `payrollMonthCloseId`; since step 2a-2, CORRECTION credits with signed amounts |
-| C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions`; the step 1i fields as in C-34; since step 2a-2, the correction chain and the statutory `lineKind` |
-| C-36 | `GET /admin/payroll/anomalies` | Same | Add MISSING_DOB; since step 2a-2, the four new types and `periodMonth` |
+| C-35 | `GET /admin/payroll/credits/{id}` | Same | Show `earnings[]`, `statutory[]`, `deductions[]` and `versions`; the step 1i fields as in C-34; since step 2a-2, the correction chain and the statutory `lineKind`; since step 2a-3, `correction.source` and `statutoryCategoryVersionId`, and the line kind ARREARS |
+| C-36 | `GET /admin/payroll/anomalies` | Same | Add MISSING_DOB; since step 2a-2, the four new types and `periodMonth`; since step 2a-3, ARREARS_NOT_AUTOMATIC and `statutoryCategoryVersionId` |
 | C-37 | `POST /admin/payroll/anomalies/{id}/resolve` | Same | Add MISSING_DOB; since step 2a-2, a MONTH_NET_NEGATIVE can't be resolved by hand (422) |
 | C-38 | `GET /admin/payroll/reports/earning-calendar` | Same | Work month. Statutory lines and deduction type names. Since step 2a-2, correction rows (`correction`, `correctsCreditId`). |
 | C-39 | `GET /admin/payroll/reports/ecr-esic-file` | Same | Payroll month. One line per `fields[]` entry. Since step 2a-2, corrections count in the month they are paid. |
-| C-40 | `GET /admin/payroll/reports/payslip` | Same | Payroll month; payable credits only. Lists built from the data, and the new totals, with `totalPendingNet` and `totalReleasedNet` since step 1i. Since step 2a-2, the Corrections block (`corrections[]`) and `toRecover`. |
+| C-40 | `GET /admin/payroll/reports/payslip` | Same | Payroll month; payable credits only. Lists built from the data, and the new totals, with `totalPendingNet` and `totalReleasedNet` since step 1i. Since step 2a-2, the Corrections block (`corrections[]`) and `toRecover`; since step 2a-3 it also lists a late notice's arrears. |
 | C-41 | `GET /admin/payroll/reports/salary-sheet` | Same | Payroll month. `earnings[]`, `statutory[]` and the new totals, with `pendingNet` and `releasedNet` since step 1i. Since step 2a-2, the new `creditDaysCount` rule. |
 | C-42 | `GET /admin/deductions` | Same, plus `GET /admin/payroll/deduction-types` | The `deductionTypeIds` filter. Show `deductionTypeName`. The sort keys changed. |
 | C-43 | `POST /admin/deductions` | Same | Send `deductionTypeId`, picked from the active types |
@@ -2255,3 +2336,5 @@ Azure keeps 7 days of automatic database backups.
   - `POST /admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview` and `.../corrections`: preview and submit a correction request (§3.4).
   - `GET /admin/attendance/approvals/{approvalId}/correction-preview`: the checker's preview, before approving with A-3.
   - `GET /admin/payroll/corrections`: the corrections list (§7.2).
+- **Late-notice arrears (step 2a-3, not yet on Azure dev):**
+  - `GET /admin/payroll/late-notices`: the late-notices list (§7.2).

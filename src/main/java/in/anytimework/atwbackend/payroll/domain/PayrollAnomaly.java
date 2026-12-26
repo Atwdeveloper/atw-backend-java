@@ -11,6 +11,7 @@ import lombok.Getter;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -32,6 +33,11 @@ import java.util.UUID;
  * month below zero, and it is raised with {@link PayrollAnomalyRepository#raiseMonthNetOnce}: at most one open per
  * worker and month, by a partial unique index. It resolves by itself, with no admin, once the month's net is back at
  * zero or more ({@link #resolveAutomatically}); an admin never resolves it by hand ({@link #resolve} refuses).</p>
+ *
+ * <p>{@link PayrollAnomalyType#ARREARS_NOT_AUTOMATIC} (plan §18 AT-2) names the credit whose late-notice arrears payroll
+ * couldn't work out and the late notice, by {@link #statutoryCategoryVersionId} (null on every other kind). A notice
+ * raises it once per credit, resolved or not ({@link #arrearsNotAutomatic}; the partial unique index
+ * {@code uq_payroll_anomaly_late_notice_credit}); an admin resolves it once the credit's arrears are settled by hand.</p>
  */
 @Getter
 @Entity
@@ -51,7 +57,7 @@ public class PayrollAnomaly extends BaseEntity {
     private UUID payrollCreditId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "anomaly_type", nullable = false, length = 20)
+    @Column(name = "anomaly_type", nullable = false, length = 30)
     private PayrollAnomalyType anomalyType;
 
     @Column(name = "detected_at", nullable = false)
@@ -79,6 +85,14 @@ public class PayrollAnomaly extends BaseEntity {
     @Column(name = "period_month", updatable = false)
     private LocalDate periodMonth;
 
+    /**
+     * The late government notice an {@link PayrollAnomalyType#ARREARS_NOT_AUTOMATIC} is about (its statutory category
+     * version id); null on every other kind (the table's {@code chk_payroll_anomaly_late_notice} holds both, plan §18
+     * AT-2).
+     */
+    @Column(name = "statutory_category_version_id", updatable = false)
+    private UUID statutoryCategoryVersionId;
+
     protected PayrollAnomaly() {
         // required by JPA
     }
@@ -105,6 +119,22 @@ public class PayrollAnomaly extends BaseEntity {
         PayrollAnomaly anomaly = new PayrollAnomaly(workerId, companyId, triggeringCreditId,
                 PayrollAnomalyType.MONTH_NET_NEGATIVE, detectedAt, details);
         anomaly.periodMonth = month.atDay(1);
+        return anomaly;
+    }
+
+    /**
+     * An {@link PayrollAnomalyType#ARREARS_NOT_AUTOMATIC} (plan §18 AT-2): the credit's arrears for the late notice
+     * weren't worked out automatically (no row of the credit gets them), so staff settle them by hand. The poster checks first that
+     * the notice hasn't flagged the credit already ({@link PayrollAnomalyRepository#existsByStatutoryCategoryVersionIdAndPayrollCreditId}),
+     * under the assignment's lock.
+     *
+     * @param lateNoticeVersionId the late notice (its statutory category version id)
+     */
+    public static PayrollAnomaly arrearsNotAutomatic(UUID workerId, UUID companyId, UUID creditId,
+                                                     UUID lateNoticeVersionId, Instant detectedAt, String details) {
+        PayrollAnomaly anomaly = new PayrollAnomaly(workerId, companyId, Objects.requireNonNull(creditId, "creditId"),
+                PayrollAnomalyType.ARREARS_NOT_AUTOMATIC, detectedAt, details);
+        anomaly.statutoryCategoryVersionId = Objects.requireNonNull(lateNoticeVersionId, "lateNoticeVersionId");
         return anomaly;
     }
 

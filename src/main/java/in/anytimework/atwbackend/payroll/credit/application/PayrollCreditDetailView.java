@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.DeductionAmount;
+import in.anytimework.atwbackend.payroll.credit.domain.CorrectionSource;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.EarningLineKind;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
@@ -81,11 +82,15 @@ public record PayrollCreditDetailView(PayrollCreditView credit, UUID payrollCorr
      * One statutory line. {@code categoryCode}, {@code name}, {@code reportField} and {@code ratePercent} come from the
      * rate row the credit used ({@code statutory_component_rate}), which never changes once in force.
      *
-     * @param lineKind    CALCULATED (worked out by the engine: every line of an original credit, never negative) or
-     *                    CORRECTION (a correction's change on that statutory row, either sign; plan §18 AS)
+     * @param lineKind    CALCULATED (worked out by the engine: every line of an original credit, never negative),
+     *                    CORRECTION (a correction's change on that statutory row, either sign; plan §18 AS) or ARREARS
+     *                    (a late government notice's rate change on the original's saved base, either sign; its rate
+     *                    row is the notice's, step 2a-3)
      * @param reportField where the amount goes in the ECR / ESIC file
-     * @param baseAmount  the wages the rate was applied to (a CORRECTION line: the change in them)
-     * @param note        why the line is what it is (e.g. capped at the ceiling, moved at age 58); usually empty
+     * @param baseAmount  the wages the rate was applied to (a CORRECTION line: the change in them; an ARREARS line: 0,
+     *                    as no wages change; the base and rates it used are in the note)
+     * @param note        why the line is what it is (e.g. capped at the ceiling, moved at age 58; an ARREARS line:
+     *                    "Arrears: ₹10,000.00 × (1.00% − 0.75%), late government notice of 20-May-2026"); usually empty
      */
     public record StatutoryLine(UUID statutoryComponentId, UUID statutoryComponentRateId, String categoryCode,
                                 String name, StatutoryLineKind lineKind, PaidBy paidBy, String reportField,
@@ -95,22 +100,28 @@ public record PayrollCreditDetailView(PayrollCreditView credit, UUID payrollCorr
     /**
      * The correction a CORRECTION credit was posted under: its approval record ({@code payroll_correction}, plan §18
      * AS-61, AS-65). Admin names are resolved in one batch through identity's lookup; an admin id that no longer
-     * resolves shows as "Unknown admin".
+     * resolves shows as "Unknown admin". A late government notice's arrears (step 2a-3) have no approval and no maker
+     * or checker: payroll posts them itself, so those fields are empty and {@code selfApproved} is false.
      *
-     * @param id                   the correction header (the credit's {@code payrollCorrectionId})
-     * @param attendanceApprovalId the attendance correction request that was approved
-     * @param reason               why the day was corrected, as the maker wrote it
-     * @param changeSummary        what changed, as attendance wrote it (times in IST, e.g. "Check-out 17:00 → 18:00");
-     *                             empty for a header written without one
-     * @param requestedByAdminId   the maker (empty only when that admin was deleted)
-     * @param requestedBy          the maker, resolved for display; empty when {@code requestedByAdminId} is
-     * @param approvedByAdminId    the checker (the maker too for a self-approval)
-     * @param approvedBy           the checker, resolved for display; empty when {@code approvedByAdminId} is
-     * @param selfApproved         the maker approved it themselves when submitting (allowed only when no other admin
-     *                             could approve and the change was small, plan §18 AS-55)
-     * @param postedAt             when the correction was posted (the header's creation time)
+     * @param id                         the correction header (the credit's {@code payrollCorrectionId})
+     * @param source                     what asked for it: ATTENDANCE (an approved attendance correction) or
+     *                                   LATE_NOTICE (a late government notice's arrears)
+     * @param attendanceApprovalId       the attendance correction request that was approved; empty for LATE_NOTICE
+     * @param statutoryCategoryVersionId the late notice (statutory version) the arrears are for; empty for ATTENDANCE
+     * @param reason                     why the day was corrected, as the maker wrote it (LATE_NOTICE: the notice and
+     *                                   its reason)
+     * @param changeSummary              what changed, as attendance wrote it (times in IST, e.g. "Check-out 17:00 →
+     *                                   18:00"; LATE_NOTICE: the rate changes); empty for a header written without one
+     * @param requestedByAdminId         the maker (empty when that admin was deleted, and for LATE_NOTICE)
+     * @param requestedBy                the maker, resolved for display; empty when {@code requestedByAdminId} is
+     * @param approvedByAdminId          the checker (the maker too for a self-approval; empty for LATE_NOTICE)
+     * @param approvedBy                 the checker, resolved for display; empty when {@code approvedByAdminId} is
+     * @param selfApproved               the maker approved it themselves when submitting (allowed only when no other
+     *                                   admin could approve and the change was small, plan §18 AS-55)
+     * @param postedAt                   when the correction was posted (the header's creation time)
      */
-    public record CorrectionHeader(UUID id, UUID attendanceApprovalId, String reason, String changeSummary,
+    public record CorrectionHeader(UUID id, CorrectionSource source, UUID attendanceApprovalId,
+                                   UUID statutoryCategoryVersionId, String reason, String changeSummary,
                                    UUID requestedByAdminId, ActorRef requestedBy, UUID approvedByAdminId,
                                    ActorRef approvedBy, boolean selfApproved, Instant postedAt) {
     }

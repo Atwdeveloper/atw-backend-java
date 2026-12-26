@@ -70,9 +70,11 @@ public record PayrollCreditDetailResponse(
                 + "owed back. It is already inside the released totals; no money moves until the wallet exists. "
                 + "Always false for a credit that isn't a correction.")
         boolean toRecover,
-        @Schema(description = "CORRECTION credits only: the correction's approval record (the attendance request, "
-                + "the reason, what changed, the maker and the checker, whether the maker approved it themselves, "
-                + "when it was posted). Empty for every other type.", nullable = true)
+        @Schema(description = "CORRECTION credits only: the correction's approval record (source ATTENDANCE: the "
+                + "attendance request, the reason, what changed, the maker and the checker, whether the maker approved "
+                + "it themselves, when it was posted; source LATE_NOTICE: a late government notice's arrears, with "
+                + "the notice's statutoryCategoryVersionId, the reason and the rate changes, and no approval, maker "
+                + "or checker). Empty for every other type.", nullable = true)
         PayrollCreditDetailView.CorrectionHeader correction,
         @Schema(description = "CORRECTION credits only: the credit it corrects (its type, day, payroll month, "
                 + "status and amounts). Empty for every other type.", nullable = true)
@@ -89,8 +91,9 @@ public record PayrollCreditDetailResponse(
         List<PayrollCreditDetailView.EarningLine> earnings,
         @Schema(description = "One line per statutory row worked out, with the rate row used (name, report field, "
                 + "rate). A ₹0 line is kept when its note explains it (e.g. capped at the ceiling). lineKind = "
-                + "CALCULATED (worked out by the engine; every line of an original credit) or CORRECTION (a "
-                + "correction's change on that row, either sign).")
+                + "CALCULATED (worked out by the engine; every line of an original credit), CORRECTION (a "
+                + "correction's change on that row, either sign) or ARREARS (a late government notice's rate change "
+                + "on the original's saved base, either sign; baseAmount 0, the note says the base and both rates).")
         List<PayrollCreditDetailView.StatutoryLine> statutory,
         @Schema(description = "What each worker deduction actually took from this credit (after the walls), with "
                 + "its reason.")

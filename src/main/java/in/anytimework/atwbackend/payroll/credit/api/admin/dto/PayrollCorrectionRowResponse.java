@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit.api.admin.dto;
 
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCorrectionRowView;
+import in.anytimework.atwbackend.payroll.credit.domain.CorrectionSource;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -13,12 +14,20 @@ import java.util.UUID;
 
 /**
  * One row of the corrections list (see {@link PayrollCorrectionRowView}, plan §18 AS-65): one posted correction in
- * one payroll month, with its correction credits of that month summed.
+ * one payroll month, with its correction credits of that month summed. A late government notice's arrears
+ * ({@code source} LATE_NOTICE, step 2a-3) have no maker, checker or approval: those fields are left out.
  */
 public record PayrollCorrectionRowResponse(
         @Schema(description = "The correction (its header). Its credits are on the credits list "
                 + "(vacancyApplicationId, creditTypes=CORRECTION, the work date); open one for the full chain.")
         UUID payrollCorrectionId,
+        @Schema(description = "What asked for the correction: ATTENDANCE (an approved attendance correction) or "
+                + "LATE_NOTICE (a late government notice's arrears, posted by payroll itself: no maker, checker or "
+                + "approval).", example = "ATTENDANCE")
+        CorrectionSource source,
+        @Schema(description = "LATE_NOTICE only: the late notice (statutory version) the arrears are for, as on "
+                + "GET /api/v1/admin/payroll/late-notices. Empty for ATTENDANCE.", nullable = true)
+        UUID statutoryCategoryVersionId,
         @Schema(description = "The month this row's correction credits are paid in (yyyy-MM).", example = "2026-12")
         YearMonth payrollMonth,
         UUID companyId,
@@ -27,18 +36,20 @@ public record PayrollCorrectionRowResponse(
         UUID workerId,
         @Schema(description = "The corrected day.")
         LocalDate workDate,
-        @Schema(description = "Why the day was corrected, as the maker wrote it.")
+        @Schema(description = "Why the day was corrected, as the maker wrote it (LATE_NOTICE: the notice and its "
+                + "reason).")
         String reason,
-        @Schema(description = "What changed, as attendance wrote it (times in IST), e.g. \"Check-out 17:00 → 18:00\".",
+        @Schema(description = "What changed, as attendance wrote it (times in IST), e.g. \"Check-out 17:00 → 18:00\" "
+                + "(LATE_NOTICE: the rate changes, e.g. \"Arrears: Employee ESIC 0.75% → 1.00% from 01-Apr-2026\").",
                 nullable = true)
         String changeSummary,
-        @Schema(description = "The admin who asked for the correction (the maker); empty only when that admin was "
-                + "deleted.", nullable = true)
+        @Schema(description = "The admin who asked for the correction (the maker); empty when that admin was "
+                + "deleted, and for LATE_NOTICE.", nullable = true)
         UUID requestedByAdminId,
         @Schema(description = "The maker, for display (\"Unknown admin\" when no longer found).", nullable = true)
         ActorRef requestedBy,
-        @Schema(description = "The admin who approved it (the checker; the maker too for a self-approval).",
-                nullable = true)
+        @Schema(description = "The admin who approved it (the checker; the maker too for a self-approval). Empty for "
+                + "LATE_NOTICE.", nullable = true)
         UUID approvedByAdminId,
         @Schema(description = "The checker, for display (\"Unknown admin\" when no longer found).", nullable = true)
         ActorRef approvedBy,
@@ -67,9 +78,10 @@ public record PayrollCorrectionRowResponse(
         BigDecimal toRecover
 ) {
     public static PayrollCorrectionRowResponse from(PayrollCorrectionRowView v) {
-        return new PayrollCorrectionRowResponse(v.payrollCorrectionId(), v.payrollMonth(), v.companyId(),
-                v.vacancyApplicationId(), v.workerId(), v.workDate(), v.reason(), v.changeSummary(),
-                v.requestedByAdminId(), v.requestedBy(), v.approvedByAdminId(), v.approvedBy(), v.selfApproved(),
-                v.postedAt(), v.status(), v.creditCount(), v.grossChange(), v.netChange(), v.toRecover());
+        return new PayrollCorrectionRowResponse(v.payrollCorrectionId(), v.source(), v.statutoryCategoryVersionId(),
+                v.payrollMonth(), v.companyId(), v.vacancyApplicationId(), v.workerId(), v.workDate(), v.reason(),
+                v.changeSummary(), v.requestedByAdminId(), v.requestedBy(), v.approvedByAdminId(), v.approvedBy(),
+                v.selfApproved(), v.postedAt(), v.status(), v.creditCount(), v.grossChange(), v.netChange(),
+                v.toRecover());
     }
 }

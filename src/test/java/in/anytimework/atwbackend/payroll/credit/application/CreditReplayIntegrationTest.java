@@ -235,7 +235,7 @@ class CreditReplayIntegrationTest {
             List<PayrollCredit> originals = credits.findDayChain(day.vacancyApplicationId(), date);
             assertThat(originals).extracting(c -> c.getCreditType().name()).as("the credits of %s", date)
                     .containsExactlyInAnyOrder(expectedTypes);
-            CreditReplayLoader.ReplayRules rules = replayLoader.load(day, originals);
+            CreditReplayLoader.ReplayRules rules = replayLoader.load(day, originals, Map.of());
             List<UUID> ids = originals.stream().map(PayrollCredit::getId).toList();
             Map<UUID, List<PayrollCreditEarning>> earningsByCredit = earningLines.findByPayrollCreditIdIn(ids).stream()
                     .collect(Collectors.groupingBy(PayrollCreditEarning::getPayrollCreditId));
@@ -250,7 +250,8 @@ class CreditReplayIntegrationTest {
 
                 assertThat(replay.error()).as("the %s: re-run without an error", credit).isNull();
                 assertThat(replay.belowZero()).as("the %s: re-run not below zero", credit).isFalse();
-                assertThat(CorrectionDeltas.sameAsSaved(replay, original, earnings, statutory, rules::rateIdOf))
+                assertThat(CorrectionDeltas.sameAsSaved(replay, original, earnings, statutory,
+                        c -> rules.originalRateIdOf(original, c)))
                         .as("the %s: every difference between the re-run and what was saved", credit).isEmpty();
                 assertThat(replay.lines().stream().map(PayResult.Line::amount).reduce(ZERO, BigDecimal::add))
                         .as("the %s: gross", credit).isEqualByComparingTo(original.getGrossAmount());
@@ -258,7 +259,8 @@ class CreditReplayIntegrationTest {
                         .map(PayResult.StatutoryRow::amount).reduce(ZERO, BigDecimal::add))
                         .as("the %s: worker statutory", credit)
                         .isEqualByComparingTo(original.getWorkerStatutoryTotal());
-                assertThat(CorrectionDeltas.sameAsSaved(replay, original, List.of(), statutory, rules::rateIdOf))
+                assertThat(CorrectionDeltas.sameAsSaved(replay, original, List.of(), statutory,
+                        c -> rules.originalRateIdOf(original, c)))
                         .as("the %s: the comparison misses no earning line", credit).isNotEmpty();
             }
         });

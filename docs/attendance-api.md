@@ -10,7 +10,7 @@ result object; since step 1h-3 it is the "retry now" behind the days payroll cre
 as they become final — §2.4, §4.6; since step 1h-4 the nightly job runs the same sweep every night), and the
 background jobs that flag forgotten check-outs, silently approve unanswered leave and approve what is still
 pending on billing day except correction requests (§2.5), and the **correction requests** that change a day already credited to payroll
-(since step 2a-2, §4.8).
+(since step 2a-2, §4.8; since step 2a-3 also a day whose statutory rates a late government notice changed).
 
 > **Changed in payroll redesign step 1h-2 (22 Dec 2026) — breaking for approval screens** (plan
 > `docs/payroll-redesign-plan.md` §18 AL, AN and AO):
@@ -156,6 +156,25 @@ pending on billing day except correction requests (§2.5), and the **correction 
 >
 > The payroll side (each credit's chain of corrections, the list `GET /api/v1/admin/payroll/corrections`, the
 > pay slip's Corrections block, the salary sheet and the new anomalies) is in `docs/payroll-api.md`.
+
+> **Changed in payroll redesign step 2a-3 (26 Dec 2026) — late-notice arrears** (plan
+> `docs/payroll-redesign-plan.md` §18 AT; migration `V85`). **Built in step 2a-3 (V85), not yet on Azure dev.** No
+> endpoint, field or code of this module changes; the admin API gains one payroll endpoint
+> (`GET /api/v1/admin/payroll/late-notices`, 273 operations in all).
+> - **One refusal is gone (§4.8, AT-7):** a correction of a day whose statutory rules a late government notice
+>   changed after the day was paid is no longer refused (the text "… so it can't be corrected until arrears for that
+>   notice exist." is gone). The corrected day is worked out under the statutory versions it was last priced under:
+>   the notice's once payroll has posted that day's arrears, else the ones it was paid under. The checks against the
+>   day as it was paid are unchanged.
+> - **A new text for what is still refused:** a day for which a statutory category started or stopped applying since
+>   it was paid: "The statutory rules for 01-Dec-2026 changed after the day was paid in a way a correction can't
+>   follow (a category started or stopped applying), so it can't be corrected."
+> - **The nightly job (§2.5, AT-5):** a sixth and last step, Arrears, runs a pass for every late notice payroll
+>   hasn't finished with (`docs/payroll-api.md` §6.14).
+>
+> The arrears themselves (for each credit already made, a `CORRECTION` credit with `ARREARS` statutory lines,
+> posted by payroll with no request and no approval) are in `docs/payroll-api.md` ("Changes in step 2a-3"). They
+> touch no attendance record: no queue item, no decision, no adjustment.
 
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
@@ -651,7 +670,7 @@ they did.
 | Job | When | What it does | What the screens see |
 |---|---|---|---|
 | Forgotten check-outs | at 5 past every hour | flags every open day (checked in, never checked out) whose closing time has passed, and every open day of an ended assignment (§2.1) | the day's pre-filled check-out (`checkOutPrefilled: true`) and a pending `FORGOTTEN_CHECKOUT` request with no `requestedBy`, within about an hour of the closing time |
-| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling; **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2) |
+| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling; **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. **(6) the late-notice arrears** (since step 2a-3, V85, plan §18 AT-5; built, not yet on Azure dev) — a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates (`docs/payroll-api.md` §6.14); it runs last, so a long run never delays the Salary release, and a day that fails is counted in its text and tried again the next night without failing this one. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2), late-notice arrears posted (since step 2a-3) |
 | Retries (the outbox) | every 15 minutes | sends again the background work that failed after a request was saved — a day's credit (§2.4), an ending's flags (§2.1) — 15 to 30 minutes later, then less and less often: 8 tries over about 16 hours | `credited` turns `true` on a day whose credit had failed, once the cause is fixed (a missing Payroll Setting set, say) |
 
 Things to know:
@@ -2464,10 +2483,14 @@ Refused, in this order:
       so correcting the day would reverse it. Nothing was changed." (AS-37);
     - "The vacancy's pay terms for 01-Dec-2026 changed after the day was paid, so it can't be corrected."
       (AS-29);
-    - "The statutory rules for 01-Dec-2026 changed after the day was paid (a late government notice), so it
-      can't be corrected until arrears for that notice exist." (AS-29; arrears come in step 2a-3);
+    - "The statutory rules for 01-Dec-2026 changed after the day was paid in a way a correction can't follow (a
+      category started or stopped applying), so it can't be corrected." (AT-7, since step 2a-3, built, not yet on
+      Azure dev. It replaces "… changed after the day was paid (a late government notice), so it can't be corrected
+      until arrears for that notice exist.": a day whose rates a late notice changed is now corrected under the
+      statutory versions it was last priced under, the notice's once its arrears are posted);
     - "The day credit of 01-Dec-2026 can't be worked out again exactly from what it saved, so it can't be
-      corrected safely. Nothing was changed." (AS-5);
+      corrected safely. Nothing was changed." (AS-5; since step 2a-3 also when one of its saved statutory lines
+      isn't on the rate row of the statutory versions it was paid under);
     - "Can't work out the corrected day credit for 01-Dec-2026: " and the engine's reason.
 
 ```jsonc
@@ -2842,8 +2865,9 @@ different places — reported exactly as found, not assumed either way:
       lawyer's answer on record keeping);
     - a correction that lowers pay already released is recorded "to recover" (`toRecover`), and no money moves
       until the wallet exists (AS-10);
-    - refused until later steps: a day with a festival work credit (AS-37, until festival pay exists) and a day
-      whose statutory rules changed after it was paid (AS-29, until step 2a-3's arrears).
+    - refused until a later step: a day with a festival work credit (AS-37, until festival pay exists). A day whose
+      statutory rates a late notice changed after it was paid is no longer refused since step 2a-3 (AT-7; built,
+      not yet on Azure dev); a day for which a statutory category started or stopped applying since still is.
 21. **A correction's `reason` is counted before trimming over HTTP (step 2a-2).** The request's
     `@Size(max = 500)` counts the reason as sent, spaces at either end included, while the service and the
     reject reason (§4.7) count it after trimming. So a reason of 500 characters plus a trailing newline is

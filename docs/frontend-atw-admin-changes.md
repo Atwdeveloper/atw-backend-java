@@ -11,14 +11,15 @@ step 2a-2, attendance corrections (Flyway V84 on top of step 2a-1's V83, section
 landed on Azure dev on 24 Dec 2026 (V80), so Azure dev runs the **new** API. Step 1h-4 (V81) has run there since the
 same day, and step 1i (V82) since 25 Dec 2026. Step 2a-1 (V83) adds no endpoint or field; step 2a-2 (V84) runs there
 since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon (section 1.5 says what the deployed
-atw-admin shows until then).
+atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), is built in step 2a-3 (V85),
+not yet on Azure dev; its new view has no mockup yet.
 
 Read this list together with:
 
 | Document | What it gives you |
 |---|---|
 | `FRONTEND_HANDOVER.md` | The entry point: Azure dev, login, Postman, Swagger, reading order |
-| `docs/frontend-api-changes.md` | Every removed, changed and new endpoint (old V66 → new V80); step 1h-4 (V81) in its §1.7; step 1i (V82) in its §1.8; step 2a-2 (V84) in its §1.9 |
+| `docs/frontend-api-changes.md` | Every removed, changed and new endpoint (old V66 → new V80); step 1h-4 (V81) in its §1.7; step 1i (V82) in its §1.8; step 2a-2 (V84) in its §1.9; step 2a-3 (V85) in its §1.10 |
 | `docs/payroll-ui-guide.md` | Screen by screen: route, API binding, states, errors, permissions, design kit |
 | `docs/payroll-redesign-mockup.html` | Setup mockup. Screens `ps`, `stat`, `ded`, `set`, `vac`, `terms`, `slip` |
 | `docs/payroll-operations-mockup.html` | Operations mockup (v1.2). Screens `aq` (S1), `day` (S2), `daily` (S3a), `reg` (S3b), `entry` (S4), `cred` (S5), `corr` (S5b), `sweep` (S6), `close` (S7), `rep` (S8), `desig` (S9) |
@@ -203,6 +204,37 @@ admin submits a correction request. From the first night after the deploy, the n
 step: it checks again the open `MONTH_NET_NEGATIVE` anomalies and the worker-months with a credit created or changed
 in the last 2 days.
 
+### 1.6 Step 2a-3: late-notice arrears (V85)
+
+Step 2a-3 (Flyway V85) posts arrears when a Super Admin saves a late government notice (a statutory change with
+`lateNotice: true` for a date that has already started, for example Employee ESIC 0.75% → 1.00% from 1 April, saved on
+20 May). `docs/frontend-api-changes.md` §1.10 has the full before and after; the endpoints are in its §7.2 and §7.3.
+**Built in step 2a-3 (V85), not yet on Azure dev.** **Nothing is removed or renamed, but the label maps need the new
+codes** (P0-4). The late-notices view has **no mockup yet**: build it from the UI guide's S5c.
+
+- **What payroll does.** When the notice only changes rates, every credit already made for its dates gets one arrears
+  correction: a `CORRECTION` credit with a statutory line of the new kind `ARREARS` (base 0, the saved base × the
+  rate difference), paid in the first month that isn't released. Payroll posts them in the background right after the
+  save and checks again every night; nobody presses anything. A notice that changes more than rates gets none: it is
+  `NOT_AUTOMATIC`, settled by hand. A credit payroll can't work out by itself raises `ARREARS_NOT_AUTOMATIC`.
+- **No new permission.** The late-notices list uses `payroll.view_credits`.
+- **Attendance:** a correction of a day whose statutory rules a late notice changed is no longer refused (the text
+  changes; nothing to build).
+
+| Screen | What changes | Item |
+|---|---|---|
+| Enum and label maps | `ANOMALY_TYPES` gains `ARREARS_NOT_AUTOMATIC`. The statutory line kinds gain `ARREARS`. New maps: the correction source (`ATTENDANCE`, `LATE_NOTICE`) and the late-notice status (`NOT_STARTED`, `PENDING`, `DONE`, `NOT_AUTOMATIC`) | P0-4 |
+| Late notices (new, no mockup yet) | `GET /admin/payroll/late-notices`: a read-only table of the notices, their status, rate changes and what was posted; a tab next to the corrections list (a recommendation) | P1-16 |
+| Corrections list | A Source column and filter (`source=ATTENDANCE` / `LATE_NOTICE`). A `LATE_NOTICE` row has no maker or checker: show "Payroll (late notice)" | P1-14 |
+| Payroll credits: detail | The correction's source; on `LATE_NOTICE`, the notice and no maker or checker; the label "Arrears" for the statutory `lineKind` `ARREARS`, with its note | P1-9 |
+| Payroll Setup: Statutory | The late-notice warnings now say what payroll does with the credits already made: show them as sent (as today), and after saving a late notice offer a link to the late-notices view | P1-5 |
+| Payroll anomalies | One new type, `ARREARS_NOT_AUTOMATIC`, resolved by hand once the credit's arrears are settled; `statutoryCategoryVersionId` names the notice | P1-15 |
+| Payroll reports | Nothing to build: the pay slip's Corrections block lists arrears too, with the rate change as "what changed" | — |
+
+V85 adds columns, CHECKs, a unique key, a unique index and a table, and widens a column: it changes no existing row.
+Once it is on Azure dev, nothing is posted until a Super Admin saves a late notice; the nightly job's new last step,
+"Arrears", picks up any notice not finished.
+
 ---
 
 ## 2. Checklist
@@ -214,7 +246,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | **P0-1** | **Show every problem of a 422 (do this first)** | `src/api/javaApi.js`, `admin/components/engine/ui.jsx` | — | [ ] |
 | P0-2 | Approving attendance is impossible: the old approve calls are gone | `api/attendanceAPI.js`, `DailyAttendance.jsx`, `AttendanceModals.jsx` | `aq` | [ ] |
 | P0-3 | Daily attendance and monthly register lose their approval data | `DailyAttendance.jsx`, `MonthlyRegister.jsx` | `daily`, `reg` | [ ] |
-| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
+| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2, and step 2a-3's `ARREARS_NOT_AUTOMATIC`, `ARREARS` line kind, correction source and late-notice status) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
 | P0-5 | Attendance modals: result texts and the raw-record dialog | `AttendanceModals.jsx` | `entry`, `day` | [ ] |
 | P0-6 | Company Settings: grace range from a removed API; normal-day mode | `AttendanceSettings.jsx` | — | [ ] |
 | P0-7 | Deduction create → 400 | `DeductionModal.jsx`, `api/payrollAPI.js` | — | [ ] |
@@ -233,13 +265,14 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-6 | Designation: statutory switches and the gross pay cap | both `EditDesignation.jsx` | `desig` | [ ] |
 | P1-7 | Vacancy form: pay options, live cost, type rules, trial unit | `VacancyForm.jsx`, `vacancyUtils.js` | `vac` | [ ] |
 | P1-8 | Vacancy view: pay terms, cost from the quote, publish | `VacancyViewModal.jsx` | `terms`, `vac` | [ ] |
-| P1-9 | Payroll credits: new columns, filters and detail, and the correction chain (step 2a-2) | `PayrollCredits.jsx` | `cred` | [ ] |
+| P1-9 | Payroll credits: new columns, filters and detail, and the correction chain (step 2a-2; the source and `ARREARS` lines of step 2a-3) | `PayrollCredits.jsx` | `cred` | [ ] |
 | P1-10 | "Retry now" (the sweep) | `PayrollCredits.jsx` | `sweep` | [ ] |
 | P1-11 | Month close: rebuilt for Release and Release all (step 1i) | `MonthClose.jsx` | `close` | [ ] |
 | P1-12 | Reports and the payslip, with the Corrections block (step 2a-2) | `PayrollReports.jsx` | `rep`, `slip` | [ ] |
 | P1-13 | Correct a credited day: the correction dialog (step 2a-2) | new dialog, `api/attendanceAPI.js` | `day` | [ ] |
-| P1-14 | Corrections list (step 2a-2) | new page or a tab on `PayrollCredits.jsx`, `api/payrollAPI.js` | `corr` | [ ] |
-| P1-15 | Payroll anomalies: the four new types, and the one that resolves by itself (step 2a-2) | `PayrollAnomalies.jsx` | — | [ ] |
+| P1-14 | Corrections list (step 2a-2), with the Source column and filter (step 2a-3) | new page or a tab on `PayrollCredits.jsx`, `api/payrollAPI.js` | `corr` | [ ] |
+| P1-15 | Payroll anomalies: the four new types, and the one that resolves by itself (step 2a-2); `ARREARS_NOT_AUTOMATIC` (step 2a-3) | `PayrollAnomalies.jsx` | — | [ ] |
+| P1-16 | Late notices / arrears (step 2a-3) | a new tab next to the corrections list, `api/payrollAPI.js` | no mockup yet | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -432,6 +465,9 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 - **Step 2a-2 (V84)** adds the subject `CORRECTION` and four anomaly types (`CORRECTION_LIMITED`,
   `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE`, `RELEASE_SHORTFALL`; section 1.5). A new anomaly type renders as blank
   and titles the resolve dialog "Resolve undefined", as `MISSING_DOB` does.
+- **Step 2a-3 (V85, not yet on Azure dev)** adds the anomaly type `ARREARS_NOT_AUTOMATIC`, the statutory line kind
+  `ARREARS`, the correction `source` (`ATTENDANCE`, `LATE_NOTICE`) and the late-notice `status` (`NOT_STARTED`,
+  `PENDING`, `DONE`, `NOT_AUTOMATIC`; section 1.6). The anomaly type breaks the list as above.
 
 **Fix**
 
@@ -445,8 +481,10 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 | `LIVE_CREDIT_TYPES` (`api/payrollAPI.js:12`) | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, and `CORRECTION` since step 2a-2 (made by an approved correction request, section 1.5). Nothing produces `FESTIVAL_WORK` yet. "Trial" becomes the separate `trial=true/false` filter (P1-9) |
 | The credit status list and its meta map (search for `PENDING_WALLET_CREDIT`) | Step 1i (section 1.4): `HELD` "Held (trial)" neutral, `PENDING` "Pending" warning, `RELEASED` "Released" success, `FORFEITED` "Forfeited" danger. Remove the old values: one sent in `statuses` gives 400 |
 | New `RELEASE_KIND_META` | Step 1i: `AT_ONCE` "At once", `MONTH_RELEASE` "With the month", `EXIT` "At exit". Only a `RELEASED` credit has a `releaseKind` |
-| New line-kind labels (step 2a-2) | The credit detail's earning `lineKind`: `COMPONENT`, `MONTH_END_ADJUSTMENT`, `ARREARS` (a correction's change on a component). Its statutory `lineKind`: `CALCULATED`, `CORRECTION` (a correction's change on a row) |
-| `ANOMALY_TYPES` (`api/payrollAPI.js:16`) and `ANOMALY_TYPE_META` (`engineMeta.js:163-168`) | Add `MISSING_DOB` to **both in the same commit**, and with step 2a-2 `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL` (P1-15). `PayrollAnomalies.jsx:44` reads `ANOMALY_TYPE_META[t].label` and throws for a type that has no meta |
+| New line-kind labels (step 2a-2) | The credit detail's earning `lineKind`: `COMPONENT`, `MONTH_END_ADJUSTMENT`, `ARREARS` (a correction's change on a component). Its statutory `lineKind`: `CALCULATED`, `CORRECTION` (a correction's change on a row), and since step 2a-3 `ARREARS` ("Arrears": a late notice's rate change on a row, base 0) |
+| New `CORRECTION_SOURCE_META` (step 2a-3) | `ATTENDANCE` "Attendance" (an approved correction request), `LATE_NOTICE` "Late notice" (arrears posted by payroll). Used by the corrections list's filter and column (P1-14) and the credit detail (P1-9) |
+| New `LATE_NOTICE_STATUS_META` (step 2a-3) | `NOT_STARTED` "Not started" neutral, `PENDING` "In progress" warning, `DONE` "Done" success, `NOT_AUTOMATIC` "Settle by hand" danger (P1-16) |
+| `ANOMALY_TYPES` (`api/payrollAPI.js:16`) and `ANOMALY_TYPE_META` (`engineMeta.js:163-168`) | Add `MISSING_DOB` to **both in the same commit**, and with step 2a-2 `CORRECTION_LIMITED`, `DEDUCTION_OVER_WALL`, `MONTH_NET_NEGATIVE` and `RELEASE_SHORTFALL` (P1-15), and with step 2a-3 `ARREARS_NOT_AUTOMATIC`. `PayrollAnomalies.jsx:44` reads `ANOMALY_TYPE_META[t].label` and throws for a type that has no meta |
 | New `SWEEP_WAITING_REASON_META` | `ATTENDANCE_MISSING`, `APPROVAL_PENDING`, `CHECKOUT_MISSING`, `UNITS_PENDING`, `FIRST_DAY_PENDING` (texts in P1-10) |
 | New `EARNING_SECTION_META` | `PAY_RATE_BREAKUP`, `BENEFITS`, `EXTRA_PAY` |
 
@@ -847,6 +885,11 @@ prepares the ground is named where there is one.
   - **Statutory:** a change from a date sends the **full snapshot**: every row once, by `componentId`. To stop a row,
     switch it off.
     - The response has no `message`, so the toast is your own text. Always show `warnings[]`.
+    - **Since step 2a-3,** a late notice (`lateNotice: true`) gets one of three warnings saying what payroll does with
+      the credits already made: arrears for a rate change, nothing for names only, or "settle by hand" for anything
+      more (texts in `docs/frontend-api-changes.md` §1.10). The preview gives the same one. Show them as sent, never
+      block on them, and after the save offer a link to the late-notices view (P1-16): payroll posts the arrears in the
+      background a moment later.
   - **Settings:** build the table from `GET /admin/payroll/settings` (27 keys). The `type` field picks the editor:
     `NUMBER`, `CHOICE`, `MONTH_DAYS`, `TIME_WINDOW` or `CANCELLATION_WINDOWS`. Send codes, not labels.
     - Step 1h-4 added the **Billing day** row (`BILLING_DAY`, group Billing): seeded 5 and shown as "5 of the
@@ -1066,7 +1109,13 @@ prepares the ground is named where there is one.
     what changed, the maker and the checker, "Self-approved" when `selfApproved`, `postedAt`) and a link to the
     credit it corrects (`original`); on any other credit, the corrections posted against it (`corrections[]`, as
     links); "To recover" when `toRecover` is true (pay already released that is owed back; no money moves until the
-    wallet exists); the statutory lines' `lineKind` and the earning lines' `ARREARS`.
+    wallet exists); the statutory lines' `lineKind` and the earning lines' `ARREARS`;
+  - **arrears (step 2a-3):** `correction.source` is `ATTENDANCE` or `LATE_NOTICE`. A `LATE_NOTICE` correction is a
+    late notice's arrears: show its `reason` and `changeSummary` (the rate change), a link to the notice
+    (`correction.statutoryCategoryVersionId`, on the late-notices view, P1-16) and "Posted by payroll" instead of the
+    maker and checker (those fields are left out, `selfApproved` is false). Its statutory lines have `lineKind`
+    `ARREARS`: label them "Arrears" and show their `note` (e.g. "Arrears: ₹500.00 × (1.00% − 0.75%), late government
+    notice of 20-May-2026"); `baseAmount` is 0.
 - **Correction credits in the list (step 2a-2):** `CORRECTION` is a live type now (P0-4). Show its amounts with their
   sign, and link `correctsCreditId` to the credit it corrects.
 - **Empty text (:268):** "Credits are created only by the payroll sweep…" is wrong now. Days are credited
@@ -1248,19 +1297,23 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 - **UI guide:** the corrections list, as its own screen or a tab on S5 (a recommendation). **Mockup:** `corr` in
   `docs/payroll-operations-mockup.html` (`?shot=corr-posted`).
 - **Wrapper:** add `getPayrollCorrectionsAPI(params)` to `api/payrollAPI.js`: `GET /admin/payroll/corrections`, with
-  `{ companyId?, month? (yyyy-MM, the payroll month), page, size }`, answering a page of rows.
-- **Columns** (row `{payrollCorrectionId, payrollMonth, companyId, vacancyApplicationId, workerId, workDate, reason,
-  changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt, status,
-  creditCount, grossChange, netChange, toRecover}`):
+  `{ companyId?, month? (yyyy-MM, the payroll month), source? (ATTENDANCE or LATE_NOTICE, since step 2a-3), page,
+  size }`, answering a page of rows.
+- **Columns** (row `{payrollCorrectionId, source, statutoryCategoryVersionId, payrollMonth, companyId,
+  vacancyApplicationId, workerId, workDate, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId,
+  approvedBy, selfApproved, postedAt, status, creditCount, grossChange, netChange, toRecover}`):
+  - **the source (step 2a-3):** "Attendance" or "Late notice" (`CORRECTION_SOURCE_META`, P0-4);
   - the worker and the company (resolve the ids once per page, as on the credits list);
   - the corrected day (`workDate`) and the payroll month;
   - what changed (`changeSummary`) and the reason;
   - the maker and the checker (`requestedBy.name`, `approvedBy.name`; "Self-approved" when `selfApproved`) and
-    `postedAt`;
+    `postedAt`; on a `LATE_NOTICE` row they are left out: show "Payroll (late notice)", and link the notice
+    (`statutoryCategoryVersionId`) to the late-notices view (P1-16);
   - `status` with the credit status badge (HELD waits for an unpaid trial's release and FORFEITED is never paid, so
     their amounts aren't on that month's pay slip);
   - `creditCount`, the signed `grossChange` and `netChange`, and "To recover" when `toRecover` isn't 0.
-- **Filters:** company and payroll month. The order is fixed (newest first): offer no sort.
+- **Filters:** company, payroll month and, since step 2a-3, source (All / Attendance / Late notice; leave `source`
+  out for All). The order is fixed (newest first): offer no sort.
 - **A row opens** the credits list filtered to that day's corrections: its `vacancyApplicationId`,
   `creditTypes=CORRECTION`, and `creditDateFrom` = `creditDateTo` = `workDate` (P1-9). A correction paid in two
   months has a row in each.
@@ -1282,6 +1335,42 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
   - `RELEASE_SHORTFALL`: a trial release couldn't take part of its lines off a month's running totals. Check that
     month's PF/ESIC figures, then resolve it.
 - **Permissions:** `payroll.manage_anomalies`, unchanged.
+- **Step 2a-3:** `ARREARS_NOT_AUTOMATIC` names a credit whose late-notice arrears payroll couldn't work out by itself
+  (a statutory line capped at a ceiling, moved at an age or cut by an earlier correction, a notice that changes more
+  than rates for that credit, or a saved calculation that can't be read); none of the credit's rows got arrears. Show
+  `details` as sent and link the credit; `statutoryCategoryVersionId` names the
+  notice (link it to P1-16). Staff settle that credit's arrears by hand, then resolve it as usual. A notice raises it
+  at most once per credit, even after it was resolved.
+
+### P1-16. Late notices / arrears (step 2a-3)
+
+- **UI guide:** S5c, "Late notices (arrears)". **Mockup: no mockup yet.** Built in step 2a-3 (V85), not yet on Azure
+  dev.
+- **Where:** a "Late notices" tab next to the corrections list (P1-14), or its own page under Payroll (a
+  recommendation; section 7).
+- **Wrapper:** add `getPayrollLateNoticesAPI()` to `api/payrollAPI.js`: `GET /admin/payroll/late-notices`, no
+  parameters, answering a plain list (not a page).
+- **Columns** (row `{statutoryCategoryVersionId, categoryId, categoryCode, categoryName, effectiveFrom, effectiveTo,
+  reason, savedAt, savedBy, status, notAutomaticReason, rateChanges[], daysPosted, creditsPosted,
+  workerStatutoryTotal, companyStatutoryTotal, lastRunAt, completedAt, lastSummary}`):
+  - the category (`categoryName`) and its dates: "from `effectiveFrom`", plus "to `effectiveTo`" when it is there;
+  - the reason, who saved it (`savedBy.name`) and when (`savedAt`);
+  - the status badge (`LATE_NOTICE_STATUS_META`, P0-4); on `NOT_AUTOMATIC`, show `notAutomaticReason` under it
+    ("Not only a rate change: …") and that staff settle the arrears by hand;
+  - the rate changes: one "name old% → new%" per `rateChanges[]` entry (rates as sent, with their decimals);
+  - what was posted: `daysPosted`, `creditsPosted`, and the signed `workerStatutoryTotal` and
+    `companyStatutoryTotal` (never recompute them);
+  - the last run: `lastRunAt`, `completedAt` and `lastSummary`. `lastSummary` describes the **last** pass only (the
+    nightly pass that finishes a notice often says "0 day(s) posted …"), so show the posted counts above as the
+    totals.
+- **A row opens** the corrections list filtered to `source=LATE_NOTICE` (P1-14); its rows name the notice by
+  `statutoryCategoryVersionId`. Link the `ARREARS_NOT_AUTOMATIC` anomalies too (P1-15).
+- **No actions.** Payroll runs every pass itself (right after the save, then every night): offer no "run", "retry" or
+  "mark done" button. A `PENDING` notice right after the save is normal: a rate notice is finished by the next
+  nightly run (its `lastSummary` says so).
+- **States:** an empty list ("No late government notices yet"); a loading state; the 403 of a missing permission
+  (hide the tab without `payroll.view_credits`).
+- **Permissions:** `payroll.view_credits`, as for the credits list.
 
 ---
 
@@ -1406,7 +1495,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 | `attendance.approve` | Approve, reject, bulk approve; the checker's correction preview (step 2a-2, P1-1) |
 | `attendance.manual_entry` | Manual entry (single and bulk), record units; the correction preview and submit (step 2a-2, P1-13) |
 | `attendance.mark_forgotten_checkout` | Flag a forgotten check-out |
-| `payroll.view_credits`, `payroll.view_reports`, `payroll.close_month`, `payroll.manage_anomalies`, `payroll.run_sweep` | Unchanged. Step 1i gives `payroll.close_month` a new label ("Release a company's month (close its earnings) and fully close it; record challan details") and the two new month close endpoints (P1-11); its code and grants are the same. Step 2a-2's corrections list (P1-14) needs `payroll.view_credits` |
+| `payroll.view_credits`, `payroll.view_reports`, `payroll.close_month`, `payroll.manage_anomalies`, `payroll.run_sweep` | Unchanged. Step 1i gives `payroll.close_month` a new label ("Release a company's month (close its earnings) and fully close it; record challan details") and the two new month close endpoints (P1-11); its code and grants are the same. Step 2a-2's corrections list (P1-14) and step 2a-3's late-notices view (P1-16) need `payroll.view_credits` |
 | `deduction.view`, `deduction.create`, `deduction.approve` | Unchanged; `view` and `create` also read the deduction types |
 | `vacancy.view` | Type rules, pay options, both cost previews, pay terms |
 | `vacancy_application.view` | The assignment picker of manual entry |
@@ -1424,6 +1513,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 | ADD (P1-5) | A **"Payroll Setup"** section: Pay Structures, Statutory Components, Deduction Types, Payroll Settings | new section, after Payroll (:176-226) | See the rows below |
 | KEEP | Payroll → Credits, Anomalies, Deductions, Month Close, Payroll Reports | :183-212 | Routes and permissions unchanged |
 | ADD (P1-14, if it is a page) | Payroll → **"Corrections"** (step 2a-2), or a tab on Credits instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
+| ADD (P1-16, if it is a page) | Payroll → **"Late notices"** (step 2a-3), or a tab next to the corrections list instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | KEEP | Attendance → "Company Settings" | :162-167 | Same route. It gains "Normal day" (P0-6) |
 | QUESTION | Vacancy → "Demo Dash" | :109-114 | Demo data only. Keeping or dropping it is a product call |
 | LEGACY | The legacy "Payroll" (`id: "deductionsettings"`) | :362-386 | Hidden. Delete it with P2-4 |
@@ -1461,7 +1551,6 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 | Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
 | Vacancy pay terms "Move to a newer version" and "Break a lock" | Phase 2 |
 | Statutory impact counts (companies, vacancies, workers) and notices to companies | Phase 2 |
-| Arrears for a late statutory notice (until then, a day whose statutory rules changed after it was paid can't be corrected) | Step 2a-3 |
 | Payslip rounding lines ("Net before rounding", the per-line rupee rounding) | Phase 2 |
 | The festival calendar, the per-festival multiplier, `FESTIVAL_WORK` credits | Phase 2 |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
@@ -1476,7 +1565,8 @@ forgotten check-out job, the nightly close-out and Salary week-off credits, the 
 `SYSTEM_APPROVED` approvals and the settings warning about unreachable overtime.
 
 Step 2a-2 took correction credits (`CORRECTION`) and changing a credited day off the list too: they are built
-(section 1.5).
+(section 1.5). Step 2a-3 took arrears for a late statutory notice off it: built in step 2a-3 (V85), not yet on Azure
+dev (section 1.6, P1-16).
 
 ---
 
@@ -1499,7 +1589,7 @@ close in the wrong state answering 500 was fixed by step 1i: P1-11.)
 | Developer | Takes | Notes |
 |---|---|---|
 | A: shared code and attendance | P0-1, P0-4, P0-2, P0-3, P0-5, P0-6, then P1-1 to P1-4, then P1-13 (step 2a-2) | Merge **P0-1 first**: everyone shows errors through it. Do all of P0-4 in one early PR, because `engineMeta.js`, `api/attendanceAPI.js` and `api/payrollAPI.js` are shared |
-| B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2) | Needs P0-4 for the credit types |
+| B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3) | Needs P0-4 for the credit types |
 | C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6 | Needs P0-1 for the publish and save errors |
 | D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5, then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists |
 
@@ -1528,6 +1618,9 @@ belongs in that release. The P1 items can ship one by one.
   checked against the backend code on 25 Dec 2026 (read, not run). Its atw-admin places reuse the lines already found
   at `8a28662`; no clone was re-read for step 2a-2, so search for the quoted code (`APPROVAL_SUBJECTS`,
   `LIVE_CREDIT_TYPES`, `ANOMALY_TYPE_META`).
+- **Step 2a-3 (V85)**, in section 1.6 and the items it names (P0-4, P1-5, P1-9, P1-14 to P1-16), was checked against
+  the backend code on 26 Dec 2026 (read, not run). No clone was re-read for it, and its new view has no mockup yet;
+  the labels it suggests are recommendations.
 
 ### 11.2 Doubts
 

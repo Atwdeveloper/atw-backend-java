@@ -10,9 +10,15 @@ package in.anytimework.atwbackend.payroll.credit.domain;
  *   <li>{@link #CORRECTION} - a {@link CreditType#CORRECTION} credit's change on one statutory row: what the row should
  *       be minus what is already posted for it, so either sign. When a monthly wage ceiling cut part of an increase,
  *       the line's note says how much was not deducted and why.</li>
+ *   <li>{@link #ARREARS} - an arrears correction's change on one statutory row after a late government notice changed
+ *       its rate (plan §18 AS-22, AT-3): the amount the rate change adds, base × (new rate − old rate) ÷ 100 on the
+ *       base the day already used, so below zero when a rate goes down. Its base is always 0 (a CHECK holds it): arrears
+ *       pay no new wages, so the ECR / ESIC wages and the running totals' bases don't change. The note shows the
+ *       working.</li>
  * </ul>
  */
 public enum StatutoryLineKind {
     CALCULATED,
-    CORRECTION
+    CORRECTION,
+    ARREARS
 }

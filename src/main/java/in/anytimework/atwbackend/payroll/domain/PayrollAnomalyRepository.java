@@ -38,6 +38,14 @@ public interface PayrollAnomalyRepository extends JpaRepository<PayrollAnomaly, 
     @Query("select a from PayrollAnomaly a where a.id = :id")
     Optional<PayrollAnomaly> findByIdForUpdate(@Param("id") UUID id);
 
+    /**
+     * Whether the late notice already flagged this credit {@code ARREARS_NOT_AUTOMATIC}, resolved or not (plan §18
+     * AT-2): a notice raises it once per credit, so its later passes (the nightly one that looks at its days once more,
+     * or a re-run after a failed day) never raise again what staff already settled. Served by the partial unique index
+     * {@code uq_payroll_anomaly_late_notice_credit} (V85).
+     */
+    boolean existsByStatutoryCategoryVersionIdAndPayrollCreditId(UUID statutoryCategoryVersionId, UUID payrollCreditId);
+
     // ======================================================================== MONTH_NET_NEGATIVE (plan §18 AS-62)
 
     /**

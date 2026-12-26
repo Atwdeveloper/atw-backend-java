@@ -126,7 +126,12 @@ public class AdminStatutoryController {
             before the category's first version); one live version per date; rate 0-100% (a new row above \
             0); wage ceiling above 0; an age rule names another existing row of the same category paid by the \
             same side, which stays active; at least one active row while the category is active; row names \
-            unique across all categories. Warnings (never blocking) come back in `warnings`.""")
+            unique across all categories. Warnings (never blocking) come back in `warnings`.
+
+            A late notice that only changes rates gets arrears: right after the save, payroll posts one \
+            correction credit per credit already made for its dates (saved base × the rate difference), and \
+            checks again every night; any other change to credits already made is settled by hand (the \
+            warning says which, and `GET /api/v1/admin/payroll/late-notices` shows the progress).""")
     public ApiResponse<StatutoryChangeResponse> changeFromDate(@PathVariable UUID id,
                                                                @Valid @RequestBody StatutoryVersionRequest request) {
         return ApiResponse.ok(StatutoryChangeResponse.from(statutoryService.changeFromDate(id, toProposal(request))));

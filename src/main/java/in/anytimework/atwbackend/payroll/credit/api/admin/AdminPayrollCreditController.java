@@ -133,8 +133,15 @@ public class AdminPayrollCreditController {
             against it, oldest first, each with its payroll month, status, signed gross and net, `toRecover` and \
             `createdAt` (an empty list when none). `toRecover` = `true` marks a `RELEASED` correction whose net is \
             below zero: pay already released that is owed back, already inside the released totals; no money moves \
-            until the wallet exists. A statutory line's `lineKind` is `CALCULATED` (worked out by the engine) or \
-            `CORRECTION` (a correction's change on that row, either sign). A field that doesn't apply is left out.""")
+            until the wallet exists. A statutory line's `lineKind` is `CALCULATED` (worked out by the engine), \
+            `CORRECTION` (a correction's change on that row, either sign) or `ARREARS` (a late government notice's \
+            rate change on the original's saved base, either sign; `baseAmount` 0, the note says the base and both \
+            rates). A field that doesn't apply is left out.
+
+            **Late-notice arrears (step 2a-3).** A `CORRECTION` credit posted for a late government notice has \
+            `correction.source` = `LATE_NOTICE` and `correction.statutoryCategoryVersionId` (the notice); it has no \
+            approval and no maker or checker (payroll posts it itself), so those fields are left out and \
+            `selfApproved` is false. An attendance correction has `source` = `ATTENDANCE`.""")
     @Parameter(name = "id", description = "Payroll credit id.")
     @GetMapping("/{id}")
     @PreAuthorize("@authz.has('payroll.view_credits')")

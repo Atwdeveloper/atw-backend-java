@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote.Stat
 import in.anytimework.atwbackend.payroll.credit.application.CreditReplayLoader.ReplayRules;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
 import in.anytimework.atwbackend.payroll.engine.CreditKind;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -51,9 +53,12 @@ import static org.mockito.Mockito.when;
 
 /**
  * {@link CreditReplayLoader}: what re-running the saved credits of one day needs, and when it refuses (plan §18 AS,
- * step 2a-1). A correction is measured against the original's own calculation, so the loader hands out the day's rules
- * only while the day's pay terms and statutory law are exactly the ones its credits were paid under, and each credit's
- * snapshot still gives back the inputs it was worked out from.
+ * steps 2a-1 and 2a-3). A correction is measured against the original's own calculation, so the loader hands out the
+ * day's rules only while the day's pay terms are the ones its credits were paid under and each credit's snapshot still
+ * gives back the inputs it was worked out from. Each original is re-run under the statutory law its snapshot names, and
+ * the corrected facts are priced under the law the day was last priced under: the latest correction's versions, which
+ * an arrears correction moved to a late government notice (plan §18 AT-1, AT-7). Versions a correction can't follow (a
+ * category started or stopped applying) are refused.
  *
  * <p>How the test is wired: {@link PayRulesReader} and the statutory line repository are Mockito mocks; each original's
  * snapshot is written with the real Jackson mapper exactly as the credit writer saves it
@@ -71,8 +76,8 @@ class CreditReplayLoaderTest {
 
     private static final String TERMS_CHANGED = "The vacancy's pay terms for 10-Nov-2026 changed after the day was"
             + " paid, so it can't be corrected.";
-    private static final String LAW_CHANGED = "The statutory rules for 10-Nov-2026 changed after the day was paid (a"
-            + " late government notice), so it can't be corrected until arrears for that notice exist.";
+    private static final String LAW_CHANGED = "The statutory rules for 10-Nov-2026 changed after the day was paid in a"
+            + " way a correction can't follow (a category started or stopped applying), so it can't be corrected.";
     private static final String CANT_REPRODUCE = "The day credit of 10-Nov-2026 can't be worked out again exactly"
             + " from what it saved, so it can't be corrected safely. Nothing was changed.";
 
@@ -133,6 +138,30 @@ class CreditReplayLoaderTest {
     private static final PreparedLaw LAW_OF_THE_DAY = new PreparedLaw(SPEC_FOR_ENGINE,
             List.of("Today's rule-checker note"), LAW, List.of(), RATE_IDS, VERSIONS);
 
+    /**
+     * The EPF version a late government notice replaced (step 2a-3): the April 2026 EPF version above is that notice,
+     * saved after the day was paid and back-dated over it. Employer EPF was 3.5% before it.
+     */
+    private static final StatutoryVersionUsed EPF_BEFORE_THE_NOTICE = new StatutoryVersionUsed(EPF, "EPF", "EPF",
+            id("EPF version before the notice"), LocalDate.of(2025, 4, 1));
+    /** The versions a day paid before the notice names: the EPF version the notice replaced, and the day's ESIC. */
+    private static final List<StatutoryVersionUsed> PAID_UNDER_BEFORE_THE_NOTICE = List.of(EPF_BEFORE_THE_NOTICE,
+            VERSIONS.get(1));
+    /** The EPF rows' rate rows in the version the notice replaced (ESIC's are the day's own). */
+    private static final Map<UUID, UUID> RATE_IDS_BEFORE_THE_NOTICE = Map.of(
+            EMPLOYEE_PF, id("rate Employee PF before the notice"),
+            EMPLOYER_EPF, id("rate Employer EPF before the notice"),
+            EMPLOYEE_ESIC, RATE_IDS.get(EMPLOYEE_ESIC),
+            EMPLOYER_ESIC, RATE_IDS.get(EMPLOYER_ESIC));
+    /** The law those versions make on the date: Employer EPF at 3.5%, the rest as today. */
+    private static final PreparedLaw LAW_BEFORE_THE_NOTICE = new PreparedLaw(SPEC_FOR_ENGINE,
+            List.of("Today's rule-checker note"), new StatutoryLaw(List.of(
+            new StatutoryLaw.Category(EPF, "EPF", "EPF", true, true, true, EligibilityRule.EVERYONE,
+                    EligibilityPeriod.MONTH, List.of(
+                    lawRow(EMPLOYEE_PF, "Employee PF", PaidBy.WORKER, "12", "15000"),
+                    lawRow(EMPLOYER_EPF, "Employer EPF", PaidBy.COMPANY, "3.5", null))),
+            LAW.categories().get(1))), List.of(), RATE_IDS_BEFORE_THE_NOTICE, PAID_UNDER_BEFORE_THE_NOTICE);
+
     private final PayRulesReader payRules = mock(PayRulesReader.class);
     private final PayrollCreditStatutoryRepository statutoryLines = mock(PayrollCreditStatutoryRepository.class);
     private final JsonMapper json = new JsonMapper();
@@ -156,10 +185,11 @@ class CreditReplayLoaderTest {
                 statutoryLine(EMPLOYER_EPF, PaidBy.COMPANY, "12.845", RATE_IDS.get(EMPLOYER_EPF))));
         PayrollCredit original = dayCredit(snapshotJson(snapshot(VERSIONS)));
 
-        ReplayRules rules = loader.load(corrected(), List.of(original));
+        ReplayRules rules = loader.load(corrected(), List.of(original), Map.of());
 
         assertThat(rules.terms()).isSameAs(TERMS);
-        assertThat(rules.law()).isSameAs(LAW_OF_THE_DAY);
+        assertThat(rules.originalLaw(original)).isSameAs(LAW_OF_THE_DAY);
+        assertThat(rules.targetLaw(original)).isSameAs(LAW_OF_THE_DAY);
         assertThat(rules.snapshots()).containsOnlyKeys(ORIGINAL);
         assertThat(rules.statutoryVersions(original)).isEqualTo(VERSIONS);
         verify(statutoryLines).findByPayrollCreditIdIn(Set.of(ORIGINAL));
@@ -192,45 +222,165 @@ class CreditReplayLoaderTest {
     // =================================================================================================================
 
     /**
-     * The second law check, line by line, on top of the version check: the snapshot names the day's category versions,
-     * but a saved statutory line names another rate row than the day's law has for its row. The day was paid under
-     * other statutory rules than the ones in force for it now, and re-running it would post the rules' difference as if
-     * it were the corrected facts: refused as a law change (its arrears come with step 2a-3), not as a credit that
-     * can't be worked out again.
+     * The line check: the snapshot names the day's category versions, but a saved statutory line names another rate
+     * row than the law of those versions has for its row. Re-running the credit under the versions it names wouldn't
+     * give back what it saved, so it is refused as a credit that can't be worked out again exactly (TR-CC-03).
+     * Since step 2a-3 a late notice is no longer a reason to refuse (plan §18 AT-7): only the versions the credit
+     * names count.
      */
     @Test
-    void aSavedStatutoryLineOnAnotherRateRowThanTheDaysLaw_isRefusedAsALawChange() {
+    void aSavedStatutoryLineOnAnotherRateRowThanItsOwnVersions_isRefusedAsNotWorkedOutAgainExactly() {
         givenTheDaysTermsAndLaw();
         when(statutoryLines.findByPayrollCreditIdIn(Set.of(ORIGINAL))).thenReturn(List.of(
                 statutoryLine(EMPLOYEE_PF, PaidBy.WORKER, "42", RATE_IDS.get(EMPLOYEE_PF)),
                 statutoryLine(EMPLOYER_EPF, PaidBy.COMPANY, "12.845", id("an earlier rate row of Employer EPF"))));
         PayrollCredit original = dayCredit(snapshotJson(snapshot(VERSIONS)));
 
-        assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+        assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                 .isInstanceOf(BusinessRuleException.class)
-                .hasMessage(LAW_CHANGED);
+                .hasMessage(CANT_REPRODUCE);
     }
 
     /**
-     * The first law check: the category versions in force on the date must be exactly the ones in the snapshot. A late
-     * government notice (a new EPF version back-dated over the day), or a category that applies to the day now but
-     * didn't when it was paid, is refused before any saved statutory line is read.
+     * Versions a correction can't follow (plan §18 AT-7): the snapshot's versions aren't the date's own, and
+     * {@link PayRulesReader#lawOfVersions} finds that the categories that apply under them now aren't exactly theirs:
+     * ESIC applies to the day now but wasn't among the versions it was paid under, or a category it was paid under
+     * (LWF) no longer applies. Refused as a law change before any saved statutory line is read.
      */
     @Test
-    void aSnapshotPaidUnderOtherStatutoryVersions_isRefusedAsALawChange_beforeAnyLineIsRead() {
+    void aSnapshotPaidUnderVersionsACorrectionCantFollow_isRefusedAsALawChange_beforeAnyLineIsRead() {
         givenTheDaysTermsAndLaw();
-        StatutoryVersionUsed epfBeforeTheNotice = new StatutoryVersionUsed(EPF, "EPF", "EPF",
-                id("EPF version before the notice"), LocalDate.of(2025, 4, 1));
+        StatutoryVersionUsed lwf = new StatutoryVersionUsed(id("category LWF"), "LWF", "LWF",
+                id("LWF version of April 2026"), FIRST_OF_APRIL);
         List<List<StatutoryVersionUsed>> paidUnder = List.of(
-                List.of(epfBeforeTheNotice, VERSIONS.get(1)),
-                List.of(VERSIONS.get(0)));
+                List.of(VERSIONS.get(0)),
+                List.of(VERSIONS.get(0), VERSIONS.get(1), lwf));
 
         for (List<StatutoryVersionUsed> versions : paidUnder) {
+            when(payRules.lawOfVersions(SPEC, DESIGNATION, DATE, versionIds(versions))).thenReturn(Optional.empty());
             PayrollCredit original = dayCredit(snapshotJson(snapshot(versions)));
-            assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+            assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                     .as("paid under %s", versions)
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessage(LAW_CHANGED);
+            verify(payRules).lawOfVersions(SPEC, DESIGNATION, DATE, versionIds(versions));
+        }
+        verifyNoInteractions(statutoryLines);
+    }
+
+    /**
+     * A late government notice replaced the EPF version the day was paid under, and no arrears were posted for the day
+     * yet (plan §18 AT-1, AT-7, step 2a-3). The original is re-run under the law of the versions it was paid under
+     * (read once with {@link PayRulesReader#lawOfVersions}), its saved lines name that law's rate rows, and the
+     * corrected facts are priced under the same law, so a correction measures the corrected facts alone; the
+     * correction saves the same versions again. The law in force on the date today serves neither.
+     */
+    @Test
+    void aDayPaidBeforeALateNotice_withoutArrears_isReplayedAndCorrectedUnderTheVersionsItWasPaidUnder() {
+        givenTheDaysTermsAndLaw();
+        givenTheLawBeforeTheNotice();
+        when(statutoryLines.findByPayrollCreditIdIn(Set.of(ORIGINAL))).thenReturn(linesBeforeTheNotice());
+        PayrollCredit original = dayCredit(snapshotJson(snapshot(PAID_UNDER_BEFORE_THE_NOTICE)));
+
+        ReplayRules rules = loader.load(corrected(), List.of(original), Map.of());
+
+        assertThat(rules.originalLaw(original)).isSameAs(LAW_BEFORE_THE_NOTICE);
+        assertThat(rules.targetLaw(original)).isSameAs(LAW_BEFORE_THE_NOTICE);
+        assertThat(rules.statutoryVersions(original)).isEqualTo(PAID_UNDER_BEFORE_THE_NOTICE);
+        assertThat(rules.rateIdOf(original, EMPLOYER_EPF)).isEqualTo(RATE_IDS_BEFORE_THE_NOTICE.get(EMPLOYER_EPF));
+        assertThat(rules.originalRateIdOf(original, EMPLOYER_EPF))
+                .isEqualTo(RATE_IDS_BEFORE_THE_NOTICE.get(EMPLOYER_EPF));
+        assertThat(rules.originalInput(original).law()).isSameAs(LAW_BEFORE_THE_NOTICE.law());
+        assertThat(rules.correctedInput(original, corrected()).law()).isSameAs(LAW_BEFORE_THE_NOTICE.law());
+        verify(payRules).lawOfVersions(SPEC, DESIGNATION, DATE, versionIds(PAID_UNDER_BEFORE_THE_NOTICE));
+    }
+
+    /**
+     * After the notice's arrears were posted for the day (plan §18 AT-1, AT-7), the day was last priced under the
+     * versions its arrears correction saved, the notice's in place of the one it replaced. The original is still re-run
+     * under the versions it was paid under (its lines are checked against their rate rows), while the corrected facts
+     * are priced under the notice's law: a correction line names the notice's rate row, and the correction saves the
+     * notice's versions again, so a fact correction after arrears is never refused for the notice (P5).
+     */
+    @Test
+    void afterArrears_theCorrectedFactsArePricedUnderTheLawTheDayWasLastPricedUnder() {
+        givenTheDaysTermsAndLaw();
+        givenTheLawBeforeTheNotice();
+        when(statutoryLines.findByPayrollCreditIdIn(Set.of(ORIGINAL))).thenReturn(linesBeforeTheNotice());
+        PayrollCredit original = dayCredit(snapshotJson(snapshot(PAID_UNDER_BEFORE_THE_NOTICE)));
+        PayrollCredit arrears = correctionOf(original, id("the notice's arrears correction"),
+                Instant.parse("2026-12-20T10:00:00Z"), correctionSnapshotJson(VERSIONS));
+
+        ReplayRules rules = loader.load(corrected(), List.of(original), Map.of(ORIGINAL, List.of(arrears)));
+
+        assertThat(rules.originalLaw(original)).isSameAs(LAW_BEFORE_THE_NOTICE);
+        assertThat(rules.targetLaw(original)).isSameAs(LAW_OF_THE_DAY);
+        assertThat(rules.statutoryVersions(original)).isEqualTo(VERSIONS);
+        assertThat(rules.rateIdOf(original, EMPLOYER_EPF)).isEqualTo(RATE_IDS.get(EMPLOYER_EPF));
+        assertThat(rules.originalRateIdOf(original, EMPLOYER_EPF))
+                .isEqualTo(RATE_IDS_BEFORE_THE_NOTICE.get(EMPLOYER_EPF));
+        assertThat(rules.originalInput(original).law()).isSameAs(LAW_BEFORE_THE_NOTICE.law());
+        assertThat(rules.correctedInput(original, corrected()).law()).isSameAs(LAW);
+    }
+
+    /**
+     * The versions a day was last priced under (plan §18 AT-1) are those of its most recent correction that isn't
+     * forfeited, by when it was posted and then by id (as text); a forfeited one, though posted later, moves nothing;
+     * with no correction they are the original's own.
+     */
+    @Test
+    void theLastPricedVersions_areTheMostRecentCorrectionsThatIsntForfeited_elseTheOriginalsOwn() {
+        PayrollCredit original = dayCredit(snapshotJson(snapshot(PAID_UNDER_BEFORE_THE_NOTICE)));
+        Instant dec1 = Instant.parse("2026-12-01T10:00:00Z");
+        Instant dec20 = Instant.parse("2026-12-20T10:00:00Z");
+        PayrollCredit factCorrection = correctionOf(original, id("a fact correction"), dec1,
+                correctionSnapshotJson(PAID_UNDER_BEFORE_THE_NOTICE));
+        PayrollCredit arrears = correctionOf(original, id("the notice's arrears"), dec20,
+                correctionSnapshotJson(VERSIONS));
+        PayrollCredit forfeited = correctionOf(original, id("a forfeited correction"),
+                Instant.parse("2026-12-22T10:00:00Z"), correctionSnapshotJson(PAID_UNDER_BEFORE_THE_NOTICE));
+        ReflectionTestUtils.setField(forfeited, "status", PayrollCreditStatus.FORFEITED);
+
+        assertThat(CreditReplayLoader.lastPricedVersions(json, original, PAID_UNDER_BEFORE_THE_NOTICE, List.of()))
+                .as("no correction").isEqualTo(PAID_UNDER_BEFORE_THE_NOTICE);
+        assertThat(CreditReplayLoader.lastPricedVersions(json, original, PAID_UNDER_BEFORE_THE_NOTICE,
+                List.of(forfeited, arrears, factCorrection))).as("the arrears, posted last of the two")
+                .isEqualTo(VERSIONS);
+        assertThat(CreditReplayLoader.lastPricedVersions(json, original, PAID_UNDER_BEFORE_THE_NOTICE,
+                List.of(forfeited))).as("only a forfeited correction").isEqualTo(PAID_UNDER_BEFORE_THE_NOTICE);
+
+        // Posted at the same moment: the id decides, as PostgreSQL orders uuids (by their lower-case text), not as
+        // UUID#compareTo does (it compares signed numbers, so it would put "8…" before "1…").
+        UUID oneFirst = UUID.fromString("10000000-0000-0000-0000-000000000000");
+        UUID eightFirst = UUID.fromString("80000000-0000-0000-0000-000000000000");
+        assertThat(eightFirst.compareTo(oneFirst)).as("UUID order puts 8… first").isNegative();
+        PayrollCredit first = correctionOf(original, oneFirst, dec20,
+                correctionSnapshotJson(PAID_UNDER_BEFORE_THE_NOTICE));
+        PayrollCredit second = correctionOf(original, eightFirst, dec20, correctionSnapshotJson(VERSIONS));
+        for (List<PayrollCredit> chain : List.of(List.of(first, second), List.of(second, first))) {
+            assertThat(CreditReplayLoader.lastPricedVersions(json, original, PAID_UNDER_BEFORE_THE_NOTICE, chain))
+                    .as("the higher id of two posted together, whatever the order they come in")
+                    .isEqualTo(VERSIONS);
+        }
+    }
+
+    /**
+     * The most recent correction's snapshot can't be read, or names no statutory versions: what was posted for the day
+     * can no longer be explained, so the original can't be corrected again (refused as not worked out again exactly,
+     * before any saved statutory line is read).
+     */
+    @Test
+    void aLatestCorrectionWhoseSnapshotCantBeReadOrNamesNoVersions_isRefusedAsNotWorkedOutAgainExactly() {
+        givenTheDaysTermsAndLaw();
+        PayrollCredit original = dayCredit(snapshotJson(snapshot(VERSIONS)));
+        Instant postedAt = Instant.parse("2026-12-20T10:00:00Z");
+
+        for (String snapshot : List.of("not a snapshot", correctionSnapshotJson(null))) {
+            PayrollCredit correction = correctionOf(original, id("a correction"), postedAt, snapshot);
+            assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of(ORIGINAL, List.of(correction))))
+                    .as("the correction's snapshot %s", snapshot)
+                    .isInstanceOf(BusinessRuleException.class)
+                    .hasMessage(CANT_REPRODUCE);
         }
         verifyNoInteractions(statutoryLines);
     }
@@ -251,14 +401,14 @@ class CreditReplayLoaderTest {
 
         givenLockedTerms(new LockedTerms(id("a later lock period"), PAY_STRUCTURE_VERSION, 1, SPEC, List.of(),
                 COMPANY_VALUES));
-        assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+        assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                 .as("another lock period")
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage(TERMS_CHANGED);
 
         givenLockedTerms(new LockedTerms(VACANCY_PAY_STRUCTURE, id("a later pay structure version"), 2, SPEC,
                 List.of(), COMPANY_VALUES));
-        assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+        assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                 .as("another Pay Structure version")
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage(TERMS_CHANGED);
@@ -266,13 +416,13 @@ class CreditReplayLoaderTest {
         givenLockedTerms(TERMS);
         PayrollCredit overtime = credit(id("overtime credit"), CreditType.OVERTIME, id("an earlier lock period"),
                 PAY_STRUCTURE_VERSION, snapshotJson(snapshot(VERSIONS)));
-        assertThatThrownBy(() -> loader.load(corrected(), List.of(original, overtime)))
+        assertThatThrownBy(() -> loader.load(corrected(), List.of(original, overtime), Map.of()))
                 .as("one of the day's credits under another lock period")
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage(TERMS_CHANGED);
 
         when(payRules.lockedTerms(VACANCY, PayStructureType.DAILY, DATE)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+        assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                 .as("no locked terms on the date")
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage(TERMS_CHANGED);
@@ -297,7 +447,7 @@ class CreditReplayLoaderTest {
 
         for (String unreadable : List.of(whole.substring(0, whole.length() / 2), "not a snapshot")) {
             PayrollCredit original = dayCredit(unreadable);
-            assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+            assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                     .as("the snapshot %s", unreadable)
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessage(CANT_REPRODUCE);
@@ -326,7 +476,7 @@ class CreditReplayLoaderTest {
 
         for (String snapshot : incomplete) {
             PayrollCredit original = dayCredit(snapshot);
-            assertThatThrownBy(() -> loader.load(corrected(), List.of(original)))
+            assertThatThrownBy(() -> loader.load(corrected(), List.of(original), Map.of()))
                     .as("the snapshot %s", snapshot)
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessage(CANT_REPRODUCE);
@@ -355,6 +505,42 @@ class CreditReplayLoaderTest {
 
     private void givenLockedTerms(LockedTerms terms) {
         when(payRules.lockedTerms(VACANCY, PayStructureType.DAILY, DATE)).thenReturn(Optional.of(terms));
+    }
+
+    /** The law of the versions a day paid before the notice names, as {@link PayRulesReader#lawOfVersions} reads it. */
+    private void givenTheLawBeforeTheNotice() {
+        when(payRules.lawOfVersions(SPEC, DESIGNATION, DATE, versionIds(PAID_UNDER_BEFORE_THE_NOTICE)))
+                .thenReturn(Optional.of(LAW_BEFORE_THE_NOTICE));
+    }
+
+    /** The original's EPF lines as the credit writer saved them before the notice: on that version's rate rows. */
+    private static List<PayrollCreditStatutory> linesBeforeTheNotice() {
+        return List.of(
+                statutoryLine(EMPLOYEE_PF, PaidBy.WORKER, "42", RATE_IDS_BEFORE_THE_NOTICE.get(EMPLOYEE_PF)),
+                statutoryLine(EMPLOYER_EPF, PaidBy.COMPANY, "12.25", RATE_IDS_BEFORE_THE_NOTICE.get(EMPLOYER_EPF)));
+    }
+
+    private static Set<UUID> versionIds(List<StatutoryVersionUsed> versions) {
+        return versions.stream().map(StatutoryVersionUsed::versionId).collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * A correction of {@code original} posted at {@code postedAt} with this snapshot (JSON), e.g. a late notice's
+     * arrears correction, which saves the versions the day is priced under once it is posted.
+     */
+    private static PayrollCredit correctionOf(PayrollCredit original, UUID creditId, Instant postedAt,
+                                              String snapshotJson) {
+        PayrollCredit correction = PayrollCredit.correction(original, id("header of " + creditId), NOVEMBER,
+                new PayrollCredit.CorrectionAmounts(BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("0.595"),
+                        BigDecimal.ZERO, BigDecimal.ZERO, false), snapshotJson, false, false, postedAt);
+        ReflectionTestUtils.setField(correction, "id", creditId);
+        ReflectionTestUtils.setField(correction, "createdAt", postedAt);
+        return correction;
+    }
+
+    /** An arrears correction's snapshot as the correction engine writes it, priced under {@code versions}. */
+    private String correctionSnapshotJson(List<StatutoryVersionUsed> versions) {
+        return json.writeValueAsString(CorrectionSnapshot.forArrears(ORIGINAL, versions, Map.of(), Map.of()));
     }
 
     /**

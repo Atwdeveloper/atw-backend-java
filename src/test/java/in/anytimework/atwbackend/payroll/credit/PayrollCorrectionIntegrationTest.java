@@ -91,8 +91,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>Deductions (Q13): a correction takes none, and warns staff when the corrected day can't carry what the original
  *       took (DEDUCTION_OVER_WALL).</li>
  *   <li>Safety: a repeat of the same approval writes nothing; a fingerprint that doesn't match is refused (409); a
- *       credit the engine can't reproduce from what it saved, or one paid under statutory rules that are no longer the
- *       day's, is refused (422). Each refusal writes nothing.</li>
+ *       credit the engine can't reproduce from what it saved (a line, or the rate row a statutory line names), or one
+ *       whose snapshot names a statutory version that doesn't exist, is refused (422). Each refusal writes nothing.
+ *       A day paid under a version a late government notice has since replaced is corrected: that is
+ *       {@code LateNoticeFactCorrectionIntegrationTest}.</li>
  * </ul>
  *
  * <p><b>How the expected amounts are found.</b> Never hardcoded: the target comes from the engine through the fixture's
@@ -1045,13 +1047,17 @@ class PayrollCorrectionIntegrationTest {
     }
 
     /**
-     * The law guard: the original was paid under statutory versions that are no longer the ones in force for its date
-     * (a late government notice; simulated by changing a version id in the credit's saved snapshot). It can't be
-     * corrected until arrears for that notice exist (step 2a-3): both the preview and the posting refuse (422), and
+     * The law guard on the versions (plan §18 AT-7): the original's snapshot names a statutory category version that
+     * doesn't exist (a version id changed with SQL), so the law it was paid under can't be built again
+     * ({@code PayRulesReader.lawOfVersions} finds no such version). Both the preview and the posting refuse (422), and
      * nothing is written.
+     *
+     * <p>A version that exists but is no longer the date's (a late government notice replaced it) is not refused since
+     * step 2a-3: the day is worked out again under it, and the corrected facts are priced under the versions the day
+     * was last priced under ({@code LateNoticeFactCorrectionIntegrationTest}).</p>
      */
     @Test
-    void aDayPaidUnderStatutoryVersionsNoLongerInForce_isRefused_untilArrearsExist() {
+    void aSnapshotNamingAStatutoryVersionThatDoesntExist_isRefused_andNothingIsWritten() {
         Assignment a = daily(fx.company(), false, null);
         Credited day = credit(a, OCT_5, ONE_PM);
         UUID creditId = day.only().id();
@@ -1065,17 +1071,18 @@ class PayrollCorrectionIntegrationTest {
     }
 
     /**
-     * The law guard on a line: a saved statutory line names another valid rate row of its component than the law of the
-     * date does, so the rules changed after the day was paid. Refused (422), nothing written.
+     * The reproduce guard on a statutory line: a saved line names another valid rate row of its component (swapped with
+     * SQL) than the law its credit was paid under, the versions its snapshot names, gives. The credit no longer matches
+     * what it saved, so it is refused as one that can't be worked out again (422, TR-CC-03), and nothing is written.
      *
      * <p>Skipped when the database has no other rate row for the component: the seeded database has one per component
      * (version 1 of each category), and another exists only once a later statutory version was saved. The version case
-     * above doesn't stand in for it: a changed version in the snapshot trips the check of the statutory versions, a
-     * different branch with the same message. This per-line rate check always runs in {@code CreditReplayLoaderTest},
-     * a unit test with the law mocked.</p>
+     * above doesn't stand in for it: a version that can't be found trips the check of the statutory versions, a
+     * different branch with another message. This per-line rate check always runs in {@code CreditReplayLoaderTest}, a
+     * unit test with the law mocked.</p>
      */
     @Test
-    void aStatutoryLineSavedWithAnotherRateRowOfItsComponent_isRefusedAsALawChange() {
+    void aStatutoryLineSavedWithAnotherRateRowOfItsComponent_isRefusedAsNotReproducible() {
         Assignment a = daily(fx.company(), false, null);
         Credited day = credit(a, OCT_5, ONE_PM);
         UUID creditId = day.only().id();
@@ -1088,7 +1095,7 @@ class PayrollCorrectionIntegrationTest {
         jdbc.update("UPDATE payroll_credit_statutory SET statutory_component_rate_id = ? WHERE payroll_credit_id = ? "
                 + "AND statutory_component_id = ?", otherRate.get(), creditId, line.componentId());
 
-        assertRefusedAndNothingWritten(a, day, "changed after the day was paid");
+        assertRefusedAndNothingWritten(a, day, "can't be worked out again exactly");
     }
 
     // ============================================================================================ the scenarios
