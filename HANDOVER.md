@@ -626,7 +626,7 @@ a table, and widens one column, so the previous version keeps working while the 
 over; but the V84 image can't read posted arrears or the new anomaly type, so check for them first
 ("Deploying V85 and rolling back past it" below).
 
-Since payroll redesign step 2b (migration V86; built and tested 26 Dec 2026, not yet on Azure dev)
+Since payroll redesign step 2b (migration V86; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)
 the payroll walk (the nightly job's step 3) also checks each Salary month's **Fixed month-end
 adjustment** when it walks the month's last employed day, and a new background listener
 (`attendance.salary-month-changed`) checks a month again after an approved correction or an Earned
@@ -640,7 +640,7 @@ below).
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
 | `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling, and *(since step 2b, V86; built and tested 26 Dec 2026, not yet on Azure dev)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day ("The Fixed month-end adjustment" below); (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
+| `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling, and *(since step 2b, V86; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day ("The Fixed month-end adjustment" below); (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
 
@@ -836,7 +836,7 @@ ContainerAppConsoleLogs_CL
 
 ### The Fixed month-end adjustment (since step 2b, V86)
 
-*Built and tested 26 Dec 2026 (V86), not yet on Azure dev.*
+*Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.*
 
 The Payroll Setting **Month days** (`MONTH_DAYS`) is Calendar (the default) or Fixed with a number of
 days N (for example 26). Every Salary day credit is worked out on the calendar days, salary ÷ days in
@@ -953,7 +953,7 @@ ContainerAppConsoleLogs_CL
 
 **Step 2b's build record** (the rules: `docs/payroll-redesign-plan.md` §18 AU):
 
-- **Status:** built and tested 26 Dec 2026 (V86), not yet on Azure dev.
+- **Status:** built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.
 - **What it adds:** the credit type `MONTH_END_ADJUSTMENT` with exactly one earning line of the kind
   `MONTH_END_ADJUSTMENT` (no component, Pay Rate Breakup, to the wallet, either sign, never zero); the
   four checks above; the `MONTH_END_ADJUSTMENT` filter on the credits list and the credit detail's
@@ -1354,7 +1354,7 @@ VARCHAR(30) (metadata only, no row rewritten), the column `statutory_category_ve
 
 ### Deploying V86 and rolling back past it
 
-*Built and tested 26 Dec 2026 (V86), not yet on Azure dev.*
+*Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.*
 
 V86 (payroll redesign step 2b) only adds or widens: on `payroll_credit`, the credit type
 `MONTH_END_ADJUSTMENT` (`chk_payroll_credit_credit_type` re-created), the gross and fund-range CHECKs
@@ -1440,7 +1440,7 @@ After the V85 deploy (step 2a-3; on Azure dev since 26 Dec 2026, revision 000008
 - **When a Super Admin saves a late notice:** the arrears are posted within moments, and the notice
   stays `PENDING` until the next night finishes it (the settle time, "Late-notice arrears" above).
 
-After the V86 deploy (step 2b; built and tested 26 Dec 2026, not yet on Azure dev):
+After the V86 deploy (step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085):
 
 - **V86 itself** changes no data: existing credits stay as they are.
 - **With Month days on Calendar** (the default) nothing visible changes: no adjustment is posted and

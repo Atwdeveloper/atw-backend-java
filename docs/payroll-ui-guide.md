@@ -13,7 +13,8 @@ the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to s
 Build against Azure dev; a local backend on V84 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
 view S5c, the corrections list's source) runs on Azure dev since 26 Dec 2026: build its parts against Azure dev too,
 or a local backend on V85. **Step 2b** (V86: the Fixed-mode month-end adjustment, no new screen) is built and tested
-(26 Dec 2026), not yet on Azure dev: build its parts against a local backend on V86, or wait for the deploy.
+(26 Dec 2026) and runs on Azure dev since 26 Dec 2026 (revision 0000085): build its parts against Azure dev too, or a
+local backend on V86.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -1363,7 +1364,7 @@ window of zero reads "no check-out after the shift end" instead of "check-out ta
 
 #### Month days: Fixed and the month-end adjustment (step 2b)
 
-Since step 2b (V86, built, not yet on Azure dev) Fixed changes pay. The Salary day credits still use the calendar
+Since step 2b (V86, built, on Azure dev since 26 Dec 2026, revision 0000085) Fixed changes pay. The Salary day credits still use the calendar
 days; at the month's end payroll adds a month-end adjustment credit to a Salary worker's month, which moves the cut
 for each unpaid absence from salary ÷ days in month to salary ÷ N (S5). A month with no unpaid absence needs none,
 and Calendar makes none.
@@ -1421,7 +1422,7 @@ and value shapes, the three grace rows, the two time inputs of the night window,
 and the yellow warning box of the preview (lower the cut-off to 1 hour in the mockup to see it).
 
 **Coming later:** the Cancellation Compensation charge (Phase 2). The Fixed month-end adjustment is built in step 2b
-(V86, not yet on Azure dev): see above.
+(V86, on Azure dev since 26 Dec 2026, revision 0000085): see above.
 
 ---
 
@@ -2564,7 +2565,7 @@ night shift window isn't set in Payroll Settings on 05-Oct-2026.`, `The units fo
 for 05-Oct-2026: ...`, `Unexpected error; see the server logs.` A 500 `INTERNAL_ERROR` means the run itself couldn't
 start or finish.
 
-**The month-end adjustment's safety check (step 2b, built, not yet on Azure dev).** In a month with Month days Fixed,
+**The month-end adjustment's safety check (step 2b, built, on Azure dev since 26 Dec 2026, revision 0000085).** In a month with Month days Fixed,
 payroll refuses to post a month-end adjustment when attendance and payroll disagree about a day. That assignment's
 walk then stops at the month's last employed day, and Retry now lists it under Problems, for example: `The month-end
 adjustment for October 2026 can't be worked out: attendance says 20 Oct 2026 was an unpaid absence, but payroll still
