@@ -14,8 +14,8 @@ since 25 Dec 2026, ahead of the atw-admin changes of section 1.5: ship them soon
 atw-admin shows until then). Step 2a-3, late-notice arrears (Flyway V85, section 1.6), runs there since 26 Dec 2026;
 its new view has no mockup yet. Step 2b, the Fixed-mode month-end adjustment (Flyway V86, section 1.7), is built and
 tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. Step 2d, impact previews, change notices and the
-minimum-wage date rules (Flyway V87 and V88, section 1.8), is built and tested 26 Dec 2026, not yet on Azure dev; it
-has no mockup yet.
+minimum-wage date rules (Flyway V87 and V88, section 1.8), is built and tested 26 Dec 2026, on Azure dev since 27 Dec
+2026, revision 0000087; it has no mockup yet.
 
 Read this list together with:
 
@@ -84,9 +84,10 @@ vacancy type rules, which sit inside `vac`); in this list, P0, P1 and P2 are **p
 - The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still
   pending from November 2026 or earlier (`SYSTEM_APPROVED`, section 1.3). It also silently approves every pending leave
   application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
-- Step 2d (V87, V88; built and tested 26 Dec 2026, not yet on Azure dev) changes the minimum wage rules under the
-  current minimum wage screen: from its deploy, that screen gets 422 for a rate dated today or earlier, for switching a
-  rate back on and for switching off a rate that has started. Ship P1-17 with that deploy or soon after (section 1.8).
+- Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087) changes the
+  minimum wage rules under the current minimum wage screen: since its deploy, that screen gets 422 for a rate dated
+  today or earlier, for switching a rate back on and for switching off a rate that has started. Ship P1-17 soon
+  (section 1.8).
 
 ### 1.2 Rules for every change
 
@@ -280,7 +281,7 @@ Step 2d (Flyway V87 and V88) does three things. The statutory and Payroll Settin
 preview, say who a change touches. Saving a change emails the owners of the affected companies. And a minimum wage now
 starts tomorrow or later, unless a Super Admin saves it as a late government notice. `docs/frontend-api-changes.md`
 §1.12 has the full before and after, with every field and server text.
-**Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.** **Nothing is removed or renamed, but the minimum
+**Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.** **Nothing is removed or renamed, but the minimum
 wage screen breaks at the deploy**: a rate dated today or earlier, switching a rate back on, and switching off a rate
 that has started all answer 422. The label maps need the new change-notice codes (P0-4).
 
@@ -308,8 +309,8 @@ that has started all answer 422. The label maps need the new change-notice codes
 | Change notices (new, no mockup yet) | `GET /admin/payroll/change-notices` and `.../{id}`: a read-only list under Payroll Setup, with a detail of who was told (the detail also needs `company.view`: it shows the owners' emails) | P1-18 |
 
 V87 adds three columns to the minimum wage rates, with their checks (every existing rate reads `lateNotice: false`).
-V88 adds the two change-notice tables and the email template. Neither changes an existing row. **Once V87 and V88 are
-on Azure dev, the emails are real** (ZeptoMail): every statutory save or cancel, every save or cancel of a setting
+V88 adds the two change-notice tables and the email template. Neither changes an existing row. **V87 and V88 are on
+Azure dev since 27 Dec 2026, so the emails there are real** (ZeptoMail): every statutory save or cancel, every save or cancel of a setting
 that tells companies, and every minimum wage save or switch-off emails the owners of the test companies with running
 vacancies. Make such changes there only when that is meant, and check the change-notices list for who was told.
 The notices are on unless the server switch `ATW_CHANGE_NOTICES_ENABLED` is set to false (Azure dev needs no new
@@ -554,7 +555,7 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
 - **Step 2b (V86, on Azure dev since 26 Dec 2026, revision 0000085)** adds the credit type `MONTH_END_ADJUSTMENT` and the adjustment's `trigger`
   (`WALK`, `CHECK`, `CORRECTION`, `EL_DRAW`, `DAY_CREDITED`; section 1.7). Like `SALARY_DAY`, the credit type renders
   as blank in `MetaTag` and can't be filtered until it is in the maps. It appears only with Month days Fixed.
-- **Step 2d (V87, V88; built and tested 26 Dec 2026, not yet on Azure dev)** adds the change notice's `sourceKind`
+- **Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087)** adds the change notice's `sourceKind`
   (`STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`), `noticeKind` (`CHANGE`, `REMINDER`, `WITHDRAWN`) and
   `status` (`PENDING`, `DONE`; section 1.8). They are used only by the new change-notices screen (P1-18), so nothing
   existing breaks; add them before that screen.
@@ -1517,7 +1518,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 ### P1-17. Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d)
 
 - **API:** `docs/frontend-api-changes.md` §1.12 (every field and server text). **Mockup: no mockup yet.** Built and
-  tested 26 Dec 2026 (V87, V88), not yet on Azure dev. **It breaks at the deploy**: the current screen gets 422 for a
+  tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087. **It breaks at the deploy**: the current screen gets 422 for a
   rate dated today or earlier, for switching a rate back on and for switching off a rate that has started.
 - **Where:** the existing minimum wage pages (Masterdata) and their API wrappers. They were not analysed at
   `8a28662`: find them by their calls to `/admin/masterdata/minimum-wage-rates`.
@@ -1555,7 +1556,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 ### P1-18. Change notices: list and detail (step 2d)
 
 - **API:** `docs/frontend-api-changes.md` §1.12. **Mockup: no mockup yet.** Built and tested 26 Dec 2026 (V87, V88),
-  not yet on Azure dev.
+  on Azure dev since 27 Dec 2026, revision 0000087.
 - **Where:** a "Change notices" page under Payroll Setup (a recommendation; section 7), for example
   `admin/pages/payrollSetupV1/ChangeNotices.jsx` and `app/payroll-setup/change-notices/page.js`.
 - **Wrappers** in `api/payrollSetupAPI.js`:
@@ -1786,7 +1787,7 @@ Step 2a-2 took correction credits (`CORRECTION`) and changing a credited day off
 off it (section 1.6, P1-16). Step 2b took the Month days "Fixed" month-end adjustment line off it: built and tested
 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (section 1.7, P1-9, P1-12). The mockups still badge it "Coming later".
 Step 2d took the statutory impact counts (companies, vacancies, workers) and the notices to companies off it: built
-and tested 26 Dec 2026 (V87, V88), not yet on Azure dev (section 1.8, P1-5, P1-17, P1-18). The setup mockup still
+and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (section 1.8, P1-5, P1-17, P1-18). The setup mockup still
 marks them "Coming later (Phase 2)".
 
 ---
@@ -1811,7 +1812,7 @@ close in the wrong state answering 500 was fixed by step 1i: P1-11.)
 |---|---|---|
 | A: shared code and attendance | P0-1, P0-4, P0-2, P0-3, P0-5, P0-6, then P1-1 to P1-4, then P1-13 (step 2a-2) | Merge **P0-1 first**: everyone shows errors through it. Do all of P0-4 in one early PR, because `engineMeta.js`, `api/attendanceAPI.js` and `api/payrollAPI.js` are shared |
 | B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3), then the step 2b parts of P1-9 and P1-12 | Needs P0-4 for the credit types |
-| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen) | Needs P0-1 for the publish and save errors. Ship P1-17 with the V87 deploy or soon after: the current minimum wage screen breaks then |
+| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen) | Needs P0-1 for the publish and save errors. Ship P1-17 soon: the V87 deploy of 27 Dec 2026 broke the current minimum wage screen |
 | D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5 (with step 2d's impact box), then P1-18 (step 2d), then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists, and P0-4 for the change-notice codes |
 
 **Release order:** ship all P0 items together, with the deploy or after it. The minimum Approvals queue of P0-2

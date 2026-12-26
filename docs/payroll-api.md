@@ -36,7 +36,7 @@ tells companies about payroll changes: the statutory, Payroll Settings and minim
 running vacancies, workers and companies a change touches, with money where it is cheap to work out), the owner of
 each affected company is emailed when a change is saved, a few days before it starts and when it is withdrawn, a
 new change-notices list (§6.15) shows who was told, and a minimum wage now starts tomorrow or later, or is saved as a
-late government notice (built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev). Read the "Changes in step
+late government notice (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). Read the "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
 in step 1g" and "Breaking changes in step 1f" boxes below first.
@@ -47,7 +47,7 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
   `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026; step 2b, migration `V86`, is built
   and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; step 2d is
-  built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev).
+  built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -61,13 +61,13 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 >
 > Impact previews and notices to companies, with the minimum wage date rules first (plan
 > `docs/payroll-redesign-plan.md` §18 AV; migrations `V87` and `V88`).
-> **Built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev.** Three endpoints are new, so the admin API grows
+> **Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.** Three endpoints are new, so the admin API grows
 > from 273 to 276 operations: the minimum wage preview, `POST /api/v1/admin/masterdata/minimum-wage-rates/preview`,
 > and the change-notices list and detail, `GET /api/v1/admin/payroll/change-notices` and
 > `GET /api/v1/admin/payroll/change-notices/{id}`. No endpoint was removed or renamed and no permission code is new.
 > No payroll request body changed and the payroll responses only gain one field, `impact`; **the minimum wage
-> endpoints change in ways the frontend must follow** (item 8). The change-notices screen has no mockup yet. **Once
-> step 2d is deployed, the emails on Azure dev are real** (ZeptoMail): every statutory save or cancel, every save or
+> endpoints change in ways the frontend must follow** (item 8). The change-notices screen has no mockup yet. **Since
+> 27 Dec 2026 the emails on Azure dev are real** (ZeptoMail): every statutory save or cancel, every save or
 > cancel of a setting that tells companies, and every minimum wage save or switch-off emails the owners of the test
 > companies whose running vacancies the change touches (unless the change-notice switch is off, item 5).
 >
@@ -4321,7 +4321,7 @@ Errors: none of its own; `401`/`403` as for every admin endpoint (§1).
 ### 6.15 Change notices (read-only) — `/api/v1/admin/payroll/change-notices`
 
 **New in step 2d** (plan `docs/payroll-redesign-plan.md` §18 AV-1, AV-2, AV-6, AV-7, AV-13 to AV-15, AV-19; `V88`;
-built and tested 26 Dec 2026 (V87, V88), not yet on Azure dev). `AdminPayrollChangeNoticeController` (Swagger tag
+built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). `AdminPayrollChangeNoticeController` (Swagger tag
 "Payroll - Change notices") lists the emails that tell company owners about a statutory, Payroll Settings or minimum
 wage change that affects their running vacancies, and who was told. It only reads: payroll sends the notices itself,
 and no endpoint sends, repeats or stops one. The screen has no mockup yet.
@@ -4412,7 +4412,7 @@ and no endpoint sends, repeats or stops one. The screen has no mockup yet.
    `REMINDER` or `WITHDRAWN`) and no reminder runs; a change saved while it is off is never told later, and switching
    it back on sends nothing for it. The test profile sets it `false`; only the change-notice tests switch it on.
 
-**On Azure dev the emails are real** (ZeptoMail) once step 2d is deployed: saving or cancelling a change there emails
+**On Azure dev the emails are real** (ZeptoMail) since 27 Dec 2026: saving or cancelling a change there emails
 the owners of the test companies with running vacancies (unless the switch, item 8, is off).
 
 #### `GET /`
