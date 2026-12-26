@@ -15,7 +15,9 @@ import java.util.UUID;
  * <p>The month's credits include days of an earlier month that were credited, or released from HELD, after that
  * month was fully closed (plan §18 AJ-17, AL-9); a day of this month credited after this month's full close is on a
  * later month's sheet. The pay slip's line items show each credit's work date and payroll month. Correction credits
- * paid this month are in the money figures like any other credit (their amounts are signed, plan §18 AS-23).</p>
+ * paid this month are in the money figures like any other credit (their amounts are signed, plan §18 AS-23), and so
+ * are month-end adjustments (step 2b, either sign), which add one "Month-end adjustment" earnings row and never a
+ * day.</p>
  *
  * @param creditDaysCount the days counted this month (plan §18 AS-64): a date counts only when the worker has a
  *                        {@code DAY} or {@code SALARY_DAY} credit for it paid this month and that credit plus its
@@ -25,7 +27,9 @@ import java.util.UUID;
  *                        never adds or removes a day here: a closed month's count never changes, and the later month
  *                        shows the money only. Earlier-month days paid this month count too, so it can exceed the days
  *                        in the month. Interim, for the CA to confirm (plan §17 item 28)
- * @param earnings        one per (component, destination), named as on the newest Pay Structure version used
+ * @param earnings        one per (component, destination), named as on the newest Pay Structure version used; then,
+ *                        when the worker has month-end adjustments paid this month (step 2b), one "Month-end
+ *                        adjustment" row adding them up, whatever months they adjust (no component, no work month)
  * @param totalToFunds    the part of the gross paid into the funds (e.g. Salary Bonus and EL)
  * @param statutory       one per (statutory row, payer), worker and company rows together
  * @param totalNet        to the wallet: gross − worker statutory − to funds − deductions

@@ -140,7 +140,8 @@ class AttendanceDayCreditorTest {
 
     private AttendanceDayCreditor creditor() {
         return new AttendanceDayCreditor(attendances, approvals, attendanceService, assignmentLookup, payroll,
-                creditedDayLock, Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST), transactionManager);
+                creditedDayLock, mock(SalaryMonthPoster.class), Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST),
+                transactionManager);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------

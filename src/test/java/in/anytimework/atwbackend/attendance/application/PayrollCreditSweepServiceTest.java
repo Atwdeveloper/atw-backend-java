@@ -128,7 +128,7 @@ class PayrollCreditSweepServiceTest {
      */
     private final AttendanceDayCreditor creditor = spy(new AttendanceDayCreditor(attendances, approvals,
             attendanceService, assignmentLookup, payroll, new CreditedDayLock(payroll, attendances),
-            Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST), transactionManager));
+            mock(SalaryMonthPoster.class), Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST), transactionManager));
 
     private final UUID id = UUID.randomUUID();
     private final UUID vacancyId = UUID.randomUUID();
@@ -237,7 +237,8 @@ class PayrollCreditSweepServiceTest {
     private PayrollCreditSweepService service(LocalDate today, LocalTime timeOfDay) {
         Clock clock = Clock.fixed(ist(today, timeOfDay), IST);
         return new PayrollCreditSweepService(attendances, approvals, attendanceService, assignmentLookup,
-                assignmentEnding, payroll, creditor, payProgress, clock, transactionManager);
+                assignmentEnding, payroll, creditor, mock(SalaryMonthPoster.class), payProgress, clock,
+                transactionManager);
     }
 
     private PayrollCreditSweepService service() {

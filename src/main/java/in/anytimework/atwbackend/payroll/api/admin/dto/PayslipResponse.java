@@ -25,7 +25,11 @@ public record PayslipResponse(
                 + "that isn't (each line item shows its work date and payroll month).", example = "2026-12")
         YearMonth yearMonth,
         @Schema(description = "One per (component, destination), labelled with the payslip name of the newest Pay "
-                + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND.")
+                + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND "
+                + "(lineKind COMPONENT). After them, one per (month adjusted, destination) for the Fixed-mode "
+                + "month-end adjustments paid this month (step 2b): lineKind MONTH_END_ADJUSTMENT, named \"Month-end "
+                + "adjustment (Jan 2027)\" after the month it adjusts (workMonth), no payComponentId or kind, either "
+                + "sign.")
         List<EarningAmountView> earnings,
         @Schema(description = "The worker's statutory rows (e.g. Employee PF, Employee ESIC), one per statutory row.")
         List<StatutoryAmountView> workerStatutory,
@@ -50,8 +54,10 @@ public record PayslipResponse(
                 + "at once, Salary pay with its month's release or at the worker's exit. Rounded up on its own.")
         BigDecimal totalReleasedNet,
         @Schema(description = "Pay already released that is owed back: the net of this month's RELEASED correction "
-                + "credits that are below zero, as a positive amount; 0.00 when none. It is already inside "
-                + "totalReleasedNet; no money moves until the wallet exists.", example = "0.00")
+                + "and month-end adjustment credits that are below zero, as a positive amount; 0.00 when none. An "
+                + "adjustment counts only when some of its month's Salary day pay was released before it was (not one "
+                + "released together with the month's Salary days). It is already inside totalReleasedNet; no money "
+                + "moves until the wallet exists.", example = "0.00")
         BigDecimal toRecover,
         @Schema(description = "This month's correction credits (made by approved attendance corrections), one per "
                 + "credit, by work date: the corrected day, the type of the credit corrected, what changed "

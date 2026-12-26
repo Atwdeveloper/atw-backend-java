@@ -26,24 +26,29 @@ public record PayrollCreditResponse(
         UUID workerId,
         UUID companyId,
         @Schema(description = "The attendance row the credit came from; empty for a Salary week-off with no "
-                + "attendance row (the paid day off of an unworked WEEK_OFF row keeps that row's id).", nullable = true)
+                + "attendance row (the paid day off of an unworked WEEK_OFF row keeps that row's id) and for a "
+                + "MONTH_END_ADJUSTMENT (a month line, not a day).", nullable = true)
         UUID attendanceId,
-        @Schema(description = "The day worked (the work date). The earning calendar lists the credit on this date.")
+        @Schema(description = "The day worked (the work date). The earning calendar lists the credit on this date. A "
+                + "MONTH_END_ADJUSTMENT is dated on the last employed day of the month it adjusts.")
         LocalDate creditDate,
         @Schema(description = "The month the credit is paid in (yyyy-MM): its pay slip, salary sheet, ECR/ESIC file "
                 + "and month close. Normally the work month; a credit made, or released from HELD, after the "
                 + "company's work month was fully closed is paid in the first later month that isn't fully closed.",
                 example = "2026-12")
         YearMonth payrollMonth,
-        @Schema(description = "DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK (not produced yet) or "
-                + "CORRECTION, made by an approved attendance correction (step 2a-2).", example = "SALARY_DAY")
+        @Schema(description = "DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK (not produced yet), "
+                + "CORRECTION, made by an approved attendance correction (step 2a-2), or MONTH_END_ADJUSTMENT, the "
+                + "Fixed-mode month-end adjustment: one per Salary assignment and month, plus a difference row per "
+                + "later change; no statutory (step 2b; either sign, net = gross).", example = "SALARY_DAY")
         CreditType creditType,
         @Schema(description = "The vacancy type the credit was paid under: SALARY, DAILY, HOURLY or PIECE_RATE. Only "
                 + "Salary pay waits (PENDING) for its month's release or the worker's exit; the others are RELEASED "
                 + "at once.", example = "SALARY")
         PayStructureType vacancyType,
         @Schema(description = "The day falls in the vacancy's trial window. Whether it is paid is the status: HELD "
-                + "while an unpaid trial is undecided, FORFEITED if it failed.")
+                + "while an unpaid trial is undecided, FORFEITED if it failed. A MONTH_END_ADJUSTMENT is marked when "
+                + "it is held with the month's undecided unpaid-trial days (released or forfeited with them).")
         boolean trial,
         @Schema(description = "The credit's money state: HELD (unpaid trial, not payable yet), PENDING (Salary, waits "
                 + "for its month's release or the exit), RELEASED (officially credited; the future wallet reads "

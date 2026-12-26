@@ -1,12 +1,13 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 26 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3. Phase 1
+**Updated 26 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2b. Phase 1
 has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
 (V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
 screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), followed on 25 Dec
 2026, ahead of its `atw-admin` changes: ship them soon (1.3). Step 2a-3, late-notice arrears (V85), followed on 26 Dec
-2026 (1.4).
+2026 (1.4). Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, not yet on Azure dev
+(1.5).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -29,7 +30,8 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 
 ## 1. Start here: what changed on 24 and 25 Dec 2026
 
-The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3:
+The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3, and has
+built step 2b (not yet on Azure dev):
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -58,6 +60,10 @@ The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase
 - **Late-notice arrears (step 2a-3, on Azure dev since 26 Dec 2026).** When a Super Admin saves a back-dated statutory
   rate change (a late government notice), payroll posts an arrears correction for every credit already made for its
   dates, by itself, and a new read-only view lists the notices and what was posted (1.4).
+- **Fixed-mode month-end adjustment (step 2b, built, not yet on Azure dev).** When the Month days setting is Fixed
+  (for example 26 days), an unpaid absence of a Salary worker costs salary ÷ 26 instead of salary ÷ the days in the
+  month. Payroll posts the difference by itself as one signed "Month-end adjustment" credit per Salary assignment and
+  month. With Calendar, the default and production's setting, nothing changes (1.5).
 
 **On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
 2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
@@ -79,7 +85,9 @@ Step 1i adds 2 more endpoints, the month overview and "Release all", and changes
 answers (1.2). Step 2a-2 adds 4 more: the correction preview and the correction request, the approver's preview,
 and the corrections list. It also changes the approvals queue, the credit detail, the pay slip, the salary sheet and
 the anomalies (1.3). Step 2a-3 adds 1 more, the late-notices list, and changes the corrections list, the credit
-detail and the anomalies (1.4). The admin API now has 273 operations (272 before step 2a-3).
+detail and the anomalies (1.4). The admin API now has 273 operations (272 before step 2a-3). Step 2b, not yet on Azure
+dev, adds no endpoint (still 273) and changes the credits list filter, the credit detail, the pay slip, the salary
+sheet, the earning calendar and the Month days preview text (1.5).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
 edits (since step 2a-2 the refusal points to a correction request). Every removed, added and changed endpoint, with
@@ -116,7 +124,11 @@ and on Azure dev. "Coming later (<step>)" means do not build it yet. Steps 1h-4 
 later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built and on Azure dev too (1.3): the operations
 mockup v1.2 shows its correction parts with a blue "New in step 2a-2" badge, which means live like the green one.
 Arrears for a late-notice statutory change (step 2a-3, V85) run on Azure dev since 26 Dec 2026, but no mockup shows
-them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text.
+them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text. The Fixed-mode month-end adjustment
+(step 2b, V86) is built, not yet on Azure dev (1.5). The setup mockup v3.4 still badges it "Coming later (Phase 2)",
+shows the old Month days note ("Payroll pays calendar days until the Fixed month-end adjustment arrives"), and its
+Month days calculator rounds Example 4's adjustment to −₹248.14, where the pay slip shows −₹248.13 for now: follow
+the server.
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
 `companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
@@ -445,6 +457,101 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.10,
 [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.6, and
 [docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2a-3", §6.14).
 
+### 1.5 What changes with step 2b: the Fixed-mode month-end adjustment (V86)
+
+Step 2b (database version V86) is **built and tested 26 Dec 2026, not yet on Azure dev**. It makes the Month days
+setting's Fixed mode change Salary pay. Nothing is removed or renamed, and there is no new endpoint, screen or
+permission, but the credits get one more type, and the credit detail, the pay slip, the salary sheet and the earning
+calendar show it.
+
+The rule:
+- A Salary day credit always pays salary ÷ the days in the month, and an unpaid absence (absent, excused or not)
+  pays nothing. So in Calendar mode an absence costs salary ÷ the days in the month. In Fixed mode with N days it must
+  cost salary ÷ N: at the month's end payroll posts the difference as one **month-end adjustment**, a credit of the
+  new type `MONTH_END_ADJUSTMENT`, per Salary assignment and month.
+- Example 4: salary ₹20,000, a 31-day month, 2 unpaid absences, Fixed 26. The 29 paid days pay 18,709.677410 (29 ×
+  645.161290). Each absence should cost ₹20,000 ÷ 26 instead of ₹20,000 ÷ 31, so the adjustment is 2 × 20,000 × (1 ÷
+  31 − 1 ÷ 26) = −248.138958 (the pay slip shows −₹248.13 for now), and the month comes to 18,461.538452 (₹18,461.54).
+  It is negative when N is less than the month's days and positive when N is more (Fixed 30 in February). In Calendar
+  mode it is always 0, so nothing is posted.
+- It is a month line, not a day: no attendance row, dated on the month's last employed day, and one earning line
+  (`lineKind` `MONTH_END_ADJUSTMENT`, no component, Pay Rate Breakup, to the wallet). For now it carries no PF, ESIC,
+  Bonus or EL and takes no deduction, so its net equals its gross. It never counts as a day.
+- It is never changed. When the month's figure moves later (an approved correction, Earned Leave drawn for a past day,
+  a day of the month credited late), payroll posts one more adjustment for the difference, numbered 2, 3 and so on. It
+  never takes back more than the month's Salary days paid.
+- It is paid in its month while that month isn't released, otherwise in the first later month that isn't (like a
+  correction). It starts Pending, Released (at exit) when the worker has already left, or Held with the month's
+  undecided unpaid-trial days.
+- Payroll does it by itself: the nightly walk (and Retry now) checks each Salary month when it reaches the month's
+  last employed day, and the events above check it again. Nobody presses anything, and there is no button for it.
+
+**Every change:**
+
+| What | Before (V85) | After (V86) |
+|---|---|---|
+| Credits list (`GET /api/v1/admin/payroll/credits`) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `FESTIVAL_WORK`, `CORRECTION` | Also `MONTH_END_ADJUSTMENT` (any other value still gives 400). An adjustment row has no `attendanceId`, either sign, net = gross, and every statutory, fund, deduction and top-up amount 0. `trial` marks one held with the month's unpaid-trial days |
+| Credit detail | No such block | A `monthEndAdjustment` block, on an adjustment only: 16 fields (the month, what asked for the check, the salary, the days, the dates of the unpaid absences, paid leave and waiting days, each step of the arithmetic and this credit's `difference`). Its one earning line has `lineKind` `MONTH_END_ADJUSTMENT` and no component; `corrections` is always empty |
+| `toRecover` | True for a Released correction whose net is below zero | Also for a Released adjustment below zero, but only when some of its month's Salary day pay was released before it: a leaver's adjustment posted after the exit, or a difference paid in a later month. One released together with its month's Salary days is not to recover |
+| Pay slip | `earnings[]`: one row per component and destination | Every row gains `lineKind` (`COMPONENT` or `MONTH_END_ADJUSTMENT`). After the component rows: one row per month adjusted and destination, named like "Month-end adjustment (Oct 2026)", with `workMonth` (`yyyy-MM`, can be an earlier month), no `payComponentId` or `kind`, either sign. The totals and `lineItems` include it; `toRecover` follows the rule above |
+| Salary sheet | Component entries | One more "Month-end adjustment" entry per worker, after the components: every adjustment paid in the month, whatever month it adjusts (no `workMonth`). `creditDaysCount` never counts it |
+| Earning calendar | No such row | A row of its own (`jobType` `MONTH_END_ADJUSTMENT`) on the month's last employed day, after every other row of that date |
+| Month days preview (Super Admin) | Fixed ends with "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2)." | Fixed ends with the new note (below) |
+
+**Not changing:** no new endpoint (the admin API stays at 273 operations) and no new permission. The ECR/ESIC file
+never shows an adjustment, because it carries no statutory. Month close needs nothing new: its totals include the
+adjustments like any credit. No new anomaly type: an adjustment never raises `NEGATIVE_NET`, but a Fixed month in
+which every working day was an unpaid absence can push the worker's month below zero and open `MONTH_NET_NEGATIVE`
+(1.3).
+
+**What to build:**
+
+1. **Label maps** (`docs/frontend-atw-admin-changes.md` P0-4): the credit type `MONTH_END_ADJUSTMENT` ("Month-end
+   adjustment") in the type list, the filter and the type tag. The earning `lineKind` `MONTH_END_ADJUSTMENT` is
+   already in the map since step 2a-2; it is now produced. A new map labels the detail's `trigger` (`WALK`, `CHECK`,
+   `CORRECTION`, `EL_DRAW`, `DAY_CREDITED`; the UI guide's 4.3 recommends the labels).
+2. **Credits list and detail** (UI guide S5): the new type, with signed amounts. On the detail, a "Month-end
+   adjustment" block from `monthEndAdjustment`: the month, the Fixed days, the unpaid absence, paid leave and waiting
+   dates, the paid salary, the formula's figure, "floor applied", the target, what was posted before and this
+   credit's difference. "To recover" where `toRecover` is true; no attendance link and no corrections.
+3. **Pay slip** (P7): the adjustment rows after the component rows. Key the rows by `lineKind`, `workMonth` and
+   `goesTo` (an adjustment row has no `payComponentId`), and treat a row with no `lineKind` (a server before V86) as
+   `COMPONENT`. Show `name` as sent and the amount with its sign. Never add the rows to a total yourself: the totals
+   already include them.
+4. **Salary sheet and earning calendar** (S8): one "Month-end adjustment" column, keyed by `lineKind`; the calendar's
+   adjustment row with its own type label. It is not a day worked.
+5. **Payroll Settings** (P4): show the preview `text` as sent, as today. The setup mockup's Month days note is the old
+   text. Don't build the mockup's Month days calculator card: it computes money in the browser.
+
+**Texts the server now sends** (examples):
+
+- Month days preview, Calendar → Fixed 26 from 01-Feb-2027 (the whole `text`): "Impact preview (example): Calendar
+  (28–31) → Fixed: 26 days. Applies from 01-Feb-2027 for all companies (it follows the date): earlier dates keep the
+  old value, and closed months never change. Example (salary ₹20,000, 31-day month, 2 unpaid absences): ₹18,709.68
+  now → ₹18,461.54. Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how
+  statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production."
+- Pay slip row: "Month-end adjustment (Oct 2026)" (the month it adjusts). Salary sheet entry: "Month-end adjustment".
+- Retry now's `problems[]`, only if attendance and payroll ever disagree (not expected): "The month-end adjustment for
+  October 2026 can't be worked out: attendance says 12 Oct 2026 was an unpaid absence, but payroll still pays a
+  Salary day for it. Correct the day first."
+
+**On Azure dev, once it is deployed:**
+
+- V86 adds a column, checks and two unique indexes, rewrites three checks and re-creates one unique index; it changes
+  no data.
+- Month days is seeded Calendar, and while it is Calendar nothing is posted. To try it, a Super Admin schedules Fixed
+  from a coming 1st, on test data only. An adjustment appears once a Salary month under Fixed (or the assignment)
+  has ended and the nightly run or Retry now has walked its last employed day.
+- With Fixed, press Retry now before releasing a month by hand on the 1st or 2nd: a month released before the walk
+  reaches its last day gets its adjustment in the next month (the money is right, a month late).
+- Until V86 is deployed, `creditTypes=MONTH_END_ADJUSTMENT` gives 400 "Invalid value for parameter 'creditTypes'",
+  like any unknown type: ship the filter option with the deploy or after it.
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.11,
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) S5, P7, S8, P4, S6 and S7,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.7, and
+[docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2b").
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -514,7 +621,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9 and step 2a-3 (V85) in its §1.10, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10 and step 2b (V86) in its §1.11, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -638,6 +745,9 @@ Show each failure with its reason.
 - **Never calculate money in the browser.** Don't add up rows, subtract, split or re-round: every total comes from
   the API. Report totals are rounded on their own, so a column need not add up to its total exactly. Show the API's
   figure.
+- Report figures use an interim rounding (3 decimals half up, then up to the paisa), which moves a negative figure
+  toward zero. So since step 2b the pay slip shows Example 4's month-end adjustment of −248.138958 as −₹248.13, while
+  the credit itself (6 decimals) displays as −₹248.14. Both are right: show each as sent (1.5).
 - Show Hourly amounts with 3 decimals in a pay quote and in Try it, as the setup mockup does; see
   [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md).
 - The admin payslip shows `companyStatutory[]` in a separate "Paid by the company, for information" block, as the
@@ -807,7 +917,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
-| Statutory change impact counts and notices, payslip rounding lines, the Fixed month-days adjustment | Phase 2. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4) |
+| Statutory change impact counts and notices, payslip rounding lines | Phase 2; the payslip rounding lines come with step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, not yet on Azure dev: 1.5) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |

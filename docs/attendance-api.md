@@ -176,6 +176,26 @@ pending on billing day except correction requests (§2.5), and the **correction 
 > posted by payroll with no request and no approval) are in `docs/payroll-api.md` ("Changes in step 2a-3"). They
 > touch no attendance record: no queue item, no decision, no adjustment.
 
+> **Changed in payroll redesign step 2b (26 Dec 2026) — the Fixed month-end adjustment** (plan
+> `docs/payroll-redesign-plan.md` §18 AU; migration `V86`). **Built and tested 26 Dec 2026 (V86), not yet on Azure
+> dev.** No endpoint, field, error code or permission of this module changes (the admin API keeps its 273
+> operations). In Fixed Month days mode payroll now posts a `MONTH_END_ADJUSTMENT` credit per Salary assignment and
+> month (and a row for the difference when a later change moves the month's figure), and three attendance actions now
+> also make payroll check that month again, in the background after their commit (the action's response is the same,
+> and the check can't fail it):
+> - **an approved correction** of a Salary assignment's day (§4.8): a new event, `SalaryMonthChangedEvent` (cause
+>   `CORRECTION`, listener `attendance.salary-month-changed`);
+> - **an Earned Leave draw for a past day** (§4.5: a leave approved after its date, normally by the nightly silent
+>   approval): the same event, cause `EL_DRAW`;
+> - **a day of an ended month credited late** (§2.4): the day's own credit event checks the month after crediting.
+>
+> The payroll walk (§4.6; the nightly job's step 3, §2.5) checks each Salary month when it reaches the month's last
+> employed day. If payroll's safety check refuses (a day attendance counts as an unpaid absence still has a Salary day
+> that pays; it should never happen), the message is in the walk's `problems[]` and the walk stops at that month's
+> last day for the assignment until the day is corrected. `creditsCreated` never counts an adjustment. With Month days
+> on Calendar (the default) nothing is posted or refused. The adjustment itself (the credits list filter, the credit
+> detail's `monthEndAdjustment` block, the pay slip and salary sheet rows) is in `docs/payroll-api.md`.
+
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
@@ -670,8 +690,8 @@ they did.
 | Job | When | What it does | What the screens see |
 |---|---|---|---|
 | Forgotten check-outs | at 5 past every hour | flags every open day (checked in, never checked out) whose closing time has passed, and every open day of an ended assignment (§2.1) | the day's pre-filled check-out (`checkOutPrefilled: true`) and a pending `FORGOTTEN_CHECKOUT` request with no `requestedBy`, within about an hour of the closing time |
-| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling; **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. **(6) the late-notice arrears** (since step 2a-3, V85, plan §18 AT-5; on Azure dev since 26 Dec 2026) — a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates (`docs/payroll-api.md` §6.14); it runs last, so a long run never delays the Salary release, and a day that fails is counted in its text and tried again the next night without failing this one. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2), late-notice arrears posted (since step 2a-3) |
-| Retries (the outbox) | every 15 minutes | sends again the background work that failed after a request was saved — a day's credit (§2.4), an ending's flags (§2.1) — 15 to 30 minutes later, then less and less often: 8 tries over about 16 hours | `credited` turns `true` on a day whose credit had failed, once the cause is fixed (a missing Payroll Setting set, say) |
+| Nightly | at 01:00; the timers at 02:00 to 06:00 only run again a night that failed or that no copy ran | in this order: **(1) silent leave approval** — every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§4.5); **(2) billing-day approvals**, once a month on the first night on or after Billing day — every request still pending on a day before the 1st of the month becomes `SYSTEM_APPROVED`, except correction requests (since step 2a-2, §2.2); **(3) the payroll walk** — exactly what `POST /api/v1/admin/payroll/credits/sweep` does (§4.6): the close-out (absences, day-1 no-shows, auto-exits), the Salary week-offs, trial releases and forfeits, the credits the events left behind, settling, and (since step 2b; built and tested 26 Dec 2026, not yet on Azure dev) each Salary month's Fixed month-end adjustment at its last employed day (nothing in Calendar mode); **(4) the Salary release** (since step 1i) — from billing day on, last month's Salary pay is released for every company whose month nobody has released yet, and any older month still holding Pending pay too (`docs/payroll-api.md` §6.4); **(5) the month-net re-check** (since step 2a-2, plan §18 AS-62) — every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month that got a credit, or had one changed (a trial's release), in the last two days, is checked again: one anomaly per worker and payroll month while the worker's payable net for that month is below zero, resolved by itself once it is back at zero or more (`docs/payroll-api.md` §6.3). Every posting already checks the months it changed; this step puts right what two postings at the same moment left out of date. **(6) the late-notice arrears** (since step 2a-3, V85, plan §18 AT-5; on Azure dev since 26 Dec 2026) — a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates (`docs/payroll-api.md` §6.14); it runs last, so a long run never delays the Salary release, and a day that fails is counted in its text and tried again the next night without failing this one. A step that fails doesn't stop the steps after it; the night then counts as failed, and the next timer runs it again | in the morning: the leave statuses, `SYSTEM_APPROVED` decisions, `SYSTEM_DERIVED` absence rows and the assignments they ended, the Salary week-offs paid, settled assignments, last month's Salary pay released (since step 1i), `MONTH_NET_NEGATIVE` anomalies raised or resolved (since step 2a-2), late-notice arrears posted (since step 2a-3) |
+| Retries (the outbox) | every 15 minutes | sends again the background work that failed after a request was saved — a day's credit (§2.4), an ending's flags (§2.1), since step 2b a Salary month's month-end adjustment check after a correction or an EL draw — 15 to 30 minutes later, then less and less often: 8 tries over about 16 hours | `credited` turns `true` on a day whose credit had failed, once the cause is fixed (a missing Payroll Setting set, say) |
 
 Things to know:
 
@@ -1787,7 +1807,8 @@ Business rules:
   "applied", never treated as an unannounced absence. Rules 2 to 4 are new in the step 1h-4 review and are not
   in the spec (spec §7.6 says only that applied leave with an EL balance is filled from EL and paid): they await
   the owner's confirmation (§7 item 19). An EL day drawn by an approval made in advance is kept even if the worker
-  then works that day (a known limit, also in §7 item 19).
+  then works that day (a known limit, also in §7 item 19). Since step 2b a draw for a day before today also makes
+  payroll check that Salary month's Fixed month-end adjustment again, after the commit; the response is unchanged.
 - `approved: false` → `status: REJECTED`; `elApplied` stays `false` permanently.
 
 | Code | HTTP | Why |
@@ -1900,7 +1921,7 @@ No request body, no path or query parameters at all. **Response:** `ApiResponse<
 | `absencesRecorded` | int | absence rows the attendance close-out recorded first (past working days nobody checked in for, see "Step 1" below) |
 | `assignmentsVisited` | int | assignments looked at: every accepted assignment whose payroll isn't settled yet |
 | `daysProcessed` | int | employed days the walk handed to the crediting routine, from the day after each assignment's settled mark: worked days, and Salary week-offs paid as days off. A day its background credit already credited counts too and adds no credit (step 1h-3) |
-| `creditsCreated` | int | payroll credits saved (one day can make several: the day itself, week-off work, overtime) |
+| `creditsCreated` | int | payroll credits saved (one day can make several: the day itself, week-off work, overtime); never a month-end adjustment (since step 2b) |
 | `assignmentsSettled` | int | assignments settled in this run: finished (ended, or the vacancy's end date has passed), every employed day credited and no `HELD` trial credit left. The sweep stops visiting them |
 | `problemCount` | int | assignments that failed in this run (all of them) |
 | `problems[]` | `{vacancyApplicationId, message}` | the **first 100** failures, each with a reason the admin can act on. The days credited before a failure are kept and the settled mark is moved over the settled ones, so the next run retries from the first day that isn't settled (the failing day at the latest) |
@@ -2075,7 +2096,10 @@ Business rules:
   05-Oct-2026: its pay terms start on the day it was published.`, `Payroll Settings are incomplete on
   05-Oct-2026: set {labels}.`, `The night shift window isn't set in Payroll Settings on 05-Oct-2026.`, a
   missing minimum wage, `The units for 05-Oct-2026 aren't approved yet.`, `The vacancy's shift has no paid
-  hours (its lunch break is as long as the shift).`, or `Can't work out the day credit for 05-Oct-2026: …`. (Since
+  hours (its lunch break is as long as the shift).`, `Can't work out the day credit for 05-Oct-2026: …`, or (since
+  step 2b, payroll's month-end adjustment check, which should never refuse) `The month-end adjustment for October
+  2026 can't be worked out: attendance says 14 Oct 2026 was an unpaid absence, but payroll still pays a Salary day for
+  it. Correct the day first.` (Since
   step 1h a day with no minute inside the shift is not a problem: it simply earns no day credit, plan §18 AJ-8;
   a Piece Rate day still pays its approved units.) Anything unexpected reads
   `Unexpected error; see the server logs.` — database or constraint details never reach the response.
@@ -2664,6 +2688,8 @@ AS-56, AS-59 to AS-61). A refusal on the way rolls everything back.
 7. The assignment's settled mark moves back to the day before (§2.4). A day corrected to `ABSENT_UNEXCUSED` is
    checked against the auto-exit (`AUTO_EXIT_ABSENCE_DAYS` unexcused absences in a row ends the assignment), as
    after a rejected manual entry.
+8. On a Salary assignment (since step 2b), `SalaryMonthChangedEvent` is published, so after the commit payroll checks
+   the day's month's Fixed month-end adjustment again (`docs/payroll-api.md`); nothing in the response changes.
 
 Nobody is notified yet (AS-18).
 

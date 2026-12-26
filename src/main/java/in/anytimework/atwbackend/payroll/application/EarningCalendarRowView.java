@@ -26,16 +26,24 @@ import java.util.UUID;
  * changes, and its {@code payrollMonth} is the month it is paid in (the corrected day's month, or a later one when that
  * month was already released).</p>
  *
+ * <p>A month-end adjustment credit (step 2b, plan §18 AU: in Fixed Month days mode, the change to the cut for the
+ * month's unpaid absences) is a month line, not a day worked: a row of its own dated on the month's last employed
+ * day, listed after everything else on that date ({@code jobType} = {@code MONTH_END_ADJUSTMENT}, either sign, no
+ * statutory and no deductions). A later difference row of the same month is dated the same way, after the earlier
+ * ones on that date.</p>
+ *
  * <p>Check-in and check-out ("in, out") are not here on purpose: they live in the attendance module's monthly register
  * ({@code GET /admin/attendance/reports/monthly}), and payroll never reads attendance code (the module rules). The
  * frontend joins the two reports by date.</p>
  *
- * @param creditDate       the day worked
+ * @param creditDate       the day worked; for a month-end adjustment, the month's last employed day
  * @param payrollMonth     the month the credit is paid in: the work month, or a later one (see above)
- * @param jobType          the credit's type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION)
+ * @param jobType          the credit's type (DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, ..., CORRECTION,
+ *                         MONTH_END_ADJUSTMENT)
  * @param correction       whether the row is a correction credit (its amounts are signed changes)
  * @param correctsCreditId the credit a correction row corrects; empty for every other row
- * @param trial            whether the day falls in the vacancy's trial window
+ * @param trial            whether the day falls in the vacancy's trial window (a month-end adjustment: whether it was
+ *                         saved HELD with the month's undecided unpaid-trial days)
  * @param workerStatutory  the worker's own statutory lines on this credit (e.g. Employee PF, Employee ESIC)
  * @param fundTotal        the part of the gross paid into the funds (e.g. Salary Bonus and EL)
  * @param deductions       what each worker deduction took from this credit, with its reason

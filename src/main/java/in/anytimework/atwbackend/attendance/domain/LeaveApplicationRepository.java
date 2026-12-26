@@ -23,6 +23,15 @@ public interface LeaveApplicationRepository extends JpaRepository<LeaveApplicati
     Page<LeaveApplication> findByVacancyApplicationId(UUID vacancyApplicationId, Pageable pageable);
 
     /**
+     * The assignment's leave days from {@code from} to {@code to} (both included) that drew Earned Leave
+     * ({@code elApplied}): paid leave, never an unpaid absence. Backs the facts of a Salary month's month-end
+     * adjustment (payroll redesign step 2b, {@code attendance.application.SalaryMonthPoster}): one query per
+     * assignment-month, on the {@code (vacancy_application_id, leave_date)} unique key.
+     */
+    List<LeaveApplication> findByVacancyApplicationIdAndLeaveDateBetweenAndElAppliedTrue(UUID vacancyApplicationId,
+                                                                                        LocalDate from, LocalDate to);
+
+    /**
      * The silent-approval resolver's work list (spec §7.6 "no response = approved leave"; run nightly since payroll
      * redesign step 1h-4): the ids of the still-undecided applications dated on or before {@code through}, oldest first.
      * Ids only: the resolver locks and re-checks each one in its own transaction.

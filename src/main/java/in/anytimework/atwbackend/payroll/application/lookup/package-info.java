@@ -15,6 +15,11 @@
  *       be an absence. What was posted for an approval is read back with
  *       {@link PayrollCorrectionService#findPosted} (step 2a-2: the approvals queue and a retried approve, plan §18
  *       AS-58, with attendance's text of what changed, AS-61).</li>
+ *   <li><b>Month-end adjustment</b> ({@link PayrollCreditIngestionService#postMonthEndAdjustment},
+ *       {@link MonthEndAdjustmentTrigger}, {@link SalaryMonthFacts}, {@link SalaryMonthFactsSource},
+ *       {@link MonthEndAdjustmentResult}): in Fixed Month days mode, attendance hands payroll a Salary month whose
+ *       employed days have ended and a way to read its facts; payroll posts what the month's adjustment still owes as
+ *       a MONTH_END_ADJUSTMENT credit (step 2b, plan §18 AU). Calendar mode posts nothing.</li>
  *   <li><b>Month net</b> ({@link PayrollMonthNetCheckService}): the nightly re-check of the MONTH_NET_NEGATIVE
  *       anomaly, one open per worker and payroll month while the month's payable net is below zero (step 2a-2, plan
  *       §18 AS-62). Attendance's nightly job runs it.</li>

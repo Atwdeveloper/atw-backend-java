@@ -15,7 +15,9 @@ import java.util.UUID;
  * page at a time, for {@link LateNoticeArrearsServiceImpl}: the (day, assignment) pairs of the original credits
  * (not corrections, not forfeited) dated in the notice's range whose day has a statutory line of the notice's category
  * priced on another rate row than the notice's (on any credit of the day that isn't forfeited, corrections included),
- * and no arrears header for the notice yet.
+ * and no arrears header for the notice yet. A month-end adjustment (step 2b) is never one of those credits: it is a
+ * month line, not a day, and has no statutory line. It is left out by type as well, so on its own it never makes its
+ * date a candidate day.
  *
  * <p><b>Why these days.</b> A saved credit's lines name the rate rows it was priced on and never change, so a day whose
  * lines all name the notice's rows was priced under the notice already (nothing owed). The corrections' lines count
@@ -52,7 +54,7 @@ class LateNoticeCandidateDays {
     private static final String QUERY = """
             SELECT DISTINCT c.vacancy_application_id, c.credit_date
             FROM payroll_credit c
-            WHERE c.credit_type <> 'CORRECTION'
+            WHERE c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
               AND c.status <> 'FORFEITED'
               AND c.credit_date >= :fromDate
               AND c.credit_date < :toDate

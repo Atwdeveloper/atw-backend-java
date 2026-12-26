@@ -61,8 +61,9 @@ public class PayrollSettingService {
     static final String FIRST_OF_MONTH = "This setting can change only from the 1st of a month.";
     static final String CANCELLED_MESSAGE = "Scheduled change cancelled.";
     /** Added to the Month days preview when the new value is Fixed (see {@link #fixedMonthDaysNote}). */
-    static final String FIXED_MONTH_DAYS_NOTE =
-            "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2).";
+    static final String FIXED_MONTH_DAYS_NOTE = "Fixed adds a month-end adjustment line to each Salary worker's month."
+            + " Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep"
+            + " Calendar in production.";
 
     private static final Set<PayrollSettingKey> GRACE = EnumSet.of(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES,
             PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES, PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES);
@@ -326,9 +327,10 @@ public class PayrollSettingService {
     }
 
     /**
-     * Fixed Month days is saved and shown, but payroll credits always use the calendar days for now: the month-end
-     * adjustment that applies Fixed comes in Phase 2 (plan §16; step 1f choice AI-8). So when the new value is Fixed,
-     * the preview says so instead of refusing it. Empty for Calendar.
+     * The Salary day credits always use the calendar days (plan §18 AI-8); Fixed Month days is applied by a month-end
+     * adjustment line added to each Salary worker's month (payroll redesign step 2b). For now that line carries no
+     * statutory, Bonus or EL (interim, until the CA confirms how statutory treats it), so when the new value is Fixed
+     * the preview says so, and advises keeping Calendar in production, instead of refusing it. Empty for Calendar.
      */
     private static String fixedMonthDaysNote(SettingValue value) {
         boolean fixed = value instanceof MonthDaysValue(MonthDays monthDays) && monthDays.mode() == MonthDaysMode.FIXED;
