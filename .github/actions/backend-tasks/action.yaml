@@ -25,6 +25,12 @@ inputs:
   app_config_endpoint:
     description: App Configuration endpoint containing backend- settings labeled dev.
     required: false
+  cpu:
+    description: "vCPU per replica for deploy, e.g. 0.5. Set with memory, or leave both out to keep the current size."
+    required: false
+  memory:
+    description: "Memory per replica for deploy, e.g. 1.0Gi (Consumption: twice the vCPU). Set with cpu."
+    required: false
 runs:
   using: node24
   main: index.js

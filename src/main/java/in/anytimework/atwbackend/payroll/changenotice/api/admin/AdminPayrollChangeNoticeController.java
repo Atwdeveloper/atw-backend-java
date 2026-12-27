@@ -26,16 +26,18 @@ import java.util.UUID;
 
 /**
  * Read-only admin list of the payroll change notices (payroll redesign step 2d): the emails sent to the owners of the
- * companies a statutory, Payroll Settings or minimum wage change affects, when it is saved, a few days before it
- * starts, and when it is withdrawn, with who was told. The list is under the payroll setup's view permission
- * ({@code payroll.setup_view}), like the screens where the changes are made (no new permission), and shows no email;
+ * companies a statutory, Payroll Settings, minimum wage or vacancy pay terms change affects, when it is saved, a few
+ * days before it starts, and when it is withdrawn, with who was told. The list is under the payroll setup's view
+ * permission ({@code payroll.setup_view}), like the screens where the changes are made (no new permission), and shows
+ * no email;
  * a notice's detail shows the owners' emails, so it needs {@code company.view} too (the permission that otherwise shows
  * them, on the company screens).
  *
  * <p>Flow: {@link #list} / {@link #get} → {@link ChangeNoticeQueryService} → the notice and recipient tables.</p>
  */
 @Tag(name = "Payroll - Change notices", description = "Read-only list of the emails telling company owners about a "
-        + "statutory, Payroll Settings or minimum wage change that affects their vacancies, and who was told.")
+        + "statutory, Payroll Settings, minimum wage or vacancy pay terms change that affects their vacancies, and who "
+        + "was told.")
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/payroll/change-notices")
 public class AdminPayrollChangeNoticeController {
@@ -54,7 +56,8 @@ public class AdminPayrollChangeNoticeController {
             late government notice is told the same way, after the fact, with `lateNotice` true), `REMINDER` a few \
             days before it starts (never for a late notice, nor for a change saved inside the reminder window), and \
             `WITHDRAWN` when a change the companies were told about is cancelled before its date. `sourceKind` and \
-            `sourceId` name the change: a statutory category version, a Payroll Settings row or a minimum wage rate.
+            `sourceId` name the change: a statutory category version, a Payroll Settings row, a minimum wage rate or \
+            a pay terms change of running vacancies (`VACANCY_PAY_CHANGE`, step 2e).
 
             `status` is `PENDING` while the notice is going out (a run that failed for a company stays `PENDING` and \
             is tried again; companies already told are never emailed twice) and `DONE` once every affected company \

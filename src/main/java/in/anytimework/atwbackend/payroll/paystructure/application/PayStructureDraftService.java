@@ -337,7 +337,8 @@ public class PayStructureDraftService {
                         null, null, i.text()))
                 .toList();
         String message = lock.type().label() + " v" + draft.getVersionNo() + " activated from "
-                + PayText.date(effectiveFrom) + ". Running vacancies keep their version.";
+                + PayText.date(effectiveFrom) + ". Running vacancies keep their version. Use Move to a newer version"
+                + " on a vacancy's pay terms to move them.";
         return new PayStructureDraftResult(views.versionView(structureId, lock.type(), lock.revision(), draft), null,
                 message, warnings);
     }

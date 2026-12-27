@@ -36,7 +36,12 @@ tells companies about payroll changes: the statutory, Payroll Settings and minim
 running vacancies, workers and companies a change touches, with money where it is cheap to work out), the owner of
 each affected company is emailed when a change is saved, a few days before it starts and when it is withdrawn, a
 new change-notices list (§6.15) shows who was told, and a minimum wage now starts tomorrow or later, or is saved as a
-late government notice (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). Read the "Changes in step
+late government notice (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087).
+**Step 2e (27 Dec 2026)** gives Super Admins two tools for the locked pay terms of running vacancies: move one
+vacancy, or every running vacancy of a type, to a newer Pay Structure version, or break one vacancy's lock to set some
+of its company values, from a date tomorrow or later, each with a preview, and cancel a saved change before its date;
+the owners of the affected companies get the change-notice emails (§6.12.1; `V89`; built and tested 27 Dec 2026, not
+yet on Azure dev). Read the "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
 in step 1g" and "Breaking changes in step 1f" boxes below first.
@@ -47,7 +52,8 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
   `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026; step 2b, migration `V86`, is built
   and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; step 2d is
-  built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087).
+  built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087; step 2e, migration
+  `V89`, is built and tested 27 Dec 2026, not yet on Azure dev).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -56,6 +62,76 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   this codebase. Every endpoint below is reachable only by an authenticated admin — never directly by a
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
+
+> ## Changes in step 2e (27 Dec 2026)
+>
+> Pay terms changes of running vacancies: the move tool and the lock break (plan `docs/payroll-redesign-plan.md` D11
+> and §18 AW; migration `V89`). **Built and tested 27 Dec 2026, not yet on Azure dev.** Six endpoints are new, all
+> Super Admin only, so the admin API grows from 276 to 282 operations: the move and its preview,
+> `POST /api/v1/admin/payroll/vacancies/pay-terms/move` and `POST /api/v1/admin/payroll/vacancies/pay-terms/move/preview`;
+> the lock break and its preview, `POST /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms/break-lock` and
+> `POST /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms/break-lock/preview`; and a saved change and its cancel,
+> `GET /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}` and
+> `POST /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}/cancel`. No endpoint was removed or renamed, no
+> request body changed and no permission code is new. One response gains fields (item 6), the change notices gain a
+> source kind (item 7) and the Pay Structure activation message gains a sentence (item 8). The setup mockup v3.5
+> shows the screens (Vacancy pay terms, badge "New in step 2e"). Once step 2e is deployed, saving or cancelling a
+> change on Azure dev emails the owners of the test companies whose vacancies it changes, like step 2d's notices
+> (unless the change-notice switch is off, §6.15 item 8).
+>
+> 1. **Move to a newer version** (D11, AW-1): one running vacancy (`scope: VACANCY`), or every running vacancy of a
+>    type (`scope: TYPE`), moves to a newer `ACTIVE` version of its type's Pay Structure from a date. The company's
+>    real choices stay where the new version still lets the company set them, in the same unit and inside the new
+>    limits; otherwise the new version's defaults apply. Each value that changes is listed with its reason
+>    (`NEW_DEFAULT`, `OUT_OF_LIMITS`, `UNIT_CHANGED`, `NOW_FIXED`, `FIXED_VALUE_CHANGED`, `NEW_COMPONENT`, `DROPPED`).
+>    A type move skips each vacancy that can't move, with its reason. (§6.12.2)
+> 2. **Lock break** (D11): 1 to 20 company values of one running vacancy are set from a date, inside the company
+>    limits of its own version (only the values marked `breakable`; Festival Pay can't be set until the festival
+>    calendar comes). (§6.12.3)
+> 3. **From tomorrow, as a new period.** A change starts tomorrow (India date) or later, any day of the month, and
+>    after the vacancy's latest pay terms period. Saving adds a new period from that date to each changed vacancy;
+>    the days before it keep the old terms, so no credit already made changes. Only payroll's terms change: the
+>    vacancy's own fields and its `payValues` stay as they are. (§6.12.1)
+> 4. **Preview, checks and money** (AW-2): each tool has a preview that saves nothing and never blocks the save (the
+>    save runs every check again). The new terms are quoted on the date: the quote's blocks refuse a vacancy; a
+>    minimum-wage failure refuses it only when the change causes it (when its current terms fail on that day too, it
+>    is a warning); the gross pay cap works as at publish; a change that may lower pay only adds a warning. The
+>    preview has step 2d's `impact` block and a `money` block (the change per day of the bills and of the wages).
+>    (§6.12.4, §6.12.5)
+> 5. **One save at a time:** every save and cancel takes one lock; a vacancy whose pay terms changed between the plan
+>    and the save answers `409 CONFLICT` "… Preview again." (a type move skips it instead). (§6.12.1)
+> 6. **`GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms` gains fields:** each period `effectiveTo`, `status`
+>    (`ENDED`, `IN_FORCE` or `SCHEDULED` on today's India date) and `changeId` (the change that added a `MOVE` or
+>    `LOCK_BREAK` period); each value `companyMin`, `companyMax`, `startsAfterMin`, `startsAfterMax` and `breakable`.
+>    Nothing was removed, and its permission stays `vacancy.view`. (§6.12)
+> 7. **Notices** (AW-3): company owners get step 2d's emails (`CHANGE` on save, `REMINDER` a few days before the
+>    date, `WITHDRAWN` on cancel); the change-notices list shows them with `sourceKind` `VACANCY_PAY_CHANGE`. A move's
+>    title is "Pay terms change: {Type} Pay Structure version {n}", a lock break's "Pay terms change: {vacancy code}".
+>    The reason is never emailed. Workers are only recorded (table `vacancy_pay_change_worker`), not messaged: there is
+>    no worker channel yet. (§6.15)
+> 8. **The activation message** of a Pay Structure version now reads `{Type} v{N} activated from {dd-MMM-yyyy}.
+>    Running vacancies keep their version. Use Move to a newer version on a vacancy's pay terms to move them.`
+>    (§6.10 #14)
+> 9. **Cancel before the date** (AW-4): its periods are deleted and the change stays, `CANCELLED`, with who, when and
+>    why. A change whose date has come can't be cancelled, and a later change of one of its vacancies must be
+>    cancelled first. (§6.12.6)
+> 10. **Stored contracts:** the `details` JSON of `vacancy_pay_change` (`changed[]` and `skipped[]`, with their
+>     `valueChanges`), the enum names of `PayValueChangeReason`, `PayChangeSkipReason`, the kinds `MOVE` and
+>     `LOCK_BREAK`, the scopes `VACANCY` and `TYPE` and the statuses `SAVED` and `CANCELLED`, and the source kind
+>     `VACANCY_PAY_CHANGE` (in `payroll_change_notice.source_kind` and in the change-notice events saved in
+>     `event_publication`). Renaming any of them later needs a migration of the stored rows. Nothing for the frontend
+>     to do.
+> 11. **Permissions unchanged:** no new code. The six endpoints are Super Admin only (`403 ACCESS_DENIED` for anyone
+>     else). (§8)
+> 12. **`V89` changes no existing data:** it adds two tables (`vacancy_pay_change`, `vacancy_pay_change_worker`), the
+>     column `vacancy_pay_structure.vacancy_pay_change_id` (empty for every existing period, which is a `PUBLISH`
+>     one) with a CHECK, and lets `payroll_change_notice.source_kind` hold `VACANCY_PAY_CHANGE`. The running revision
+>     keeps working while the new one starts. Rolling back to an image from before `V89` leaves the data safe, and
+>     that image reads a `MOVE` or `LOCK_BREAK` period by its date like any other, but it can't read a notice, or
+>     deliver a change-notice event, about a step 2e change: roll forward instead (see `HANDOVER.md`, "Deploying V89
+>     and rolling back past it"). `V90` (a review follow-up) adds two indexes and changes no data:
+>     `payroll_credit (vacancy_pay_structure_id)` and `vacancy_pay_change_worker (vacancy_id)`. The next free
+>     migration is `V91`.
 
 > ## Changes in step 2d (26 Dec 2026)
 >
@@ -2899,7 +2975,7 @@ statutory base and the 50% add-back is now each Pay Structure's own setting.
 ### 6.9 Statutory components (payroll redesign, step 1a) — `/api/v1/admin/payroll/statutory-categories`
 
 > **Screen:** build it to look like the clickable mockup [payroll-redesign-mockup.html](payroll-redesign-mockup.html)
-> (v3.4); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
+> (v3.5); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
 >
 > **Read by the credit engine.** The old payroll rates are gone (`V70`). Since step 1f every credit saves one
 > statutory line per row worked out, with the rate row it used (`statutoryComponentRateId`, §6.1), version in
@@ -3219,12 +3295,13 @@ two Super Admins saving at once are checked one after the other; `CONFLICT` is o
 ### 6.10 Pay Structures (payroll redesign, step 1b) — `/api/v1/admin/payroll/pay-structures`
 
 > **Screen:** build it to look like the clickable mockup [payroll-redesign-mockup.html](payroll-redesign-mockup.html)
-> (v3.4); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
+> (v3.5); [payroll-ui-guide.md](payroll-ui-guide.md) maps the screen to these endpoints.
 >
 > **Now used for real pay.** Since redesign step 1e a vacancy locks its Pay Structure version and values at
 > publish (§6.12), and since **step 1f every payroll credit is worked out from those locked terms** (one earning
 > line per component, §6.1). Activating a new version changes the pay of vacancies published after it; a
-> published vacancy keeps its locked version (moves are Phase 2). Try it (#16) and Activate's sample run (#13,
+> published vacancy keeps its locked version until a Super Admin moves it (since step 2e, §6.12.2). Try it (#16) and
+> Activate's sample run (#13,
 > #14) run the same engine. Plan: `docs/payroll-redesign-plan.md` §4.1, §6, §9.2, §10, §11.
 
 **ONE global Pay Structure per vacancy type** (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`). It splits the pay
@@ -3484,8 +3561,9 @@ under the lock. Any ⛔ line gives 422: every block line is a `fieldErrors` entr
 Otherwise the draft becomes `ACTIVE` from that date, read-only forever: `activatedAt` now, `activatedBy` the
 caller, `note` the typed note (trimmed) or, when it is blank, the draft's note. The ⚠️ lines come back in
 `warnings` (`severity` `WARN`, `componentId` = the line's first component). Message: `{Type} v{N} activated from
-{dd-MMM-yyyy}. Running vacancies keep their version.` (moving a running vacancy to a newer version is Phase 2;
-plan §10 "Vacancy pay terms").
+{dd-MMM-yyyy}. Running vacancies keep their version. Use Move to a newer version on a vacancy's pay terms to move
+them.` (the last sentence since step 2e: a Super Admin moves running vacancies with
+`POST /api/v1/admin/payroll/vacancies/pay-terms/move`, §6.12.2; plan §10 "Vacancy pay terms").
 
 **#15 Discard** `?expectedRevision=`. Deletes the draft, its rows and every component created only in it;
 activated versions are not touched. The next draft reuses the number, and names used only in the discarded
@@ -3879,7 +3957,10 @@ left open (a component whose company lower limit is below its upper limit, and O
 hours when its range allows). Those picks go in the vacancy's `payValues` (see `docs/vacancy-api.md`): free while
 the vacancy is DRAFT, frozen once it is published. **Publishing locks the pay terms in payroll**: the version, the
 complete values (every active Benefit and Extra Pay component with a value, the fixed ones too) and the quote. From
-then on the lock is what payroll and attendance use. When the vacancy module refuses the publish after the lock
+then on the lock is what payroll and attendance use. **Since step 2e** a Super Admin can change the lock of a running
+vacancy from a future date, by moving it to a newer Pay Structure version or by breaking the lock on some of its
+values (§6.12.1): each change adds a later period, and the days before its date keep the old terms. When the vacancy
+module refuses the publish after the lock
 (step 1g's trial checks: today's trial cap, then the fit; or a gross pay cap set to `BLOCK`; see
 `docs/vacancy-api.md`), the whole publish is rolled back, the lock included.
 
@@ -3905,10 +3986,17 @@ missing from the real response (the examples show it for completeness).
 |---|---|---|
 | `GET /pay-options?vacancyType=` | `vacancy.view` | The vacancy form's pay fields for a type, from the version in force today. |
 | `POST /cost-preview` | `vacancy.view` | A quote from form values, before the vacancy is saved. Nothing is written. |
-| `GET /vacancies/{vacancyId}/pay-terms` | `vacancy.view` | A published vacancy's locked pay terms. 404 when it has none. |
+| `GET /vacancies/{vacancyId}/pay-terms` | `vacancy.view` | A published vacancy's locked pay terms: every period, with its end, status and (since step 2e) the change that added it. 404 when it has none. |
+| `POST /vacancies/pay-terms/move/preview` | **Super Admin** | Step 2e: what a move to a newer Pay Structure version would do. Nothing is written (§6.12.2). |
+| `POST /vacancies/pay-terms/move` | **Super Admin** | Step 2e: save the move (§6.12.2). |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock/preview` | **Super Admin** | Step 2e: what a lock break would do. Nothing is written (§6.12.3). |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock` | **Super Admin** | Step 2e: save the lock break (§6.12.3). |
+| `GET /vacancies/pay-terms/changes/{changeId}` | **Super Admin** | Step 2e: one saved change (§6.12.6). |
+| `POST /vacancies/pay-terms/changes/{changeId}/cancel` | **Super Admin** | Step 2e: cancel a saved change before its date (§6.12.6). |
 
 The vacancy's own `GET /api/v1/admin/vacancies/{id}/cost-preview` returns the same quote for a saved vacancy (DRAFT:
-today's version and its picks; published: its locked version and values) plus `totalForHeadcount`.
+today's version and its picks; published: the locked version and values of its pay terms period in force today) plus
+`totalForHeadcount`.
 
 #### `GET /pay-options?vacancyType=DAILY`
 
@@ -4033,20 +4121,773 @@ check-in limits it). Examples:
 
 #### `GET /vacancies/{vacancyId}/pay-terms`
 
-`VacancyPayTermsView`: `{vacancyId, periods: [...]}`, oldest first. Each period: `{id, effectiveFrom, changeKind,
-reason, changedBy: {id, name, userType}, createdAt, payStructureVersionId, versionNo, values: [{componentId, name, value,
-unitLabel, startsAfterHours}], quoteSnapshot}`. Step 1e writes only `changeKind: PUBLISH` (effective the publish
-day, IST); `MOVE` and `LOCK_BREAK` are for Phase 2's version moves. A backfilled period (V73) has
+`VacancyPayTermsView`: `{vacancyId, periods: [...]}`, oldest first. Each period: `{id, effectiveFrom, effectiveTo,
+status, changeKind, changeId, reason, changedBy: {id, name, userType}, createdAt, payStructureVersionId, versionNo,
+values: [{componentId, name, value, unitLabel, startsAfterHours, companyMin, companyMax, startsAfterMin,
+startsAfterMax, breakable}], quoteSnapshot}`. Publishing writes the first period (`changeKind: PUBLISH`, effective the
+publish day, IST); since step 2e a Super Admin's move or lock break adds a later `MOVE` or `LOCK_BREAK` period from a
+future date (§6.12.1), and the earlier periods stay as history. Only one period pays on a given day: the latest one
+that has started. A backfilled period (V73) has
 `quoteSnapshot: {"backfilled": true}` and `changedBy: {"name": "System", "userType": "SYSTEM"}` (no `id`), and starts
 on the vacancy's first day: the earliest of its start date, its first attendance day and its publish day (V80). 404 `This vacancy has no pay terms: it is not
 published, or it doesn't exist.`
 
+The fields step 2e adds (the others are as before):
+
+| Field | Meaning |
+|---|---|
+| `effectiveTo` | The period's last day: the day before the next period starts. Left out for the last period, which runs until the vacancy ends. |
+| `status` | Where the period stands on today's date (IST): `ENDED` (a later period has started), `IN_FORCE` (it pays today) or `SCHEDULED` (it starts after today: a saved move or lock break, whose change can still be cancelled, or a first period that starts on the vacancy's first day, still to come). |
+| `changeId` | The step 2e change that added a `MOVE` or `LOCK_BREAK` period: `GET /vacancies/pay-terms/changes/{changeId}` shows it and, while the period is `SCHEDULED`, `POST /vacancies/pay-terms/changes/{changeId}/cancel` cancels it (both Super Admin only, §6.12.6). Left out for the `PUBLISH` period. |
+| `reason`, `changedBy` | For a `MOVE` or `LOCK_BREAK` period: the change's reason and the Super Admin who saved it (for `PUBLISH`: who published, no reason). |
+| `values[].companyMin`, `values[].companyMax` | The company limits of the value in the period's version; equal when the value is fixed. |
+| `values[].startsAfterMin`, `values[].startsAfterMax` | Overtime Pay's "starts after" range in that version; left out for every other component. |
+| `values[].breakable` | Whether a Super Admin may break the lock on this value (§6.12.3): a company choice of the version (its value, or Overtime Pay's hours, can move), except Festival Pay, which is not set per vacancy until the festival calendar comes. A lock break starts from the vacancy's last period, so read `breakable` and the limits on the **last** period. |
+
+When a value's component isn't found in the period's version, `name`, `unitLabel` and the limits are left out and
+`breakable` is `false`.
+
+Example (fictional ids): a night-shift Daily vacancy published on 21-Dec-2026 with Overtime Pay at 2.5×, then moved on
+27-Dec-2026 to Daily version 2 from 01-Apr-2027 (the move of §6.12.5), read on 27-Dec-2026:
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "vacancyId": "7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a",
+    "periods": [
+      {
+        "id": "8e7d6c5b-4a3f-4e2d-9c1b-0a9f8e7d6c5b",
+        "effectiveFrom": "2026-12-21",
+        "effectiveTo": "2027-03-31",            // the day before the next period starts
+        "status": "IN_FORCE",
+        "changeKind": "PUBLISH",                 // no changeId and no reason
+        "changedBy": { "id": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9", "name": "Super Admin", "userType": "ADMIN" },
+        "createdAt": "2026-12-21T05:30:00Z",
+        "payStructureVersionId": "5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c",
+        "versionNo": 1,
+        "values": [
+          { "componentId": "97e1221a-63b5-3243-a149-752cffbba036", "name": "Bonus", "value": 8.33, "unitLabel": "(%)", "companyMin": 8.33, "companyMax": 8.33, "breakable": false },
+          { "componentId": "0f2c9687-409a-3720-809d-39f46be93a6f", "name": "Overtime Pay", "value": 2.5, "unitLabel": "(×)", "startsAfterHours": 1, "companyMin": 1, "companyMax": 3, "startsAfterMin": 0, "startsAfterMax": 4, "breakable": true },
+          { "componentId": "4145bf7d-9b7a-3596-a303-ff717b69c9fb", "name": "Night Allowance", "value": 0, "unitLabel": "(₹ per night shift)", "companyMin": 0, "companyMax": 0, "breakable": false },
+          { "componentId": "fa2a3868-3d3b-36ab-aa1f-c192398ffe3d", "name": "Festival Pay", "value": 2, "unitLabel": "(×)", "companyMin": 1, "companyMax": 3, "breakable": false }
+          // … Earned Leave and Week-off Work Pay
+        ],
+        "quoteSnapshot": { /* the quote saved at publish */ }
+      },
+      {
+        "id": "4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a",
+        "effectiveFrom": "2027-04-01",           // the last period: no effectiveTo
+        "status": "SCHEDULED",
+        "changeKind": "MOVE",
+        "changeId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+        "reason": "Moving to the night allowance of Daily version 2",
+        "changedBy": { "id": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9", "name": "Super Admin", "userType": "ADMIN" },
+        "createdAt": "2026-12-27T06:30:00Z",
+        "payStructureVersionId": "6c2a1d4f-3b5e-4f9a-8d7c-2e3f4a5b6c7d",
+        "versionNo": 2,
+        "values": [
+          { "componentId": "0f2c9687-409a-3720-809d-39f46be93a6f", "name": "Overtime Pay", "value": 2, "unitLabel": "(×)", "startsAfterHours": 1, "companyMin": 1, "companyMax": 2, "startsAfterMin": 0, "startsAfterMax": 4, "breakable": true },
+          { "componentId": "4145bf7d-9b7a-3596-a303-ff717b69c9fb", "name": "Night Allowance", "value": 50, "unitLabel": "(₹ per night shift)", "companyMin": 50, "companyMax": 50, "breakable": false }
+          // … the other values of version 2
+        ],
+        "quoteSnapshot": { /* the quote of the new terms on 01-Apr-2027 */ }
+      }
+    ]
+  }
+}
+```
+
 **What reads the lock:** attendance check-out takes Overtime Pay's "starts after" hours from the period in force on
-the attendance date (no period = no overtime). The vacancy cost preview of a published vacancy uses the locked
-version and values with today's law, settings and minimum wage, and the current pay rate. **Payroll credits
+the attendance date (no period = no overtime). The vacancy cost preview of a published vacancy uses the version and
+values of the period in force today (so a scheduled move or lock break shows there only from its date), with today's
+law, settings and minimum wage, and the current pay rate. **Payroll credits
 (step 1f)** read the period in force on each credit date: no period on that date stops the day with `No locked
 pay terms for this vacancy on {date}: its pay terms start on the day it was published.` The credit saves the
 period it used (`versions.vacancyPayStructureId`, §6.1).
+
+#### 6.12.1 Pay terms changes of running vacancies (step 2e)
+
+> **New in step 2e** (plan `docs/payroll-redesign-plan.md` D11 and §18 AW-1 to AW-4; migration `V89`). **Built and
+> tested 27 Dec 2026, not yet on Azure dev.** The setup mockup v3.5 shows it on Vacancy pay terms (badge "New in step
+> 2e"; `?shot=terms-move-preview`, `?shot=terms-change`), and `payroll-ui-guide.md` P6 maps it to these endpoints.
+
+Publishing locks a vacancy's pay terms (above). A **Super Admin** can then change the lock of a **running** vacancy
+(published, and not ending before the change's date), from a date tomorrow or later, in two ways:
+
+- **Move to a newer version** (§6.12.2): one vacancy (`scope: VACANCY`), or every running vacancy of a type
+  (`scope: TYPE`), moves to a newer `ACTIVE` version of its type's Pay Structure. This is how a version activated
+  later reaches the vacancies published before it: activating a version never changes them (§6.10 #14).
+- **Lock break** (§6.12.3): 1 to 20 company values of one vacancy change, inside the company limits of the version it
+  is already on, for example when the company agrees a higher allowance for that vacancy.
+
+All six endpoints are **Super Admin only** (no permission code grants them, §8): anyone else gets
+`403 ACCESS_DENIED` `You do not have permission to perform this action`, and a call without a sign-in gets
+`401 UNAUTHENTICATED` `Authentication is required`. The body is checked before the role, so a bad body is a 400 for
+any signed-in admin.
+
+| Endpoint | Body | Response `data` | What it does |
+|---|---|---|---|
+| `POST /vacancies/pay-terms/move/preview` | `MovePayTermsRequest` | `PayChangePreviewResponse` | What the move would do. Nothing is written. |
+| `POST /vacancies/pay-terms/move` | `MovePayTermsRequest`, with `reason` | `PayChangeResultView` | Saves the move. |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock/preview` | `BreakLockRequest` | `PayChangePreviewResponse` | What the lock break would do. Nothing is written. |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock` | `BreakLockRequest`, with `reason` | `PayChangeResultView` | Saves the lock break. |
+| `GET /vacancies/pay-terms/changes/{changeId}` | none | `PayChangeView` | One saved change, cancelled or not. |
+| `POST /vacancies/pay-terms/changes/{changeId}/cancel` | `CancelPayChangeRequest` | `PayChangeView` | Cancels a saved change before its date. |
+
+**The rules of both tools:**
+
+1. **From tomorrow, after the latest period.** `effectiveFrom` must be after today (the India date): any day of the
+   month, for every type. It must also be after the start of the vacancy's latest pay terms period, because periods
+   are only added after the last one. To use an earlier date than a change already saved, cancel that change first.
+2. **A new period; the past stays.** Saving adds a period from the date to each changed vacancy (`changeKind` `MOVE`
+   or `LOCK_BREAK`, with the change's `changeId`, reason and Super Admin; see the GET above). It holds every value of
+   the vacancy, the fixed ones too, like the publish period. Its `quoteSnapshot` is the new terms' quote on the date
+   with the checks it was judged by: no `blocks`, and the minimum-wage and gross pay cap warnings of §6.12.4 (the
+   warnings about lower pay stay in the change's `details`, §6.12.6). The days before the date keep the earlier
+   period, so no credit already made changes. From the date on, the credits and attendance's Overtime "starts after"
+   hours read the new period.
+3. **Only payroll's terms change.** The vacancy's own fields stay as they are: its pay rate, its shift and its
+   `payValues` (the picks it was published with, `docs/vacancy-api.md`). The period is what pays.
+4. **The preview never blocks the save.** Each tool has a preview that makes the same plan and runs the same checks,
+   writes nothing and needs no reason. The save doesn't need a preview first: it runs every check again and saves the
+   vacancies that still pass, so its answer can differ from the preview's.
+5. **One save at a time.** Every save and cancel waits for one database lock, so two Super Admins can't add periods
+   at the same moment. Under the lock the save reads each vacancy's latest period again. When it is no longer the
+   period the plan started from (a change was saved or cancelled in the meantime), a `VACANCY` move or a lock break
+   answers `409 CONFLICT` `The vacancy's pay terms changed while you were saving. Preview again.`, and a `TYPE` move
+   skips that vacancy (`CHANGED_WHILE_SAVING`) and saves the others, or answers `409 CONFLICT` `Every vacancy's pay
+   terms changed while you were saving. Preview again.` when none is left. The screen previews again, then saves
+   again.
+6. **Who is told** (AW-3). A save sends step 2d's change notice (§6.15) to the owners of each company with a changed
+   vacancy: an email now, and a reminder a few days before the date; a cancel sends a withdrawal. The reason is saved
+   with the change and shown in the pay terms, but never emailed. Workers are not messaged yet (there is no worker
+   app or SMS template): the save records each worker assigned to a changed vacancy that day (table
+   `vacancy_pay_change_worker`), so they can be told later.
+7. **Cancel before the date** (AW-4, §6.12.6), with a reason: the change's periods are deleted, and the change itself
+   stays, marked `CANCELLED`.
+
+**On the screen** (a suggestion; the setup mockup v3.5 shows it, and `payroll-ui-guide.md` P6 has the details):
+
+- The vacancy's pay terms (`GET /vacancies/{vacancyId}/pay-terms`) list the periods with their `status`. A
+  period with a `changeId` gets "View change", which offers Cancel while the change is `SAVED` and its
+  `effectiveFrom` is after today (§6.12.6).
+- **Move to a newer version:** offer the versions of the vacancy's type that are `ACTIVE` and newer than the last
+  period's `versionNo` (the Pay Structure's version list, §6.10 #3), and a date from tomorrow, on or after the
+  version's own `effectiveFrom`. Call the preview and show its rows (`valueChanges`, `blocks`, `warnings`), `impact`,
+  `money` and `notes`; then ask for the reason and save. The same dialog can offer "every running {Type} vacancy"
+  (`scope: TYPE`), which fits right after a version is activated.
+- **Lock break:** on the **last** period, show each value with `breakable: true` as a field limited to `companyMin`
+  to `companyMax` (Overtime Pay's hours: `startsAfterMin` to `startsAfterMax`). Call the preview with the changed
+  values only, then save with a reason.
+- After a save, show its `notes` as they come and reload the pay terms.
+
+#### 6.12.2 Move to a newer version
+
+`POST /vacancies/pay-terms/move/preview` and `POST /vacancies/pay-terms/move` take the same body,
+`MovePayTermsRequest`:
+
+| Field | Type | Rule |
+|---|---|---|
+| `scope` | `VACANCY` or `TYPE` | Required. `VACANCY`: one vacancy. `TYPE`: every running vacancy of the version's type. |
+| `vacancyId` | UUID | Required for `VACANCY`; leave it out for `TYPE`. |
+| `payStructureVersionId` | UUID | Required. The version to move to: `ACTIVE` (not a draft), starting on or before `effectiveFrom`. |
+| `effectiveFrom` | date, `yyyy-MM-dd` | Required. The first day of the new terms (rule 1). |
+| `reason` | text, at most 500 characters | Required to save; the preview doesn't need it. Saved tidied (trimmed, each run of spaces made one). Never sent to companies. |
+
+```json
+{
+  "scope": "VACANCY",
+  "vacancyId": "7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a",
+  "payStructureVersionId": "6c2a1d4f-3b5e-4f9a-8d7c-2e3f4a5b6c7d",
+  "effectiveFrom": "2027-04-01",
+  "reason": "Moving to the night allowance of Daily version 2"
+}
+```
+
+For a type, send `"scope": "TYPE"` and no `vacancyId`.
+
+**Which vacancies.** `VACANCY`: that vacancy, which must be running on the date. `TYPE`: every vacancy that is
+published and running on the date and whose type is the version's type, by vacancy code. Each vacancy is planned on
+its own: the values of its latest period are carried to the new version (below), and the new terms are quoted on the
+date and checked (§6.12.4). A vacancy that can't move is **skipped**, with a reason; a `TYPE` move saves the others.
+
+**Skip reasons** (`skipReason` and `skipText` on the vacancy's row; enum `PayChangeSkipReason`). A move checks, in
+this order: no pay terms, not running, another Pay Structure, the date, the version, the quote, the checks; a vacancy
+gets the first reason that applies. The date is checked before the version on purpose: a vacancy with a change
+already saved from that date or later is told so, even when that change is to the same version. `skippedByReason` and
+"Nothing to move" list the reasons in the table's order.
+
+| `skipReason` | When | `skipText` |
+|---|---|---|
+| `NOT_RUNNING` | Its facts can't be read (it stopped running while the plan was made). | `It isn't running any more.` |
+| `NO_PAY_TERMS` | It has no pay terms period. | `It has no locked pay terms.` |
+| `ALREADY_ON_VERSION` | Its latest period is on the target version or a newer one: a move only goes forward. | `Already on Daily version 2.` · `On version 3, newer than 2.` |
+| `OTHER_STRUCTURE` | Its latest period uses another Pay Structure than the target version's. | `Its pay terms use another Pay Structure.` |
+| `DATE_NOT_AFTER_CURRENT` | Its latest period is the one saved at publish, and it starts on or after the date. | `Its pay terms start on 05-Apr-2027: pick a later date.` |
+| `CHANGE_ALREADY_SCHEDULED` | Its latest period is a saved change (a move or a lock break) from the date or later. | `A change from 01-Apr-2027 is already saved: pick a later date, or cancel that change first.` |
+| `BLOCKED` | A check on the new terms blocks it (§6.12.4). The row keeps its `valueChanges`, `blocks` and `warnings`. | The blocks, joined with `; ` |
+| `QUOTE_REFUSED` | The new terms can't be quoted: a value doesn't fit the version, or a setting or rate the quote needs is missing on the date. The row keeps its `valueChanges`. | The quote's problems, joined with `; ` |
+| `CHANGED_WHILE_SAVING` | Save only: its pay terms changed between the plan and the write (rule 5). | `Its pay terms changed while saving.` |
+
+**What happens to the values** (AW-1, "keep real choices"). Each value of the vacancy's latest period goes to the new
+version like this:
+
+- A **real choice** (the company could set the value in the old version, and it differs from the old default)
+  **stays** when the new version still lets the company set it, in the same unit (the same method; for an Other Extra
+  Pay, paid for the same event) and inside the new limits.
+- Anything else takes the **new version's default**: a value that was not a real choice, a choice outside the new
+  limits, a value whose unit changes, and a value the new version fixes.
+- Overtime Pay's "starts after" hours follow the same rule on their own.
+- A component the new version adds or switches on gets its default; one it removes or switches off is no longer paid.
+
+Each value that changes is listed in the row's `valueChanges` (`PayValueChange`):
+
+| Field | Meaning |
+|---|---|
+| `componentId`, `name` | The component. |
+| `unitLabel` | How the value reads: `(%)`, `(×)`, `(days a month)`, or `(₹ per {event})` such as `(₹ per night shift)`. |
+| `unitLabelBefore` | Only for `UNIT_CHANGED`: the unit of `before`, from the old version, e.g. `(₹ per night shift)` when `unitLabel` is `(%)`. When the two units read alike (the two "%" methods), both name their method instead, e.g. `(% of Pay Rate)`. Left out otherwise. |
+| `before`, `after` | The value before and after. `before` is left out for `NEW_COMPONENT`, `after` for `DROPPED`. |
+| `startsAfterBefore`, `startsAfterAfter` | Overtime Pay's "starts after" hours before and after; left out for every other component. |
+| `reason` | Why it changes (`PayValueChangeReason`, below). When the value and the hours both change, the value's reason is given. |
+
+| `reason` | Meaning |
+|---|---|
+| `NEW_DEFAULT` | The value was not a real choice (the old default, or a value the company couldn't set), so it takes the new default. |
+| `OUT_OF_LIMITS` | A real choice outside the new limits: it takes the new default. |
+| `UNIT_CHANGED` | The value is worked out another way in the new version (another method, or an Other Extra Pay paid for another event): it takes the new default. Listed even when the number stays the same, because a number means something else in another unit; `unitLabelBefore` gives the old unit. |
+| `NOW_FIXED` | The company could set it before; the new version fixes it. |
+| `FIXED_VALUE_CHANGED` | The company could set it in neither version; the new version has another fixed value. |
+| `NEW_COMPONENT` | A component the new version adds or switches on: its default. |
+| `DROPPED` | A component the new version removes or switches off: no longer paid. Listed last. |
+| `BROKEN` | A lock break (§6.12.3). |
+
+`NEW_DEFAULT`, `OUT_OF_LIMITS` and `NOW_FIXED` apply to Overtime Pay's hours too. A change that may lower pay for
+the vacancy's current workers (a lower value, later "starts after" hours, a dropped component whose value wasn't 0, or
+a unit change) adds a warning to the row (§6.12.4); nothing refuses it.
+
+**Errors of the move and its preview:**
+
+| HTTP | `code` | When, with the exact `message` |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | `Request validation failed`, with `fieldErrors`: `scope`, `payStructureVersionId` or `effectiveFrom` missing (`must not be null`); `reason` over 500 characters (`size must be between 0 and 500`). `scope` and `vacancyId` that don't fit together: `Send vacancyId for scope VACANCY, and none for scope TYPE.` (no `fieldErrors`). |
+| 400 | `MALFORMED_REQUEST` | No body, invalid JSON, an unknown `scope`, or a date not in `yyyy-MM-dd`: `Request body is missing or malformed` |
+| 401 | `UNAUTHENTICATED` | No sign-in: `Authentication is required` |
+| 403 | `ACCESS_DENIED` | Not a Super Admin: `You do not have permission to perform this action` |
+| 404 | `RESOURCE_NOT_FOUND` | `No Pay Structure version {id}.` · for `VACANCY`, a vacancy with no pay terms period: `This vacancy has no pay terms: it is not published, or it doesn't exist.` |
+| 409 | `CONFLICT` | Save only (rule 5): `The vacancy's pay terms changed while you were saving. Preview again.` (`VACANCY`) · `Every vacancy's pay terms changed while you were saving. Preview again.` (`TYPE`) |
+| 422 | `BUSINESS_RULE_VIOLATION` | The texts below, in the order they are checked. |
+
+1. **Save only, the reason and the date together:** `reason` `Enter a reason: it is saved with the change.` (missing
+   or blank) and `effectiveFrom` `Pick a date from tomorrow (28-Dec-2026) or later: a pay terms change never starts
+   today or earlier.` (today or earlier). With both, the message is `The change has 2 problems. Fix them and try
+   again.`
+2. **The date** (the preview too): the same `effectiveFrom` text.
+3. **The version:** `payStructureVersionId` `Daily version 3 is a draft: activate it first.` · `effectiveFrom`
+   `Daily version 2 starts on 01-Apr-2027: pick that date or later.`
+4. **`VACANCY`, a vacancy that doesn't run on the date** (no `field`): `This vacancy isn't running on 01-Apr-2027: it
+   ends before then, or it is no longer published.`
+5. **Save only, `VACANCY`, the vacancy is skipped** (the preview shows it as a `SKIP` row instead): its `skipText`, on
+   the field to fix: `effectiveFrom` for `DATE_NOT_AFTER_CURRENT` and `CHANGE_ALREADY_SCHEDULED`,
+   `payStructureVersionId` for `ALREADY_ON_VERSION` and `OTHER_STRUCTURE`. `BLOCKED`: one `fieldErrors` entry per
+   block, with no `field`; the message is the block itself when there is one, else `The change can't be saved: N
+   problems. Fix them and try again.` Any other skip: its `skipText` as the message, without `fieldErrors`.
+6. **Save only, `TYPE`, no vacancy can move:** `Nothing to move: no Daily vacancy is running on 01-Apr-2027.` ·
+   `Nothing to move: the one running Daily vacancy can't move to version 2 from 01-Apr-2027.` · `Nothing to move:
+   none of the 3 running Daily vacancies can move to version 2 from 01-Apr-2027.` Then one `fieldErrors` entry per
+   skip reason, with no `field`: `{1 vacancy | N vacancies} {what}.`, where `{what}` is `no longer running`
+   (`NOT_RUNNING`), `with no pay terms`, `already on version 2 or a newer one`, `on another Pay Structure`, `with pay
+   terms starting on or after 01-Apr-2027`, `with a change already saved from 01-Apr-2027 or later`, `blocked by a
+   check on the new terms`, `that can't be quoted on the new terms` or `changed while saving`.
+7. **Save only, the day turned while saving** (a save started just before midnight): `effectiveFrom` `It is now
+   01-Apr-2027: pick a date from tomorrow (02-Apr-2027) or later.`
+
+Example: the same `TYPE` move saved a second time (every vacancy now has a change from that date):
+
+```json
+{ "success": false, "error": {
+    "code": "BUSINESS_RULE_VIOLATION",
+    "message": "Nothing to move: none of the 3 running Daily vacancies can move to version 2 from 01-Apr-2027.",
+    "fieldErrors": [ { "message": "3 vacancies with a change already saved from 01-Apr-2027 or later." } ],
+    "timestamp": "2026-12-27T06:40:00Z",
+    "traceId": "0f8c...-correlation-id"
+} }
+```
+
+#### 6.12.3 Lock break
+
+`POST /vacancies/{vacancyId}/pay-terms/break-lock/preview` and `POST /vacancies/{vacancyId}/pay-terms/break-lock`
+take the same body, `BreakLockRequest`; the vacancy is in the path:
+
+| Field | Type | Rule |
+|---|---|---|
+| `effectiveFrom` | date, `yyyy-MM-dd` | Required. The first day of the new values (rule 1). |
+| `reason` | text, at most 500 characters | Required to save; the preview doesn't need it. Never sent to companies. |
+| `values` | list, 1 to 20 entries | Required. Only the values to change; every other value stays as it is. |
+| `values[].componentId` | UUID | Required. A value marked `breakable` on the vacancy's last pay terms period (GET above). |
+| `values[].value` | number, 0 or more, at most 4 decimals | Required. The new value, inside the company limits of the vacancy's version (`companyMin` to `companyMax`). For an Overtime Pay whose multiplier is fixed but whose hours the company may set, send the current value. |
+| `values[].startsAfterHours` | whole number, 0 to 24 | Overtime Pay only, optional: the new "starts after" hours, inside `startsAfterMin` to `startsAfterMax`. Leave it out to keep the current hours. |
+
+```json
+{
+  "effectiveFrom": "2027-04-01",
+  "reason": "The company agreed overtime at 2.5 times after 2 hours",
+  "values": [
+    { "componentId": "0f2c9687-409a-3720-809d-39f46be93a6f", "value": 2.5, "startsAfterHours": 2 }
+  ]
+}
+```
+
+A lock break keeps the vacancy on its version: the row's `fromVersionNo` and `toVersionNo` are the same, there is no
+`target`, and each changed value has the reason `BROKEN`. The vacancy's other company choices are kept. It stays
+inside the version's limits: to go outside them, activate a new Pay Structure version and move the vacancy (§6.12.2).
+The checks and the money are the move's (§6.12.4). Unlike a move, a value that can't be set, or new terms that can't
+be quoted, refuse the request (also the preview) instead of skipping the vacancy.
+
+**Refused values** (422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem, `i` being the entry's position
+from 0; the message is the problem itself when there is one, else `The lock break has N problems. Fix them and try
+again.`):
+
+| `field` | Text |
+|---|---|
+| `values[i].componentId` | `{componentId} is not on this vacancy's Pay Structure.` (no component of the vacancy's version has this id) · `{name} is switched off in this vacancy's Pay Structure version, so it can't be set.` · `{name} can't be set for one vacancy: only company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms).` (a Pay Rate Breakup line, or a component with no value) · `{name} is sent twice.` · `Festival Pay isn't set per vacancy yet: it comes with the festival calendar.` · `{name} is fixed by the Pay Structure, so it can't be changed for one vacancy.` |
+| `values[i].value` | `{name} can have at most 4 decimals.` · `{name} is fixed at {value}.` (an Overtime Pay whose multiplier is fixed, e.g. `Overtime Pay is fixed at 2×.`) · `{name} must be between {min} and {max}. To go outside them, activate a new Pay Structure version and move the vacancy.` (e.g. `Overtime Pay must be between 1× and 3×. To go outside them, …`) · `That is the current value.` (the value, and the hours when sent, are what the vacancy already has) |
+| `values[i].startsAfterHours` | `Only Overtime Pay has “starts after” hours.` · `Overtime starts after 1 h, fixed by the Pay Structure.` · `Overtime must start after 0 to 4 hours.` |
+
+(The code also has `values` `Choose at least one value to change.`, `values[i].componentId` `Choose a component.` and
+`values[i].value` `Enter a value for {name}.`, but the request's own validation answers those cases first, with 400.)
+
+**Errors of the lock break and its preview:**
+
+| HTTP | `code` | When, with the exact `message` |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | `Request validation failed`, with `fieldErrors`: `effectiveFrom` missing (`must not be null`); `values` missing or empty (`must not be empty`) or over 20 entries (`size must be between 0 and 20`); an entry `values[i]` that is null, or its `componentId` or `value` missing (`must not be null`); `values[i].value` below 0 (`must be greater than or equal to 0`) or a giant number (`Must have at most 15 digits before the decimal point and 20 after it.`); `values[i].startsAfterHours` below 0 or above 24 (`must be greater than or equal to 0` / `must be less than or equal to 24`); `reason` over 500 characters (`size must be between 0 and 500`). A bad UUID in the path: `Invalid value for parameter 'vacancyId'`. |
+| 400 | `MALFORMED_REQUEST` | No body, invalid JSON, or a date not in `yyyy-MM-dd`: `Request body is missing or malformed` |
+| 401 | `UNAUTHENTICATED` | No sign-in: `Authentication is required` |
+| 403 | `ACCESS_DENIED` | Not a Super Admin: `You do not have permission to perform this action` |
+| 404 | `RESOURCE_NOT_FOUND` | The vacancy has no pay terms period: `This vacancy has no pay terms: it is not published, or it doesn't exist.` |
+| 409 | `CONFLICT` | Save only (rule 5): `The vacancy's pay terms changed while you were saving. Preview again.` |
+| 422 | `BUSINESS_RULE_VIOLATION` | In this order: the save's reason and date (as the move's item 1); the date (item 2); the vacancy doesn't run on the date (item 4); a date not after the start of the vacancy's latest period: save only, `effectiveFrom` `Its pay terms start on {date}: pick a later date.` or `A change from {date} is already saved: pick a later date, or cancel that change first.` (the preview shows a `SKIP` row instead, and checks no value); the refused values (above); new terms that can't be quoted: the quote's own refusal as it is (the texts of `POST /cost-preview` above, such as a minimum wage rate or a Payroll Setting missing on the date); save only, its blocks (as the move's item 5); save only, the day turned while saving (item 7). |
+
+Example: a preview with two problems:
+
+```json
+{ "success": false, "error": {
+    "code": "BUSINESS_RULE_VIOLATION",
+    "message": "The lock break has 2 problems. Fix them and try again.",
+    "fieldErrors": [
+      { "field": "values[0].value", "message": "Overtime Pay must be between 1× and 3×. To go outside them, activate a new Pay Structure version and move the vacancy." },
+      { "field": "values[1].componentId", "message": "Festival Pay isn't set per vacancy yet: it comes with the festival calendar." }
+    ],
+    "timestamp": "2026-12-27T06:35:00Z",
+    "traceId": "0f8c...-correlation-id"
+} }
+```
+
+#### 6.12.4 The checks, the warnings and the money
+
+The new terms of each vacancy are quoted on the change's date like its cost preview (a `VacancyPayQuote`, see
+`POST /cost-preview` above): its own pay rate, shift and designation, the values of the new terms, and the law, the
+Payroll Settings and the minimum wage in force on that date (AW-2).
+
+- **Blocks refuse the vacancy** (`blocks` on its row: a `TYPE` move skips it as `BLOCKED`, a one-vacancy save is
+  refused with them): the quote's own blocks (a legal limit such as Bonus % below the legal minimum, overtime allowed
+  without an active Overtime Pay, or overtime that can never be recorded; the texts are in `POST /cost-preview`
+  above), and the two checks below.
+- **Minimum wage.** A minimum-wage failure of the new terms blocks only when the change causes it. When the vacancy's
+  current terms, quoted on the same date, fail it too, it is a warning instead: `Its current terms are already below
+  the minimum wage on 01-Apr-2027, so this isn't refused: the automatic top-up pays its workers the difference. Raise
+  the pay rate to clear it.` When the current terms can't be quoted, the block stays. Piece Rate quotes have no
+  minimum-wage check (`applies: false`).
+- **Gross pay cap**, as at publish, for Daily and Salary quotes (the ones with a `grossPayPerDay`). Above the
+  designation's maximum daily gross pay cap, `Gross pay per day (1450.00) exceeds this designation's maximum daily
+  gross pay cap (1400.00).` is a block when the Payroll Setting `GROSS_PAY_CAP_ENFORCEMENT` on the date is `BLOCK`,
+  otherwise a warning that ends ` Allowed because GROSS_PAY_CAP_ENFORCEMENT is WARN.`. When the setting has no value
+  on the date, it is two blocks: that text and `No value for “Gross pay cap enforcement” on 01-Apr-2027.` A
+  designation that can't be found is a block too: `This vacancy's designation can't be found, so its gross pay cap
+  can't be checked.`
+- **Warnings never refuse** (`warnings` on the row, in this order): the quote's own (such as Overtime below the legal
+  multiplier), the minimum-wage and gross pay cap ones above, then one for each value change that may lower pay for
+  the vacancy's current workers (shown only; nothing enforces it):
+  - `This lowers {name} for the vacancy's current workers: {before} → {after} {unit}.` (a lower number), for example
+    `This lowers Overtime Pay for the vacancy's current workers: 2.5 → 2 (×).`; when the hours go up too, `, and it
+    starts after {h2} h instead of {h1} h` comes before the full stop
+  - `This lowers pay for the vacancy's current workers: {name} starts after {h2} h instead of {h1} h.` (the number
+    doesn't go down, but Overtime Pay's hours go up, so fewer hours are paid as overtime)
+  - `This may lower pay for the vacancy's current workers: {name} is dropped.` (a dropped component whose value wasn't
+    0)
+  - `This may change {name} for the vacancy's current workers: its unit changes, {before} {old unit} → {after} {unit}.`
+    (every `UNIT_CHANGED`, whether the number goes up or down: numbers in two units can't be compared), for example
+    `This may change Night Allowance for the vacancy's current workers: its unit changes, 30 (₹ per night shift) → 5
+    (%).`; the hours part is added the same way
+
+**The money** (`money`, previews only; `PayChangeMoney`): what the change does per day to the companies' bills and
+to the workers' wages, over the vacancies that change.
+
+| Field | Meaning |
+|---|---|
+| `companyBillChangePerDay` | The change of the bills per day, GST included (the quote's `totals.grandTotal`). Rupees, 2 decimals; below 0 = less. |
+| `workerWagesChangePerDay` | The change of the wages per day: the quote's `totals.wages`, which adds up only the pay lines that count as wages (the "counts as wages" tick, §6.10), not the whole gross pay. Rupees, 2 decimals. |
+| `vacanciesQuoted` | The changing vacancies the figures cover. |
+| `vacanciesNotQuoted` | The changing vacancies left out: past the first 200, Piece Rate ones, or whose current terms can't be quoted. |
+| `notes[]` | How the figures were made (below). |
+
+How: for each of the first 200 changing vacancies by vacancy code, the quote of the new terms on the date minus the
+quote of its current terms on the same date, times the workers assigned to it today. A Salary quote is for a month,
+so it is divided by the quote's days in the month. A vacancy with no worker today adds nothing (it still counts as
+quoted). A Piece Rate vacancy is left out: its quote is one shift making one piece, so its change per day can't be
+worked out. The sums are rounded to 2 decimals (HALF_UP) at the end. Both amounts are left out when no vacancy is
+quoted.
+
+Read them as a rough guide:
+
+- **Per day only:** how many days each vacancy still runs is not worked out.
+- The quote is one normal shift (Salary: one month) with no overtime, week-off work or festival work, and Night
+  Allowance only on a night shift. So a change of Overtime Pay, Week-off Work Pay, Festival Pay, or an Other Extra
+  Pay paid per such an event, shows nothing here (a note names them): a lock break of Overtime Pay alone always shows
+  `0.00`.
+- A change of a component that doesn't count as wages (with the seeds, for example Bonus, Earned Leave and Night
+  Allowance) moves the bill but not `workerWagesChangePerDay`, even when the workers' pay goes up.
+
+`notes`, as they come:
+
+- When at least one vacancy is quoted: `Per day: each quoted vacancy's cost quote on 01-Apr-2027 with the new terms
+  minus the quote with its current terms, times the workers assigned to it today (a Salary quote is for a month, so it
+  is divided by the quote's days in the month). A vacancy with no worker today adds nothing. The company bill includes
+  GST. The workers' wages count only the pay lines the Pay Structure counts as wages: a change to any other line
+  doesn't move them.`
+- When a changed component is paid per event (each named once, with what it is paid per): `Not in these figures:
+  Overtime Pay (per overtime hour), paid per event rather than per day (see each vacancy's value changes).` The
+  others read `(per week-off day)`, `(per festival day)` and `(per cancelled worker-day)`.
+- Piece Rate vacancies: `1 Piece Rate vacancy is not in the figures: a Piece Rate quote is for one shift making one
+  piece, so its change per day isn't worked out.` (several: `3 Piece Rate vacancies are not in the figures: …`)
+- Past 200: `Only the first 200 changing vacancies by vacancy code are quoted; 35 more are not.` (`1 more is not.`)
+- Current terms that can't be quoted: `1 vacancy could not be quoted on its current terms and is left out of the
+  figures. VAC0000140: {the refusal}` (several: `3 vacancies could not be quoted on their current terms and are left
+  out of the figures. The first: VAC0000140: {the refusal}`)
+- No vacancy changes: `No vacancy would change, so there is no money to work out.` (the amounts are left out and both
+  counts are 0)
+
+**The impact block** (`impact`, previews only) is step 2d's (§6.9), counted over the vacancies that change:
+`countedOn` (the date), `scope` `The running vacancies whose pay terms this change moves or whose lock it breaks`,
+`vacancies`, `workers` (assigned today), `companies`, `companiesNotified` (always `true`), `topCompanies` and `notes`
+(`Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today.`).
+It has no money part of its own (the `money` block above is separate) and no `alreadyCredited`.
+
+#### 6.12.5 What the preview and the save answer
+
+**The preview** (`PayChangePreviewResponse`, both previews):
+
+| Field | Meaning |
+|---|---|
+| `kind` | `MOVE` or `LOCK_BREAK`. |
+| `scope` | `VACANCY` or `TYPE` (a lock break is always `VACANCY`). |
+| `effectiveFrom` | The change's date. |
+| `target` | A move only: `{payStructureVersionId, vacancyType, versionNo, versionEffectiveFrom}`, the version moved to. Left out for a lock break. |
+| `impact` | Step 2d's counts (§6.12.4). |
+| `money` | The money per day (§6.12.4). |
+| `toChange`, `skipped` | How many vacancies would change, and how many are skipped. |
+| `workersToNotify` | The different workers assigned today to the vacancies that would change. |
+| `skippedByReason[]` | `{reason, count}` for each skip reason that occurs, in the order of §6.12.2's table. Empty when none is skipped. |
+| `vacancies[]` | The rows (below): the changing vacancies first, then the skipped ones, each by vacancy code; at most 200. |
+| `vacanciesCut` | `true` when more than 200 rows exist, so some are not listed (the counts still cover them all). |
+| `notes[]` | `Saving runs every check again and saves only the vacancies that still pass.` and `Workers aren't messaged yet (no worker app or SMS template): saving records the workers to tell.` |
+
+**A row** (`PayChangeVacancyRow`, in the preview and in the save's answer):
+
+| Field | Meaning |
+|---|---|
+| `vacancyId`, `vacancyCode` | The vacancy. |
+| `companyId`, `companyName` | Its company; `companyName` is `(company not found)` when it no longer exists. |
+| `workers` | The workers assigned to it today. |
+| `fromVersionNo`, `toVersionNo` | The version of its latest period, and the version it goes to (a lock break: the same). Left out when unknown (a vacancy with no pay terms). |
+| `outcome` | `CHANGE` or `SKIP`. |
+| `skipReason`, `skipText` | A `SKIP` only (§6.12.2). |
+| `valueChanges[]` | The values that change (§6.12.2). Empty for most skips. |
+| `blocks[]`, `warnings[]` | §6.12.4. Empty for most skips. |
+
+Example: the move of §6.12.2, previewed on 27-Dec-2026. VAC0000123 is a night-shift Daily vacancy with 3 workers; its
+company chose Overtime Pay 2.5× (version 1 allows 1× to 3×). Version 2 allows only 1× to 2× (default 2×) and fixes
+Night Allowance at ₹50 a night shift (it was a fixed ₹0). The money is illustrative:
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "kind": "MOVE",
+    "scope": "VACANCY",
+    "effectiveFrom": "2027-04-01",
+    "target": {
+      "payStructureVersionId": "6c2a1d4f-3b5e-4f9a-8d7c-2e3f4a5b6c7d",
+      "vacancyType": "DAILY",
+      "versionNo": 2,
+      "versionEffectiveFrom": "2027-04-01"
+    },
+    "impact": {
+      "countedOn": "2027-04-01",
+      "scope": "The running vacancies whose pay terms this change moves or whose lock it breaks",
+      "vacancies": 1,
+      "workers": 3,
+      "companies": 1,
+      "companiesNotified": true,
+      "topCompanies": [
+        { "companyId": "1d2e3f4a-5b6c-4d7e-8f90-a1b2c3d4e5f6", "companyName": "Acme Packaging Pvt Ltd", "vacancies": 1, "workers": 3 }
+      ],
+      "notes": [
+        "Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today."
+      ]
+    },
+    "money": {
+      "companyBillChangePerDay": 204.36,     // illustrative: the allowance with its effect on the statutory, fee and GST
+      "workerWagesChangePerDay": 0.00,       // Night Allowance doesn't count as wages; overtime isn't in the quote
+      "vacanciesQuoted": 1,
+      "vacanciesNotQuoted": 0,
+      "notes": [
+        "Per day: each quoted vacancy's cost quote on 01-Apr-2027 with the new terms minus the quote with its current terms, times the workers assigned to it today (a Salary quote is for a month, so it is divided by the quote's days in the month). A vacancy with no worker today adds nothing. The company bill includes GST. The workers' wages count only the pay lines the Pay Structure counts as wages: a change to any other line doesn't move them.",
+        "Not in these figures: Overtime Pay (per overtime hour), paid per event rather than per day (see each vacancy's value changes)."
+      ]
+    },
+    "toChange": 1,
+    "skipped": 0,
+    "workersToNotify": 3,
+    "skippedByReason": [],
+    "vacancies": [
+      {
+        "vacancyId": "7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a",
+        "vacancyCode": "VAC0000123",
+        "companyId": "1d2e3f4a-5b6c-4d7e-8f90-a1b2c3d4e5f6",
+        "companyName": "Acme Packaging Pvt Ltd",
+        "workers": 3,
+        "fromVersionNo": 1,
+        "toVersionNo": 2,
+        "outcome": "CHANGE",                 // no skipReason or skipText
+        "valueChanges": [
+          {
+            "componentId": "0f2c9687-409a-3720-809d-39f46be93a6f",
+            "name": "Overtime Pay",
+            "unitLabel": "(×)",
+            "before": 2.5,
+            "after": 2,
+            "startsAfterBefore": 1,
+            "startsAfterAfter": 1,
+            "reason": "OUT_OF_LIMITS"        // 2.5× is outside version 2's 1× to 2×, so its default
+          },
+          {
+            "componentId": "4145bf7d-9b7a-3596-a303-ff717b69c9fb",
+            "name": "Night Allowance",
+            "unitLabel": "(₹ per night shift)",
+            "before": 0,
+            "after": 50,
+            "reason": "FIXED_VALUE_CHANGED"
+          }
+        ],
+        "blocks": [],
+        "warnings": [
+          "This lowers Overtime Pay for the vacancy's current workers: 2.5 → 2 (×)."
+        ]
+      }
+    ],
+    "vacanciesCut": false,
+    "notes": [
+      "Saving runs every check again and saves only the vacancies that still pass.",
+      "Workers aren't messaged yet (no worker app or SMS template): saving records the workers to tell."
+    ]
+  }
+}
+```
+
+A lock break preview has the same shape without `target`. Overtime Pay of VAC0000131 (2 workers, a day shift) from
+2× to 2.5×, starting after 2 h instead of 1 h, gives this row, with `money` at `0.00` and `0.00` (the quote has no
+overtime):
+
+```jsonc
+{
+  "vacancyCode": "VAC0000131",
+  "fromVersionNo": 1,
+  "toVersionNo": 1,                          // the same version
+  "outcome": "CHANGE",
+  "valueChanges": [
+    {
+      "componentId": "0f2c9687-409a-3720-809d-39f46be93a6f",
+      "name": "Overtime Pay",
+      "unitLabel": "(×)",
+      "before": 2,
+      "after": 2.5,
+      "startsAfterBefore": 1,
+      "startsAfterAfter": 2,
+      "reason": "BROKEN"
+    }
+  ],
+  "blocks": [],
+  "warnings": [ "This lowers pay for the vacancy's current workers: Overtime Pay starts after 2 h instead of 1 h." ]
+  // … vacancyId, companyId, companyName, workers as in any row
+}
+```
+
+A `TYPE` preview lists every running vacancy of the type. If only that lock break has been saved, moving every Daily
+vacancy to version 2 from the same date skips VAC0000131:
+
+```jsonc
+{
+  "kind": "MOVE",
+  "scope": "TYPE",
+  "toChange": 2,
+  "skipped": 1,
+  "skippedByReason": [ { "reason": "CHANGE_ALREADY_SCHEDULED", "count": 1 } ],
+  "vacancies": [
+    // … the two CHANGE rows first (VAC0000123, VAC0000140), then:
+    {
+      "vacancyId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+      "vacancyCode": "VAC0000131",
+      "companyId": "2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7",
+      "companyName": "Sunrise Logistics",
+      "workers": 2,
+      "fromVersionNo": 1,
+      "toVersionNo": 2,
+      "outcome": "SKIP",
+      "skipReason": "CHANGE_ALREADY_SCHEDULED",
+      "skipText": "A change from 01-Apr-2027 is already saved: pick a later date, or cancel that change first.",
+      "valueChanges": [],
+      "blocks": [],
+      "warnings": []
+    }
+  ]
+  // … effectiveFrom, target, impact, money, workersToNotify, vacanciesCut, notes
+}
+```
+
+**The save** (`PayChangeResultView`, both saves): what was saved. It has no `impact` and no `money`.
+
+| Field | Meaning |
+|---|---|
+| `changeId` | The saved change: `GET /vacancies/pay-terms/changes/{changeId}` (§6.12.6), and `changeId` on its periods. |
+| `kind`, `scope`, `effectiveFrom` | As in the preview. |
+| `changed`, `skipped`, `skippedByReason[]` | The vacancies that got a new period, and the ones skipped, as the save planned them again. |
+| `vacancies[]`, `vacanciesCut` | The rows, as in the preview. |
+| `companiesToNotify` | The different companies of the changed vacancies: their owners get the change notice. |
+| `workersToNotify` | The different workers assigned today to the changed vacancies, recorded to tell. |
+| `notes[]` | Two texts (below). |
+
+The first note is `Company owners are emailed about the change and reminded 3 days before 01-Apr-2027.`, or, when the
+date is 3 days away or less, `Company owners are emailed about the change. It starts within 3 days, so no reminder
+follows.` (3 is the reminder setting, `atw.payroll.change-notices.reminder-days-before`, §6.15). When change notices
+are switched off on the server (§6.15 item 8), it is `Company owners aren't emailed: change notices are switched off.`
+The second note is `Workers aren't messaged yet: 3 workers are recorded to tell.` (`1 worker is`).
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "changeId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "kind": "MOVE",
+    "scope": "VACANCY",
+    "effectiveFrom": "2027-04-01",
+    "changed": 1,
+    "skipped": 0,
+    "skippedByReason": [],
+    "vacancies": [ /* the preview's row */ ],
+    "vacanciesCut": false,
+    "companiesToNotify": 1,
+    "workersToNotify": 3,
+    "notes": [
+      "Company owners are emailed about the change and reminded 3 days before 01-Apr-2027.",
+      "Workers aren't messaged yet: 3 workers are recorded to tell."
+    ]
+  }
+}
+```
+
+#### 6.12.6 A saved change, and cancelling it
+
+**`GET /vacancies/pay-terms/changes/{changeId}`** returns one change (`PayChangeView`), saved or cancelled:
+
+| Field | Meaning |
+|---|---|
+| `id`, `kind`, `scope`, `vacancyType`, `effectiveFrom` | The change. |
+| `vacancyId` | The vacancy of a `VACANCY` move or a lock break; left out for a `TYPE` move. |
+| `payStructureVersionId`, `versionNo` | A move only: the version moved to; left out for a lock break. |
+| `reason` | The reason it was saved with. |
+| `changedBy`, `createdAt` | Who saved it (`{id, name, userType}`) and when. |
+| `vacanciesChanged`, `vacanciesSkipped`, `workersToNotify` | The save's counts. |
+| `status` | `SAVED` or `CANCELLED`. |
+| `cancelledAt`, `cancelledBy`, `cancelReason` | A `CANCELLED` change only: when, who (`{id, name, userType}`) and why. |
+| `details` | `{changed[], skipped[]}` as saved. `changed[]`: `{vacancyId, vacancyCode, companyId, fromVersionId, fromVersionNo, toVersionId, toVersionNo, workers, valueChanges, warnings}` (`valueChanges` as in §6.12.2). `skipped[]`: `{vacancyId, vacancyCode, companyId, reason, text}` (a skip reason and its text, §6.12.2). Every vacancy is listed here, even past the 200 a preview lists. |
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "kind": "MOVE",
+    "scope": "VACANCY",
+    "vacancyType": "DAILY",
+    "vacancyId": "7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a",
+    "payStructureVersionId": "6c2a1d4f-3b5e-4f9a-8d7c-2e3f4a5b6c7d",
+    "versionNo": 2,
+    "effectiveFrom": "2027-04-01",
+    "reason": "Moving to the night allowance of Daily version 2",
+    "changedBy": { "id": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9", "name": "Super Admin", "userType": "ADMIN" },
+    "createdAt": "2026-12-27T06:30:00Z",
+    "vacanciesChanged": 1,
+    "vacanciesSkipped": 0,
+    "workersToNotify": 3,
+    "status": "SAVED",                       // no cancel fields while SAVED
+    "details": {
+      "changed": [
+        {
+          "vacancyId": "7d6c5b4a-3f2e-4d1c-9b8a-7e6f5d4c3b2a",
+          "vacancyCode": "VAC0000123",
+          "companyId": "1d2e3f4a-5b6c-4d7e-8f90-a1b2c3d4e5f6",
+          "fromVersionId": "5b1f0c3e-2a4d-4e8f-9c7b-1d2e3f4a5b6c",
+          "fromVersionNo": 1,
+          "toVersionId": "6c2a1d4f-3b5e-4f9a-8d7c-2e3f4a5b6c7d",
+          "toVersionNo": 2,
+          "workers": 3,
+          "valueChanges": [ /* the preview's two values */ ],
+          "warnings": [ "This lowers Overtime Pay for the vacancy's current workers: 2.5 → 2 (×)." ]
+        }
+      ],
+      "skipped": []
+    }
+  }
+}
+```
+
+Errors: 400 `VALIDATION_ERROR` `Invalid value for parameter 'changeId'` (not a UUID); 401 `UNAUTHENTICATED`; 403
+`ACCESS_DENIED`; 404 `RESOURCE_NOT_FOUND` `No pay terms change {changeId}.`
+
+**`POST /vacancies/pay-terms/changes/{changeId}/cancel`** with `{"reason": "Saved with the wrong date"}`
+(`CancelPayChangeRequest`: `reason` required, at most 500 characters, saved tidied) cancels a saved change before its
+date (AW-4). Its periods are deleted (they never paid anything: the date is still ahead), so each vacancy's earlier
+period runs on again; the change stays, `CANCELLED`, with who, when and why; the companies told about it get a
+withdrawal notice (§6.15). The answer is the change as the GET shows it, now with the cancel fields:
+
+```jsonc
+{
+  "success": true,
+  "data": {
+    "id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "status": "CANCELLED",
+    "cancelledAt": "2026-12-28T04:45:00Z",
+    "cancelledBy": { "id": "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9", "name": "Super Admin", "userType": "ADMIN" },
+    "cancelReason": "Saved with the wrong date",
+    "reason": "Moving to the night allowance of Daily version 2"   // the save's reason stays
+    // … every other field as in the GET above
+  }
+}
+```
+
+**Errors of the cancel**, in the order they are checked:
+
+| HTTP | `code` | When, with the exact `message` |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | `reason` over 500 characters: `Request validation failed` (`size must be between 0 and 500`). Not a UUID: `Invalid value for parameter 'changeId'`. |
+| 400 | `MALFORMED_REQUEST` | No body, or invalid JSON: `Request body is missing or malformed` |
+| 401 / 403 | `UNAUTHENTICATED` / `ACCESS_DENIED` | No sign-in / not a Super Admin. |
+| 422 | `BUSINESS_RULE_VIOLATION` | `reason` missing or blank: `Enter a reason: it is saved with the change.` (checked before the change is looked up) |
+| 404 | `RESOURCE_NOT_FOUND` | `No pay terms change {changeId}.` |
+| 422 | `BUSINESS_RULE_VIOLATION` | `This change is already cancelled.` · `This change started on 01-Apr-2027, so it can't be cancelled: make a new change instead.` (its date is today or past) · `A later change is saved for VAC0000123: cancel it first.` (one of its vacancies has a period that starts later; up to 10 vacancy codes, sorted, then ` and N more`) |
 
 ---
 
@@ -4323,8 +5164,10 @@ Errors: none of its own; `401`/`403` as for every admin endpoint (§1).
 **New in step 2d** (plan `docs/payroll-redesign-plan.md` §18 AV-1, AV-2, AV-6, AV-7, AV-13 to AV-15, AV-19; `V88`;
 built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). `AdminPayrollChangeNoticeController` (Swagger tag
 "Payroll - Change notices") lists the emails that tell company owners about a statutory, Payroll Settings or minimum
-wage change that affects their running vacancies, and who was told. It only reads: payroll sends the notices itself,
-and no endpoint sends, repeats or stops one. The screen has no mockup yet.
+wage change that affects their running vacancies, and who was told. Since step 2e (built and tested 27 Dec 2026, not
+yet on Azure dev) it also lists those about a Super Admin's pay terms change of running vacancies (§6.12.1; see "A
+pay terms change of running vacancies" below). It only reads: payroll sends the notices itself, and no endpoint
+sends, repeats or stops one. The screen has no mockup yet.
 
 **How change notices work** (the flow behind this list):
 
@@ -4335,7 +5178,9 @@ and no endpoint sends, repeats or stops one. The screen has no mockup yet.
    - scheduling or cancelling a Payroll Settings change (§6.6), except the eight settings that reach no running
      vacancy (`companiesNotified: false` in their preview);
    - saving a minimum wage rate, future or late notice, and switching off one that hasn't started (masterdata,
-     `FRONTEND_HANDOVER.md` §10.3).
+     `FRONTEND_HANDOVER.md` §10.3);
+   - since step 2e, saving a move or a lock break of running vacancies' pay terms (§6.12.2, §6.12.3), and cancelling
+     one before its date (§6.12.6).
 
    Creating a statutory category (it starts OFF in every Pay Structure), a designation switch (§6.11) and a minimum
    wage rate replaced by a late notice (the late notice's own notice tells the companies) send none.
@@ -4401,7 +5246,8 @@ and no endpoint sends, repeats or stops one. The screen has no mockup yet.
      ("none" before when no rate was in force).
    - "Reason: …", the reason a statutory or minimum wage change was saved with (usually the government
      notification), when there is one; not on a withdrawal. A Payroll Settings change's reason is internal (kept for
-     the audit trail) and is never in the email.
+     the audit trail) and is never in the email, and neither is the reason of a pay terms change of running vacancies
+     (step 2e).
    - The company's affected vacancy codes, up to 20, then "and N more" (none on a withdrawal).
    - The closing: "Pay and costs follow the date: days before {date} keep the old values, and closed months never
      change." (`CHANGE`, `REMINDER`), "Pay already worked out for days from {date} is settled by Anytime Work."
@@ -4411,6 +5257,25 @@ and no endpoint sends, repeats or stops one. The screen has no mockup yet.
    `true`, so Azure needs no new setting. With `false`, no change notice is recorded or emailed (no `CHANGE`,
    `REMINDER` or `WITHDRAWN`) and no reminder runs; a change saved while it is off is never told later, and switching
    it back on sends nothing for it. The test profile sets it `false`; only the change-notice tests switch it on.
+
+**A pay terms change of running vacancies** (`sourceKind` `VACANCY_PAY_CHANGE`, `sourceId` the change's id; since
+step 2e, built and tested 27 Dec 2026, not yet on Azure dev; plan §18 AW-3) goes through the same flow: one notice per
+change, one email per company.
+
+- **Who:** the companies of the vacancies the change gave a new period (its `details.changed`, §6.12.6) that run on
+  its date; the reminder works this out again. A cancel sends the `WITHDRAWN` notice to every company told.
+- **Title** (the list's `title`, and the email subject's `{title}`): a move `Pay terms change: {Type} Pay Structure
+  version {n}` (e.g. `Pay terms change: Daily Pay Structure version 2`); a lock break `Pay terms change: {vacancy
+  code}` (e.g. `Pay terms change: VAC0000131`). The subject then reads e.g. `Anytime Work: Pay terms change: Daily Pay
+  Structure version 2 from 1 Apr 2027`.
+- **The lines:** a move `Your vacancies move to the Daily Pay Structure version 2.` and `Company values stay where
+  version 2 still allows them; otherwise its defaults apply.`; a lock break one line per value it changes, `{name}:
+  {before} → {after} {unit}` (e.g. `Overtime Pay: 2 → 2.5 (×)`), plus `{name} starts after: {h1} h → {h2} h` when
+  Overtime Pay's hours change (only that line when only the hours change), or `The company values of this vacancy
+  change.` when no line can be made.
+- **Never** a late notice (`lateNotice: false`; the date is always tomorrow or later), and never a "Reason: …" line:
+  the reason is internal, kept with the change.
+- Workers are not told by these notices (§6.12.1 rule 6).
 
 **On Azure dev the emails are real** (ZeptoMail) since 27 Dec 2026: saving or cancelling a change there emails
 the owners of the test companies with running vacancies (unless the switch, item 8, is off).
@@ -4422,7 +5287,7 @@ Request — all optional:
 
 | Param | Type | Notes |
 |---|---|---|
-| `sourceKind` | `STATUTORY_VERSION`, `PAYROLL_SETTING` or `MINIMUM_WAGE_RATE` | only notices about this kind of change; leave it out for every kind |
+| `sourceKind` | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE` or (since step 2e) `VACANCY_PAY_CHANGE` | only notices about this kind of change; leave it out for every kind |
 | `noticeKind` | `CHANGE`, `REMINDER` or `WITHDRAWN` | only notices of this kind; leave it out for every kind |
 | `page`, `size` | standard Pageable | default size 100, max 500 |
 | `sort` | `createdAt`, `effectiveFrom`, `completedAt` or `title`, with `,asc` or `,desc` | default `createdAt,desc` (newest first) |
@@ -4433,10 +5298,10 @@ JSON.
 | Field | Type | Notes |
 |---|---|---|
 | `id` | UUID | the notice |
-| `sourceKind` | string | `STATUTORY_VERSION`, `PAYROLL_SETTING` or `MINIMUM_WAGE_RATE`: what kind of change it is about |
-| `sourceId` | UUID | the changed row: a statutory category version (its `id` in `GET /{id}/versions`, §6.9), a Payroll Settings row (its `id`, §6.6) or a minimum wage rate (its `id`). A change's `CHANGE`, `REMINDER` and `WITHDRAWN` notices share it |
+| `sourceKind` | string | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE` or (since step 2e) `VACANCY_PAY_CHANGE`: what kind of change it is about |
+| `sourceId` | UUID | the changed row: a statutory category version (its `id` in `GET /{id}/versions`, §6.9), a Payroll Settings row (its `id`, §6.6), a minimum wage rate (its `id`) or a pay terms change of running vacancies (its `changeId`, §6.12.6). A change's `CHANGE`, `REMINDER` and `WITHDRAWN` notices share it |
 | `noticeKind` | string | `CHANGE`, `REMINDER` or `WITHDRAWN` (above) |
-| `title` | string | what the change is: "Statutory change: {category name}" (e.g. "Statutory change: ESIC"), "Payroll setting change: {setting label}" (e.g. "Payroll setting change: GST") or "Minimum wage change: {state} · {skill category}" (e.g. "Minimum wage change: Rajasthan · Skilled") |
+| `title` | string | what the change is: "Statutory change: {category name}" (e.g. "Statutory change: ESIC"), "Payroll setting change: {setting label}" (e.g. "Payroll setting change: GST"), "Minimum wage change: {state} · {skill category}" (e.g. "Minimum wage change: Rajasthan · Skilled"), or since step 2e "Pay terms change: {Type} Pay Structure version {n}" for a move (e.g. "Pay terms change: Daily Pay Structure version 2") and "Pay terms change: {vacancy code}" for a lock break (e.g. "Pay terms change: VAC0000131") |
 | `effectiveFrom` | date | the date the change starts (or was due to start) |
 | `lateNotice` | boolean | the change was saved as a late government notice |
 | `status` | string | `PENDING` while the notice is going out (or a failed run waits for its retry), `DONE` once every affected company was handled |
@@ -4550,7 +5415,9 @@ Example: the ESIC notice above. Its fourth company, Metro Facility Services, had
 ```
 
 - To see the change itself, open its source: the statutory category's history (`GET /{id}/versions`, §6.9), the
-  setting's history (`GET /{key}/history`, §6.6) or the minimum wage rates list (masterdata).
+  setting's history (`GET /{key}/history`, §6.6), the minimum wage rates list (masterdata) or, for
+  `VACANCY_PAY_CHANGE`, `GET /api/v1/admin/payroll/vacancies/pay-terms/changes/{sourceId}` (§6.12.6, Super Admin
+  only).
 - **No company scoping**: a change applies to every company, so the list shows every notice and the detail every
   company told.
 
@@ -4632,6 +5499,9 @@ only a difference row. Since step 2d the **minimum wage** follows the same rule:
 a date that has already started is saved only as a late government notice (Super Admin, with a reason), and the
 credits already made keep the minimum wage they were worked out with: nothing is posted automatically, staff settle
 them by hand (masterdata, `FRONTEND_HANDOVER.md` §10.3; the preview's `alreadyCredited` counts them, §6.9).
+Since step 2e a vacancy's **pay terms** follow the date too: a Super Admin's move or lock break starts tomorrow or
+later as a new period, the credits read the period in force on their own date, and the days before it keep the
+earlier period (§6.12.1). It has no late-notice form: a date that has started can't be used.
 
 ---
 
@@ -4653,9 +5523,10 @@ them by hand (masterdata, `FRONTEND_HANDOVER.md` §10.3; the preview's `alreadyC
 | `company.view` | The company module's own code. Since step 2d also needed, together with `payroll.setup_view`, for a change notice's detail (`GET /api/v1/admin/payroll/change-notices/{id}`, §6.15), because it shows the company owners' emails. Seeded by `V37` |
 
 **Super Admin only, no code grants it:** statutory changes, Pay Structure draft actions, every Payroll Settings
-change and preview, designation switch changes, a deduction type without approval (new, or switched off), and
-masterdata's designation gross pay cap. The six old `payroll_rate.*` / `payroll_setting.*` codes were deleted
-in step 1c (`V70`).
+change and preview, designation switch changes, a deduction type without approval (new, or switched off),
+masterdata's designation gross pay cap, and since step 2e the six pay terms change endpoints of running vacancies
+(the move, the lock break, their previews, a saved change and its cancel, §6.12.1). The six old `payroll_rate.*` /
+`payroll_setting.*` codes were deleted in step 1c (`V70`).
 
 **Step 2a-2 adds no permission code** (plan §18 AS-65). The credit chain and the corrections list use
 `payroll.view_credits`; the correction request endpoints are attendance's: `attendance.manual_entry` (preview and
@@ -4674,6 +5545,11 @@ shows no email; a notice's detail shows the owners' emails, so it needs `payroll
 (`403 ACCESS_DENIED` when either is missing). The statutory and Payroll Settings previews, now with `impact`, stay
 Super Admin only (§6.9, §6.6). Masterdata's minimum wage preview uses `minimum_wage.create`, like creating a rate,
 and a late government notice is Super Admin only on top of it (`403 ACCESS_DENIED` for anyone else).
+
+**Step 2e adds no permission code** (plan §18 AW). The six pay terms change endpoints (§6.12.1) are Super Admin only
+(`403 ACCESS_DENIED` for anyone else). A vacancy's pay terms (`GET /vacancies/{vacancyId}/pay-terms`, §6.12), with
+its new fields, stays under `vacancy.view`; the change notices about a pay terms change are in the change-notices
+list under `payroll.setup_view`, like the others (§6.15).
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).

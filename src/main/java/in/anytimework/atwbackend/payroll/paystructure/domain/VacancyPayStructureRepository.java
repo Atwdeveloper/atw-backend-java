@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.paystructure.domain;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -46,4 +47,57 @@ public interface VacancyPayStructureRepository extends JpaRepository<VacancyPayS
 
         UUID getPayStructureVersionId();
     }
+
+    /**
+     * Every period of several vacancies as five plain values (its id, vacancy, start date, Pay Structure version and
+     * change kind), oldest first, without loading each period's quote snapshot. Backs payroll redesign step 2e: a move
+     * or lock break builds on each vacancy's latest period, the save checks under its lock that no period was added
+     * since, and a cancel looks for a later period of the same vacancies. A vacancy has at most one period per start
+     * date ({@code uq_vacancy_pay_structure_vacancy_from}), so each vacancy's periods come in one fixed order. The
+     * caller keeps each IN list to at most 1,000 vacancy ids.
+     */
+    @Query("select p.id as id, p.vacancyId as vacancyId, p.effectiveFrom as effectiveFrom, "
+            + "p.payStructureVersionId as payStructureVersionId, p.changeKind as changeKind "
+            + "from VacancyPayStructure p where p.vacancyId in :vacancyIds order by p.effectiveFrom asc")
+    List<PeriodHead> findPeriodHeadsByVacancyIdIn(@Param("vacancyIds") Collection<UUID> vacancyIds);
+
+    /** One period of {@link #findPeriodHeadsByVacancyIdIn}: which period starts when, on which version, and why. */
+    interface PeriodHead {
+
+        UUID getId();
+
+        UUID getVacancyId();
+
+        LocalDate getEffectiveFrom();
+
+        UUID getPayStructureVersionId();
+
+        VacancyPayChangeKind getChangeKind();
+    }
+
+    /**
+     * The periods a pay terms change added, one per vacancy it changed (payroll redesign step 2e), in no set order;
+     * empty once the change was cancelled (its periods are deleted). Uses {@code idx_vacancy_pay_structure_change}.
+     */
+    List<VacancyPayStructure> findByVacancyPayChangeId(UUID vacancyPayChangeId);
+
+    /**
+     * The vacancies a pay terms change added a period to (payroll redesign step 2e), in no set order; empty once the
+     * change was cancelled. Only the ids: a cancel of a TYPE move must not load every period's quote snapshot.
+     */
+    @Query("select p.vacancyId from VacancyPayStructure p where p.vacancyPayChangeId = :changeId")
+    List<UUID> findVacancyIdsByVacancyPayChangeId(@Param("changeId") UUID changeId);
+
+    /**
+     * Deletes the periods a pay terms change added, when a Super Admin cancels it before its date (payroll redesign
+     * step 2e). They were never used for pay: a credit is made only after its day, and {@code payroll_credit}'s
+     * RESTRICT foreign key to the periods refuses the delete if one was. The database deletes their values with them
+     * ({@code vacancy_pay_component_value} cascades). Pending changes are flushed first; a deleted period loaded
+     * earlier in the transaction stays in the persistence context, so don't read it through it afterwards.
+     *
+     * @return how many periods were deleted
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("delete from VacancyPayStructure p where p.vacancyPayChangeId = :changeId")
+    int deleteByVacancyPayChangeId(@Param("changeId") UUID changeId);
 }

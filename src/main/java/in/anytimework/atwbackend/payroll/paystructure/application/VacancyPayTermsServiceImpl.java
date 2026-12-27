@@ -49,7 +49,8 @@ import java.util.stream.Collectors;
 
 /**
  * Vacancy pay terms (plan §4.5, §8.2 flow 4, §9.3, §10): the pay options of a type, the cost quote, the lock saved at
- * publish, the locked terms and attendance's overtime "starts after" hours. It collects the inputs (the version in
+ * publish, the locked terms, attendance's overtime "starts after" hours, and the quotes a Super Admin's pay terms
+ * change checks (step 2e: {@link #quoteChange}, {@link #quoteLockedAt}). It collects the inputs (the version in
  * force, the minimum wage, the designation's statutory switches, the settings and the law) and hands them to
  * {@link VacancyPayQuoter}, the pure part, which calls the engine.
  *
@@ -276,10 +277,79 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
     }
 
     // =================================================================================================================
+    // Pay terms changes (step 2e: the Super Admin's move and lock break)
+    // =================================================================================================================
+
+    /**
+     * Step 2e: the quote of {@code facts} on {@code on} with the Pay Structure version {@code versionId} and the
+     * company's values {@code picks} (a move's carried values, or the values a lock break sets), with the law,
+     * settings and minimum wage in force on {@code on}: what the vacancy would cost, and whether it would pass, if
+     * these terms paid from that day. The move and the lock break check new terms with it before saving them, and the
+     * new period saves this quote. Payroll's own: it is not on {@link VacancyPayTermsService}, so no other module can
+     * call it.
+     *
+     * <p>Blocks (a legal limit, overtime allowed with no Overtime Pay, the minimum wage, …) come back in the quote's
+     * {@code blocks}, never thrown: the caller decides which of them refuse the change (plan §18 AW-2). A 422 comes
+     * only when the picks break the version's limits, the facts can't be quoted (a shift with no paid hours, …) or
+     * setup is missing on {@code on} (a setting with no value then, no minimum wage for the address, …), and a 404
+     * when the version doesn't exist.</p>
+     *
+     * <p>A refusal leaves the caller's transaction usable ({@code noRollbackFor}), for the same reason as
+     * {@link #quoteLockedOn}: the change's preview and save quote many vacancies in one transaction and list a refused
+     * one as skipped, while an exception crossing a {@code @Transactional} proxy otherwise marks the caller's whole
+     * transaction rollback-only, so catching it still ends in a 500 at commit (the bug fixed in commit 0309b4b).</p>
+     *
+     * @param versionId the version to quote with; {@code facts.vacancyType()} must be its Pay Structure's type (the
+     *                  change only moves a vacancy within its own Pay Structure)
+     * @param picks     the company's values on that version; a component left out takes the version's default, and
+     *                  {@code null} means none
+     * @param on        the quote's date: the change's first day
+     */
+    @Transactional(readOnly = true, noRollbackFor = BusinessRuleException.class)
+    public VacancyPayQuote quoteChange(UUID versionId, VacancyPayFacts facts, List<VacancyPayValue> picks,
+                                       LocalDate on) {
+        Objects.requireNonNull(versionId, "versionId");
+        Objects.requireNonNull(facts, "facts");
+        Objects.requireNonNull(on, "on");
+        PayStructureVersion version = versions.findById(versionId)
+                .orElseThrow(() -> new ResourceNotFoundException("No Pay Structure version " + versionId + "."));
+        PayStructureSpec spec = loader.loadSpec(version.getId(), facts.vacancyType());
+        List<VacancyPayValue> values = picks == null ? List.of() : picks;
+        refuse(VacancyPayQuoter.valueProblems(spec, values));
+        return quote(version, spec, facts, VacancyPayQuoter.valuesInForce(spec, values), on, null);
+    }
+
+    /**
+     * Step 2e: a published vacancy's quote on {@code on}, with its locked version and values in force then (the
+     * latest period starting on or before {@code on}) and the minimum wage in force then: what its current terms would
+     * cost, and whether they would pass, on a change's first day. The move and the lock break set it beside
+     * {@link #quoteChange}'s quote of the new terms: a minimum-wage failure refuses a change only when the change
+     * causes it, that is when the current terms pass on that day (plan §18 AW-2), and the preview's money is the
+     * difference between the two. Payroll's own, like {@link #quoteChange}.
+     *
+     * <p>422 when the vacancy has no pay terms on {@code on}, its facts can't be quoted or setup is missing then. A
+     * refusal leaves the caller's transaction usable ({@code noRollbackFor}), for the reason given on
+     * {@link #quoteChange}.</p>
+     *
+     * @param on the quote's date: the locked terms, law, settings and minimum wage in force then
+     */
+    @Transactional(readOnly = true, noRollbackFor = BusinessRuleException.class)
+    public VacancyPayQuote quoteLockedAt(UUID vacancyId, VacancyPayFacts facts, LocalDate on) {
+        Objects.requireNonNull(vacancyId, "vacancyId");
+        Objects.requireNonNull(facts, "facts");
+        Objects.requireNonNull(on, "on");
+        return quoteLocked(vacancyId, facts, on, null);
+    }
+
+    // =================================================================================================================
     // Locked terms (admin API)
     // =================================================================================================================
 
-    /** Every period of a vacancy's pay terms, oldest first; 404 when it has none. */
+    /**
+     * Every period of a vacancy's pay terms, oldest first; 404 when it has none. Each period says when it ends (the
+     * day before the next one starts) and where it stands today in IST (ended, in force or scheduled), and names the
+     * step 2e change that added it; each value carries its version's limits and whether a lock break may change it.
+     */
     @Transactional(readOnly = true)
     public VacancyPayTermsView payTerms(UUID vacancyId) {
         Objects.requireNonNull(vacancyId, "vacancyId");
@@ -297,9 +367,13 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                 .forEach(v -> versionsById.put(v.getId(), v));
         Map<UUID, PayStructureType> typeByStructure = new HashMap<>();
         Map<UUID, PayStructureSpec> specByVersion = new HashMap<>();
+        LocalDate today = loader.today();
 
         List<VacancyPayTermsView.Period> out = new ArrayList<>();
-        for (VacancyPayStructure p : found) {
+        for (int i = 0; i < found.size(); i++) {
+            VacancyPayStructure p = found.get(i);
+            // Oldest first, one period per start date (uq_vacancy_pay_structure_vacancy_from): the next one ends it.
+            LocalDate nextStart = i + 1 < found.size() ? found.get(i + 1).getEffectiveFrom() : null;
             PayStructureVersion version = versionsById.get(p.getPayStructureVersionId());
             PayStructureSpec spec = null;
             if (version != null) {
@@ -312,7 +386,9 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
             PayStructureSpec versionSpec = spec;
             List<VacancyPayTermsView.Value> values = valuesByPeriod.getOrDefault(p.getId(), List.of()).stream()
                     .map(v -> value(v, versionSpec)).toList();
-            out.add(new VacancyPayTermsView.Period(p.getId(), p.getEffectiveFrom(), p.getChangeKind(), p.getReason(),
+            out.add(new VacancyPayTermsView.Period(p.getId(), p.getEffectiveFrom(),
+                    nextStart == null ? null : nextStart.minusDays(1), periodStatus(p.getEffectiveFrom(), nextStart,
+                    today), p.getChangeKind(), p.getVacancyPayChangeId(), p.getReason(),
                     ActorRefs.fromAdminId(p.getChangedByAdminId(), adminNames), p.getCreatedAt(),
                     p.getPayStructureVersionId(), version == null ? null : version.getVersionNo(), values,
                     objectMapper.readTree(p.getQuoteSnapshot())));
@@ -320,11 +396,35 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         return new VacancyPayTermsView(vacancyId, out);
     }
 
+    /**
+     * Where a period starting on {@code start} stands on {@code today}: still to come; in force while no later period
+     * has started ({@code nextStart} is the next period's start, {@code null} for the last period); else ended.
+     */
+    static VacancyPayTermsView.PeriodStatus periodStatus(LocalDate start, LocalDate nextStart, LocalDate today) {
+        if (start.isAfter(today)) {
+            return VacancyPayTermsView.PeriodStatus.SCHEDULED;
+        }
+        return nextStart == null || nextStart.isAfter(today) ? VacancyPayTermsView.PeriodStatus.IN_FORCE
+                : VacancyPayTermsView.PeriodStatus.ENDED;
+    }
+
+    /**
+     * One stored value with its version's name, unit and limits. {@code breakable} follows the lock break's own
+     * rule (step 2e): a company choice of the version, except Festival Pay, which the vacancy form doesn't set until
+     * the festival calendar comes (step 2f).
+     */
     private static VacancyPayTermsView.Value value(VacancyPayComponentValue v, PayStructureSpec spec) {
-        Optional<ComponentSpec> c = spec == null ? Optional.empty() : spec.byId(v.getPayComponentId());
-        return new VacancyPayTermsView.Value(v.getPayComponentId(), c.map(ComponentSpec::name).orElse(null),
-                v.getValue(), c.map(x -> PayUnits.unitLabel(x.kind(), x.paidWhen(), x.method(), spec.type()))
-                .orElse(null), v.getStartsAfterHours());
+        Optional<ComponentSpec> found = spec == null ? Optional.empty() : spec.byId(v.getPayComponentId());
+        if (found.isEmpty()) {
+            return new VacancyPayTermsView.Value(v.getPayComponentId(), null, v.getValue(), null,
+                    v.getStartsAfterHours(), null, null, null, null, false);
+        }
+        ComponentSpec c = found.get();
+        StartsAfter s = c.kind() == ComponentKind.OVERTIME_PAY ? c.startsAfter() : null;
+        return new VacancyPayTermsView.Value(v.getPayComponentId(), c.name(), v.getValue(),
+                PayUnits.unitLabel(c.kind(), c.paidWhen(), c.method(), spec.type()), v.getStartsAfterHours(),
+                c.companyMin(), c.companyMax(), s == null ? null : s.minHours(), s == null ? null : s.maxHours(),
+                VacancyPayQuoter.companyChoice(c) && c.kind() != ComponentKind.FESTIVAL_PAY);
     }
 
     // =================================================================================================================

@@ -16,6 +16,30 @@ function input(name) {
   return value.trim();
 }
 
+function optionalInput(name) {
+  const value = process.env['INPUT_' + name.toUpperCase()];
+
+  return value ? value.trim() : '';
+}
+
+// The replica size lives in the workflow so it is kept in Git.
+// Both or neither: with neither, the app keeps its current size.
+function containerSize(cpu, memory) {
+  if (!cpu && !memory) {
+    return [];
+  }
+
+  if (!cpu || !memory) {
+    throw new Error('Set both cpu and memory, or neither.');
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(cpu) || !/^\d+(\.\d+)?Gi$/.test(memory)) {
+    throw new Error('Use a cpu such as 0.5 and a memory such as 1.0Gi.');
+  }
+
+  return ['--cpu', cpu, '--memory', memory];
+}
+
 function azure(args, json = false) {
   const count =
     args[0] === 'containerapp' && args[1] === 'update' ? 2 : 3;
@@ -115,6 +139,7 @@ function deploy() {
   const vault = input('key_vault_name');
   const identity = input('runtime_identity_resource_id');
   const endpoint = input('app_config_endpoint');
+  const size = containerSize(optionalInput('cpu'), optionalInput('memory'));
 
   // Read all ordinary settings labeled dev.
   // No backend-* filter: plain names must also be retrieved.
@@ -281,6 +306,7 @@ function deploy() {
     '--name', app,
     '--resource-group', group,
     '--image', image,
+    ...size,
     '--set-env-vars',
     ...Array.from(settings, ([name, value]) => name + '=' + value)
   ]);

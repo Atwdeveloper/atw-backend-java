@@ -61,11 +61,11 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The vacancy module's side of payroll's {@link RunningVacancyLookup} (payroll redesign step 2d), against the real
- * database: which vacancies run on a date (PUBLISHED, with an end date on or after it; never a draft, a cancelled or a
- * completed one), whose workers count as assigned to them (an active assignment: accepted and not ended; never a
- * pending, rejected or withdrawn application, nor an assignment that ended), and that a vacancy's pay facts are the
- * ones its cost preview quotes.
+ * The vacancy module's side of payroll's {@link RunningVacancyLookup} (payroll redesign steps 2d and 2e), against the
+ * real database: which vacancies run on a date, all of them or among the ids asked about (PUBLISHED, with an end date
+ * on or after it; never a draft, a cancelled or a completed one), whose workers count as assigned to them (an active
+ * assignment: accepted and not ended; never a pending, rejected or withdrawn application, nor an assignment that
+ * ended), and that a vacancy's pay facts are the ones its cost preview quotes.
  *
  * <p>Everything goes through the real services an admin would use (company, worker, vacancy create and publish,
  * direct assign), with one company and one designation for the class. Only what no service writes yet is set with
@@ -276,6 +276,68 @@ class RunningVacancyLookupAdapterIntegrationTest {
         assertThat(running.get(salaryNobodyAssigned)).isNotNull();
         assertThat(running.get(salaryNobodyAssigned).vacancyType()).isEqualTo(PayStructureType.SALARY);
         assertThat(running.get(salaryNobodyAssigned).activeWorkerIds()).isEmpty();
+    }
+
+    // ============================================================================== running vacancies by id
+
+    /**
+     * {@link RunningVacancyLookup#findRunning} (payroll redesign step 2e) answers for the ids asked about only, with
+     * the rule and the rows of {@link RunningVacancyLookup#findPublishedRunningOnOrAfter}: the PUBLISHED ones whose end
+     * date is on or after the day (the end date itself included), by vacancy code, each with the workers of its
+     * active assignments. An unknown id, a draft, a cancelled vacancy and one that ended before the day are left out,
+     * an id asked twice comes once, and a running vacancy nobody asked about is never added.
+     */
+    @Test
+    void findRunning_keepsOnlyTheAskedVacanciesRunningOnTheDay_byCode_withTheirWorkers() {
+        LocalDate today = LocalDate.now(clock);
+        UUID first = publishedDaily(today.plusDays(7), today.plusDays(60), 3, List.of());
+        UUID second = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        UUID endsOnDay20 = publishedDaily(today.plusDays(7), today.plusDays(20), 1, List.of());
+        UUID draft = draftDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        UUID cancelled = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        UUID notAsked = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        jdbc.update("UPDATE vacancy SET status = 'CANCELLED' WHERE id = ?", cancelled);
+        UUID worker = newWorker();
+        UUID otherWorker = newWorker();
+        applications.directAssign(first, worker, adminId);
+        applications.directAssign(first, otherWorker, adminId);
+        // Out of code order, one id twice and one that is no vacancy at all.
+        List<UUID> asked = List.of(endsOnDay20, draft, cancelled, second, first, UUID.randomUUID(), second);
+
+        assertThat(lookup.findRunning(asked, today.plusDays(20))).as("on the end date of one")
+                .extracting(RunningVacancy::vacancyId).containsExactly(first, second, endsOnDay20);
+        assertThat(lookup.findRunning(asked, today.plusDays(21))).as("the day after that end date")
+                .extracting(RunningVacancy::vacancyId).containsExactly(first, second);
+
+        Map<UUID, RunningVacancy> byId = lookup.findRunning(asked, today).stream()
+                .collect(Collectors.toMap(RunningVacancy::vacancyId, Function.identity()));
+        assertThat(byId).containsOnlyKeys(first, second, endsOnDay20).doesNotContainKey(notAsked);
+        assertThat(byId.get(first).activeWorkerIds()).containsExactlyInAnyOrder(worker, otherWorker);
+        assertThat(byId.get(second).activeWorkerIds()).isEmpty();
+        assertThat(byId.values()).as("the very rows the date-only lookup gives")
+                .containsExactlyInAnyOrderElementsOf(own(lookup.findPublishedRunningOnOrAfter(today)).stream()
+                        .filter(v -> byId.containsKey(v.vacancyId())).toList());
+        assertThat(lookup.findRunning(List.of(), today)).as("nothing asked").isEmpty();
+    }
+
+    /**
+     * More ids than one IN list carries are read a chunk at a time, and the vacancies still come back as one list by
+     * vacancy code, whichever chunk each id fell in.
+     */
+    @Test
+    void findRunning_readsManyIdsInChunks_andStillListsThemByCode() {
+        LocalDate today = LocalDate.now(clock);
+        UUID first = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        UUID second = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
+        List<UUID> asked = new ArrayList<>();
+        asked.add(second); // in the first chunk
+        for (int i = 0; i < RunningVacancyLookupAdapter.IN_LIST_CHUNK + 200; i++) {
+            asked.add(UUID.randomUUID());
+        }
+        asked.add(first); // in the second chunk
+
+        assertThat(lookup.findRunning(asked, today)).extracting(RunningVacancy::vacancyId)
+                .containsExactly(first, second);
     }
 
     // ============================================================================================== pay facts

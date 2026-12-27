@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -59,7 +60,23 @@ public interface VacancyRepository extends JpaRepository<Vacancy, UUID>, JpaSpec
             + "and v.endDate >= :date order by v.vacancyCode asc")
     List<RunningVacancyRow> findPublishedEndingOnOrAfter(@Param("date") LocalDate date);
 
-    /** One row of {@link #findPublishedEndingOnOrAfter}. */
+    /**
+     * {@link #findPublishedEndingOnOrAfter} narrowed to the vacancies among {@code ids}, by code: backs payroll's
+     * {@code RunningVacancyLookup#findRunning} (payroll redesign step 2e: the vacancies a pay terms move or lock break
+     * can still change on its date). An id that matches no published vacancy ending on or after {@code date} is left
+     * out. The caller keeps each IN list to at most 1,000 ids.
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.companyId as companyId, "
+            + "v.companyAddressId as companyAddressId, v.designationId as designationId, "
+            + "v.vacancyType as vacancyType, v.startDate as startDate, v.endDate as endDate, "
+            + "v.shiftStartTime as shiftStartTime, v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.id in :ids "
+            + "and v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.endDate >= :date order by v.vacancyCode asc")
+    List<RunningVacancyRow> findPublishedEndingOnOrAfterByIdIn(@Param("ids") Collection<UUID> ids,
+                                                               @Param("date") LocalDate date);
+
+    /** One row of {@link #findPublishedEndingOnOrAfter} and {@link #findPublishedEndingOnOrAfterByIdIn}. */
     interface RunningVacancyRow {
         UUID getId();
 

@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.payroll.changenotice.application;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateDetails;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
 import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
+import in.anytimework.atwbackend.payroll.paystructure.application.VacancyPayChangeQueryService;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingValues;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
@@ -36,6 +37,13 @@ import java.util.UUID;
  *   <li>{@link ChangeSourceKind#MINIMUM_WAGE_RATE}: the rate row ({@link MinimumWageRateLookupService#details}); live
  *       while active; one line "Minimum wage: ₹{before} → ₹{after} a day"; the vacancies of that state and skill
  *       category.</li>
+ *   <li>{@link ChangeSourceKind#VACANCY_PAY_CHANGE} (payroll redesign step 2e): the {@code vacancy_pay_change} row, a
+ *       Super Admin's move to a newer Pay Structure version or lock break
+ *       ({@link VacancyPayChangeQueryService#noticeFacts}); live while SAVED (until cancelled before its date); a move
+ *       says which version the vacancies move to and how the company values carry over, a lock break lists each value
+ *       it changes; the vacancies it changed that still run on its date. Never a late notice (its date is always
+ *       tomorrow or later). No reason: like a Payroll Settings change's, it is internal (kept with the change for the
+ *       audit trail), so it isn't sent to companies.</li>
  * </ul>
  */
 @Component
@@ -47,13 +55,16 @@ class ChangeFactsReader {
     private final StatutoryVersionReader statutoryVersions;
     private final PayrollSettingReader settings;
     private final MinimumWageRateLookupService minimumWages;
+    private final VacancyPayChangeQueryService payChanges;
     private final ChangeImpactService impact;
 
     ChangeFactsReader(StatutoryVersionReader statutoryVersions, PayrollSettingReader settings,
-                      MinimumWageRateLookupService minimumWages, ChangeImpactService impact) {
+                      MinimumWageRateLookupService minimumWages, VacancyPayChangeQueryService payChanges,
+                      ChangeImpactService impact) {
         this.statutoryVersions = statutoryVersions;
         this.settings = settings;
         this.minimumWages = minimumWages;
+        this.payChanges = payChanges;
         this.impact = impact;
     }
 
@@ -62,11 +73,13 @@ class ChangeFactsReader {
      *
      * @param kind          what was changed
      * @param effectiveFrom the date the change starts
-     * @param lateNotice    whether it was saved as a late government notice (its date had already started)
+     * @param lateNotice    whether it was saved as a late government notice (its date had already started); never for
+     *                      a pay terms change
      * @param live          whether the change still stands (not cancelled or switched off)
      * @param reason        why it was made, as the email shows it: the saved reason of a statutory version or a
      *                      minimum wage rate (usually the government notification); {@code null} when none was given,
-     *                      and always for a Payroll Settings change (its reason is internal and isn't sent)
+     *                      and always for a Payroll Settings change or a pay terms change (their reason is internal and
+     *                      isn't sent)
      * @param changes       the change in plain lines (at least one)
      * @param affected      the running vacancies it affects, worked out now
      * @param notifiesCompanies whether companies are told about it at all: false only for a Payroll Settings key
@@ -88,11 +101,12 @@ class ChangeFactsReader {
     }
 
     /**
-     * What a notice says about the change; empty when the changed row no longer exists (deleted).
+     * What a notice says about the change; empty when the changed row no longer exists (deleted). A cancelled pay terms
+     * change keeps its row (status CANCELLED), so it is still read, as not live.
      *
      * @param kind     what was changed
-     * @param sourceId the changed row: a statutory category version, a {@code payroll_setting} row or a
-     *                 {@code minimum_wage_rate} row
+     * @param sourceId the changed row: a statutory category version, a {@code payroll_setting} row, a
+     *                 {@code minimum_wage_rate} row or a {@code vacancy_pay_change} row
      */
     @Transactional(readOnly = true)
     public Optional<ChangeFacts> read(ChangeSourceKind kind, UUID sourceId) {
@@ -102,6 +116,7 @@ class ChangeFactsReader {
             case STATUTORY_VERSION -> statutory(sourceId);
             case PAYROLL_SETTING -> setting(sourceId);
             case MINIMUM_WAGE_RATE -> minimumWage(sourceId);
+            case VACANCY_PAY_CHANGE -> vacancyPayChange(sourceId);
         };
     }
 
@@ -137,6 +152,18 @@ class ChangeFactsReader {
                 "Minimum wage change: " + rate.stateName() + " · " + rate.skillCategoryName(), rate.effectiveFrom(),
                 rate.lateNotice(), rate.active(), rate.reason(), List.of(minimumWageLine(rate)),
                 impact.minimumWage(rate.stateId(), rate.skillCategoryId(), rate.effectiveFrom()), true));
+    }
+
+    /**
+     * A Super Admin's pay terms change (step 2e). Never a late notice: its date is always tomorrow or later. The
+     * vacancies come from the change's own details, so a cancelled change (its periods deleted) still names them.
+     */
+    private Optional<ChangeFacts> vacancyPayChange(UUID changeId) {
+        // No reason: the change's reason is internal (kept with the change for the audit trail), like a Payroll
+        // Settings change's, so it isn't sent to companies.
+        return payChanges.noticeFacts(changeId).map(facts -> new ChangeFacts(ChangeSourceKind.VACANCY_PAY_CHANGE,
+                changeId, facts.title(), facts.effectiveFrom(), false, facts.live(), null, facts.lines(),
+                impact.vacancyPayChange(facts.vacancyIds(), facts.effectiveFrom()), true));
     }
 
     /** "Minimum wage: ₹350.00 → ₹375.00 a day"; "none" before when no rate was in force. */

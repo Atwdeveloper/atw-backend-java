@@ -18,7 +18,8 @@ import java.util.UUID;
  */
 public record ChangeNoticeDetailResponse(
         UUID id,
-        @Schema(description = "STATUTORY_VERSION, PAYROLL_SETTING or MINIMUM_WAGE_RATE.", example = "PAYROLL_SETTING")
+        @Schema(description = "STATUTORY_VERSION, PAYROLL_SETTING, MINIMUM_WAGE_RATE or VACANCY_PAY_CHANGE.",
+                example = "PAYROLL_SETTING")
         ChangeSourceKind sourceKind,
         @Schema(description = "The changed row the notice is about.")
         UUID sourceId,

@@ -204,7 +204,8 @@ public class AdminPayStructureController {
 
             Runs the activation checks again; any BLOCK line gives 422 with every block as a `fieldErrors` entry. \
             Otherwise the draft becomes ACTIVE from the date and is read-only forever. Vacancies published on or \
-            after the date get it; running vacancies keep their version. The ⚠️ lines come back as `warnings`.""")
+            after the date get it; running vacancies keep their version until a Super Admin moves them (`POST \
+            /admin/payroll/vacancies/pay-terms/move`, step 2e). The ⚠️ lines come back as `warnings`.""")
     public ApiResponse<PayStructureDraftResponse> activate(@PathVariable UUID id,
                                                            @Valid @RequestBody PayStructureActivateRequest request) {
         return ApiResponse.ok(PayStructureDraftResponse.from(draftService.activate(id, request.effectiveFrom(),

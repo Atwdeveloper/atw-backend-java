@@ -15,8 +15,9 @@ import java.util.UUID;
 
 /**
  * One email notice about a payroll change to the owners of the companies whose vacancies it affects (table
- * {@code payroll_change_notice}, V88; payroll redesign step 2d): a statutory version, a Payroll Settings row or a minimum
- * wage rate ({@link #getSourceKind()} and {@link #getSourceId()}), and which notice it is ({@link ChangeNoticeKind}:
+ * {@code payroll_change_notice}, V88; payroll redesign step 2d): a statutory version, a Payroll Settings row, a minimum
+ * wage rate or a vacancy pay terms change (step 2e, V89) ({@link #getSourceKind()} and {@link #getSourceId()}), and
+ * which notice it is ({@link ChangeNoticeKind}:
  * when the change was saved, a reminder before it starts, or its withdrawal). The companies told are its
  * {@link PayrollChangeNoticeRecipient} rows.
  *
