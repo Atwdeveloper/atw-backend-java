@@ -14,7 +14,9 @@ import java.util.UUID;
  * The published vacancies that still run on or after a date, with the workers assigned to them now (payroll redesign
  * step 2d): payroll counts the vacancies, workers and companies a statutory, Payroll Settings or minimum wage change
  * touches (the change impact previews), quotes those vacancies before and after a minimum wage change, and emails the
- * companies affected (the change notices).
+ * companies affected (the change notices). Step 2e uses it too: a Super Admin's move to a newer Pay Structure version
+ * or lock break changes only the vacancies still running on its date, records their workers and emails their
+ * companies.
  *
  * <p>A separated interface: payroll declares it and the vacancy module implements it, because payroll may not read
  * vacancies itself (vacancy depends on payroll, and Spring Modulith refuses a cycle). Same pattern as
@@ -24,6 +26,15 @@ public interface RunningVacancyLookup {
 
     /** Every PUBLISHED vacancy whose end date is on or after {@code date}, by vacancy code, with its active assignments' workers. */
     List<RunningVacancy> findPublishedRunningOnOrAfter(LocalDate date);
+
+    /**
+     * The vacancies among {@code vacancyIds} that are PUBLISHED and end on or after {@code date}, by vacancy code,
+     * with their active assignments' workers; the rest are left out (payroll redesign step 2e). The same rows as
+     * {@link #findPublishedRunningOnOrAfter}, narrowed to these ids: an unknown id, a draft, a cancelled or completed
+     * vacancy and one that ends before {@code date} are not returned. Any number of ids; an empty collection gives an
+     * empty list.
+     */
+    List<RunningVacancy> findRunning(Collection<UUID> vacancyIds, LocalDate date);
 
     /** The quote facts of these vacancies, the same the vacancy's cost preview sends; unknown ids are left out. */
     Map<UUID, VacancyPayFacts> payFacts(Collection<UUID> vacancyIds);

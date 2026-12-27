@@ -199,9 +199,18 @@ class ChangeImpactServiceIntegrationTest {
                 .doesNotContain(endsBefore.vacancyId());
 
         List<PeriodVersion> periods = rolledBack(() -> {
+            // A MOVE period names the saved change it belongs to (V89), so the change row goes in first. Both rows are
+            // removed by the rollback.
+            UUID changeId = UUID.randomUUID();
+            jdbc.update("INSERT INTO vacancy_pay_change (id, change_kind, scope, vacancy_type, vacancy_id, "
+                    + "pay_structure_version_id, effective_from, reason, vacancies_changed, vacancies_skipped, "
+                    + "workers_to_notify, details) VALUES (?, 'MOVE', 'VACANCY', 'DAILY', ?, ?, ?, ?, 1, 0, 0, "
+                    + "CAST('{}' AS jsonb))", changeId, running.vacancyId(), payStructureVersion, date.plusDays(1),
+                    REASON);
             jdbc.update("INSERT INTO vacancy_pay_structure (id, vacancy_id, pay_structure_version_id, effective_from, "
-                    + "change_kind, reason, quote_snapshot) VALUES (?, ?, ?, ?, 'MOVE', ?, CAST('{}' AS jsonb))",
-                    UUID.randomUUID(), running.vacancyId(), payStructureVersion, date.plusDays(1), REASON);
+                    + "change_kind, reason, quote_snapshot, vacancy_pay_change_id) "
+                    + "VALUES (?, ?, ?, ?, 'MOVE', ?, CAST('{}' AS jsonb), ?)",
+                    UUID.randomUUID(), running.vacancyId(), payStructureVersion, date.plusDays(1), REASON, changeId);
             return payTermsPeriods.findPeriodVersionsByVacancyIdIn(List.of(startsLater.vacancyId(),
                     running.vacancyId()));
         });

@@ -268,6 +268,10 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 > `backend-atw-change-notice-reminder-days` and `backend-atw-change-notices-enabled`. The reminder job is done at
 > most once per India date, like the nightly job, and runs only while both `JOBS_ENABLED` and
 > `ATW_CHANGE_NOTICES_ENABLED` are on.
+>
+> Step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev) adds no setting: **no new env var is
+> required for step 2e** either. Its change notices use the three settings of step 2d above, and the
+> replica size it sets is not an env var (§4b).
 
 > **No working email yet on a dev slot?** Set `SPRING_PROFILES_ACTIVE=dev` *and* `ADMIN_FIXED_OTP=<N
 > digits>` together (both required — setting only one does nothing extra). Every admin then logs in
@@ -380,6 +384,14 @@ Nothing further to run by hand — the next push to `develop` (or a manual `work
 both up automatically and updates the Container App. To confirm before/without a full pipeline run,
 `az containerapp show --name <app> --resource-group <rg> --query
 "properties.template.containers[0].env"` lists the env vars the app actually has right now.
+
+**The replica size (CPU and memory)** is set by the deploy workflow since step 2e (built and tested 27 Dec
+2026, not yet on Azure dev), never in the Portal: `.github/workflows/deploy-backend.yml` gives the deploy
+action `cpu: '0.5'` and `memory: '1.0Gi'`, which it sets with the new image on every run, so a size changed
+by hand in the Portal is overwritten at the next deploy. To change it, edit those two lines through a PR,
+both together (on the Consumption plan the memory is twice the vCPU). `az containerapp show --name <app>
+--resource-group <rg> --query "properties.template.containers[0].resources"` shows the current size. Why
+it changed: "Deploying V89 and rolling back past it" (§11).
 
 ---
 
@@ -659,13 +671,24 @@ tables and an email template, and change no data, so the previous version keeps 
 revisions switch over, and the V86 image starts on them after a rollback ("Deploying V87/V88 and rolling
 back past them" below).
 
+Since payroll redesign step 2e (migration V89; built and tested 27 Dec 2026, not yet on Azure dev) there
+is no new timer or listener, but 2d's change notices also tell companies about a Super Admin's **pay terms
+change of running vacancies** (a move to a newer Pay Structure version, or a lock break): the listeners
+`payroll.change-notice.saved` and `payroll.change-notice.withdrawn` email the owners when such a change is
+saved or cancelled, and the reminder job (last row below) reminds them ("Pay terms changes of running
+vacancies" below). V89 only adds two tables and a nullable column, and widens one CHECK; it changes no
+data, so the previous version keeps working while the revisions switch over. But the V88 image can't read
+a notice, or deliver a change-notice event, about a step 2e change, so roll forward rather than back once
+one is saved ("Deploying V89 and rolling back past it" below). The same deploy makes each replica bigger
+(0.5 vCPU and 1.0 GiB, set by the deploy workflow, §4b).
+
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
 | `attendance.forgotten-checkouts` | 5 past every hour | Flags every open day (checked in, never checked out) whose check-out has closed, or whose assignment has ended, as a forgotten check-out: the check-out is pre-filled (normally at the shift end) and the day waits in the approvals queue. Example: a 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
 | `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling, and *(since step 2b, V86; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day ("The Fixed month-end adjustment" below); (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
-| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
+| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. *(Since step 2e, V89; built and tested 27 Dec 2026, not yet on Azure dev)* a Super Admin's pay terms change of running vacancies (a move or a lock break) gets its reminder the same way ("Pay terms changes of running vacancies" below). A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
 
 Before 24 Dec, a failed event was retried only when the app restarted. That restart resend is now
 off (`EVENTS_REPUBLISH_ON_RESTART`, §3): the outbox job retries instead. So an event that was being
@@ -1066,6 +1089,10 @@ gets an email, and every email is recorded per company (plan `docs/payroll-redes
 Nobody presses anything: the emails go out by themselves after the change is saved, through the email
 outbox like every other email, and a failed email never undoes the change.
 
+*Since step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev), a Super Admin's pay terms change
+of running vacancies (a move or a lock break) sends these notices too, as the source kind
+`VACANCY_PAY_CHANGE`: "Pay terms changes of running vacancies" below.*
+
 **The switch:** `ATW_CHANGE_NOTICES_ENABLED` (§3, default on). Set to `false`, nothing in this section
 happens on that environment: no notice is recorded or emailed and the reminder job doesn't run. A change
 saved while it is off is never told later: switching it back on sends nothing for it.
@@ -1304,10 +1331,10 @@ never paid in a month before the one it was worked in), then filtered by date.
   a company's `payroll_change_notice_recipient` rows before the company. **The full suite of 3,951 tests in
   250 classes passes (1 skipped)** on 26 Dec, after the code review's fixes (in two halves: payroll 1,906 tests,
   the rest 2,045).
-- **Decisions** (plan §18 AV-1 to AV-20): the owner's four answers of 26 Dec (AV-1, email each affected
+- **Decisions** (plan §18 AV-1 to AV-21): the owner's four answers of 26 Dec (AV-1, email each affected
   company's owner and record it; AV-2, at the save, a reminder and a withdrawal; AV-3, a late minimum wage
   is settled by hand; AV-4, money "exact where cheap"); AV-5, the minimum-wage date rules as built; and
-  AV-6 to AV-20, build choices for the owner to confirm (among them the reminder 3 days ahead at 09:00,
+  AV-6 to AV-21, build choices the owner approved on 27 Dec (among them the reminder 3 days ahead at 09:00,
   the owner login as the only recipient, which vacancies and which settings count, one email per company
   and notice, and the stored contracts).
 - **Known limits:**
@@ -1341,6 +1368,392 @@ never paid in a month before the one it was worked in), then filtered by date.
 - **Next step:** step 2e (the move tool and break-lock, D11, with 2d's preview) or step 2f (the company
   festival calendar and Festival Pay), which don't wait for the CA; step 2c once the CA answers plan §17
   item 7; automatic minimum-wage arrears once the CA answers §17 item 15.
+
+### Pay terms changes of running vacancies (since step 2e, V89)
+
+*Built and tested 27 Dec 2026, not yet on Azure dev.*
+
+Publishing a vacancy locks its pay terms: its Pay Structure version and the company's values, saved as the
+vacancy's first pay terms period (`vacancy_pay_structure`, V73). Step 2e gives a Super Admin two tools to
+change those locked terms from a later date (plan `docs/payroll-redesign-plan.md` D11 and §18 AW):
+
+1. **Move to a newer version** (`MOVE`): one vacancy (scope `VACANCY`), or every running vacancy of a type
+   (scope `TYPE`), moves to a newer ACTIVE version of the same Pay Structure. This is how a new version
+   reaches running vacancies: activating it doesn't move them, and the activation's message now says so,
+   for example `Daily v3 activated from 01-Feb-2027. Running vacancies keep their version. Use Move to a
+   newer version on a vacancy's pay terms to move them.`
+2. **Break the lock** (`LOCK_BREAK`): set 1 to 20 company-choice values of one vacancy, inside its version's
+   company limits. The vacancy stays on its version.
+
+A change never edits a period: it adds a new period from its date to each vacancy it changes, and that
+period names the change (`vacancy_pay_structure.vacancy_pay_change_id`). The days before the date keep the
+old terms, so credits already made never change. Only payroll's locked terms change: the vacancy's own
+fields (pay rate, shift, dates) stay as they are. Each tool has a **preview** that saves nothing and never
+blocks the save: the save works everything out again and saves only the vacancies that still pass. A saved
+change can be **cancelled** before its date, with a reason. The companies' owners get 2d's change-notice
+emails ("Change notices to companies" above): when the change is saved, a reminder before its date, and
+"withdrawn" when it is cancelled. The workers of the changed vacancies are only recorded
+(`vacancy_pay_change_worker`), not messaged: there is no worker app or SMS template yet.
+
+**The owner's answers** (27 Dec 2026, plan §18 AW-1 to AW-4):
+
+- **AW-1, keep real choices** (a move): a company value counts as the company's real choice when it differs
+  from the old version's default. It is kept only when the new version still lets the company set it, in
+  the same unit (the same calculation method and, for an Other Extra Pay, the same event) and inside the new
+  company limits; otherwise the new version's default (or fixed value) applies. A value is never carried
+  across a unit change: ₹15 a shift is not 15%. Overtime Pay's "starts after" hours follow the same rule on
+  their own.
+- **AW-2, the checks:** the new terms are quoted on the change date with the pay engine, and the quote's
+  blocks refuse them (the legal limits, overtime allowed with no Overtime Pay, overtime out of reach). A
+  minimum-wage failure refuses them only when the change causes it: when the vacancy's current terms, quoted
+  on the same day, fail it too, it is a warning instead, because the automatic top-up already pays the gap.
+  The gross pay cap works as at publish (a block while `GROSS_PAY_CAP_ENFORCEMENT` is `BLOCK`, a warning
+  while it is `WARN`). A value that lowers pay only adds a warning.
+- **AW-3, who is told:** one change notice per change and one email per company, through 2d's change
+  notices. The workers to tell are recorded (one row per change, vacancy and worker assigned when it was
+  saved), and nothing is sent to them yet.
+- **AW-4, cancel:** a saved change can be cancelled before its date. Its periods are deleted with their
+  values (no credit used them: the date is still ahead), and the change row stays, as `CANCELLED`, with who
+  cancelled it, when and why.
+
+**Build choices** (plan §18 AW-5 onward):
+
+- **The date** is tomorrow or later (India date), any day of the month, for both tools and every type: a
+  change never starts today or earlier. The save checks it again just before it writes.
+- **Append-only:** the date must come after the start of the vacancy's latest period. To use an earlier
+  date than a change already saved, cancel that change first.
+- **The version moved to** is an ACTIVE version of the vacancy's own Pay Structure that starts on or before
+  the date and is newer than the vacancy's version (no move back to an older one).
+- **A type move** takes every running vacancy of the type (PUBLISHED, ending on or after the date). A
+  vacancy that can't move is skipped with its reason and the others still move; the save is refused only
+  when none can move. A move of one vacancy that can't move is refused (422) with that reason.
+- **A lock break** sets only company choices of the vacancy's current version, inside its company limits
+  (to go outside them, activate a new version and move the vacancy), never Festival Pay (not set per vacancy
+  until the festival calendar, step 2f), and it must change something.
+- **All or nothing:** a save is one transaction for every vacancy it changes.
+- **Only the latest period's values count**, never the vacancy form's draft picks (`vacancy_pay_value`).
+- **The reason** is required to save or cancel (500 characters at most). It is kept on the change (and the
+  save's reason on its periods) for the audit trail, and never emailed, like a Payroll Settings reason.
+- **Saves and cancels take turns** (one advisory lock), so two saves can't both add a period to one vacancy.
+- **Capped lists:** a preview or a save lists at most 200 vacancies (the changing ones first), and the
+  preview's money quotes at most the first 200 changing vacancies by code; the counts always cover every
+  vacancy.
+
+**The endpoints** (all Super Admin only, no new permission; the paths start with `/api/v1/admin/payroll`):
+
+| Method and path | What it does |
+|---|---|
+| `POST /vacancies/pay-terms/move/preview` | What a move would do. Saves nothing; no reason needed. |
+| `POST /vacancies/pay-terms/move` | Saves a move. |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock/preview` | What a lock break would do. Saves nothing; no reason needed. |
+| `POST /vacancies/{vacancyId}/pay-terms/break-lock` | Saves a lock break. |
+| `GET /vacancies/pay-terms/changes/{changeId}` | One saved change: who, when, why, the counts, the status and the details. |
+| `POST /vacancies/pay-terms/changes/{changeId}/cancel` | Cancels a saved change before its date. |
+
+What they take and answer (the full API: `docs/payroll-api.md`; Postman: `ATW-Payroll`):
+
+- **A move** sends `scope` (`VACANCY` or `TYPE`), `vacancyId` (scope `VACANCY` only), `payStructureVersionId`,
+  `effectiveFrom` and `reason`. **A lock break** sends `effectiveFrom`, `reason` and `values`: 1 to 20 of
+  `{componentId, value, startsAfterHours}` (`value` 0 or more; `startsAfterHours` 0 to 24, for Overtime Pay
+  only). **A cancel** sends `reason`. A preview doesn't need the reason.
+- **A preview** answers `kind`, `scope`, `effectiveFrom`, `target` (a move's version), `impact` (2d's block:
+  the vacancies that change, their workers today and their companies; `companiesNotified` is true), `money`,
+  `toChange`, `skipped`, `workersToNotify`, `skippedByReason`, `vacancies` (one row per vacancy: `outcome`
+  `CHANGE` or `SKIP`, the skip reason and text, the value changes, the blocks and the warnings; at most 200,
+  `vacanciesCut` true when there are more) and `notes`.
+- **A save** answers `changeId`, `kind`, `scope`, `effectiveFrom`, `changed`, `skipped`, `skippedByReason`,
+  `vacancies`, `vacanciesCut`, `companiesToNotify`, `workersToNotify` and `notes`, for example `Company owners
+  are emailed about the change and reminded 3 days before 15-Jan-2027.` (or `Company owners are emailed
+  about the change. It starts within 3 days, so no reminder follows.`) and `Workers aren't messaged yet: 3
+  workers are recorded to tell.`
+- **The change view and the cancel** answer the change: `id`, `kind`, `scope`, `vacancyType`, `vacancyId`,
+  `payStructureVersionId`, `versionNo`, `effectiveFrom`, `reason`, `changedBy`, `createdAt`,
+  `vacanciesChanged`, `vacanciesSkipped`, `workersToNotify`, `status` (`SAVED` or `CANCELLED`) and `details`
+  (every changed vacancy with its versions, workers, value changes and warnings, and every skipped one with
+  its reason), plus `cancelledAt`, `cancelledBy` and `cancelReason` once cancelled.
+
+The preview's `money` (`companyBillChangePerDay`, `workerWagesChangePerDay`, `vacanciesQuoted`,
+`vacanciesNotQuoted`, `notes`) is per day: for each quoted vacancy, its cost quote on the date with the new
+terms minus the quote with its current terms, times the workers assigned to it today (a Salary quote is for
+a month, so it is divided by the quote's days in the month). A vacancy with no worker today adds nothing,
+and the company bill includes GST. Piece Rate vacancies (a Piece Rate quote is one shift making one piece)
+and pay paid per event, such as Overtime Pay, are left out of the figures; `money.notes` says so.
+
+**Why a vacancy is skipped** (each row's `skipReason` and `skipText`; `skippedByReason` counts them). A
+move checks, in this order: `NO_PAY_TERMS` (`It has no locked pay terms.`), `NOT_RUNNING` (`It isn't
+running any more.`), `OTHER_STRUCTURE` (`Its pay terms use another Pay Structure.`), the date
+(`DATE_NOT_AFTER_CURRENT`, `Its pay terms start on <date>: pick a later date.`, or
+`CHANGE_ALREADY_SCHEDULED`, `A change from <date> is already saved: pick a later date, or cancel that
+change first.`), `ALREADY_ON_VERSION` (`Already on <Type> version <n>.` or `On version <m>, newer than
+<n>.`), `QUOTE_REFUSED` (the quote's own refusal) and `BLOCKED` (the blocks, joined with `; `); the save
+adds `CHANGED_WHILE_SAVING`. The date comes before the version on purpose: a vacancy with a change already
+saved from that date or later is told so, even when that change is to the same version. **Why a value
+changes** (each value change's `reason`): `NEW_DEFAULT` (it wasn't a real company choice, so the new
+default applies), `OUT_OF_LIMITS` (a real choice outside the new limits: the new default), `UNIT_CHANGED`
+(another calculation method or event: the new default), `NOW_FIXED` (the new version fixes it),
+`FIXED_VALUE_CHANGED` (a fixed value is different in the new version), `NEW_COMPONENT` (its default),
+`DROPPED` (no longer paid), and `BROKEN` for a lock break's values. Each value that lowers pay for the
+vacancy's current workers adds a warning, for example `This lowers <name> for the vacancy's current
+workers: <before> → <after> (<unit>).`
+
+**The pay-terms screen** reads `GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms` (`vacancy.view`,
+as before). It now shows the periods a change added and gains, on each period, `effectiveTo` (the day
+before the next period starts; left out for the last one), `status` (`ENDED`, `IN_FORCE` or `SCHEDULED` on
+today's date: a saved change that hasn't started is `SCHEDULED`) and `changeId` (the change that added it,
+for its details and its cancel; left out for the `PUBLISH` period); and on each value `companyMin`,
+`companyMax`, `startsAfterMin`, `startsAfterMax` and `breakable` (true for a company choice a lock break may
+set; never Festival Pay). There is no list of changes: a change's id comes from a period's `changeId`, or
+from the change-notices list (`sourceKind` `VACANCY_PAY_CHANGE`, which is also a filter there, and
+`sourceId`).
+
+**The request flow** (where it begins and ends):
+
+1. `AdminVacancyPayChangeController` (`payroll/paystructure/api/admin`) lets only a Super Admin in
+   (`@PreAuthorize("@authz.isSuperAdmin()")`), checks the body (Bean Validation: 400 `VALIDATION_ERROR`),
+   turns it into a command and, for a save, takes the admin's id from the login token
+   (`CurrentAdmin.requireId()`). It holds no rules.
+2. `VacancyPayChangeService` holds the rules. A preview runs in a read-only transaction. A save runs in one
+   transaction: the request's shape (400), the reason and the date (checked together), the planner, a
+   refusal when no vacancy would change, then the writer.
+3. `VacancyPayChangePlanner` works out the plan and only reads: the candidates (through payroll's
+   `RunningVacancyLookup`, which vacancy's `RunningVacancyLookupAdapter` implements), then their latest
+   periods, versions, values and facts in batches (IN lists of 1,000). Then each vacancy, by code: the
+   values it is left with (`VacancyPayValueCarry`), the new terms quoted on the date
+   (`VacancyPayTermsServiceImpl.quoteChange`), its current terms quoted on the same day when the
+   minimum-wage rule or the preview's money needs them (`quoteLockedAt`), the checks, and the outcome: a
+   change, or a skip with its reason. A refused quote doesn't spoil the transaction (`noRollbackFor`).
+4. `VacancyPayChangeWriter` (it runs only inside the service's transaction: `MANDATORY`) takes the advisory
+   lock, checks the date again and re-reads each changing vacancy's latest period (below). Then it saves the
+   `vacancy_pay_change` row with the details JSON, one new period per changed vacancy with its values, and
+   the workers to tell, and publishes `PayrollChangeSavedEvent` (`VACANCY_PAY_CHANGE`, the change id) in the
+   same transaction.
+5. PostgreSQL: `vacancy_pay_change`, `vacancy_pay_structure`, `vacancy_pay_component_value`,
+   `vacancy_pay_change_worker` and the event's `event_publication` row, committed together.
+
+After the commit, 2d's listener `payroll.change-notice.saved` reads the change through `ChangeFactsReader`,
+which gets the title, the lines and the changed vacancies from `VacancyPayChangeQueryService.noticeFacts`,
+and `ChangeImpactService.vacancyPayChange` keeps the vacancies still running on the date. Each company's
+owner is then emailed as in "Change notices to companies" above.
+
+**A cancel** (`VacancyPayChangeService.cancel`, one transaction) checks the reason, takes the same advisory
+lock and checks the change (404 for an unknown one; 422 when it is already cancelled, when its date has
+come, or when a later change is saved for one of its vacancies). Then it deletes the change's periods (their
+values go with them), marks the change `CANCELLED` with who, when and why, and publishes
+`PayrollChangeWithdrawnEvent` in the same transaction. After the commit, `payroll.change-notice.withdrawn`
+emails the companies that were told, at the email each was told at.
+
+**Transactions and two saves at once.** The planning runs before the lock, so a preview never waits for
+it, and a save holds it only while it re-checks and writes. The writer takes `pg_advisory_xact_lock(7300,
+2)` (every save and cancel takes it; it is held until the transaction ends) and re-reads each changing
+vacancy's latest period. If that is no longer the period the plan started from, a change was saved or
+cancelled meanwhile: a one-vacancy save answers **409** `The vacancy's pay terms changed while you were
+saving. Preview again.`; a type move skips that vacancy (`CHANGED_WHILE_SAVING`, `Its pay terms changed
+while saving.`) and saves the rest, or answers 409 `Every vacancy's pay terms changed while you were saving.
+Preview again.` when none is left. So two saves of one move at once leave exactly one period: the second
+gets the 409, or, when it plans after the first one committed, the 422 `A change from <date> is already
+saved: pick a later date, or cancel that change first.` The unique key `uq_vacancy_pay_structure_vacancy_from`
+(one period per vacancy and start date, V73) backs this up. Any refusal rolls the whole save back.
+
+**Security.** Every endpoint is Super Admin only, because a change moves the pay of running vacancies whose
+companies already agreed their terms; there is no new permission, and anyone else gets 403. The admin's id
+comes from the login token, never from the body. The reasons are internal: kept with the change and never
+emailed. The change-notices list and detail keep 2d's permissions. The admin's IP address isn't recorded
+(a payroll-wide gap).
+
+**What the companies get** (2d's emails, "Change notices to companies" above):
+
+- **When the change is saved** (`CHANGE`): a move's title is `Pay terms change: <Type> Pay Structure version
+  <n>`, with the lines `Your vacancies move to the <Type> Pay Structure version <n>.` and `Company values stay where version
+  <n> still allows them; otherwise its defaults apply.`; a lock break's is `Pay terms change: <vacancy code>`,
+  with one line per value, such as `Overtime Pay: 1.5 → 2 (×)` and `Overtime Pay starts after: 8 h → 10 h`
+  (`The company values of this vacancy change.` when there is no line). The subject reads, for example,
+  `Anytime Work: Pay terms change: Daily Pay Structure version 3 from 15 Jan 2027`. The vacancies listed
+  are the changed ones still running on the date. No reason is sent, and a change is never a late notice.
+- **A reminder** (`REMINDER`) 3 days before the date (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), only for a change
+  saved more than 3 days before its date (the save's notes say which).
+- **When it is cancelled** (`WITHDRAWN`): `Withdrawn: Anytime Work: <title> from <date>`, to the companies
+  told.
+
+**The main answers a screen shows** (422 `BUSINESS_RULE_VIOLATION` with `fieldErrors` unless said
+otherwise; dates as `dd-MMM-yyyy`). Where several problems come together, the message counts them (`The
+change has 2 problems. Fix them and try again.`) and `fieldErrors` lists each; a single problem is the
+message itself.
+
+- The date: `Pick a date from tomorrow (28-Dec-2026) or later: a pay terms change never starts today or
+  earlier.` (field `effectiveFrom`); at the write, `It is now <date>: pick a date from tomorrow (<date>) or
+  later.`
+- The reason: `Enter a reason: it is saved with the change.` (field `reason`). A reason over 500
+  characters gets the request's own 400 first (`size must be between 0 and 500`).
+- The version: 404 `No Pay Structure version <id>.`; `<Type> version <n> is a draft: activate it first.`
+  (field `payStructureVersionId`); `<Type> version <n> starts on <date>: pick that date or later.` (field
+  `effectiveFrom`).
+- The one vacancy: 404 `This vacancy has no pay terms: it is not published, or it doesn't exist.`; `This
+  vacancy isn't running on <date>: it ends before then, or it is no longer published.` (no field).
+- A one-vacancy move that can't be made answers its skip text on the field to fix: `Its pay terms start on
+  <date>: pick a later date.` or `A change from <date> is already saved: pick a later date, or cancel that
+  change first.` (field `effectiveFrom`); `Already on <Type> version <n>.`, `On version <m>, newer than
+  <n>.` or `Its pay terms use another Pay Structure.` (field `payStructureVersionId`). Its blocks come one
+  problem per block, headed `The change can't be saved: <n> problems. Fix them and try again.`
+- A type move with nothing to move: `Nothing to move: none of the <n> running <Type> vacancies can move to
+  version <v> from <date>.` (`Nothing to move: no <Type> vacancy is running on <date>.` with none, `Nothing
+  to move: the one running <Type> vacancy can't move to version <v> from <date>.` with one), with one line
+  per skip reason, such as `3 vacancies already on version 4 or a newer one.`
+- A lock break's values: each problem on `values[i].componentId`, `values[i].value` or
+  `values[i].startsAfterHours`, headed `The lock break has <n> problems. Fix them and try again.`, for
+  example `Festival Pay isn't set per vacancy yet: it comes with the festival calendar.`, `<name> is fixed by
+  the Pay Structure, so it can't be changed for one vacancy.`, `<name> must be between <min> and <max>. To
+  go outside them, activate a new Pay Structure version and move the vacancy.` or `That is the current
+  value.`
+- A cancel: 404 `No pay terms change <id>.`; `This change is already cancelled.`; `This change started on
+  <date>, so it can't be cancelled: make a new change instead.`; `A later change is saved for <codes>:
+  cancel it first.` (at most 10 codes, then `and <n> more`).
+- 400 `VALIDATION_ERROR` for a body that doesn't fit, such as `Send vacancyId for scope VACANCY, and none
+  for scope TYPE.`; 409 for two saves at once (above).
+
+**Logs:**
+
+- INFO `Pay terms change <id> saved: MOVE TYPE from 2027-01-15; vacancies changed: 12, skipped: 3; workers
+  to tell: 40` after each save (the kind `MOVE` or `LOCK_BREAK`, the scope `VACANCY` or `TYPE`).
+- INFO `Pay terms move: vacancy <code> skipped, its pay terms changed while saving` for a type move's
+  vacancy that changed meanwhile.
+- INFO `Pay terms change <id> cancelled: periods deleted: <n> (from <date>)` after each cancel.
+- INFO `Pay terms change money: quoting the first 200 changing vacancies by code, <n> more left out` for a
+  preview with more than 200 changing vacancies.
+- WARN `The details of pay terms change <id> can't be read; naming vacancies by id` (a cancel's "later
+  change" refusal then names the vacancies by id).
+- 2d's listener lines, with the kind `VACANCY_PAY_CHANGE`: for example INFO `Payroll change notice (change)
+  for VACANCY_PAY_CHANGE <id>: Queued 4 emails.`
+
+**In the database:**
+
+```sql
+SELECT id, change_kind, scope, vacancy_type, vacancy_id, pay_structure_version_id, effective_from, status,
+       vacancies_changed, vacancies_skipped, workers_to_notify, changed_by_admin_id, created_at,
+       cancelled_at, cancel_reason
+  FROM vacancy_pay_change ORDER BY created_at DESC LIMIT 50;
+
+SELECT id, effective_from, change_kind, pay_structure_version_id, vacancy_pay_change_id, reason
+  FROM vacancy_pay_structure WHERE vacancy_id = '<vacancy id>' ORDER BY effective_from;
+
+SELECT vacancy_id, count(*) AS workers
+  FROM vacancy_pay_change_worker WHERE vacancy_pay_change_id = '<change id>' GROUP BY vacancy_id;
+
+SELECT notice_kind, status, companies_notified, last_summary, created_at
+  FROM payroll_change_notice
+ WHERE source_kind = 'VACANCY_PAY_CHANGE' AND source_id = '<change id>' ORDER BY created_at;
+```
+
+`details` holds every changed and skipped vacancy (`SELECT details -> 'skipped' FROM vacancy_pay_change
+WHERE id = '<change id>';` lists the skipped ones with their reasons). A cancelled change keeps its row, and
+its periods are gone from `vacancy_pay_structure`.
+
+**Load** (from reading the code; not measured): a preview or a save reads its candidates in a few batch
+queries whatever their number (IN lists of 1,000), then works out each vacancy in memory: one pay engine
+quote of the new terms, plus a quote of the current terms when the minimum-wage rule needs one, and in a
+preview for the money (at most 200). A type move of a few thousand vacancies is therefore a few thousand
+quotes in one request. A save keeps the whole plan in memory until it writes, then writes one period, its
+values and the worker rows per changed vacancy in one transaction, holding the advisory lock while it
+writes (other saves and cancels wait). The lists are capped at 200 rows. The notices then work as in 2d: one
+short transaction per company.
+
+**Step 2e's build record** (the rules: `docs/payroll-redesign-plan.md` §18 AW):
+
+- **Status:** built and tested 27 Dec 2026, not yet on Azure dev.
+- **What it adds:** the two tools above, each with a preview, the change view and the cancel: six new
+  endpoints, all Super Admin only, so the admin API grows from 276 to 282 operations; and the pay-terms
+  GET's new fields. Companies are told through 2d's change notices (a new source kind,
+  `VACANCY_PAY_CHANGE`); workers are recorded, not messaged. No new permission, setting or env var (the
+  reminder days and the change-notice switch are 2d's). Step 2e also makes the deploy workflow set the
+  replica size ("Deploying V89 and rolling back past it" below).
+- **Breaking for the frontend:** nothing a request relies on: the endpoints and fields are new. But the Pay
+  Structure activation's message now ends `Use Move to a newer version on a vacancy's pay terms to move
+  them.`, and the change notices' `sourceKind` can now be `VACANCY_PAY_CHANGE` (a screen that names each
+  kind must know it).
+- **New classes** (28, all in `payroll/paystructure`): in `api/admin`, `AdminVacancyPayChangeController`
+  and the DTOs `MovePayTermsRequest`, `BreakLockRequest`, `CancelPayChangeRequest` and
+  `PayChangePreviewResponse` (the previews' answer, its `impact` typed as 2d's `ChangeImpactResponse`); in
+  `application`, `VacancyPayChangeService` (the rules and the transactions), `VacancyPayChangePlanner` (the
+  plan, read only), `VacancyPayChangeWriter` (the save under the lock), `VacancyPayChangeQueryService` (a saved change,
+  and what its notices say), `VacancyPayValueCarry` (which values a change leaves; plain Java), the commands
+  `MovePayTermsCommand` and `BreakLockCommand`, the views `PayChangePreviewView`, `PayChangeResultView`,
+  `PayChangeView`, `PayChangeVacancyRow`, `PayChangeMoney`, `PayValueChange` and `SkipCount`,
+  `VacancyPayChangeDetails` (the stored details JSON) and the enums `PayChangeSkipReason` and
+  `PayValueChangeReason`; in `domain`, the entities `VacancyPayChange` and `VacancyPayChangeWorker`, their
+  repositories (`VacancyPayChangeRepository` holds the advisory lock) and the enums `VacancyPayChangeScope`
+  and `VacancyPayChangeStatus`.
+- **Changed files:** 24 existing main files: `VacancyPayTermsServiceImpl` (the quotes `quoteChange` and
+  `quoteLockedAt`, and the pay-terms GET's new fields), `VacancyPayTermsView`, `VacancyPayStructure` (the
+  change link, and a factory for a changed period), `VacancyPayStructureRepository` (batch reads of the
+  latest periods, and the cancel's read and delete), `PayStructureDraftService` (the activation message),
+  and Javadoc or Swagger texts in `VacancyPayChangeKind`, `AdminPayStructureController` and
+  `AdminVacancyPayTermsController`; in `payroll/changenotice`, `ChangeSourceKind` (`VACANCY_PAY_CHANGE`),
+  `ChangeFactsReader` and `ChangeImpactService`, and the texts of `PayrollChangeNotice`,
+  `PayrollChangeSavedEvent`, `PayrollChangeWithdrawnEvent`, `AdminPayrollChangeNoticeController`,
+  `ChangeNoticeResponse`, `ChangeNoticeDetailResponse` and `ChangeImpactResponse`; payroll's
+  `RunningVacancyLookup` (`findRunning`) and its `package-info`, and `VacancyPayQuote` (`withChecks`, so a
+  changed period's saved quote keeps only the checks the change was judged by); vacancy's
+  `RunningVacancyLookupAdapter` and `VacancyRepository`; and the dev
+  seeder's `DevSeedVacancies` (it back-dates only `PUBLISH` periods). Plus the deploy files
+  `.github/actions/backend-tasks/action.yaml`, `.github/actions/backend-tasks/index.js` and
+  `.github/workflows/deploy-backend.yml`.
+- **Migrations:** `V89__vacancy_pay_change.sql` ("Deploying V89 and rolling back past it" below) and
+  `V90__vacancy_pay_change_indexes.sql` (two indexes, a review follow-up; no data change). The next free
+  migration number is **V91**.
+- **Tests:** 9 new test classes (96 tests). Unit: `VacancyPayValueCarryTest` (34),
+  `VacancyPayChangeQueryServiceTest` (6) and `VacancyPayChangeWriterNotesTest` (3, the save notes with change
+  notices on and off). Integration: `VacancyPayChangeServiceIntegrationTest` (20, three of them the writer's
+  re-check under the lock made deterministic: a type move that skips a vacancy changed meanwhile, the 409s,
+  and a date no longer ahead), `V89MigrationIntegrationTest` (15, V90's two indexes too),
+  `AdminVacancyPayChangeControllerIntegrationTest` (7, one of them the OpenAPI schema of the previews'
+  `impact`), `VacancyPayTermsChangeViewIntegrationTest` (5), `VacancyPayChangeEngineIntegrationTest` (4) and
+  `VacancyPayChangeNoticeIntegrationTest` (2). Updated: `PayStructureDraftIntegrationTest` (the activation
+  message), `ChangeImpactServiceIntegrationTest` (5; its raw `MOVE` period now has a change row),
+  `RunningVacancyLookupAdapterIntegrationTest` (5, two of them new for `findRunning`), the fixture
+  `CreditTestFixture` (it deletes a vacancy's step 2e rows first) and `application-test.properties` (the
+  reminder days fixed at 3, so the expected texts never follow `ATW_CHANGE_NOTICE_REMINDER_DAYS`). **Full
+  suite on 27 Dec, after the code review's fixes: 4,049 tests pass, 1 skipped** (the skip as before, in
+  `PayrollCorrectionIntegrationTest`): payroll 2,002 in 137 classes (the full payroll run, plus a re-run of
+  the two classes edited after it started) and the rest 2,047 in 122 classes, run in two halves on this PC.
+  The setup mockup v3.5's self-test passes its 139 checks (headless Edge).
+- **Decisions** (plan §18 AW): the owner's four answers of 27 Dec (AW-1, keep real choices; AW-2, the
+  checks; AW-3, 2d's notices to the company owners, the workers only recorded; AW-4, cancel before the
+  date), and the build choices above (AW-5 onward).
+- **Known limits:**
+  - Once deployed, saving or cancelling a change on Azure dev emails real people (2d's notices).
+  - Workers aren't messaged: there is no worker app or SMS template. `vacancy_pay_change_worker` keeps whom
+    to tell (the workers assigned when the change was saved).
+  - There is no list of changes: a change is found from a period's `changeId` or from the change-notices
+    list.
+  - While `ATW_CHANGE_NOTICES_ENABLED` is `false`, a save's first note says `Company owners aren't emailed:
+    change notices are switched off.`, but the preview's `impact.companiesNotified` still says `true`, as in
+    2d.
+  - A Piece Rate vacancy has no minimum-wage check at all (its quote has none, as at publish; plan AW-28), so a
+    change is never refused for the minimum wage and never gets the minimum-wage warning, even while the
+    Payroll Setting `PIECE_RATE_MIN_WAGE_TOP_UP` is on. The preview's money leaves Piece Rate vacancies out
+    too.
+  - The money is a forecast from today's workers and the pay engine's quotes, for at most 200 vacancies; a
+    vacancy with no worker today counts as 0.
+  - A type move keeps its whole plan in memory until it writes; with thousands of vacancies on a 1 GiB
+    replica, watch the memory.
+  - The admin's IP address isn't recorded (payroll-wide).
+  - Stored contracts: the source kind, the enum names and the details JSON ("Deploying V89 and rolling back
+    past it" below) can't be renamed without migrating the stored rows.
+- **Not in 2e:** a list of all changes; messages to workers; breaking the lock on Festival Pay (it comes
+  with the festival calendar, step 2f); editing a saved change (cancel it before its date and save a new
+  one); moving to an older version or to another Pay Structure; values outside the version's company limits
+  (activate a new version and move instead); a change from today or a past date; and changing the
+  vacancy's own fields (pay rate, shift, dates).
+- **Follow-ups** (from the build reviews): share the lock break's value texts with
+  `VacancyPayQuoter.valueProblems` (copied today); OpenAPI schema names for `VacancyPayChangeDetails.Changed`
+  and `.Skipped`; a shared test helper for activating and removing a version; and tests still to write: the
+  `QUOTE_REFUSED`, `OTHER_STRUCTURE` and `NOT_RUNNING` skips, AW-2's "no Overtime Pay" and "out of reach"
+  blocks, a type move, a lock-break save and the 409 through HTTP, and an `ENDED` period in the pay-terms
+  view. (Done since the review: the index on `vacancy_pay_change_worker.vacancy_id`, in V90; Basic Pay's own
+  lock break text instead of `<id> is not on this vacancy's Pay Structure.`; a test of the
+  `CHANGED_WHILE_SAVING` skip.)
+- **Next step:** step 2f (the company festival calendar and Festival Pay), which doesn't wait for the CA;
+  step 2c once the CA answers plan §17 item 7; automatic minimum-wage arrears once the CA answers §17 item
+  15; messages to workers once a worker channel exists.
 
 ### How the outbox job works
 
@@ -1771,6 +2184,101 @@ migration number is **V89**.
   `payroll_change_notice.source_kind`. Never rename or move any of them without migrating the stored rows,
   or the events still outstanding are orphaned.
 
+### Deploying V89 and rolling back past it
+
+*Built and tested 27 Dec 2026, not yet on Azure dev.*
+
+V89 (payroll redesign step 2e) only adds or widens: the tables `vacancy_pay_change` (one row per saved
+change, with its CHECKs; its vacancy and version references are RESTRICT, its admin references SET NULL)
+and `vacancy_pay_change_worker` (the workers to tell, unique per change, vacancy and worker; a deleted
+worker takes their rows along); on `vacancy_pay_structure`, the nullable column `vacancy_pay_change_id`
+(RESTRICT) with the CHECK `chk_vacancy_pay_structure_change_link` (a `PUBLISH` period names no change, a
+`MOVE` or `LOCK_BREAK` period names one), which every existing row passes because no deployed database has
+a `MOVE` or `LOCK_BREAK` period; and `chk_payroll_change_notice_source_kind` re-created with
+`VACANCY_PAY_CHANGE`. **It changes no existing data**, and it needs no new env var or setting.
+
+**V90** (a review follow-up, deployed with V89) only adds two indexes: `idx_payroll_credit_vacancy_pay_structure`
+on `payroll_credit (vacancy_pay_structure_id)`, so the foreign-key check on each period a cancel deletes
+doesn't read the whole credits table, and `idx_vacancy_pay_change_worker_vacancy` on
+`vacancy_pay_change_worker (vacancy_id)`, for the check when a vacancy row is deleted. It changes no data
+either, and it runs inside Flyway's transaction (no `CONCURRENTLY`), which is fine while `payroll_credit` is
+small. After them, the next free migration number is **V91**.
+
+**The same deploy makes each replica bigger** (not part of V89): 0.5 vCPU and 1.0 GiB of memory instead of
+0.25 vCPU and 0.5 GiB, because revision 0000088 was stopped for running out of memory (exit code 137) on
+27 Dec 2026. The deploy action (`.github/actions/backend-tasks/action.yaml` and `index.js`) has two new
+optional inputs, `cpu` and `memory`, which it passes to `az containerapp update` (`--cpu`, `--memory`)
+together with the new image and the env vars, and `.github/workflows/deploy-backend.yml` sets them to
+`'0.5'` and `'1.0Gi'`. Both or neither: one without the other, or a value not shaped like `0.5` and
+`1.0Gi`, stops the deploy step before it changes the Container App (`Set both cpu and memory, or
+neither.`, `Use a cpu such as 0.5 and a memory such as 1.0Gi.`); with neither, the app keeps its current
+size. On the Consumption plan the memory is twice the vCPU. Every deploy now sets the size, so a size
+changed by hand in the Portal is overwritten at the next one: change it only in `deploy-backend.yml`,
+through a PR (§4b). A bigger replica costs more while it runs. No local test runs the deploy action, so
+check the size after the deploy (below).
+
+- **During the deploy:** the old revision never reads or writes the new tables or column, and the vacancies
+  it publishes get `PUBLISH` periods that name no change (as the new CHECK wants), so nothing it does
+  fails. It has none of the six new endpoints and can't read a notice about a step 2e change, so save no
+  pay terms change until the new revision takes all the traffic. Nothing breaks for atw-admin: its screens
+  for the two tools can come later.
+- **To check the deploy, after the merge:** the deploy run is green; the new revision is Healthy and takes
+  100% of the traffic; its log shows the lines below, in this order, with no ERROR or Exception line;
+  `/v3/api-docs` answers 282 operations (276 before), among them
+  `POST /api/v1/admin/payroll/vacancies/pay-terms/move` and
+  `POST /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}/cancel`; and the new revision has
+  0.5 vCPU and 1Gi of memory (Azure shows `1.0Gi` as `1Gi`):
+
+  ```
+  Migrating schema "public" to version "89 - vacancy pay change"
+  Migrating schema "public" to version "90 - vacancy pay change indexes"
+  Successfully applied 2 migrations to schema "public", now at version v90 (execution time ...)
+  Started AtwBackendApplication in ... seconds
+  ```
+
+  ```bash
+  # Each revision with its health, traffic and size; the new one should show 0.5 and 1Gi.
+  az containerapp revision list --name <app> --resource-group <rg> -o table \
+    --query "[].{name:name, active:properties.active, health:properties.healthState, traffic:properties.trafficWeight, cpu:properties.template.containers[0].resources.cpu, memory:properties.template.containers[0].resources.memory}"
+  ```
+
+  ```kusto
+  ContainerAppConsoleLogs_CL
+  | where TimeGenerated > ago(2h)
+  | where RevisionName_s startswith '<app>'
+  | where Log_s contains 'ERROR' or Log_s contains 'Exception' or Log_s contains 'now at version' or Log_s contains 'Started AtwBackendApplication'
+  | project TimeGenerated, RevisionName_s, Log_s
+  | order by TimeGenerated desc
+  ```
+
+- **Rolling back to the V88 image:** Flyway doesn't undo V89 or V90, and the older image still starts on them:
+  it ignores the new tables, column and indexes, and it reads a `MOVE` or `LOCK_BREAK` period by its date like any
+  other (so a saved change still starts on its date, but can no longer be cancelled: the older image has
+  no such endpoint). What it can't do is read the source kind `VACANCY_PAY_CHANGE`: a notice about a step
+  2e change can't be read (for example in the change-notices list, or by the reminder job), and such a
+  change-notice event can't be delivered (the outbox job retries it and, if no copy can read it, moves it
+  to `event_publication_dead_letter`, "Dead-lettered events" above). Before rolling back, count them:
+
+  ```sql
+  SELECT count(*) FROM vacancy_pay_change;
+  SELECT count(*) FROM payroll_change_notice WHERE source_kind = 'VACANCY_PAY_CHANGE';
+  SELECT listener_id, count(*) FROM event_publication
+   WHERE completion_date IS NULL AND serialized_event LIKE '%VACANCY_PAY_CHANGE%' GROUP BY listener_id;
+  ```
+
+  With none, the rollback is safe. With some, roll forward instead on Azure dev (fix the problem and deploy
+  again), as V89's own header says. The replica size isn't in the image: a deploy of an older commit
+  through the workflow keeps the current size (its workflow sets none), but an older revision switched back
+  on in the Portal runs with the size it was created with (0.25 vCPU and 0.5 GiB before this deploy),
+  which ran out of memory.
+- **Stored contracts:** the source kind `VACANCY_PAY_CHANGE` is saved in `payroll_change_notice.source_kind`
+  and inside the stored `PayrollChangeSavedEvent` and `PayrollChangeWithdrawnEvent` rows of
+  `event_publication`; the change kinds (`MOVE`, `LOCK_BREAK`), scopes (`VACANCY`, `TYPE`) and statuses
+  (`SAVED`, `CANCELLED`) in `vacancy_pay_change`, whose CHECKs list them; and `vacancy_pay_change.details`
+  holds JSON written by the app (`VacancyPayChangeDetails`: the changed vacancies with their value changes,
+  by `PayValueChangeReason`, and the skipped ones, by `PayChangeSkipReason`). Never rename any of them
+  without migrating the stored rows.
+
 ### What the first runs after the 24 Dec deploy do (Azure dev; all its data is test data)
 
 Azure dev runs the redesign (V80) since 24 Dec 2026 and step 1h-4 (V81) since the same day. The
@@ -1859,3 +2367,15 @@ After the V87/V88 deploy (step 2d; built and tested 26 Dec 2026 (V87, V88), on A
   and `/v3/api-docs` answers 276 operations, with `POST /api/v1/admin/masterdata/minimum-wage-rates/preview`,
   `GET /api/v1/admin/payroll/change-notices`, `GET /api/v1/admin/payroll/change-notices/{id}` and the `impact`
   field on the statutory and Payroll Settings previews.
+
+After the V89 deploy (step 2e; built and tested 27 Dec 2026, not yet on Azure dev):
+
+- **V89 itself** changes no data: every vacancy keeps its pay terms, and nothing changes until a Super Admin
+  saves a move or a lock break.
+- **Saving or cancelling a pay terms change emails real people** (ZeptoMail): the owners of the test
+  companies whose vacancies it changes, as for 2d's changes. Before saving one on Azure dev, agree it with
+  the team and run its preview: `impact.companies` and `impact.topCompanies` say who would be told. Workers
+  get nothing.
+- **At 09:00 every day (reminder job):** a change saved more than 3 days before its date gets its reminder 3
+  days before it.
+- **The replica size** is 0.5 vCPU and 1 GiB from this deploy on (0.25 vCPU and 0.5 GiB before).

@@ -58,6 +58,18 @@ public record VacancyPayQuote(
     }
 
     /**
+     * This quote with other {@code blocks} and {@code warnings}, every other field unchanged. Step 2e saves a pay terms
+     * change's quote with the checks the change was finally judged by (a minimum-wage failure the current terms
+     * already had is a warning there, not a block), so a saved period's quote never lists a block that didn't refuse
+     * it.
+     */
+    public VacancyPayQuote withChecks(List<String> newBlocks, List<String> newWarnings) {
+        return new VacancyPayQuote(payStructureVersionId, versionNo, asOf, quotedFor, payRate, payableHours, nightShift,
+                minimumDailyWage, minimumWage, grossPayPerDay, lines, statutoryRows, totals, overtime, paidPerEvent,
+                valuesUsed, newBlocks, newWarnings, notes, statutoryVersions, assumptions);
+    }
+
+    /**
      * The minimum-wage check (§6.3): the pay rate after the Included Benefits (Bonus and EL inside the rate) must
      * reach minimum wage ÷ normal hours for each paid hour. Salary is checked on the "salary minimum-wage check: days"
      * setting (26). Piece Rate is never checked ({@code applies = false}).

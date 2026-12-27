@@ -349,9 +349,13 @@ Returned by **five** different endpoints in §5.1 (list, get, create, update, pu
 `payValues` holds **only the company's picks** (sorted by `componentId`), each `{componentId, value,
 startsAfterHours}`; a component left out gets its Pay Structure default. The values payroll actually uses
 after publish (all of them, defaults included, with the version and the quote) are the vacancy's **pay
-terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). The vacancy
-keeps no cost snapshot of its own any more. `warnings` is transient and informational-only, populated
-**only** on the response to `POST /{id}/publish`; every other endpoint that returns this DTO leaves it `[]`.
+terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). Since payroll
+redesign step 2e (built and tested 27 Dec 2026, not yet on Azure dev) a Super Admin can change a published
+vacancy's pay terms from a date tomorrow or later, by moving it to a newer Pay Structure version or breaking its
+lock on some values (`docs/payroll-api.md` §6.12.1): payroll adds a later pay terms period, and `payValues` stays as
+it was published. The vacancy keeps no cost snapshot of its own any more. `warnings` is transient and
+informational-only, populated **only** on the response to `POST /{id}/publish`; every other endpoint that returns
+this DTO leaves it `[]`.
 
 `payoutFrequency` is always set (no longer nullable since step 1g): the server copies it from the vacancy type's
 rule (§4.5) — while `DRAFT` it follows the type, and from publish on it is fixed. A vacancy uses one trial unit:
@@ -728,11 +732,12 @@ there is no "list of cost previews" to compare it against (§7). **Status: 200 O
    Overtime Pay, and since the 23 Dec follow-up overtime that can never be recorded), so the form can show them
    before publishing. Publish's trial check (step 4) is not part of
    the quote.
-3. **Published vacancy** (`locked: true`): the **locked** version and values (never re-picked), with today's
-   law, Payroll Settings and minimum wage, and the vacancy's **current** `payRate` (it can only have gone up
-   since publish). Because the settings are today's, the overtime block can appear here after publish (a Super
-   Admin lowered the cut-off or raised the earliest check-in); the vacancy stays published and its locked
-   "starts after" doesn't change.
+3. **Published vacancy** (`locked: true`): the **locked** version and values of its pay terms period in force
+   today (never re-picked by the company; since step 2e a Super Admin's move or lock break shows here only from its
+   date, `docs/payroll-api.md` §6.12.1), with today's law, Payroll Settings and minimum wage, and the vacancy's
+   **current** `payRate` (it can only have gone up since publish). Because the settings are today's, the overtime
+   block can appear here after publish (a Super Admin lowered the cut-off or raised the earliest check-in); the
+   vacancy stays published and its locked "starts after" doesn't change.
 
 | Code | HTTP | Why |
 |---|---|---|

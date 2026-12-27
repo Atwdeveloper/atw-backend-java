@@ -45,25 +45,27 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Who and what a payroll change touches (payroll redesign step 2d, owner decisions Q1 and Q4 of 26 Dec 2026). Two
- * kinds of answer:
+ * Who and what a payroll change touches (payroll redesign step 2d, owner decisions Q1 and Q4 of 26 Dec 2026; step 2e
+ * adds a Super Admin's pay terms change of running vacancies). Two kinds of answer:
  * <ul>
  *   <li><b>The running vacancies a change reaches</b> ({@link #statutoryCategory}, {@link #setting},
- *       {@link #minimumWage}): every PUBLISHED vacancy that ends on or after the change's date
- *       ({@link RunningVacancyLookup}, which the vacancy module implements), narrowed to the ones the change applies
- *       to. The change notices email these vacancies' companies.</li>
- *   <li><b>The impact previews</b> ({@link #statutoryPreview}, {@link #settingPreview}, {@link #minimumWagePreview}):
- *       those vacancies counted (vacancies, workers assigned today, companies, the companies with the most workers),
- *       the money where it is cheap to work out ({@link StatutoryMoneyEstimator}, {@link MinimumWageMoneyEstimator}),
- *       and for a late notice the credits already made under the old values. The statutory, Payroll Settings and
- *       minimum wage previews show them; nothing is saved.</li>
+ *       {@link #minimumWage}, {@link #vacancyPayChange}): every PUBLISHED vacancy that ends on or after the change's
+ *       date ({@link RunningVacancyLookup}, which the vacancy module implements), narrowed to the ones the change
+ *       applies to. The change notices email these vacancies' companies.</li>
+ *   <li><b>The impact previews</b> ({@link #statutoryPreview}, {@link #settingPreview}, {@link #minimumWagePreview},
+ *       {@link #vacancyPayChangePreview}): those vacancies counted (vacancies, workers assigned today, companies, the
+ *       companies with the most workers), the money where it is cheap to work out ({@link StatutoryMoneyEstimator},
+ *       {@link MinimumWageMoneyEstimator}), and for a late notice the credits already made under the old values. The
+ *       statutory, Payroll Settings, minimum wage and pay terms change previews show them; nothing is saved.</li>
  * </ul>
  *
  * <p><b>Which vacancies a change reaches.</b> A statutory category: the vacancies whose locked Pay Structure version on
  * the date has the category switched on and whose designation has it switched on then, the same two switches the pay
  * engine applies ({@code PayRulesReader}). A Payroll Setting: by its {@link SettingImpactScope}. A minimum wage: the
  * vacancies whose designation is in the skill category and whose company address is in the state (both as they are
- * today: a designation or address changed since isn't dated, a known limit).</p>
+ * today: a designation or address changed since isn't dated, a known limit). A pay terms change (a move to a newer Pay
+ * Structure version, or a lock break): the vacancies it changes that still run on its date; the change itself names
+ * them, so nothing else is read to narrow them.</p>
  *
  * <p><b>Reads.</b> One read of the running vacancies, then batches: the vacancies' pay terms periods (only their
  * vacancy, start date and Pay Structure version, in IN lists of {@value #IN_LIST_CHUNK}), one switch read per distinct
@@ -73,7 +75,12 @@ import java.util.UUID;
  * in a month before the one it was worked in).</p>
  *
  * <p><b>Transactions.</b> Read-only. Each preview runs inside the preview that asks for it (statutory, Payroll
- * Settings, minimum wage), so a preview reads one consistent picture.</p>
+ * Settings, minimum wage, pay terms change), so a preview reads one consistent picture.</p>
+ *
+ * <p><b>No dependency on the pay terms service.</b> The pay terms change preview is handed the vacancies it counts,
+ * and its money is worked out by the pay terms change service itself: this class never injects
+ * {@code VacancyPayTermsServiceImpl}, which would close a cycle of constructor dependencies (see
+ * {@link MinimumWageMoneyEstimator}'s quotes).</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -88,6 +95,9 @@ public class ChangeImpactService {
     /** The scope of a minimum wage change. */
     static final String MINIMUM_WAGE_SCOPE = "Running vacancies whose designation is in this skill category, at a"
             + " company address in this state";
+    /** The scope of a pay terms change of running vacancies (payroll redesign step 2e). */
+    static final String PAY_CHANGE_SCOPE = "The running vacancies whose pay terms this change moves or whose lock it"
+            + " breaks";
 
     private final RunningVacancyLookup runningVacancies;
     private final VacancyPayStructureRepository payTermsPeriods;
@@ -238,6 +248,25 @@ public class ChangeImpactService {
         return new AffectedVacancies(date, MINIMUM_WAGE_SCOPE, reached);
     }
 
+    /**
+     * Step 2e: the vacancies among {@code vacancyIds} still running on {@code date}, as the notices count them: those
+     * still PUBLISHED that end on or after it, each with the workers assigned to it today. The ids are the vacancies
+     * a saved pay terms change moved or whose lock it broke, read from the change itself (not from its periods, which a
+     * cancel deletes), so the notices of a cancelled change still find them. A vacancy that ended, or was unpublished,
+     * since the change was saved is left out: there is nobody to tell about it any more.
+     *
+     * @param vacancyIds the vacancies the change changed; an empty list reaches none, and nothing is read
+     * @param date       the change's start date
+     */
+    public AffectedVacancies vacancyPayChange(Collection<UUID> vacancyIds, LocalDate date) {
+        Objects.requireNonNull(vacancyIds, "vacancyIds");
+        Objects.requireNonNull(date, "date");
+        if (vacancyIds.isEmpty()) {
+            return new AffectedVacancies(date, PAY_CHANGE_SCOPE, List.of());
+        }
+        return new AffectedVacancies(date, PAY_CHANGE_SCOPE, runningVacancies.findRunning(vacancyIds, date));
+    }
+
     // ============================================================================================= previews
 
     /**
@@ -312,6 +341,22 @@ public class ChangeImpactService {
                 + " today.");
         return view(affected, true, null, money,
                 lateNotice ? minimumWageAlreadyCredited(stateId, skillCategoryId, effectiveFrom) : null, notes);
+    }
+
+    /**
+     * Step 2e: 2d's counts for a pay terms change preview: these vacancies, counted on {@code date}; saving always
+     * tells companies. The caller (the pay terms change preview) has already worked out which running vacancies the
+     * change would move or whose lock it would break, so they are handed in as they are and nothing is read again but
+     * the top companies' names. No money block and no credits already made: the preview works out its own money per
+     * day, and a pay terms change always starts tomorrow or later, so nothing can be credited under it yet.
+     *
+     * @param vacancies the running vacancies the change would change, each with the workers assigned to it today
+     * @param date      the change's start date
+     */
+    public ChangeImpactView vacancyPayChangePreview(List<RunningVacancy> vacancies, LocalDate date) {
+        Objects.requireNonNull(date, "date");
+        return view(new AffectedVacancies(date, PAY_CHANGE_SCOPE, vacancies), true, null, null, null,
+                List.of(countsNote(date)));
     }
 
     // ===================================================================================== already credited

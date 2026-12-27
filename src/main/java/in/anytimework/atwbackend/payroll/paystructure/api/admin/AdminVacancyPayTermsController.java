@@ -84,9 +84,20 @@ public class AdminVacancyPayTermsController {
     @Operation(summary = "A vacancy's locked pay terms", description = """
             **Permission:** `vacancy.view`.
 
-            The periods of a published vacancy's pay terms, oldest first: the Pay Structure version, the complete \
-            values (every active Benefit and Extra Pay component, the fixed ones too) and the quote saved with it. \
-            404 when the vacancy has none (not published, or no such vacancy).""")
+            The periods of a published vacancy's pay terms, oldest first: the PUBLISH period, then each later one \
+            a Super Admin added from a future date by moving the vacancy to a newer Pay Structure version (MOVE) \
+            or by breaking the lock on its values (LOCK_BREAK); earlier periods stay as history. Each has the Pay \
+            Structure version, the complete values (every active Benefit and Extra Pay component, the fixed ones \
+            too) and the quote saved with it. `effectiveTo` is the period's last day (the day before the next \
+            period starts; null for the last one), `status` is ENDED, IN_FORCE or SCHEDULED on today's date (IST), \
+            and `changeId` names the change that added a MOVE or LOCK_BREAK period (null for PUBLISH). Each value \
+            also has its version's limits (`companyMin`, `companyMax`; `startsAfterMin` and `startsAfterMax` for \
+            Overtime Pay) and `breakable`: a Super Admin may break the lock on it (a company choice, not Festival \
+            Pay). A lock break starts from the last period, so read `breakable` there. A SCHEDULED period with a \
+            `changeId` can still be cancelled (Super Admin only): \
+            `GET /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}` shows the change and \
+            `POST /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}/cancel` cancels it. 404 when the \
+            vacancy has none (not published, or no such vacancy).""")
     @Parameter(name = "vacancyId", description = "Vacancy id.")
     @GetMapping("/vacancies/{vacancyId}/pay-terms")
     @PreAuthorize("@authz.has('vacancy.view')")

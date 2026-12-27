@@ -10,14 +10,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * The {@code impact} of the statutory and Payroll Settings previews (payroll redesign step 2d): who and what a change
- * touches, in the shape the minimum wage preview's {@code impact} has too. The nested records are named apart from the
+ * The {@code impact} of the statutory and Payroll Settings previews (payroll redesign step 2d) and of the vacancy pay
+ * terms change previews (step 2e): who and what a change touches, in the shape the minimum wage preview's
+ * {@code impact} has too. The nested records are named apart from the
  * minimum wage preview's own: springdoc names a schema by its simple class name, so two records of one name would
  * share one schema.
  */
 @Schema(description = "Who and what the change touches. Counts are today's: the vacancies published and running on or "
         + "after the change's date that the change applies to, and the workers assigned to them now. Same shape in "
-        + "the statutory, Payroll Settings and minimum wage previews.")
+        + "the statutory, Payroll Settings, minimum wage and vacancy pay terms change previews.")
 public record ChangeImpactResponse(
         @Schema(description = "The date the change starts; the counts are for that date.", example = "2027-04-01")
         LocalDate countedOn,

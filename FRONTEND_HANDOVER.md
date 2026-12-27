@@ -1,14 +1,16 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 26 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2b and 2d. Phase 1
-has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
+**Updated 27 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2b, 2d and 2e.
+Phase 1 has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
 (V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
 screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction requests (V84), followed on 25 Dec
 2026, ahead of its `atw-admin` changes: ship them soon (1.3). Step 2a-3, late-notice arrears (V85), followed on 26 Dec
 2026 (1.4). Step 2b, the Fixed-mode month-end adjustment (V86), is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085
 (1.5). Step 2d, the impact previews, the change notices to companies and the minimum-wage date rules, is built and
-tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (1.6). Step 2c, the month-end rounding, is not built yet.
+tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (1.6). Step 2e, a Super Admin's tool
+to move running vacancies to a newer Pay Structure version or break a vacancy's lock (V89), is built and tested 27 Dec
+2026, not yet on Azure dev (1.7). Step 2c, the month-end rounding, is not built yet.
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -32,8 +34,8 @@ links to; this page does not repeat them. It replaces `docs/frontend-handover-up
 ## 1. Start here: what changed on 24 and 25 Dec 2026
 
 The backend has finished the payroll redesign Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2a-3, and has
-built step 2b (on Azure dev since 26 Dec 2026, revision 0000085) and step 2d (built and tested 26 Dec 2026 (V87, V88),
-on Azure dev since 27 Dec 2026, revision 0000087):
+built step 2b (on Azure dev since 26 Dec 2026, revision 0000085), step 2d (built and tested 26 Dec 2026 (V87, V88), on
+Azure dev since 27 Dec 2026, revision 0000087) and step 2e (built and tested 27 Dec 2026 (V89), not yet on Azure dev):
 
 - **Pay Structures.** A vacancy's pay comes from the Pay Structure of its vacancy type. The company only fills in
   the values the structure leaves open (`payValues`), and publishing locks the vacancy's pay terms.
@@ -72,6 +74,12 @@ on Azure dev since 27 Dec 2026, revision 0000087):
   of each company it touches (again 3 days before it starts, and when it is cancelled before its date), and a new
   read-only list shows each notice and who was told. A minimum wage now starts tomorrow or later: a date that has
   already started is a late government notice, Super Admin only, with a reason (1.6).
+- **Moving running vacancies and breaking a lock (step 2e, built and tested 27 Dec 2026 (V89), not yet on Azure
+  dev).** A Super Admin can now change the locked pay terms of running vacancies from a future date: move one vacancy,
+  or every running vacancy of a type, to a newer active Pay Structure version, or break the lock on 1 to 20 company
+  values of one vacancy, inside its version's limits. Each has a preview (who it touches, the money per day, the
+  vacancies changed or skipped and why), and a saved change can be cancelled before its date. Saving emails the
+  company owners as in step 2d; workers are only recorded, not messaged (1.7).
 
 **On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
 2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
@@ -81,7 +89,9 @@ and `/api/v1/admin/payroll-rates` is gone. With step 1h-4, `GET /api/v1/admin/pa
 with step 2a-2 (V84), `GET /api/v1/admin/payroll/corrections` (the corrections list), and with step 2a-3
 (V85), `GET /api/v1/admin/payroll/late-notices` (the late-notices list). Step 2d (V87, V88) is on Azure dev since 27 Dec
 2026, revision 0000087: with it, Swagger also lists `GET /api/v1/admin/payroll/change-notices` (the change notices) and
-`POST /api/v1/admin/masterdata/minimum-wage-rates/preview` (the minimum wage preview).
+`POST /api/v1/admin/masterdata/minimum-wage-rates/preview` (the minimum wage preview). Step 2e (V89) is not yet on
+Azure dev: once it is, Swagger also lists `POST /api/v1/admin/payroll/vacancies/pay-terms/move` and the other five
+step 2e endpoints (1.7).
 
 **How much changed, compared with the old API (V66):**
 
@@ -100,7 +110,9 @@ detail and the anomalies (1.4). The admin API then had 273 operations (272 befor
 sheet, the earning calendar and the Month days preview text (1.5). Step 2d, built and tested 26 Dec 2026 (V87, V88),
 on Azure dev since 27 Dec 2026, revision 0000087, adds 3 (276 operations): the minimum wage preview and the change notices list and detail. It
 also changes the minimum wage create and status rules and answers, and the statutory and Payroll Settings previews
-(1.6).
+(1.6). Step 2e, built and tested 27 Dec 2026 (V89), not yet on Azure dev, adds 6 (282 operations), all Super Admin
+only: the move preview and save, the lock break preview and save, one saved change and its cancel. It also adds fields
+to the vacancy pay terms and a sentence to the Activate message (1.7).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
 edits (since step 2a-2 the refusal points to a correction request). Every removed, added and changed endpoint, with
@@ -138,12 +150,15 @@ later" with one of those steps is live now (1.1, 1.2). Step 2a-2 is built and on
 mockup v1.2 shows its correction parts with a blue "New in step 2a-2" badge, which means live like the green one.
 Arrears for a late-notice statutory change (step 2a-3, V85) run on Azure dev since 26 Dec 2026, but no mockup shows
 them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text. The Fixed-mode month-end adjustment
-(step 2b, V86) is built, on Azure dev since 26 Dec 2026, revision 0000085 (1.5). The setup mockup v3.4 still badges it "Coming later (Phase 2)",
+(step 2b, V86) is built, on Azure dev since 26 Dec 2026, revision 0000085 (1.5). The setup mockup v3.5 still badges it "Coming later (Phase 2)",
 shows the old Month days note ("Payroll pays calendar days until the Fixed month-end adjustment arrives"), and its
 Month days calculator rounds Example 4's adjustment to −₹248.14, where the pay slip shows −₹248.13 for now: follow
 the server. No mockup shows step 2d (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087) yet: the setup
-mockup v3.4 still shows the statutory impact counts and notices as "Coming later (Phase 2)". Build the impact box,
-the minimum wage form's new parts and the Change notices screen from the UI guide with the design kit (1.6).
+mockup v3.5 still shows the statutory impact counts and notices as "Coming later (Phase 2)". Build the impact box,
+the minimum wage form's new parts and the Change notices screen from the UI guide with the design kit (1.6). The setup
+mockup v3.5 shows step 2e (built and tested 27 Dec 2026 (V89), not yet on Azure dev) on the vacancy pay terms: "Move
+to a newer version" and "Break a lock", their previews and the saved change, with a blue "New in step 2e" badge. Where
+it differs from the server, the UI guide P6 says so: build them from 1.7 and the documents it names.
 
 **Three UI decisions are final.** Hide Festival Pay on the vacancy form (section 6). Show the payslip's
 `companyStatutory[]` in a separate "Paid by the company, for information" block (4.5). Don't offer "Enter the day
@@ -441,7 +456,7 @@ The rule:
 4. **Credit detail:** the correction's source, "Posted by payroll" on a `LATE_NOTICE` correction, and "Arrears" for
    its statutory lines, with their `note`.
 5. **Statutory Components:** show the new warnings as sent (as today), and after saving a late notice point to the
-   late-notices view. The setup mockup v3.4 still shows the old warning: follow the server.
+   late-notices view. The setup mockup v3.5 still shows the old warning: follow the server.
 6. **Anomalies:** the new type, resolved by hand once the credit's arrears are settled.
 
 **Texts the server now sends** (examples):
@@ -694,6 +709,108 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.12,
 [docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2d"), and section 10.3 below (minimum wage rates).
 The decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 AV.
 
+### 1.7 What changes with step 2e: moving running vacancies to a newer version, and breaking a lock (V89)
+
+Step 2e (database version V89) is **built and tested 27 Dec 2026 (V89), not yet on Azure dev**. It gives a Super Admin
+a tool for the locked pay terms of running vacancies (published, ending on or after the change's date). It adds no
+permission and no screen of its own (the setup mockup v3.5 shows it on the vacancy pay terms screen, with a blue "New
+in step 2e" badge), removes and renames nothing, and changes no credit, pay slip or month close:
+
+- **Move to a newer version.** One vacancy (`scope` `VACANCY`), or every running vacancy of a type (`scope` `TYPE`),
+  moves to a newer ACTIVE version of its Pay Structure from a date.
+- **Break a lock.** 1 to 20 company values of one vacancy change from a date, on the vacancy's own version and inside
+  that version's limits.
+- Each has a **preview** that saves nothing, and a saved change can be **cancelled** before its date.
+
+The rules:
+- **From tomorrow, never back.** A change starts tomorrow (IST) or later, any day of the month, and after the start of
+  the vacancy's latest period. Days before it keep the old terms, and nothing already credited changes: only one
+  period pays on a given day, the latest one that has started. Only payroll's terms change: the vacancy's own fields
+  (pay rate, shift, dates) and its `payValues` stay as published.
+- **Which company values a move keeps.** A value the company really chose (not the old version's default) carries over
+  when the new version still lets the company set it, in the same unit and inside its new limits; otherwise the new
+  version's default applies. Overtime's "starts after" hours follow the same rule. The preview lists each value that
+  changes, and why.
+- **The checks.** The new terms are quoted on the date, as at publish. A legal limit (Bonus, EL), overtime allowed
+  with no Overtime Pay, overtime out of reach, or the gross pay cap while it is enforced blocks a vacancy. A minimum
+  wage failure blocks only when the change causes it: when the current terms already fail on that day, it is a warning
+  (the automatic top-up pays the difference; never for Piece Rate, which has no minimum wage check). Lowered pay only
+  warns. A type move skips a blocked vacancy; a change of one vacancy is refused.
+- **Who is told.** Saving emails the owner of each company with a changed vacancy, through step 2d's change notices
+  (1.6): right after the save, again 3 days before the date, and "withdrawn" when it is cancelled. The reason is
+  internal: it is never emailed. Workers are not messaged (there is no worker app or SMS yet): the save records the
+  workers to tell.
+- **Cancel.** Only before the change's date, with a reason, and not while a later change is saved for one of its
+  vacancies. Its periods are deleted (they never paid); the change stays, `CANCELLED`.
+- **A save checks everything again**, in one transaction: a vacancy the preview showed as changing can be skipped, and
+  when the pay terms changed in the meantime the save answers 409 "… Preview again."
+
+**Every change:**
+
+| What | Before (V88) | After (V89) |
+|---|---|---|
+| Vacancy pay terms (`GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms`) | Periods with `changeKind` `PUBLISH` only; each value `{componentId, name, value, unitLabel, startsAfterHours}` | Each period also has `effectiveTo` (left out for the last), `status` (`ENDED`, `IN_FORCE` or `SCHEDULED`, on today's date) and `changeId` (the change that added a `MOVE` or `LOCK_BREAK` period). Each value also has its version's limits (`companyMin`, `companyMax`; `startsAfterMin`, `startsAfterMax` for Overtime Pay) and `breakable`: read it on the last period |
+| Move | No such endpoint | New, Super Admin only: `POST /api/v1/admin/payroll/vacancies/pay-terms/move/preview` and `POST /api/v1/admin/payroll/vacancies/pay-terms/move` |
+| Break a lock | No such endpoint | New, Super Admin only: `POST /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms/break-lock/preview` and `.../break-lock` |
+| A saved change | No such endpoint | New, Super Admin only: `GET /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}` and `POST .../changes/{changeId}/cancel`. There is no list of changes: the `changeId` comes from a period, the save's answer or a change notice's `sourceId` |
+| Activate a Pay Structure draft (`message`) | "Daily v3 activated from 01-Feb-2027. Running vacancies keep their version." | The same, plus " Use Move to a newer version on a vacancy's pay terms to move them." |
+| Change notices | `sourceKind` `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE` | Also `VACANCY_PAY_CHANGE`, in the filter and the rows |
+
+**Not changing:** no new permission: the 6 new endpoints are Super Admin only (4.6), and reading the pay terms stays
+`vacancy.view`. No change to credits, pay slips, month close, the vacancy form or the vacancy's own fields.
+
+**What to build:**
+
+1. **Label maps** (`docs/frontend-atw-admin-changes.md` P0-4): the period `status`, `MOVE` and `LOCK_BREAK`, the
+   change's `scope` and `status`, the row `outcome`, the skip reasons, the value change reasons, and
+   `VACANCY_PAY_CHANGE` for the change notices (it reaches the step 2d list once V89 is deployed).
+2. **The pay terms page** (UI guide P6; atw-admin P1-8): each period's status and last day. For a Super Admin, "Move
+   to a newer version" and "Break a lock" (only when a value of the last period is `breakable`), and a link from a
+   period's `changeId` to the saved change.
+3. **The two dialogs** (atw-admin P1-19): the inputs, Preview (the impact box, the money per day, the vacancies to
+   change or skip with their reasons, warnings and blocks, and the notes), then Save with a required reason. Show
+   every figure and text as sent.
+4. **The type move** (P1-19; **recommendation for the place**): on Pay Structures, after Activate, move every running
+   vacancy of the type to the version just activated, with the same preview.
+5. **The saved change and Cancel** (P1-19): what was saved, by whom and for which vacancies; Cancel before its date,
+   with a reason.
+6. **Change notices** (P1-18): the new `sourceKind`.
+
+**Texts the server now sends** (examples):
+
+- Activate: "Daily v3 activated from 01-Feb-2027. Running vacancies keep their version. Use Move to a newer version on
+  a vacancy's pay terms to move them."
+- Preview `notes`: "Saving runs every check again and saves only the vacancies that still pass." and "Workers aren't
+  messaged yet (no worker app or SMS template): saving records the workers to tell."
+- Save `notes`: "Company owners are emailed about the change and reminded 3 days before 01-Feb-2027." and "Workers
+  aren't messaged yet: 8 workers are recorded to tell."
+- A date too early: "Pick a date from tomorrow (28-Dec-2026) or later: a pay terms change never starts today or
+  earlier."
+- A skip: "A change from 15-Feb-2027 is already saved: pick a later date, or cancel that change first."
+- A lock break outside the limits: "Night Allowance must be between ₹30 and ₹60. To go outside them, activate a
+  new Pay Structure version and move the vacancy."
+- A stale save (409): "The vacancy's pay terms changed while you were saving. Preview again."
+- A change notice: `title` "Pay terms change: Daily Pay Structure version 3" (a move) or "Pay terms change:
+  VAC0000123" (a lock break); email subject "Anytime Work: Pay terms change: Daily Pay Structure version 3 from 1 Feb
+  2027".
+
+**On Azure dev (not yet: V89 is built and tested 27 Dec 2026, not yet on Azure dev):**
+
+- Until V89 is deployed there, the 6 endpoints answer 404 on Azure dev, the pay terms answer has none of the new
+  fields, and the Activate message has no Move sentence. Build against a local backend on V89, and release these
+  screens once V89 is on Azure dev. Treat a period with no `status` as a server before V89: show neither tool
+  (recommendation).
+- V89 adds two tables and a column, and changes no existing row: every existing period stays a `PUBLISH` period.
+- **Once it is there, the emails are real** (ZeptoMail): every move or lock break saved there, and every cancel,
+  emails the owners of the test companies whose vacancies it changes. Try it only on test data, and read the change
+  notices list to see who was told.
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.13,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.9 and P1-19,
+[docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2e"), and
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P6 (vacancy pay terms) and P1 (Pay Structures). The decisions:
+[docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) D11 and §18 AW.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -725,6 +842,8 @@ The decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §
   to that day is another correction). Try them only on data you created for the test. Step 2d (on Azure dev since 27 Dec 2026, revision 0000087)
   adds one more: saving or cancelling a statutory, Payroll Settings or minimum wage change emails the owners of the
   companies it touches, for real (1.6).
+  Once step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev) is deployed there, saving or cancelling a pay
+  terms move or lock break does the same (1.7).
 
 ### 2.1 Postman
 
@@ -765,10 +884,10 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11 and step 2d (V87, V88) in its §1.12, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12 and step 2e (V89) in its §1.13, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
-| [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.4) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
+| [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.5) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
 | [docs/payroll-operations-mockup.html](docs/payroll-operations-mockup.html) | Companion clickable mockup (v1.2): approvals queue, attendance day, daily report, monthly register, manual entry, payroll credits, payroll corrections, Retry now, month close, reports, designation pay settings | The visual target for those screens |
 | [docs/vacancy-api.md](docs/vacancy-api.md), [docs/attendance-api.md](docs/attendance-api.md), [docs/payroll-api.md](docs/payroll-api.md) | The endpoint references: every field, rule and error text | When you wire an API call |
 | [docs/admin-auth-api.md](docs/admin-auth-api.md) | Auth, account, permission catalogue, staff and roles | Login, staff and roles screens |
@@ -906,8 +1025,8 @@ Show each failure with its reason.
 - **Detecting a Super Admin.** Read `admin.superAdmin` (true or false) from the login answer or from
   `GET /api/v1/admin/account/me`; `"*"` from my-permissions means the same. A Super Admin's `authorities` is
   `["SUPER_ADMIN"]`. A role that holds every code is still not a Super Admin.
-- **25 endpoints are Super Admin only.** No permission code opens them, so gate them on `admin.superAdmin`, never on
-  a code:
+- **25 endpoints are Super Admin only** (31 once step 2e, built and tested 27 Dec 2026, not yet on Azure dev, adds its
+  6). No permission code opens them, so gate them on `admin.superAdmin`, never on a code:
 
 | Area (base path) | Super Admin only |
 |---|---|
@@ -918,6 +1037,7 @@ Show each failure with its reason.
 | Designation gross pay cap | `PUT /api/v1/admin/masterdata/designations/{id}/gross-pay-cap` (1) |
 | Company attendance settings | `PUT /api/v1/admin/attendance/settings/{companyId}` (1) |
 | Uniform settings (`/api/v1/admin/uniform/settings`) | Create a setting, change its status (2) |
+| Vacancy pay terms changes (`/api/v1/admin/payroll/vacancies/...`; step 2e, built and tested 27 Dec 2026, not yet on Azure dev) | Preview and save a move, preview and save a lock break, read a saved change, cancel it (6) |
 
 - Deduction Types also need a Super Admin for a type that needs no approval: creating one with
   `needsApproval: false`, or switching approval off. The refusal is the same 403.
@@ -1063,7 +1183,6 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 
 | Item | When |
 |---|---|
-| Vacancy pay terms: Move to a newer version, Break a lock (Super Admin) | Phase 2 |
 | Payslip rounding lines | Phase 2, step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
@@ -1072,6 +1191,10 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | A worker applying to a vacancy | Not built: admins assign workers directly |
 | The wallet module | Not built. Since step 1i a credit can be `RELEASED` (officially credited), but no money moves until the wallet exists |
 | Admin documents, "resend invite", an audit-log read API | Not built |
+
+Step 2e took "Move to a newer version" and "Break a lock" (Super Admin) off this list: built and tested 27 Dec 2026
+(V89), not yet on Azure dev (1.7). The setup mockup v3.5 shows them with a blue "New in step 2e" badge: build them
+from 1.7 and the UI guide P6, and release them once V89 is on Azure dev.
 
 ---
 

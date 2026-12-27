@@ -12,17 +12,18 @@ import java.util.UUID;
 
 /**
  * One payroll change notice on the change-notices list (see {@link ChangeNoticeView}, payroll redesign step 2d): an
- * email to the owners of the companies a statutory, Payroll Settings or minimum wage change affects. Empty fields are
- * left out of the JSON.
+ * email to the owners of the companies a statutory, Payroll Settings, minimum wage or vacancy pay terms change (step
+ * 2e) affects. Empty fields are left out of the JSON.
  */
 public record ChangeNoticeResponse(
         UUID id,
         @Schema(description = "What kind of change it is about: STATUTORY_VERSION (a statutory category version), "
-                + "PAYROLL_SETTING (a Payroll Settings value) or MINIMUM_WAGE_RATE (a minimum wage rate).",
+                + "PAYROLL_SETTING (a Payroll Settings value), MINIMUM_WAGE_RATE (a minimum wage rate) or "
+                + "VACANCY_PAY_CHANGE (a Super Admin's pay terms change of running vacancies).",
                 example = "STATUTORY_VERSION")
         ChangeSourceKind sourceKind,
-        @Schema(description = "The changed row: the statutory category version, Payroll Settings row or minimum wage "
-                + "rate the notice is about.")
+        @Schema(description = "The changed row: the statutory category version, Payroll Settings row, minimum wage "
+                + "rate or pay terms change the notice is about.")
         UUID sourceId,
         @Schema(description = "CHANGE (sent when the change was saved), REMINDER (sent a few days before it starts) or "
                 + "WITHDRAWN (sent when the change was cancelled before its date).", example = "CHANGE")

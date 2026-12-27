@@ -967,9 +967,23 @@ public final class CreditTestFixture {
                 jdbc.update("DELETE FROM payroll_exit_release WHERE vacancy_application_id IN "
                         + "(SELECT id FROM vacancy_application WHERE vacancy_id = ?)", vacancyId);
                 jdbc.update("DELETE FROM vacancy_application WHERE vacancy_id = ?", vacancyId);
+                // Step 2e (V89): a pay terms change left by a test restricts deleting the vacancy (its worker rows,
+                // its periods, a one-vacancy change row). Its rows go first; a TYPE change still naming another
+                // vacancy is kept.
+                List<UUID> changeIds = jdbc.queryForList("SELECT vacancy_pay_change_id FROM vacancy_pay_structure"
+                        + " WHERE vacancy_id = ? AND vacancy_pay_change_id IS NOT NULL UNION SELECT id"
+                        + " FROM vacancy_pay_change WHERE vacancy_id = ? UNION SELECT vacancy_pay_change_id FROM"
+                        + " vacancy_pay_change_worker WHERE vacancy_id = ?", UUID.class, vacancyId, vacancyId,
+                        vacancyId);
+                jdbc.update("DELETE FROM vacancy_pay_change_worker WHERE vacancy_id = ?", vacancyId);
                 jdbc.update("DELETE FROM vacancy_pay_component_value WHERE vacancy_pay_structure_id IN "
                         + "(SELECT id FROM vacancy_pay_structure WHERE vacancy_id = ?)", vacancyId);
                 jdbc.update("DELETE FROM vacancy_pay_structure WHERE vacancy_id = ?", vacancyId);
+                for (UUID changeId : changeIds) {
+                    jdbc.update("DELETE FROM vacancy_pay_change c WHERE c.id = ? AND NOT EXISTS (SELECT 1 FROM"
+                            + " vacancy_pay_structure p WHERE p.vacancy_pay_change_id = c.id) AND NOT EXISTS (SELECT 1"
+                            + " FROM vacancy_pay_change_worker w WHERE w.vacancy_pay_change_id = c.id)", changeId);
+                }
                 jdbc.update("DELETE FROM vacancy WHERE id = ?", vacancyId);
             }
             for (UUID workerId : workerIds) {

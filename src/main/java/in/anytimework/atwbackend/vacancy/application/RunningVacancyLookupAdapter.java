@@ -11,7 +11,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -21,14 +23,14 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * This module's side of payroll's {@link RunningVacancyLookup} (payroll redesign step 2d) - see that interface's
- * Javadoc for why vacancy supplies the implementation of a type payroll declares.
+ * This module's side of payroll's {@link RunningVacancyLookup} (payroll redesign steps 2d and 2e) - see that
+ * interface's Javadoc for why vacancy supplies the implementation of a type payroll declares.
  *
- * <p>A few queries whatever the number of vacancies: one for the running vacancies, then one per 1,000 of them for
- * the workers of their active assignments. "Active" is the module's one meaning of it: {@code ACCEPTED} and
- * {@code assignmentEndedAt} still null (see {@code VacancyApplication}). {@link #payFacts} reuses
- * {@code VacancyService.toPayFacts}, the very facts the vacancy's cost preview sends, so a payroll estimate and the
- * cost box always quote the same thing.</p>
+ * <p>A few queries whatever the number of vacancies: one for the running vacancies (one per 1,000 ids asked about, for
+ * {@link #findRunning}), then one per 1,000 of them for the workers of their active assignments. "Active" is the
+ * module's one meaning of it: {@code ACCEPTED} and {@code assignmentEndedAt} still null (see
+ * {@code VacancyApplication}). {@link #payFacts} reuses {@code VacancyService.toPayFacts}, the very facts the
+ * vacancy's cost preview sends, so a payroll estimate and the cost box always quote the same thing.</p>
  */
 @Component
 @Transactional(readOnly = true)
@@ -47,16 +49,24 @@ class RunningVacancyLookupAdapter implements RunningVacancyLookup {
 
     @Override
     public List<RunningVacancy> findPublishedRunningOnOrAfter(LocalDate date) {
-        List<VacancyRepository.RunningVacancyRow> rows =
-                vacancies.findPublishedEndingOnOrAfter(Objects.requireNonNull(date, "date"));
-        Map<UUID, Set<UUID>> workers = activeWorkersByVacancy(
-                rows.stream().map(VacancyRepository.RunningVacancyRow::getId).toList());
-        return rows.stream()
-                .map(row -> new RunningVacancy(row.getId(), row.getVacancyCode(), row.getCompanyId(),
-                        row.getCompanyAddressId(), row.getDesignationId(),
-                        PayStructureType.valueOf(row.getVacancyType().name()), row.getStartDate(), row.getEndDate(),
-                        row.getShiftStartTime(), row.getShiftEndTime(), workers.getOrDefault(row.getId(), Set.of())))
-                .toList();
+        return running(vacancies.findPublishedEndingOnOrAfter(Objects.requireNonNull(date, "date")));
+    }
+
+    @Override
+    public List<RunningVacancy> findRunning(Collection<UUID> vacancyIds, LocalDate date) {
+        Objects.requireNonNull(date, "date");
+        List<UUID> ids = Objects.requireNonNull(vacancyIds, "vacancyIds").stream()
+                .filter(Objects::nonNull).distinct().toList();
+        List<VacancyRepository.RunningVacancyRow> rows = new ArrayList<>();
+        for (int from = 0; from < ids.size(); from += IN_LIST_CHUNK) {
+            rows.addAll(vacancies.findPublishedEndingOnOrAfterByIdIn(
+                    ids.subList(from, Math.min(from + IN_LIST_CHUNK, ids.size())), date));
+        }
+        if (ids.size() > IN_LIST_CHUNK) {
+            // Each chunk comes by code; the chunks together must too.
+            rows.sort(Comparator.comparing(VacancyRepository.RunningVacancyRow::getVacancyCode));
+        }
+        return running(rows);
     }
 
     @Override
@@ -72,6 +82,18 @@ class RunningVacancyLookupAdapter implements RunningVacancyLookup {
             }
         }
         return facts;
+    }
+
+    /** The running vacancies of these rows, in the rows' order, each with the workers of its active assignments. */
+    private List<RunningVacancy> running(List<VacancyRepository.RunningVacancyRow> rows) {
+        Map<UUID, Set<UUID>> workers = activeWorkersByVacancy(
+                rows.stream().map(VacancyRepository.RunningVacancyRow::getId).toList());
+        return rows.stream()
+                .map(row -> new RunningVacancy(row.getId(), row.getVacancyCode(), row.getCompanyId(),
+                        row.getCompanyAddressId(), row.getDesignationId(),
+                        PayStructureType.valueOf(row.getVacancyType().name()), row.getStartDate(), row.getEndDate(),
+                        row.getShiftStartTime(), row.getShiftEndTime(), workers.getOrDefault(row.getId(), Set.of())))
+                .toList();
     }
 
     /** The workers of the active assignments of these vacancies, by vacancy; a vacancy with none is left out. */
