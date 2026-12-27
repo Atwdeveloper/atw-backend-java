@@ -5,22 +5,22 @@
 **Goal:** build every payroll and attendance screen so it looks and behaves like the two clickable mockups, while
 every number, label and message comes from the API.
 
-**Backend version:** Flyway V88 (payroll redesign Phase 1, steps 1a to 1i, and Phase 2 steps 2a-1 to 2a-3, 2b and
-2d; V80
+**Backend version:** Flyway V90 (payroll redesign Phase 1, steps 1a to 1i, and Phase 2 steps 2a-1 to 2a-3, 2b, 2d
+and 2e; V80
 starts each backfilled pay terms period on the vacancy's first day, V81 adds the background jobs of step 1h-4 and the
 Billing day setting, V82 is step 1i: Salary money Pending and Released, V83 is step 2a-1: the correction engine, and
-V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly; V85 to V88 are below). Azure dev runs
+V84 is step 2a-2: attendance correction requests, the corrections list and the month-net anomaly; V85 to V90 are below). Azure dev runs
 the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) to step 2a-2 (V84) since 25 Dec 2026.
-Build against Azure dev; a local backend on V88 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
+Build against Azure dev; a local backend on V90 works too. **Step 2a-3** (V85: late-notice arrears, the late-notices
 view S5c, the corrections list's source) runs on Azure dev since 26 Dec 2026: build its parts against Azure dev too,
 or a local backend on V85. **Step 2b** (V86: the Fixed-mode month-end adjustment, no new screen) is built and tested
 (26 Dec 2026) and runs on Azure dev since 26 Dec 2026 (revision 0000085): build its parts against Azure dev too, or a
 local backend on V86. **Step 2d** (V87 and V88: the impact box of the statutory, Payroll Settings and minimum wage
 previews, the change notices to companies and their screen, and the minimum-wage date rules; P8) is built and tested
 26 Dec 2026 (V87, V88) and runs on Azure dev since 27 Dec 2026 (revision 0000087): build its parts against Azure dev
-too, or a local backend on V88. **Step 2e** (V89: Move to a newer version and Break a lock on the vacancy pay terms,
-their previews, a saved change and its cancel; P6) is built and tested 27 Dec 2026, not yet on Azure dev: build its
-parts against a local backend on V89, or wait for the deploy.
+too, or a local backend on V88. **Step 2e** (V89 and V90: Move to a newer version and Break a lock on the vacancy
+pay terms, their previews, a saved change and its cancel; P6) is on Azure dev since 27 Dec 2026, revision 0000089:
+build its parts against Azure dev too, or a local backend on V90.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -142,14 +142,14 @@ The `SHOTS` list near the end of each file is the full, current list.
 Every mockup screen, and every element inside a screen that isn't built yet, carries one badge: a green
 "Live on Azure dev" or an amber "Coming later (step)". The operations mockup v1.2 marks step 2a-2's parts with a
 blue "New in step 2a-2" instead: they are live on Azure dev too. The setup mockup v3.5 marks step 2e's parts (Move
-and Break a lock on Vacancy pay terms) with a blue "New in step 2e": built and tested 27 Dec 2026 (V89), not yet on
-Azure dev.
+and Break a lock on Vacancy pay terms) with a blue "New in step 2e": built and tested 27 Dec 2026 (V89), on Azure dev
+since 27 Dec 2026, revision 0000089.
 
 | Badge | Meaning | What you do |
 |---|---|---|
-| **Live on Azure dev** | Built in the backend (V88) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026, step 2a-3 (V85) and step 2b (V86) since 26 Dec 2026, and step 2d (V87, V88) since 27 Dec 2026 | Build it now |
+| **Live on Azure dev** | Built in the backend (V90) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026, step 2a-3 (V85) and step 2b (V86) since 26 Dec 2026, and step 2d (V87, V88) and step 2e (V89, V90) since 27 Dec 2026 | Build it now |
 | **New in step 2a-2** (blue, operations mockup only) | Built in step 2a-2 (V84) and running on Azure dev since 25 Dec 2026, like "Live on Azure dev": the badge only marks what is new | Build it now |
-| **New in step 2e** (blue, setup mockup only) | Built and tested in step 2e (V89) on 27 Dec 2026, not yet on Azure dev: "Move to a newer version…", "Break a lock…", their previews, the change view and its cancel on Vacancy pay terms (P6) | Build it now against a local backend on V89, or wait for the deploy: until then its endpoints answer 404 on Azure dev |
+| **New in step 2e** (blue, setup mockup only) | Built in step 2e (V89), on Azure dev since 27 Dec 2026, revision 0000089, like "Live on Azure dev": "Move to a newer version…", "Break a lock…", their previews, the change view and its cancel on Vacancy pay terms (P6). The badge only marks what is new | Build it now |
 | **Coming later (wallet)** | Paying Released pay into the worker's wallet, and recovering "to recover" amounts (the wallet isn't built) | Don't build it |
 | **Coming later (Phase 2)** | Payslip rounding lines, festival calendar, Cancellation Compensation charges. (The statutory impact counts and notices carry this badge too, but are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: P8) | Don't build it, except the step 2d parts (P8) |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
@@ -197,16 +197,15 @@ Azure dev.
   preview, the minimum wage form's late-notice option and its status rules, and a new read-only Change notices
   screen (all in P8). It adds no new permission code, but a change notice's detail needs `company.view` as well as
   `payroll.setup_view`, because it shows the company owners' emails (P8c).
-- Step 2e (pay terms changes of running vacancies, 27 Dec 2026) is built and tested 27 Dec 2026 (V89), not yet on
-  Azure dev (plan `docs/payroll-redesign-plan.md` D11 and §18 AW). The setup mockup v3.5 shows it on Vacancy pay
-  terms with the blue "New in step 2e" badge: "Move to a newer version…", "Break a lock…", their previews, the
-  change view and its cancel. So Move and Break a lock are no longer "Coming later". Where the mockup and this guide
-  differ, this guide wins (P6, "Differs from the mockup"). What it changes on screen: the pay terms periods get To,
-  Status and "View change", and the values get their company limits (P6); the two dialogs with their previews, which
-  reuse the impact box (P8a); the change view with its cancel (P6); one more sentence in the Activate message (P1);
-  and a fourth change notice source (P8c). It adds no permission code: the pay terms screen stays `vacancy.view`, and
-  every step 2e action, the change view included, is Super Admin only. Its 6 endpoints answer 404 on Azure dev until
-  V89 is deployed there.
+- Step 2e (pay terms changes of running vacancies, 27 Dec 2026) is built and tested 27 Dec 2026 (V89), on Azure dev
+  since 27 Dec 2026, revision 0000089 (plan `docs/payroll-redesign-plan.md` D11 and §18 AW). The setup mockup v3.5
+  shows it on Vacancy pay terms with the blue "New in step 2e" badge: "Move to a newer version…", "Break a lock…",
+  their previews, the change view and its cancel. So Move and Break a lock are no longer "Coming later". Where the
+  mockup and this guide differ, this guide wins (P6, "Differs from the mockup"). What it changes on screen: the pay
+  terms periods get To, Status and "View change", and the values get their company limits (P6); the two dialogs with
+  their previews, which reuse the impact box (P8a); the change view with its cancel (P6); one more sentence in the
+  Activate message (P1); and a fourth change notice source (P8c). It adds no permission code: the pay terms screen
+  stays `vacancy.view`, and every step 2e action, the change view included, is Super Admin only.
 
 ### 1.6 Mock-only: never copy these
 
@@ -706,7 +705,7 @@ the API sends no `message` (each one is named in section 5).
 | 401 | `UNAUTHENTICATED` | Missing or expired token | The existing refresh and login flow |
 | 403 | `ACCESS_DENIED` | No permission | Always "You do not have permission to perform this action". The service's own reason never reaches the browser, so explain Super-Admin-only choices in the UI yourself |
 | 404 | `RESOURCE_NOT_FOUND` | A record doesn't exist (the text names it) | `message`. Some 404s are a normal state (pay terms): see section 5. The month close read answers 200 since step 1i (S7) |
-| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026, and the one of step 2a-3 (S5c) since 26 Dec 2026. The three of step 2d (P8) are on Azure dev since 27 Dec 2026, revision 0000087. The six of step 2e (P6) are built and tested 27 Dec 2026, not yet on Azure dev: there they answer this 404 until V89 is deployed |
+| 404 | `NOT_FOUND` | "No such endpoint" | A wrong path or method: a frontend bug. Azure dev has every endpoint of this guide: most since the deploy of 24 Dec 2026, the two of step 1i (S7) and the four of step 2a-2 since 25 Dec 2026, and the one of step 2a-3 (S5c) since 26 Dec 2026. The three of step 2d (P8) are on Azure dev since 27 Dec 2026, revision 0000087. The six of step 2e (P6) are on Azure dev since 27 Dec 2026, revision 0000089 |
 | 409 | `CONFLICT` | A revision clash, a duplicate, a change made at the same time; since step 2a-2, a correction whose amounts changed after the preview its `fingerprint` came from; since step 2e, a pay terms change whose vacancy's pay terms changed while it was saving (`… Preview again.`) | `message`, then reload (3.7). For a correction: show `message` and preview again (S1, S2). For a pay terms change: show `message`, reload the pay terms and preview again (P6) |
 | 422 | `BUSINESS_RULE_VIOLATION` | A business rule refused the request | `message` plus the field errors |
 | 422 | `DAY_CREDITED`, `CHECK_IN_CLOSED`, `CHECK_OUT_CLOSED` | Attendance locks and windows | `message` as sent |
@@ -1131,10 +1130,10 @@ One generic form driven by `GET /form-rules?vacancyType=` (plan D25). Fields in 
   and its `text`. The API runs 9 sample rates; the mockup runs 3.
 - **Activate** (primary): disabled while `canActivate == false`. Sends `POST /{id}/draft/activate`
   `{effectiveFrom, note, expectedRevision}`, with `expectedRevision` = the check's `revision`.
-- On success: toast `message` and show `warnings[]`. Since step 2e (built and tested 27 Dec 2026, not yet on Azure
-  dev) the `message` reads, for example, `Daily v2 activated from 01-Jan-2027. Running vacancies keep their version.
-  Use Move to a newer version on a vacancy's pay terms to move them.` Azure dev sends it without the last sentence
-  until V89 is deployed. Show it as sent either way.
+- On success: toast `message` and show `warnings[]`. Since step 2e (on Azure dev since 27 Dec 2026, revision 0000089)
+  the `message` reads, for example, `Daily v2 activated from 01-Jan-2027. Running vacancies keep their version.
+  Use Move to a newer version on a vacancy's pay terms to move them.` A server before V89 sends it without the last
+  sentence. Show it as sent either way.
 - After a successful Activate you may offer a Super Admin a link that opens P6's Move dialog with scope `TYPE` and
   the new version, to move every running vacancy of the type **(recommendation)**. The mockup only points to
   Vacancy pay terms.
@@ -1654,7 +1653,7 @@ browser.
 
 **Badge:** Live on Azure dev (reading the pay terms). **New in step 2e** (blue in the setup mockup v3.5): "Move to a
 newer version…", "Break a lock…", their previews, a saved change and its cancel are built and tested 27 Dec 2026
-(V89), not yet on Azure dev: build them against a local backend on V89, or wait for the deploy.
+(V89), on Azure dev since 27 Dec 2026, revision 0000089: build them against Azure dev too.
 **Route:** `/admin/vacancies/[vacancyId]/pay-terms` (new), opened from a "Pay terms" button in the vacancy view
 (`VacancyViewModal`) **(recommendation)**.
 **Permissions:** reading `vacancy.view`. Every step 2e call (both previews, both saves, a saved change and its
@@ -1894,9 +1893,9 @@ Each text as sent: a field error under its input, one without a field in the red
   `notes[]` come from the API.
 - The mockup works out each period's To and Status from its own dates; the app shows `effectiveTo` and `status` as
   sent.
-- A server before V89 (Azure dev until the deploy) leaves out `effectiveTo`, `status`, `changeId`, the limits and
-  `breakable`: show "—" for a missing field rather than an error **(recommendation)**. The old way to show the
-  limits (reading the version's `limitsText`, which needs `payroll.setup_view`) is no longer needed from V89.
+- A server before V89 leaves out `effectiveTo`, `status`, `changeId`, the limits and `breakable`: show "—" for a
+  missing field rather than an error **(recommendation)**. The old way to show the limits (reading the version's
+  `limitsText`, which needs `payroll.setup_view`) is no longer needed from V89.
 
 #### Known limits (step 2e)
 
@@ -1996,7 +1995,7 @@ and rupee rounding per row.
 design kit (section 2). Azure dev serves all of it: build against Azure dev, or a local backend on V88.
 **Parts:** P8a the impact box, shown by the statutory preview (P2), the Payroll Settings preview (P4) and the minimum
 wage preview; P8b the minimum wage form and list (a masterdata screen); P8c the Change notices screen (new). Since
-step 2e (built and tested 27 Dec 2026, not yet on Azure dev) the Move and Break a lock previews of the vacancy pay
+step 2e (on Azure dev since 27 Dec 2026, revision 0000089) the Move and Break a lock previews of the vacancy pay
 terms show the impact box too, and their saves and cancels send change notices (P6).
 **Permissions:** the impact box follows its preview (P2 and P4: Super Admin; the minimum wage preview:
 `minimum_wage.create`, and a Super Admin for a late notice). Change notices: the list `payroll.setup_view`; a notice's
@@ -3532,8 +3531,8 @@ The statutory impact counts and notices to companies (P2) left this list: they a
 27 Dec 2026, revision 0000087 (P8).
 
 Pay terms "Move to a newer version…" and "Break a lock…" (P6) left this list too: they are built and tested in step
-2e on 27 Dec 2026 (V89), not yet on Azure dev. Build them against a local backend on V89, or wait for the deploy.
-Only setting Festival Pay per vacancy waits, for the festival calendar.
+2e on 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089. Only setting Festival Pay per vacancy
+waits, for the festival calendar.
 
 ---
 
@@ -3598,7 +3597,7 @@ Build the workaround until each one is decided.
 | # | Question | Workaround now |
 |---|---|---|
 | 1 | Festival Pay is an editable pay option in the API, but its festival days come only with the festival calendar (Phase 2). Show it or hide it on the vacancy form? | **Decided 23 Dec: hide it.** The plan sets the festival multiplier per festival in the company's festival calendar (plan §16 Phase 2), so leave it out of `payValues` (the server uses the default) |
-| 2 | The Activate toast told admins to use "Vacancy pay terms → Move", but Move is Phase 2 | **Resolved 23 Dec:** the message ended "Running vacancies keep their version." Since step 2e (built and tested 27 Dec 2026, not yet on Azure dev) Move is built, and the message ends "Running vacancies keep their version. Use Move to a newer version on a vacancy's pay terms to move them." (P1, P6). Show it as sent |
+| 2 | The Activate toast told admins to use "Vacancy pay terms → Move", but Move is Phase 2 | **Resolved 23 Dec:** the message ended "Running vacancies keep their version." Since step 2e (on Azure dev since 27 Dec 2026, revision 0000089) Move is built, and the message ends "Running vacancies keep their version. Use Move to a newer version on a vacancy's pay terms to move them." (P1, P6). Show it as sent |
 | 3 | Show `companyStatutory` on the admin payslip? | **Decided 24 Dec: show it** in a separate "for information" block, as the setup mockup v3.5 does (it is never part of the worker's totals) |
 | 4 | Worker and company names on the credits list | Resolve each distinct id once per page (`useEntityNames`) |
 | 5 | `credited` and a face-verified check-out flag on the approvals queue item | Keep Approve and Reject; show the 422 text |

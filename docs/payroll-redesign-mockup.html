@@ -117,7 +117,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
     <div class="navfoot small muted">SA = only Super Admin can change it.
       <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
-      <div style="margin-top:4px"><span class="badge b-blue">New in step 2e</span> built and tested 27 Dec 2026 (Flyway V89), not yet on Azure dev: build it against a local backend on V89, or wait for the deploy.</div>
+      <div style="margin-top:4px"><span class="badge b-blue">New in step 2e</span> built in step 2e (Flyway V89) and on Azure dev since 27 Dec 2026, revision 0000089, like the green parts: the blue badge only marks what is new.</div>
       <div style="margin-top:12px"><b>Companion mockup</b><br><a href="payroll-operations-mockup.html">Attendance and payroll operations →</a><br>Approvals, the attendance day, credits, Retry now, month close and reports.</div>
       <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v3.5</a></div>
     </div>
@@ -132,7 +132,7 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 /* =====================================================================================
    ATW payroll redesign: clickable mockup (v3.5, 27 Dec 2026: matches what is built up to step 1i; v3.5 adds step 2e). Example numbers only.
    v3.4: every screen carries "Live on Azure dev", and every designed but not built element "Coming later (step)".
-   v3.5: step 2e's Move and Break a lock on Vacancy pay terms, marked "New in step 2e" (built and tested 27 Dec 2026, not yet on Azure dev).
+   v3.5: step 2e's Move and Break a lock on Vacancy pay terms, marked "New in step 2e" (on Azure dev since 27 Dec 2026, revision 0000089).
    Codes, setting keys, value shapes and messages are the server's. The engine below only makes the example numbers:
    in the app every figure comes from the API, and the browser never works out money (see docs/payroll-ui-guide.md).
    The calculation (calc) follows the plan's engine steps (plan §5) so that the spec's
@@ -168,7 +168,7 @@ const nid = p => (p || 'id') + (seq++);
    "Coming later (step)" = designed, not built: there is no API for it, so the app shows no button for it. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
-/* "New in step 2e" (blue) = built and tested 27 Dec 2026 (Flyway V89), not yet on Azure dev: the pay terms changes. */
+/* "New in step 2e" (blue) = on Azure dev since 27 Dec 2026 (Flyway V89, revision 0000089): the pay terms changes. */
 const NEW2E = '<span class="badge b-blue">New in step 2e</span>';
 /* The permission and the calls behind a screen, for the frontend developer (paths under /api/v1/admin). */
 const devNote = (perm, calls) => '<div class="devnote">' + perm + ' · API: ' + calls.map(c => '<code>' + esc(c) + '</code>').join(' · ') + '</div>';
@@ -2118,7 +2118,7 @@ function updateVac() {
    Structure's default values: changedBy is System, reason is empty and quoteSnapshot is {"backfilled": true}.
    V80 moved that period's start to the vacancy's first day (the earliest of its start date, its first attendance
    day and its publish day), so it can start before publishedAt.
-   Step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev): a Super Admin moves running vacancies to a newer
+   Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089): a Super Admin moves running vacancies to a newer
    active version (MOVE) or sets company values of one vacancy inside its version's limits (LOCK_BREAK), from tomorrow
    or later. Each change adds a period after the latest one; a saved change can be cancelled before its date. */
 const CHANGE_KIND = {PUBLISH: 'Published', MOVE: 'Moved', LOCK_BREAK: 'Lock break'};
@@ -2500,7 +2500,7 @@ function openWhatsNew() {
     ['Payslip', 'An admin screen per payroll month: the API’s month figures (each rounded up to the paisa), one “Net to wallet” line, the company’s statutory for information and the credits list. Rupee rounding comes in Phase 2.'],
     ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.'],
     ['Step 1i (24 Dec)', 'Billing day is now a whole number from 2 to 7 (was 2 to 28), and its usedFor says that day also releases last month’s Salary pay and that a month can be fully closed from it. The payslip’s credits have the new statuses (<code>PENDING</code>, <code>RELEASED</code>) and two new totals, <code>totalPendingNet</code> and <code>totalReleasedNet</code>. Releasing a month (month close) is in the companion mockup.']];
-  openModal('<h3>What changed in v3.5 (27 Dec 2026)</h3><p class="desc">v3.5 adds step 2e (Flyway V89; built and tested 27 Dec 2026, not yet on Azure dev), marked <span class="badge b-blue">New in step 2e</span>: the first row. The other rows are what v3.4 changed (23–24 Dec 2026): v3.3 showed the design, v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec, and step 1i (Billing day 2 to 7, the payslip’s Pending and Released) the same day.</p><table id="m_whatsnew"><tbody>' +
+  openModal('<h3>What changed in v3.5 (27 Dec 2026)</h3><p class="desc">v3.5 adds step 2e (Flyway V89; on Azure dev since 27 Dec 2026, revision 0000089), marked <span class="badge b-blue">New in step 2e</span>: the first row. The other rows are what v3.4 changed (23–24 Dec 2026): v3.3 showed the design, v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec, and step 1i (Billing day 2 to 7, the payslip’s Pending and Released) the same day.</p><table id="m_whatsnew"><tbody>' +
     items.map(x => '<tr><td style="white-space:nowrap;vertical-align:top"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>').join('') + '</tbody></table><div class="foot"><button class="btn primary" data-act="mclose">Close</button></div>');
 }
 

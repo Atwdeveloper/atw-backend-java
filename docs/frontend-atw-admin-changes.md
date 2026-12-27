@@ -16,7 +16,7 @@ its new view has no mockup yet. Step 2b, the Fixed-mode month-end adjustment (Fl
 tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. Step 2d, impact previews, change notices and the
 minimum-wage date rules (Flyway V87 and V88, section 1.8), is built and tested 26 Dec 2026, on Azure dev since 27 Dec
 2026, revision 0000087; it has no mockup yet. Step 2e, moving running vacancies to a newer Pay Structure version and
-breaking a lock (Flyway V89, section 1.9), is built and tested 27 Dec 2026, not yet on Azure dev; the setup mockup
+breaking a lock (Flyway V89, section 1.9), is on Azure dev since 27 Dec 2026, revision 0000089; the setup mockup
 v3.5 shows it on the `terms` screen, with a blue "New in step 2e" badge.
 
 Read this list together with:
@@ -90,9 +90,8 @@ vacancy type rules, which sit inside `vac`); in this list, P0, P1 and P2 are **p
   minimum wage rules under the current minimum wage screen: since its deploy, that screen gets 422 for a rate dated
   today or earlier, for switching a rate back on and for switching off a rate that has started. Ship P1-17 soon
   (section 1.8).
-- Step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev) breaks nothing, but its screens (P1-19) call six
-  endpoints that answer 404 on Azure dev until V89 is deployed there: build them against a local backend on V89 and
-  release them after that deploy (section 1.9).
+- Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) breaks nothing. Its screens (P1-19) call six
+  endpoints, which Azure dev has served since that deploy, so release them as soon as they are ready (section 1.9).
 
 ### 1.2 Rules for every change
 
@@ -329,7 +328,7 @@ vacancy, or every running vacancy of a type, on a newer ACTIVE Pay Structure ver
 break** changes 1 to 20 company values of one vacancy from a future date, on its own version and inside that version's
 limits. Each has a preview, and a saved change can be cancelled before its date. `docs/frontend-api-changes.md` §1.13
 has every field, rule and server text.
-**Built and tested 27 Dec 2026 (V89), not yet on Azure dev.** **Nothing is removed or renamed, and no current screen
+**On Azure dev since 27 Dec 2026 (V89, revision 0000089).** **Nothing is removed or renamed, and no current screen
 breaks**: the pay terms answer only gains fields, and the Activate message gains a sentence. The label maps need the
 new codes (P0-4).
 
@@ -354,14 +353,12 @@ new codes (P0-4).
 | Vacancy pay terms | Each period's `status` badge and its last day (`effectiveTo`); MOVE and LOCK_BREAK periods with their reason and who saved them. For a Super Admin: "Move to a newer version" and "Break a lock", each with a preview dialog and a Save that needs a reason, and a link from a period's `changeId` to the saved change | P1-8, P1-19 |
 | Payroll Setup: Pay Structures | For a Super Admin, after Activate: move every running vacancy of the type to the version just activated (scope `TYPE`), with the same preview (a recommendation for the place) | P1-5, P1-19 |
 | Saved pay terms change (new dialog; mockup `?shot=terms-change`) | `GET /admin/payroll/vacancies/pay-terms/changes/{changeId}`: what was saved, by whom, for which vacancies, and what was skipped; "Cancel" before its date, with a reason. There is no list of changes | P1-19 |
-| Change notices | The rows and the filter gain `sourceKind` `VACANCY_PAY_CHANGE` once V89 is deployed | P1-18 |
+| Change notices | The rows and the filter gain `sourceKind` `VACANCY_PAY_CHANGE` | P1-18 |
 
 V89 adds two tables and a column, and changes no existing row: every existing pay terms period stays a PUBLISH period.
-**V89 is not yet on Azure dev**: until it is deployed there, the six endpoints answer 404 and the pay terms answer has
-none of the new fields, so build these screens against a local backend on V89 and release them after that deploy. Once
-V89 is on Azure dev, the emails are real (ZeptoMail): every move or lock break saved there, and every cancel, emails
-the owners of the test companies whose vacancies it changes. Make such changes there only when that is meant, and
-check the change-notices list for who was told.
+**V89 is on Azure dev since 27 Dec 2026, revision 0000089, so the emails there are real** (ZeptoMail): every move or
+lock break saved there, and every cancel, emails the owners of the test companies whose vacancies it changes. Make
+such changes there only when that is meant, and check the change-notices list for who was told.
 
 ---
 
@@ -403,7 +400,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-16 | Late notices / arrears (step 2a-3) | a new tab next to the corrections list, `api/payrollAPI.js` | no mockup yet | [ ] |
 | P1-17 | Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d; **breaks at its deploy**) | the existing minimum wage pages and their API wrappers (not analysed at `8a28662`) | no mockup yet | [ ] |
 | P1-18 | Change notices: list and detail (step 2d), with step 2e's `VACANCY_PAY_CHANGE` notices | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
-| P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; built and tested 27 Dec 2026, not yet on Azure dev) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
+| P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; on Azure dev since 27 Dec 2026, revision 0000089) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -606,9 +603,9 @@ export const getAttendanceHistoryAPI = (attendanceId) => javaApi.get(`${BASE}/${
   (`STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`), `noticeKind` (`CHANGE`, `REMINDER`, `WITHDRAWN`) and
   `status` (`PENDING`, `DONE`; section 1.8). They are used only by the new change-notices screen (P1-18), so nothing
   existing breaks; add them before that screen.
-- **Step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev)** adds `VACANCY_PAY_CHANGE` to the change
+- **Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089)** adds `VACANCY_PAY_CHANGE` to the change
   notice's `sourceKind`, the `changeKind` values `MOVE` and `LOCK_BREAK` on pay terms periods, and the codes of the
-  move and lock break screens (section 1.9). Once V89 is deployed, the change-notices list (P1-18) gets
+  move and lock break screens (section 1.9). Since the V89 deploy, the change-notices list (P1-18) gets
   `VACANCY_PAY_CHANGE` rows, which show blank, or throw in the filter, until the map has them; the other codes are
   used only by P1-8 and P1-19.
 
@@ -1253,8 +1250,8 @@ prepares the ground is named where there is one.
   - The confirmation copy (:115) lists checks that the quote now reports as `blocks`.
   - After success, show `warnings` (:129-135).
   - Several blocks come back as one 422 with field-less entries, which needs P0-1.
-- **"Move to a newer version" and "Break a lock"** are P1-19 (step 2e, Super Admin only; built and tested 27 Dec 2026,
-  not yet on Azure dev): release them once V89 is on Azure dev.
+- **"Move to a newer version" and "Break a lock"** are P1-19 (step 2e, Super Admin only; on Azure dev since 27 Dec
+  2026, revision 0000089), so they can be released as soon as they are ready.
 
 ### P1-9. Payroll credits: new columns, filters and detail
 
@@ -1634,7 +1631,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
   - `getPayrollChangeNoticeAPI(id)`: `GET /admin/payroll/change-notices/{id}`.
 - **Filters:** `sourceKind` and `noticeKind` (P0-4's maps). Sort by `createdAt` (the default, newest first),
   `effectiveFrom`, `completedAt` or `title`; any other key gives 400.
-- **Since step 2e** (section 1.9; built and tested 27 Dec 2026, not yet on Azure dev), `sourceKind` has a fourth
+- **Since step 2e** (section 1.9; on Azure dev since 27 Dec 2026, revision 0000089), `sourceKind` has a fourth
   value, `VACANCY_PAY_CHANGE`: a Super Admin's pay terms change (a move or a lock break). Its `title` is "Pay terms
   change: Daily Pay Structure version 3" for a move, or "Pay terms change: VAC0000123" for a lock break, and its
   `sourceId` is the change's id: for a Super Admin, link the row to the saved change (P1-19). Its notices are never
@@ -1666,8 +1663,8 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 
 - **API:** `docs/frontend-api-changes.md` §1.13. **UI guide:** "P6. Vacancy pay terms (`terms`)". **Mockup:** `terms`
   in the setup mockup v3.5, badge "New in step 2e" (`?shot=terms-move-preview`, `?shot=terms-change`); it differs
-  from the server in a few points (section 1.9). Built and tested 27 Dec 2026 (V89), not yet on Azure dev: release it
-  once V89 is on Azure dev.
+  from the server in a few points (section 1.9). On Azure dev since 27 Dec 2026 (V89, revision 0000089), so it can
+  be released as soon as it is ready.
 - **Builds on:** P1-8 (the pay terms page), P1-5 (Pay Structures, for the type move), P0-1 (the 422 lists) and P0-4
   (the label maps).
 - **Who:** a Super Admin only, for every button and dialog below (section 6.3). Everyone else sees the pay terms
@@ -1961,8 +1958,8 @@ Step 2d took the statutory impact counts (companies, vacancies, workers) and the
 and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (section 1.8, P1-5, P1-17, P1-18). The setup mockup still
 marks them "Coming later (Phase 2)".
 Step 2e took "Move to a newer version" and "Break a lock" on the vacancy pay terms off it: built and tested 27 Dec
-2026 (V89), not yet on Azure dev (section 1.9, P1-19). The setup mockup v3.5 shows them with a blue "New in step 2e"
-badge.
+2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (section 1.9, P1-19). The setup mockup v3.5 shows them
+with a blue "New in step 2e" badge.
 
 ---
 
@@ -1986,7 +1983,7 @@ close in the wrong state answering 500 was fixed by step 1i: P1-11.)
 |---|---|---|
 | A: shared code and attendance | P0-1, P0-4, P0-2, P0-3, P0-5, P0-6, then P1-1 to P1-4, then P1-13 (step 2a-2) | Merge **P0-1 first**: everyone shows errors through it. Do all of P0-4 in one early PR, because `engineMeta.js`, `api/attendanceAPI.js` and `api/payrollAPI.js` are shared |
 | B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3), then the step 2b parts of P1-9 and P1-12 | Needs P0-4 for the credit types |
-| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen), then P1-19 (step 2e) | Needs P0-1 for the publish and save errors. Ship P1-17 soon: the V87 deploy of 27 Dec 2026 broke the current minimum wage screen. Release P1-19 once V89 is on Azure dev; D adds its type move on Pay Structures |
+| C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen), then P1-19 (step 2e) | Needs P0-1 for the publish and save errors. Ship P1-17 soon: the V87 deploy of 27 Dec 2026 broke the current minimum wage screen. V89 is on Azure dev (27 Dec 2026, revision 0000089), so P1-19 can be released; D adds its type move on Pay Structures |
 | D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5 (with step 2d's impact box), then P1-18 (step 2d), then the type move of P1-19 on Pay Structures (step 2e), then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists, and P0-4 for the change-notice codes |
 
 **Release order:** ship all P0 items together, with the deploy or after it. The minimum Approvals queue of P0-2
