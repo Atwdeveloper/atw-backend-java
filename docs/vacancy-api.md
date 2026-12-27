@@ -350,7 +350,7 @@ Returned by **five** different endpoints in §5.1 (list, get, create, update, pu
 startsAfterHours}`; a component left out gets its Pay Structure default. The values payroll actually uses
 after publish (all of them, defaults included, with the version and the quote) are the vacancy's **pay
 terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). Since payroll
-redesign step 2e (built and tested 27 Dec 2026, not yet on Azure dev) a Super Admin can change a published
+redesign step 2e (on Azure dev since 27 Dec 2026, revision 0000089) a Super Admin can change a published
 vacancy's pay terms from a date tomorrow or later, by moving it to a newer Pay Structure version or breaking its
 lock on some values (`docs/payroll-api.md` §6.12.1): payroll adds a later pay terms period, and `payValues` stays as
 it was published. The vacancy keeps no cost snapshot of its own any more. `warnings` is transient and

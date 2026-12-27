@@ -40,8 +40,8 @@ late government notice (built and tested 26 Dec 2026 (V87, V88), on Azure dev si
 **Step 2e (27 Dec 2026)** gives Super Admins two tools for the locked pay terms of running vacancies: move one
 vacancy, or every running vacancy of a type, to a newer Pay Structure version, or break one vacancy's lock to set some
 of its company values, from a date tomorrow or later, each with a preview, and cancel a saved change before its date;
-the owners of the affected companies get the change-notice emails (§6.12.1; `V89`; built and tested 27 Dec 2026, not
-yet on Azure dev). Read the "Changes in step 2e", "Changes in step
+the owners of the affected companies get the change-notice emails (§6.12.1; `V89`; built and tested 27 Dec 2026, on
+Azure dev since 27 Dec 2026, revision 0000089). Read the "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
 in step 1g" and "Breaking changes in step 1f" boxes below first.
@@ -52,8 +52,8 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   same day; step 1i, migration `V82`, step 2a-1's correction engine, migration `V83`, and step 2a-2, migration
   `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026; step 2b, migration `V86`, is built
   and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; step 2d is
-  built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087; step 2e, migration
-  `V89`, is built and tested 27 Dec 2026, not yet on Azure dev).
+  built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087; step 2e, migrations
+  `V89` and `V90`, is on Azure dev since 27 Dec 2026, revision 0000089).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -66,7 +66,7 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > ## Changes in step 2e (27 Dec 2026)
 >
 > Pay terms changes of running vacancies: the move tool and the lock break (plan `docs/payroll-redesign-plan.md` D11
-> and §18 AW; migration `V89`). **Built and tested 27 Dec 2026, not yet on Azure dev.** Six endpoints are new, all
+> and §18 AW; migration `V89`). **On Azure dev since 27 Dec 2026, revision 0000089.** Six endpoints are new, all
 > Super Admin only, so the admin API grows from 276 to 282 operations: the move and its preview,
 > `POST /api/v1/admin/payroll/vacancies/pay-terms/move` and `POST /api/v1/admin/payroll/vacancies/pay-terms/move/preview`;
 > the lock break and its preview, `POST /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms/break-lock` and
@@ -75,9 +75,9 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > `POST /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}/cancel`. No endpoint was removed or renamed, no
 > request body changed and no permission code is new. One response gains fields (item 6), the change notices gain a
 > source kind (item 7) and the Pay Structure activation message gains a sentence (item 8). The setup mockup v3.5
-> shows the screens (Vacancy pay terms, badge "New in step 2e"). Once step 2e is deployed, saving or cancelling a
-> change on Azure dev emails the owners of the test companies whose vacancies it changes, like step 2d's notices
-> (unless the change-notice switch is off, §6.15 item 8).
+> shows the screens (Vacancy pay terms, badge "New in step 2e"). **Since 27 Dec 2026 the emails on Azure dev are
+> real** (ZeptoMail): saving or cancelling a change there emails the owners of the test companies whose vacancies it
+> changes, like step 2d's notices (unless the change-notice switch is off, §6.15 item 8).
 >
 > 1. **Move to a newer version** (D11, AW-1): one running vacancy (`scope: VACANCY`), or every running vacancy of a
 >    type (`scope: TYPE`), moves to a newer `ACTIVE` version of its type's Pay Structure from a date. The company's
@@ -4209,8 +4209,9 @@ period it used (`versions.vacancyPayStructureId`, §6.1).
 #### 6.12.1 Pay terms changes of running vacancies (step 2e)
 
 > **New in step 2e** (plan `docs/payroll-redesign-plan.md` D11 and §18 AW-1 to AW-4; migration `V89`). **Built and
-> tested 27 Dec 2026, not yet on Azure dev.** The setup mockup v3.5 shows it on Vacancy pay terms (badge "New in step
-> 2e"; `?shot=terms-move-preview`, `?shot=terms-change`), and `payroll-ui-guide.md` P6 maps it to these endpoints.
+> tested 27 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000089.** The setup mockup v3.5 shows it on Vacancy
+> pay terms (badge "New in step 2e"; `?shot=terms-move-preview`, `?shot=terms-change`), and `payroll-ui-guide.md` P6
+> maps it to these endpoints.
 
 Publishing locks a vacancy's pay terms (above). A **Super Admin** can then change the lock of a **running** vacancy
 (published, and not ending before the change's date), from a date tomorrow or later, in two ways:
@@ -5164,10 +5165,10 @@ Errors: none of its own; `401`/`403` as for every admin endpoint (§1).
 **New in step 2d** (plan `docs/payroll-redesign-plan.md` §18 AV-1, AV-2, AV-6, AV-7, AV-13 to AV-15, AV-19; `V88`;
 built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087). `AdminPayrollChangeNoticeController` (Swagger tag
 "Payroll - Change notices") lists the emails that tell company owners about a statutory, Payroll Settings or minimum
-wage change that affects their running vacancies, and who was told. Since step 2e (built and tested 27 Dec 2026, not
-yet on Azure dev) it also lists those about a Super Admin's pay terms change of running vacancies (§6.12.1; see "A
-pay terms change of running vacancies" below). It only reads: payroll sends the notices itself, and no endpoint
-sends, repeats or stops one. The screen has no mockup yet.
+wage change that affects their running vacancies, and who was told. Since step 2e (built and tested 27 Dec 2026, on
+Azure dev since 27 Dec 2026, revision 0000089) it also lists those about a Super Admin's pay terms change of running
+vacancies (§6.12.1; see "A pay terms change of running vacancies" below). It only reads: payroll sends the notices
+itself, and no endpoint sends, repeats or stops one. The screen has no mockup yet.
 
 **How change notices work** (the flow behind this list):
 
@@ -5259,7 +5260,7 @@ sends, repeats or stops one. The screen has no mockup yet.
    it back on sends nothing for it. The test profile sets it `false`; only the change-notice tests switch it on.
 
 **A pay terms change of running vacancies** (`sourceKind` `VACANCY_PAY_CHANGE`, `sourceId` the change's id; since
-step 2e, built and tested 27 Dec 2026, not yet on Azure dev; plan §18 AW-3) goes through the same flow: one notice per
+step 2e, on Azure dev since 27 Dec 2026, revision 0000089; plan §18 AW-3) goes through the same flow: one notice per
 change, one email per company.
 
 - **Who:** the companies of the vacancies the change gave a new period (its `details.changed`, §6.12.6) that run on

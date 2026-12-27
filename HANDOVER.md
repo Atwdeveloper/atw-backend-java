@@ -269,7 +269,7 @@ running Azure app, not just assumed, the same way the face-recognition table abo
 > most once per India date, like the nightly job, and runs only while both `JOBS_ENABLED` and
 > `ATW_CHANGE_NOTICES_ENABLED` are on.
 >
-> Step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev) adds no setting: **no new env var is
+> Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) adds no setting: **no new env var is
 > required for step 2e** either. Its change notices use the three settings of step 2d above, and the
 > replica size it sets is not an env var (§4b).
 
@@ -385,13 +385,14 @@ both up automatically and updates the Container App. To confirm before/without a
 `az containerapp show --name <app> --resource-group <rg> --query
 "properties.template.containers[0].env"` lists the env vars the app actually has right now.
 
-**The replica size (CPU and memory)** is set by the deploy workflow since step 2e (built and tested 27 Dec
-2026, not yet on Azure dev), never in the Portal: `.github/workflows/deploy-backend.yml` gives the deploy
+**The replica size (CPU and memory)** is set by the deploy workflow since step 2e (on Azure dev since 27 Dec
+2026, revision 0000089), never in the Portal: `.github/workflows/deploy-backend.yml` gives the deploy
 action `cpu: '0.5'` and `memory: '1.0Gi'`, which it sets with the new image on every run, so a size changed
 by hand in the Portal is overwritten at the next deploy. To change it, edit those two lines through a PR,
 both together (on the Consumption plan the memory is twice the vCPU). `az containerapp show --name <app>
---resource-group <rg> --query "properties.template.containers[0].resources"` shows the current size. Why
-it changed: "Deploying V89 and rolling back past it" (§11).
+--resource-group <rg> --query "properties.template.containers[0].resources"` shows the current size. On
+Azure dev it is 0.5 vCPU and 1 GiB since revision 0000089 (0.25 vCPU and 0.5 GiB until revision 0000088).
+Why it changed: "Deploying V89 and rolling back past it" (§11).
 
 ---
 
@@ -671,7 +672,7 @@ tables and an email template, and change no data, so the previous version keeps 
 revisions switch over, and the V86 image starts on them after a rollback ("Deploying V87/V88 and rolling
 back past them" below).
 
-Since payroll redesign step 2e (migration V89; built and tested 27 Dec 2026, not yet on Azure dev) there
+Since payroll redesign step 2e (migration V89; on Azure dev since 27 Dec 2026, revision 0000089) there
 is no new timer or listener, but 2d's change notices also tell companies about a Super Admin's **pay terms
 change of running vacancies** (a move to a newer Pay Structure version, or a lock break): the listeners
 `payroll.change-notice.saved` and `payroll.change-notice.withdrawn` email the owners when such a change is
@@ -679,8 +680,8 @@ saved or cancelled, and the reminder job (last row below) reminds them ("Pay ter
 vacancies" below). V89 only adds two tables and a nullable column, and widens one CHECK; it changes no
 data, so the previous version keeps working while the revisions switch over. But the V88 image can't read
 a notice, or deliver a change-notice event, about a step 2e change, so roll forward rather than back once
-one is saved ("Deploying V89 and rolling back past it" below). The same deploy makes each replica bigger
-(0.5 vCPU and 1.0 GiB, set by the deploy workflow, §4b).
+one is saved ("Deploying V89 and rolling back past it" below). The same deploy made each replica bigger
+(0.5 vCPU and 1.0 GiB since revision 0000089, set by the deploy workflow, §4b).
 
 | Job (`job_name`) | When (default) | What it does |
 |---|---|---|
@@ -688,7 +689,7 @@ one is saved ("Deploying V89 and rolling back past it" below). The same deploy m
 | `attendance.nightly` | 01:00. The 02:00–06:00 ticks run it only after a night that failed or found no app copy running | Six steps, in this order: (1) leave applications nobody answered, dated yesterday or earlier, become silently approved; (2) on billing day, the billing-day approvals (next row); (3) the payroll walk, the same as the admin's "Retry now" button (`POST /api/v1/admin/payroll/credits/sweep`): missed days and absences, Salary week-offs, a leaver's Salary pay released at exit, trials, crediting what is left, settling, and *(since step 2b, V86; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day ("The Fixed month-end adjustment" below); (4) *(since step 1i, V82)* the Salary release: from billing day on, last month is released (its earnings closed and its Salary pay turned from Pending to Released) for every company that hasn't released it, and so is any older month still holding Pending pay (details below); (5) *(since step 2a-2, V84)* the month-net re-check: every open `MONTH_NET_NEGATIVE` anomaly, and every worker-month with a credit created or changed (a trial's release) in the last 2 days, is checked again, so a worker's payroll month whose net pay is below zero is flagged and one back at zero or more is resolved ("The month-net check" below); (6) *(since step 2a-3, V85; on Azure dev since 26 Dec 2026)* the late-notice arrears: a pass for every live late notice payroll hasn't finished with, last so a long run never delays the Salary release ("Late-notice arrears" below). **Each step runs even when an earlier one fails** (since step 1i): the failed step shows as `<step>: failed (<message>)` in the summary and logs its error, and the night is then saved as `FAILED`, so the 02:00–06:00 ticks run all six steps again (every step is safe to repeat). It never fully closes a payroll month. |
 | `attendance.billing-day-approvals` | Inside the nightly job, once a month: the first night on or after Billing day (a Payroll Setting, 5 by default) | Approves every attendance request still pending on a day before the 1st of the current month, except correction requests (end of this row), saved as `SYSTEM_APPROVED` ("System" as the decider). A missed night is caught up the next night. If any request fails unexpectedly, the month is not marked done: the next night approves the ones still pending, until none fails. Requests that keep failing until the month ends are approved on the next month's billing day (a month late, not lost). A request that could no longer be approved (decided meanwhile, or its day already credited) is skipped, which is not a failure. Correction requests (subject `CORRECTION`, since step 2a-2, V84) are never on its list, and the database refuses a system approval of one (`chk_attendance_approval_correction_not_system`): they wait for a second admin and show as overdue in the approvals queue. |
 | `outbox.maintenance` | Every 15 minutes | Looks after the `event_publication` table (the "outbox": every event the app handles after a save, such as a day's credit, an email or a KYC result). It marks an event still unfinished 1 hour after it was sent or last retried as failed, retries failed events (15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours; at most 100 per run), moves an event that failed 8 times to `event_publication_dead_letter`, and deletes finished events older than 7 days. Details: "How the outbox job works" below. |
-| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. *(Since step 2e, V89; built and tested 27 Dec 2026, not yet on Azure dev)* a Super Admin's pay terms change of running vacancies (a move or a lock break) gets its reminder the same way ("Pay terms changes of running vacancies" below). A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
+| `payroll.change-notice-reminders` | 09:00 every day *(since step 2d, V87/V88; built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087)* | Sends the reminders of payroll changes that start soon. A statutory change, Payroll Setting change or minimum wage that starts in the next 3 days (`ATW_CHANGE_NOTICE_REMINDER_DAYS`), and whose own notice went out when it was saved, gets one `REMINDER` notice: the job works out again which companies the change touches that day and emails each one's owner once. None for a late government notice, a change saved inside those 3 days (it was just announced) or a change withdrawn meanwhile. *(Since step 2e, V89; on Azure dev since 27 Dec 2026, revision 0000089)* a Super Admin's pay terms change of running vacancies (a move or a lock break) gets its reminder the same way ("Pay terms changes of running vacancies" below). A missed day is caught up the next day while the change is still ahead, and so is a reminder that failed for a company; each run first closes the reminders left unfinished whose change has started (`Closed: the change started before the reminder finished.`). Its summary reads, for example, `2 change(s) due a reminder: 2 reminded (5 email(s) queued), 0 skipped, 0 failed; 0 unfinished reminder(s) closed because their change has started`. It runs only while both `JOBS_ENABLED` and `ATW_CHANGE_NOTICES_ENABLED` are on. Settings: `JOB_CHANGE_NOTICE_REMINDERS_CRON`, `ATW_CHANGE_NOTICE_REMINDER_DAYS` and `ATW_CHANGE_NOTICES_ENABLED` (§3). Details: "Change notices to companies" below. |
 
 Before 24 Dec, a failed event was retried only when the app restarted. That restart resend is now
 off (`EVENTS_REPUBLISH_ON_RESTART`, §3): the outbox job retries instead. So an event that was being
@@ -1089,7 +1090,7 @@ gets an email, and every email is recorded per company (plan `docs/payroll-redes
 Nobody presses anything: the emails go out by themselves after the change is saved, through the email
 outbox like every other email, and a failed email never undoes the change.
 
-*Since step 2e (V89; built and tested 27 Dec 2026, not yet on Azure dev), a Super Admin's pay terms change
+*Since step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089), a Super Admin's pay terms change
 of running vacancies (a move or a lock break) sends these notices too, as the source kind
 `VACANCY_PAY_CHANGE`: "Pay terms changes of running vacancies" below.*
 
@@ -1371,7 +1372,7 @@ never paid in a month before the one it was worked in), then filtered by date.
 
 ### Pay terms changes of running vacancies (since step 2e, V89)
 
-*Built and tested 27 Dec 2026, not yet on Azure dev.*
+*On Azure dev since 27 Dec 2026, revision 0000089.*
 
 Publishing a vacancy locks its pay terms: its Pay Structure version and the company's values, saved as the
 vacancy's first pay terms period (`vacancy_pay_structure`, V73). Step 2e gives a Super Admin two tools to
@@ -1658,7 +1659,7 @@ short transaction per company.
 
 **Step 2e's build record** (the rules: `docs/payroll-redesign-plan.md` §18 AW):
 
-- **Status:** built and tested 27 Dec 2026, not yet on Azure dev.
+- **Status:** on Azure dev since 27 Dec 2026, revision 0000089.
 - **What it adds:** the two tools above, each with a preview, the change view and the cancel: six new
   endpoints, all Super Admin only, so the admin API grows from 276 to 282 operations; and the pay-terms
   GET's new fields. Companies are told through 2d's change notices (a new source kind,
@@ -1719,7 +1720,7 @@ short transaction per company.
   checks; AW-3, 2d's notices to the company owners, the workers only recorded; AW-4, cancel before the
   date), and the build choices above (AW-5 onward).
 - **Known limits:**
-  - Once deployed, saving or cancelling a change on Azure dev emails real people (2d's notices).
+  - On Azure dev, saving or cancelling a change emails real people (2d's notices are switched on there).
   - Workers aren't messaged: there is no worker app or SMS template. `vacancy_pay_change_worker` keeps whom
     to tell (the workers assigned when the change was saved).
   - There is no list of changes: a change is found from a period's `changeId` or from the change-notices
@@ -2186,15 +2187,15 @@ migration number is **V89**.
 
 ### Deploying V89 and rolling back past it
 
-*Built and tested 27 Dec 2026, not yet on Azure dev.*
+*On Azure dev since 27 Dec 2026, revision 0000089.*
 
 V89 (payroll redesign step 2e) only adds or widens: the tables `vacancy_pay_change` (one row per saved
 change, with its CHECKs; its vacancy and version references are RESTRICT, its admin references SET NULL)
 and `vacancy_pay_change_worker` (the workers to tell, unique per change, vacancy and worker; a deleted
 worker takes their rows along); on `vacancy_pay_structure`, the nullable column `vacancy_pay_change_id`
 (RESTRICT) with the CHECK `chk_vacancy_pay_structure_change_link` (a `PUBLISH` period names no change, a
-`MOVE` or `LOCK_BREAK` period names one), which every existing row passes because no deployed database has
-a `MOVE` or `LOCK_BREAK` period; and `chk_payroll_change_notice_source_kind` re-created with
+`MOVE` or `LOCK_BREAK` period names one), which every existing row passes because no database has a
+`MOVE` or `LOCK_BREAK` period before V89; and `chk_payroll_change_notice_source_kind` re-created with
 `VACANCY_PAY_CHANGE`. **It changes no existing data**, and it needs no new env var or setting.
 
 **V90** (a review follow-up, deployed with V89) only adds two indexes: `idx_payroll_credit_vacancy_pay_structure`
@@ -2204,7 +2205,7 @@ doesn't read the whole credits table, and `idx_vacancy_pay_change_worker_vacancy
 either, and it runs inside Flyway's transaction (no `CONCURRENTLY`), which is fine while `payroll_credit` is
 small. After them, the next free migration number is **V91**.
 
-**The same deploy makes each replica bigger** (not part of V89): 0.5 vCPU and 1.0 GiB of memory instead of
+**The same deploy made each replica bigger** (not part of V89): 0.5 vCPU and 1.0 GiB of memory instead of
 0.25 vCPU and 0.5 GiB, because revision 0000088 was stopped for running out of memory (exit code 137) on
 27 Dec 2026. The deploy action (`.github/actions/backend-tasks/action.yaml` and `index.js`) has two new
 optional inputs, `cpu` and `memory`, which it passes to `az containerapp update` (`--cpu`, `--memory`)
@@ -2215,7 +2216,9 @@ neither.`, `Use a cpu such as 0.5 and a memory such as 1.0Gi.`); with neither, t
 size. On the Consumption plan the memory is twice the vCPU. Every deploy now sets the size, so a size
 changed by hand in the Portal is overwritten at the next one: change it only in `deploy-backend.yml`,
 through a PR (§4b). A bigger replica costs more while it runs. No local test runs the deploy action, so
-check the size after the deploy (below).
+the size was checked after the deploy: revision 0000089 has 0.5 vCPU and 1 GiB, and its working set (the
+memory in use) was 558 MiB just after it started and 661 MiB after its first `/v3/api-docs` answer, which
+would have been over the old 512 MiB ("After the V89/V90 deploy" below).
 
 - **During the deploy:** the old revision never reads or writes the new tables or column, and the vacancies
   it publishes get `PUBLISH` periods that name no change (as the new CHECK wants), so nothing it does
@@ -2227,13 +2230,14 @@ check the size after the deploy (below).
   `/v3/api-docs` answers 282 operations (276 before), among them
   `POST /api/v1/admin/payroll/vacancies/pay-terms/move` and
   `POST /api/v1/admin/payroll/vacancies/pay-terms/changes/{changeId}/cancel`; and the new revision has
-  0.5 vCPU and 1Gi of memory (Azure shows `1.0Gi` as `1Gi`):
+  0.5 vCPU and 1Gi of memory (Azure shows `1.0Gi` as `1Gi`). Azure dev's results of 27 Dec 2026 are in
+  "After the V89/V90 deploy" below; the four lines are as revision 0000089 logged them:
 
   ```
   Migrating schema "public" to version "89 - vacancy pay change"
   Migrating schema "public" to version "90 - vacancy pay change indexes"
-  Successfully applied 2 migrations to schema "public", now at version v90 (execution time ...)
-  Started AtwBackendApplication in ... seconds
+  Successfully applied 2 migrations to schema "public", now at version v90 (execution time 00:00.878s)
+  Started AtwBackendApplication in 21.243 seconds
   ```
 
   ```bash
@@ -2269,7 +2273,7 @@ check the size after the deploy (below).
   With none, the rollback is safe. With some, roll forward instead on Azure dev (fix the problem and deploy
   again), as V89's own header says. The replica size isn't in the image: a deploy of an older commit
   through the workflow keeps the current size (its workflow sets none), but an older revision switched back
-  on in the Portal runs with the size it was created with (0.25 vCPU and 0.5 GiB before this deploy),
+  on in the Portal runs with the size it was created with (0.25 vCPU and 0.5 GiB up to revision 0000088),
   which ran out of memory.
 - **Stored contracts:** the source kind `VACANCY_PAY_CHANGE` is saved in `payroll_change_notice.source_kind`
   and inside the stored `PayrollChangeSavedEvent` and `PayrollChangeWithdrawnEvent` rows of
@@ -2368,7 +2372,7 @@ After the V87/V88 deploy (step 2d; built and tested 26 Dec 2026 (V87, V88), on A
   `GET /api/v1/admin/payroll/change-notices`, `GET /api/v1/admin/payroll/change-notices/{id}` and the `impact`
   field on the statutory and Payroll Settings previews.
 
-After the V89 deploy (step 2e; built and tested 27 Dec 2026, not yet on Azure dev):
+After the V89/V90 deploy (step 2e; on Azure dev since 27 Dec 2026, revision 0000089):
 
 - **V89 itself** changes no data: every vacancy keeps its pay terms, and nothing changes until a Super Admin
   saves a move or a lock break.
@@ -2378,4 +2382,16 @@ After the V89 deploy (step 2e; built and tested 27 Dec 2026, not yet on Azure de
   get nothing.
 - **At 09:00 every day (reminder job):** a change saved more than 3 days before its date gets its reminder 3
   days before it.
-- **The replica size** is 0.5 vCPU and 1 GiB from this deploy on (0.25 vCPU and 0.5 GiB before).
+- **The replica size** is 0.5 vCPU and 1 GiB since revision 0000089 (0.25 vCPU and 0.5 GiB until revision
+  0000088), set by the deploy workflow, never in the Portal (§4b).
+- **Checked on Azure dev on 27 Dec 2026** (PR #51, merged into develop as 31db675 at 11:34 UTC, 17:04 IST;
+  deploy run 52102392503, green): revision ca-atw-be-dev-si-01--0000089 is Healthy and Running with 100% of
+  the traffic since 27 Dec 2026 (created 11:37:37 UTC, 17:07 IST); its log shows
+  `Successfully applied 2 migrations to schema "public", now at version v90 (execution time 00:00.878s)` and
+  `Started AtwBackendApplication in 21.243 seconds`, with no ERROR or Exception line, and no container was
+  killed (the startup probe failed only during the 21-second start, as usual); `/v3/api-docs` answers 282
+  operations, among them the six new ones (the move preview and the move, the break-lock preview and the
+  break-lock, the change view and the cancel), with the previews' `impact` as the shared
+  `ChangeImpactResponse` schema and `VACANCY_PAY_CHANGE` among the change notices' source kinds; and the
+  replica has 0.5 vCPU and 1 GiB, of which 558 MiB was in use just after the start and 661 MiB after the
+  first `/v3/api-docs` answer (the old 0.5 GiB would not have held it).
