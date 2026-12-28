@@ -4,6 +4,8 @@ import in.anytimework.atwbackend.partner.domain.Partner;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetail;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetailRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerBankVerificationMethod;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentRepository;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentType;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
@@ -49,6 +51,7 @@ public class PartnerBankDetailService {
 
     private final PartnerRepository partners;
     private final PartnerBankDetailRepository bankDetails;
+    // S4-PARKED private final PartnerDocumentRepository partnerDocuments;
     private final BankVerificationPort bankVerificationPort;
     private final PartnerViewAssembler views;
     private final CurrentAdmin currentAdmin;
@@ -56,10 +59,12 @@ public class PartnerBankDetailService {
     private final TransactionTemplate requiresNewTransaction;
 
     PartnerBankDetailService(PartnerRepository partners, PartnerBankDetailRepository bankDetails,
+                             // S4-PARKED PartnerDocumentRepository partnerDocuments,
                              BankVerificationPort bankVerificationPort, PartnerViewAssembler views,
                              CurrentAdmin currentAdmin, Clock clock, PlatformTransactionManager transactionManager) {
         this.partners = partners;
         this.bankDetails = bankDetails;
+        // S4-PARKED this.partnerDocuments = partnerDocuments;
         this.bankVerificationPort = bankVerificationPort;
         this.views = views;
         this.currentAdmin = currentAdmin;
@@ -134,6 +139,13 @@ public class PartnerBankDetailService {
         if (detail.isVerified()) {
             return views.toBankView(detail);
         }
+        // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+        // S4-PARKED // Checked under the partner row lock that removing / replacing a document also takes.
+        // S4-PARKED if (method == PartnerBankVerificationMethod.PASSBOOK
+        // S4-PARKED         && !partnerDocuments.existsByPartnerIdAndDocumentType(partnerId, PartnerDocumentType.BANK_PASSBOOK)) {
+        // S4-PARKED     throw new BusinessRuleException("Upload the passbook first page or a cancelled cheque (BANK_PASSBOOK) "
+        // S4-PARKED             + "before verifying by passbook.");
+        // S4-PARKED }
         if (expectedVersion != null && detail.getVersion() != expectedVersion) {
             throw new ConflictException("The bank details changed while they were being verified - please verify again.");
         }

@@ -4,8 +4,9 @@
 >
 > - S1–S2b are in a **local commit** (`94805da`).
 > - `develop` (up to V90) is merged in locally in merge commit `96e8f01`, and the partner migrations are renumbered
->   to **V91–V94**.
-> - S3 is **not committed yet**: it waits for the user's OK.
+>   to **V91–V94** (plus V95, the table of the parked slice 4).
+> - S3 is in a **local commit** (`f19d263`).
+> - Slice 4 (KYC / bank documents) is **parked**: its code is commented out (guide section 7).
 > - **Nothing is pushed**, and nothing about partners is in `develop` yet.
 >
 > Read section 16 before opening a pull request.
@@ -18,8 +19,8 @@ implemented.
 |---|---|
 | This file | Architecture, data model, rules, security, decisions, review findings, pending work |
 | [`partner-module-api-reference.md`](partner-module-api-reference.md) | Every endpoint: fields, types, examples, internal steps, tables touched, responses, every error message |
-| [`partner-module-guide.md`](partner-module-guide.md) | Longer explanations written slice by slice while building (S1, S2, S2b) |
-| `postman/ATW-Partner.postman_collection.json` | The 31 requests, ready to run, with saved example responses |
+| [`partner-module-guide.md`](partner-module-guide.md) | Longer explanations written slice by slice while building (S1–S3; section 7: the parked slice 4) |
+| `postman/ATW-Partner.postman_collection.json` | The 43 requests, ready to run, with saved example responses |
 | Swagger UI `{{baseUrl}}/swagger-ui.html` | Live contract; tags start with `Partner - ` |
 
 ---
@@ -75,9 +76,10 @@ is Phase 2.
 | **S1** | Commission rules: create, rename, make default, activate/deactivate, list | `V91__partner_commission_rule.sql` | Built, tested, committed locally |
 | **S2** | Partner core: manual registration, list/filters/export, profile, addresses, KYC, bank, status lifecycle, rule timeline, apply rule to all | `V92__partner.sql` | Built, tested, committed locally |
 | **S2b** | Second way to add a partner: mobile SMS code + Aadhaar e-KYC, name and date of birth locked to UIDAI's data | `V93__partner_ekyc_intake.sql` | Built, tested, committed locally |
-| **S3** | Links: which partner holds which company and which worker, from which date (onboard, transfer, end, transfer-all, end-all); link counts on the partner; terminate guard | `V94__partner_links.sql` | Built, tested (approved 2026-12-28) |
-| S4+ | Commission calculation, statements, payouts | - | Not started (Phase 2) |
+| **S3** | Links: which partner holds which company and which worker, from which date (onboard, transfer, end, transfer-all, end-all); link counts on the partner; terminate guard | `V94__partner_links.sql` | Built, tested, committed locally (`f19d263`) |
+| S4 | KYC / bank documents | `V95__partner_documents.sql` (active: creates the empty, unused `partner_document` table) | **Parked** 2026-12-28 at the developer's request: code commented out with `// S4-PARKED` (guide section 7) |
 | S5 | Partner portal login (mobile + SMS OTP) and portal APIs | - | Not started |
+| Phase 2 | Commission calculation, statements, payouts | - | Not started |
 
 **43 admin endpoints** exist, in 6 controllers. There are no partner-portal endpoints yet: a partner cannot log in.
 
@@ -86,7 +88,8 @@ is Phase 2.
 ## 3. Where the code lives
 
 Root package: `in.anytimework.atwbackend.partner` (about 7,000 lines in 131 files: 49 in `api`, 48 in
-`application`, 34 in `domain`). There is no `infrastructure` package: the module has no external adapter of its
+`application`, 34 in `domain`; the parked slice 4 files `PartnerDocument*`, commented out line by line, are not
+counted). There is no `infrastructure` package: the module has no external adapter of its
 own. It uses other modules' ports (section 4.5).
 
 ```
@@ -150,7 +153,7 @@ Partner-specific security helpers live in `shared/security` (next to the worker 
                                                 │
   domain      Entity + Repository   (Spring Data JPA; entities change state only through their own methods)
                                                 │
-                                        PostgreSQL (Flyway V91-V94)
+                                        PostgreSQL (Flyway V91-V95)
 ```
 
 **Rule of thumb:** controllers contain no business logic. Services decide. Entities protect their own state. The
@@ -309,6 +312,9 @@ for an admin holding exactly the code `x`. `@authz.isSuperAdmin()` is true **onl
 Every table has a UUID primary key, `created_at`, `updated_at`, `created_by`, `updated_by` (auditing from
 `BaseEntity`) and `version` (optimistic locking). Rows are never deleted by the API. The link tables use RESTRICT
 (not CASCADE): a partner, company or worker that has link history cannot be deleted from the database.
+
+A twelfth table, `partner_document` (V95), belongs to the parked slice 4: it exists but stays empty and no code
+uses it (guide section 7).
 
 ### 6.2 Table by table
 
@@ -669,6 +675,9 @@ the S3 additions in the company and worker lookup tests:
 - Full suite: `Tests run: 4301, Failures: 0, Errors: 0, Skipped: 1`. The skip is the existing
   `PayrollCorrectionIntegrationTest` (not partner).
 - Partner, lookup and `ModularityTests` subset: `Tests run: 283, Failures: 0, Errors: 0`.
+- After parking slice 4 (2026-12-28): partner package + `DocumentServiceImplTest` + `ModularityTests`:
+  `Tests run: 239, Failures: 0, Errors: 0` (the same per-class counts as with S3).
+  Full suite: `Tests run: 4301, Failures: 0, Errors: 0, Skipped: 1` (the same skip), exactly the S3 total.
 
 One earlier full run had a single failure in `WorkerSatelliteServicesIntegrationTest.notes_createThenList_mostRecentFirst`
 (worker module, two notes saved within the same instant). It passed in the next two runs, so it is a timing flake,
@@ -687,7 +696,7 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/atw_rahul_test REDIS_PORT
 1. PostgreSQL with database `atw_rahul`; Redis on 6380 (`docker compose up -d redis`; without Redis the app runs
    and rate limits are simply not enforced).
 2. Start: `DB_URL=jdbc:postgresql://localhost:5432/atw_rahul REDIS_PORT=6380 SERVER_PORT=8090 ATW_FACE_AUTH_PROVIDER=stub ./mvnw spring-boot:run`
-   (port 8090 because 8080 is busy on this machine). Flyway applies develop's V81-V90 and the partner's V91-V94 on
+   (port 8090 because 8080 is busy on this machine). Flyway applies develop's V81-V90 and the partner's V91-V95 on
 start.
 3. Swagger: `http://localhost:8090/swagger-ui.html`. Postman: import `ATW-Partner.postman_collection.json` and the
    `ATW-Local` environment, set `baseUrl` to `http://localhost:8090`.
@@ -703,6 +712,8 @@ start.
 All are **additions**, and existing callers behave as before (24 files compared with `develop`: 18 from S1–S2b and
 6 from S3; the 7 removed lines were replaced by updated versions: the Sandbox OTP request now passes the caller's
 reason, a reworded Javadoc in `PiiEncryptionConfig`, and two constructor calls in `StartupSecurityValidatorTest`).
+The document module's `DocumentService`, `DocumentServiceImpl` and `DocumentServiceImplTest` also carry
+commented-out lines of the parked slice 4; they change no behaviour.
 
 | File | Change | Why |
 |---|---|---|
@@ -734,11 +745,13 @@ reason, a reworded Javadoc in `PiiEncryptionConfig`, and two constructor calls i
    intake, V94 links (S3). Every reference in code, tests and docs was updated.
 3. Local databases `atw_rahul` and `atw_rahul_test`: only the partner objects and their three Flyway rows were
    removed (one transaction each). Flyway then applies V81-V94 in order on the next start.
+4. S3 committed locally (`f19d263`). Slice 4 was built the same day and then parked (guide section 7); its V95 is
+   applied to both local databases and stays.
 
 **Still to do, in this order:**
 
 1. Right before the PR, `git fetch` again: if `develop` has gained V91 or later, renumber the partner migrations
-   again (never on a database where they are already applied in a shared environment).
+   (V91-V95) again (never on a database where they are already applied in a shared environment).
 2. Run the full test suite, including `ModularityTests`.
 3. Ask Rahul to add `PARTNER_PII_ENCRYPTION_KEY` to the Azure dev environment **before** merging (the app refuses
    to start outside local/test without it).
@@ -767,6 +780,8 @@ reason, a reworded Javadoc in `PiiEncryptionConfig`, and two constructor calls i
 | 2026-12-26 | For S3: sync develop before the PR; self-referral = mobile or email match; link stays when a company/worker leaves; e-KYC staging cleanup job later | User |
 | 2026-12-28 | S3 plan approved, plus: end-all-links API, link counts on the partner, cap export ids at 500, allow-list the status-history sort | User |
 | 2026-12-28 | Local commit, then merge `develop`; migrations renumbered again to V91-V94; partner-only reset of both local databases | User |
+| 2026-12-28 | Commit S3 locally | User |
+| 2026-12-28 | Slice 4 (KYC / bank documents) built with the recommended answers (e-KYC partners need no Aadhaar images; the backend streams files and opening one needs `partner.view_sensitive`; passbook or cancelled cheque = one type), then **parked** the same day: code commented out in place, V95 table kept, nothing of it in the API docs | User |
 | 2026-12-28 | `WorkerLookupService.isOnboarding` / `CompanyLookupService.isPendingVerification` added (add-only) so the partner module never reads another module's internals | Developer (required by `ModularityTests`) |
 
 ---
@@ -792,6 +807,8 @@ risks, limits and follow-ups.
 | 12 | Info | `BankVerificationPort` lives in the worker module | Move to a shared/kyc place if a third module needs it |
 | 13 | Info | Created-date filters use the India day; the company/worker lists use UTC days | Keep in mind when comparing lists |
 | 14 | Info | Postman environment `baseUrl` is 8080 (team default); this machine runs on 8090 | Change locally only |
+| 15 | Medium (shared, not partner) | A file upload sent without the file part an endpoint requires returns **500** `INTERNAL_ERROR` instead of 400 (verified 2026-12-28 on the worker photo upload): `MissingServletRequestPartException` has no handler in `GlobalExceptionHandler` | Add a 400 handler in the shared `GlobalExceptionHandler` (Rahul's code) |
+| 16 | Low (shared) | A file-upload endpoint called with a JSON body gets the generic 415 message "Content-Type must be application/json" | Reword the shared 415 message |
 
 Fixed in this documentation pass: the older Postman collection said the default page size was 10 (it is 100, max
 500), showed `"error": null` on success (null fields are omitted), and labelled two masterdata ids with the wrong
@@ -803,7 +820,8 @@ state/city names.
 
 | Item | State |
 |---|---|
-| S3: partner ↔ company and partner ↔ worker links | **Built and tested 2026-12-28** (with end-all, link counts) |
+| S3: partner ↔ company and partner ↔ worker links | **Built, tested, committed locally 2026-12-28** (`f19d263`) |
+| Slice 4: KYC / bank documents | **Parked** 2026-12-28 (guide section 7). Before re-enabling it, Rahul / the business must decide whether full Aadhaar card images may be stored (UIDAI rules) or only masked copies, and how long a terminated partner's files are kept |
 | Re-check migration numbers against `develop` | Right before the PR (section 16) |
 | Key Vault key for Azure | Before the merge |
 | Commit / PR | Only when the user asks |
@@ -819,7 +837,7 @@ state/city names.
 
 | You want to... | Do this |
 |---|---|
-| Add a field to the partner | New Flyway migration (never edit V91-V94 once shared) → entity field + method → command/DTO → view → response → tests. Add the field to `PartnerViewAssembler` if it is sensitive (masking) |
+| Add a field to the partner | New Flyway migration (never edit V91-V95 once shared) → entity field + method → command/DTO → view → response → tests. Add the field to `PartnerViewAssembler` if it is sensitive (masking) |
 | Add an endpoint | Controller method with `@PreAuthorize` + `@Valid` DTO → service method with `@Transactional` → use `PartnerChecks.lockEditable` for writes |
 | Use another Aadhaar / bank / SMS provider | Implement the port in its owning module (`kyc` `AadhaarKycPort`, `worker` `BankVerificationPort`, `notification` `SmsSender`) and switch with the provider property. The partner module needs no change |
 | Send partners email | The partner module sends no email today. Email goes through `NotificationService.send(SendEmailCommand)`. The provider is chosen with `atw.mail.provider` (`log`, `smtp`, `azure`). A new mail vendor = a new `EmailSender` implementation in `notification/infrastructure` with `@ConditionalOnProperty(name = "atw.mail.provider", havingValue = "...")`, plus its credentials as environment variables (never in properties files in git) |

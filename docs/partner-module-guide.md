@@ -31,7 +31,7 @@ The module is built in slices (one pull request each):
 | S2 | Partner profile, addresses, KYC, bank, status, rule assignment | V92 | ✅ done |
 | S2b | Two ways to add a partner: Aadhaar e-KYC (mobile OTP + Aadhaar OTP) or manual | V93 | ✅ done |
 | S3 | Company & worker links (onboard, transfer, end) | V94 | ✅ done |
-| S4 | KYC / bank documents | V95 | planned |
+| S4 | KYC / bank documents | V95 | ⏸ parked (see section 7) |
 | S5 | Partner login & auth backend (mobile number + SMS OTP, for the future partner portal) | V96 | planned |
 
 > **Why the migrations start at V91:** they were first written as V67/V68, then renumbered to V81–V83 when
@@ -408,7 +408,7 @@ PAN or account numbers, whatever the caller's permissions.
 | Method | What happens |
 |---|---|
 | `PENNY_DROP` | a real check through the bank-verification provider (the worker module's `BankVerificationPort`; locally a stub that always says "exists"). **422** if the bank can't confirm the account, **409** if the bank's name doesn't match the holder name |
-| `PASSBOOK` | the admin confirms they checked the passbook / cancelled cheque. (Slice 4 will require the passbook image to be uploaded first.) |
+| `PASSBOOK` | the admin confirms they checked the passbook / cancelled cheque. (No file is required: slice 4, which adds that requirement, is parked - see section 7.) |
 
 **Why penny drop is three short steps, not one transaction.** The provider is an outside service and may
 take seconds. Holding a database transaction (and a row lock) open while waiting for it would block other
@@ -1116,3 +1116,26 @@ partner profiles or change statuses, and the reverse is also true.
   not built.
 - **What happens to links when a company or worker is deleted or blacklisted** was decided earlier: the link stays
   (history). A deleted subject shows in lists with its id only.
+
+---
+
+## 7. Slice 4 — KYC / bank documents (parked)
+
+Slice 4 (keeping a partner's PAN card, Aadhaar and passbook / cancelled-cheque files) was built and tested on
+2026-12-28 and **parked the same day at the developer's request**. None of it is active: the module behaves
+exactly as after slice 3 (Verify KYC and passbook verification need no files).
+
+| Where | State |
+|---|---|
+| New classes `PartnerDocument*` (in `partner/domain`, `partner/application`, `partner/api/admin` and its `dto`) and their tests (plus the test helper `PartnerTestFiles`) | Still in place, every line commented out with the prefix `// S4-PARKED` |
+| Slice 4 lines inside existing classes (`PartnerKycService`, `PartnerBankDetailService`, `PartnerKyc`, `PartnerBankDetail`, `PartnerResponses`, the document module's `DocumentService` / `DocumentServiceImpl`, and six test classes) | Commented out with the same prefix |
+| Migration `V95__partner_documents.sql` | **Active**: it creates the table `partner_document`, which stays empty and unused. Never edit V95 once it is shared; the next migration is V96 |
+
+**To re-enable slice 4:**
+
+1. Run, from the repository root:
+   `grep -rl S4-PARKED src | xargs sed -i -E '/S4-PARKED-NOTE/d; s#^[ ]*// S4-PARKED$##; s#// S4-PARKED ##'`
+   (it deletes the note lines and removes the prefix everywhere).
+2. Update the five comments that still call slice 4 "future" (`PartnerKycService` ×2, `PartnerBankDetailService`
+   ×2, `PartnerKycServiceTest`), re-check the slice 4 decisions with the business, then run the full test suite
+   and regenerate the API reference and Postman collection.

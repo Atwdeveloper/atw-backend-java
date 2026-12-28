@@ -1,6 +1,9 @@
 package in.anytimework.atwbackend.partner.application;
 
 import in.anytimework.atwbackend.partner.domain.Partner;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocument;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentRepository;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentType;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
@@ -17,6 +20,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
+// S4-PARKED import java.util.Arrays;
+// S4-PARKED import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -37,6 +42,7 @@ class PartnerKycServiceTest {
 
     private final PartnerRepository partners = mock(PartnerRepository.class);
     private final PartnerKycRepository kycs = mock(PartnerKycRepository.class);
+    // S4-PARKED private final PartnerDocumentRepository partnerDocuments = mock(PartnerDocumentRepository.class);
     private final PartnerIdentityNumberHasher hasher = mock(PartnerIdentityNumberHasher.class);
     private final PartnerViewAssembler views = mock(PartnerViewAssembler.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
@@ -45,8 +51,17 @@ class PartnerKycServiceTest {
     private PartnerKyc kyc;
 
     private PartnerKycService service() {
-        return new PartnerKycService(partners, kycs, hasher, views, currentAdmin, CLOCK);
+        return new PartnerKycService(partners, kycs,
+                // S4-PARKED partnerDocuments,
+                hasher, views, currentAdmin, CLOCK);
     }
+
+    // S4-PARKED private void uploaded(PartnerDocumentType... types) {
+    // S4-PARKED     List<PartnerDocument> rows = Arrays.stream(types)
+    // S4-PARKED             .map(type -> new PartnerDocument(PARTNER_ID, type, UUID.randomUUID(), ADMIN_ID, CLOCK.instant()))
+    // S4-PARKED             .toList();
+    // S4-PARKED     when(partnerDocuments.findByPartnerId(PARTNER_ID)).thenReturn(rows);
+    // S4-PARKED }
 
     @BeforeEach
     void setUp() {
@@ -140,6 +155,7 @@ class PartnerKycServiceTest {
     void verify_unverifiedKyc_recordsTheAdminAndTime() {
         PartnerKyc unverified = new PartnerKyc(PARTNER_ID, "234567890123", "h1", "ABCPE1234F", "h2");
         when(kycs.findByPartnerId(PARTNER_ID)).thenReturn(Optional.of(unverified));
+        // S4-PARKED uploaded(PartnerDocumentType.PAN_CARD, PartnerDocumentType.AADHAAR_FRONT, PartnerDocumentType.AADHAAR_BACK);
 
         service().verify(PARTNER_ID);
 
@@ -147,6 +163,45 @@ class PartnerKycServiceTest {
         assertThat(unverified.getVerifiedAt()).isEqualTo(CLOCK.instant());
         assertThat(unverified.getVerifiedByAdminId()).isEqualTo(ADMIN_ID);
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED @Test
+    // S4-PARKED void verify_withDocumentsMissing_isRefused_andNamesThemInOrder() {
+    // S4-PARKED     PartnerKyc unverified = new PartnerKyc(PARTNER_ID, "234567890123", "h1", "ABCPE1234F", "h2");
+    // S4-PARKED     when(kycs.findByPartnerId(PARTNER_ID)).thenReturn(Optional.of(unverified));
+    // S4-PARKED     uploaded(PartnerDocumentType.AADHAAR_BACK, PartnerDocumentType.BANK_PASSBOOK);
+    // S4-PARKED
+    // S4-PARKED     assertThatThrownBy(() -> service().verify(PARTNER_ID))
+    // S4-PARKED             .isInstanceOf(BusinessRuleException.class)
+    // S4-PARKED             .hasMessage("Upload these documents before verifying KYC: PAN_CARD, AADHAAR_FRONT.");
+    // S4-PARKED     assertThat(unverified.isVerified()).isFalse();
+    // S4-PARKED     verify(kycs, never()).saveAndFlush(any());
+    // S4-PARKED }
+    // S4-PARKED
+    // S4-PARKED /** e-KYC already confirmed the Aadhaar, so only the PAN card is needed (developer's decision, 2026-12-28). */
+    // S4-PARKED @Test
+    // S4-PARKED void verify_ekycPartner_needsOnlyThePanCard() {
+    // S4-PARKED     PartnerKyc unverified = new PartnerKyc(PARTNER_ID, "234567890123", "h1", "ABCPE1234F", "h2");
+    // S4-PARKED     unverified.markAadhaarVerifiedByEkyc(CLOCK.instant(), "stub-ref");
+    // S4-PARKED     when(kycs.findByPartnerId(PARTNER_ID)).thenReturn(Optional.of(unverified));
+    // S4-PARKED     uploaded(PartnerDocumentType.PAN_CARD);
+    // S4-PARKED
+    // S4-PARKED     service().verify(PARTNER_ID);
+    // S4-PARKED
+    // S4-PARKED     assertThat(unverified.isVerified()).isTrue();
+    // S4-PARKED }
+    // S4-PARKED
+    // S4-PARKED @Test
+    // S4-PARKED void verify_ekycPartner_withoutThePanCard_isRefused() {
+    // S4-PARKED     PartnerKyc unverified = new PartnerKyc(PARTNER_ID, "234567890123", "h1", "ABCPE1234F", "h2");
+    // S4-PARKED     unverified.markAadhaarVerifiedByEkyc(CLOCK.instant(), "stub-ref");
+    // S4-PARKED     when(kycs.findByPartnerId(PARTNER_ID)).thenReturn(Optional.of(unverified));
+    // S4-PARKED     uploaded(PartnerDocumentType.AADHAAR_FRONT, PartnerDocumentType.AADHAAR_BACK);
+    // S4-PARKED
+    // S4-PARKED     assertThatThrownBy(() -> service().verify(PARTNER_ID))
+    // S4-PARKED             .isInstanceOf(BusinessRuleException.class)
+    // S4-PARKED             .hasMessage("Upload these documents before verifying KYC: PAN_CARD.");
+    // S4-PARKED }
 
     @Test
     void verify_alreadyVerified_changesNothing() {

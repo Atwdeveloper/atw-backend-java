@@ -1,9 +1,11 @@
 package in.anytimework.atwbackend.partner;
 
+// S4-PARKED import in.anytimework.atwbackend.document.FileStorageTestConfig;
 import in.anytimework.atwbackend.partner.application.CreatePartnerCommand;
 import in.anytimework.atwbackend.partner.application.CreatePartnerCommissionRuleCommand;
 import in.anytimework.atwbackend.partner.application.PartnerCommissionRuleService;
 import in.anytimework.atwbackend.partner.application.PartnerCompanyLinkService;
+// S4-PARKED import in.anytimework.atwbackend.partner.application.PartnerDocumentService;
 import in.anytimework.atwbackend.partner.application.PartnerKycService;
 import in.anytimework.atwbackend.partner.application.PartnerLinkBulkResult;
 import in.anytimework.atwbackend.partner.application.PartnerLinkBulkService;
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+// S4-PARKED import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,6 +62,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest
 @ActiveProfiles("test")
+// S4-PARKED @Import(FileStorageTestConfig.class)
 class PartnerLinkIntegrationTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -69,6 +73,8 @@ class PartnerLinkIntegrationTest {
     private PartnerStatusService statusService;
     @Autowired
     private PartnerKycService kycService;
+    // S4-PARKED @Autowired
+    // S4-PARKED private PartnerDocumentService documentService;
     @Autowired
     private PartnerCommissionRuleService ruleService;
     @Autowired
@@ -141,6 +147,7 @@ class PartnerLinkIntegrationTest {
                 LocalDate.of(1990, 5, 15), PartnerGender.MALE, null, "9" + digits(9),
                 "partner-link-it-" + unique() + "@example.com", 3, (2 + RANDOM.nextInt(8)) + digits(11), pan, null,
                 null));
+        // S4-PARKED PartnerTestFiles.uploadKycDocuments(documentService, partner.id());
         kycService.verify(partner.id());
         statusService.updateStatus(partner.id(), PartnerStatus.ACTIVE, null);
         return partner;

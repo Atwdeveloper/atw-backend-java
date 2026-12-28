@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.partner;
 
+// S4-PARKED import in.anytimework.atwbackend.document.FileStorageTestConfig;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerLinkController;
 import in.anytimework.atwbackend.partner.api.admin.dto.EndPartnerLinkRequest;
 import in.anytimework.atwbackend.partner.api.admin.dto.OnboardPartnerCompanyRequest;
@@ -15,6 +16,7 @@ import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerCommissionRuleController;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerController;
+// S4-PARKED import in.anytimework.atwbackend.partner.api.admin.AdminPartnerDocumentController;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerIntakeController;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerProfileController;
 import in.anytimework.atwbackend.partner.api.admin.AdminPartnerRuleAssignmentController;
@@ -42,6 +44,7 @@ import in.anytimework.atwbackend.partner.application.PartnerCommissionRuleServic
 import in.anytimework.atwbackend.partner.application.PartnerCommissionRuleView;
 import in.anytimework.atwbackend.partner.domain.PartnerAddressType;
 import in.anytimework.atwbackend.partner.domain.PartnerBankVerificationMethod;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentType;
 import in.anytimework.atwbackend.partner.domain.PartnerGender;
 import in.anytimework.atwbackend.partner.domain.PartnerStatus;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -51,6 +54,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+// S4-PARKED import org.springframework.context.annotation.Import;
+// S4-PARKED import org.springframework.http.HttpHeaders;
+// S4-PARKED import org.springframework.http.ResponseEntity;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.access.AccessDeniedException;
@@ -81,6 +87,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest
 @ActiveProfiles("test")
+// S4-PARKED @Import(FileStorageTestConfig.class)
 class AdminPartnerAuthorizationIntegrationTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -98,6 +105,8 @@ class AdminPartnerAuthorizationIntegrationTest {
     private AdminPartnerRuleAssignmentController assignmentController;
     @Autowired
     private AdminPartnerLinkController linkController;
+    // S4-PARKED @Autowired
+    // S4-PARKED private AdminPartnerDocumentController documentController;
     @Autowired
     private AdminPartnerCommissionRuleController ruleController;
     @Autowired
@@ -212,6 +221,7 @@ class AdminPartnerAuthorizationIntegrationTest {
             assertThatThrownBy(() -> partnerController.get(placeholder)).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(() -> partnerController.filterOptions()).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(() -> assignmentController.list(placeholder)).isInstanceOf(AccessDeniedException.class);
+            // S4-PARKED assertThatThrownBy(() -> documentController.list(placeholder)).isInstanceOf(AccessDeniedException.class);
         });
     }
 
@@ -228,6 +238,7 @@ class AdminPartnerAuthorizationIntegrationTest {
             assertThat(partnerController.statusHistory(partner.id(), PageRequest.of(0, 10)).data().content()).hasSize(1);
             assertThat(assignmentController.list(partner.id()).data()).hasSize(1);
             assertThat(partnerController.filterOptions().data()).isNotNull();
+            // S4-PARKED assertThat(documentController.list(partner.id()).data().documents()).isEmpty();
             // Passing authorization, then failing on data, proves the permission check let the viewer in.
             assertThatThrownBy(() -> profileController.getAddress(partner.id(), PartnerAddressType.CURRENT))
                     .isInstanceOf(ResourceNotFoundException.class);
@@ -252,6 +263,12 @@ class AdminPartnerAuthorizationIntegrationTest {
                     .isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(() -> profileController.verifyBankDetail(placeholder,
                     new VerifyPartnerBankDetailRequest(PartnerBankVerificationMethod.PASSBOOK))).isInstanceOf(AccessDeniedException.class);
+            // S4-PARKED assertThatThrownBy(() -> documentController.upload(placeholder, PartnerDocumentType.PAN_CARD,
+            // S4-PARKED         PartnerTestFiles.jpegPart("pan.jpg"))).isInstanceOf(AccessDeniedException.class);
+            // S4-PARKED assertThatThrownBy(() -> documentController.remove(placeholder, PartnerDocumentType.PAN_CARD))
+            // S4-PARKED         .isInstanceOf(AccessDeniedException.class);
+            // S4-PARKED assertThatThrownBy(() -> documentController.open(placeholder, PartnerDocumentType.PAN_CARD))
+            // S4-PARKED         .isInstanceOf(AccessDeniedException.class);
         });
     }
 
@@ -263,6 +280,10 @@ class AdminPartnerAuthorizationIntegrationTest {
 
         actingAs(editor, () -> {
             assertThat(profileController.putBankDetail(partner.id(), aBankRequest()).data().verified()).isFalse();
+            // S4-PARKED // Slice 4: the documents Verify KYC and PASSBOOK need - uploading them is an edit.
+            // S4-PARKED for (PartnerDocumentType type : PartnerDocumentType.values()) {
+            // S4-PARKED     documentController.upload(partner.id(), type, PartnerTestFiles.jpegPart(type + ".jpg"));
+            // S4-PARKED }
             assertThatThrownBy(() -> profileController.verifyKyc(partner.id())).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(() -> profileController.verifyBankDetail(partner.id(),
                     new VerifyPartnerBankDetailRequest(PartnerBankVerificationMethod.PASSBOOK))).isInstanceOf(AccessDeniedException.class);
@@ -273,8 +294,38 @@ class AdminPartnerAuthorizationIntegrationTest {
                     new VerifyPartnerBankDetailRequest(PartnerBankVerificationMethod.PASSBOOK)).data().verified()).isTrue();
             assertThatThrownBy(() -> profileController.putBankDetail(partner.id(), aBankRequest()))
                     .isInstanceOf(AccessDeniedException.class);
+            // S4-PARKED assertThatThrownBy(() -> documentController.remove(partner.id(), PartnerDocumentType.PAN_CARD))
+            // S4-PARKED         .isInstanceOf(AccessDeniedException.class);
         });
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED /** The images show the full Aadhaar / PAN number, so opening one needs view_sensitive; the list does not. */
+    // S4-PARKED @Test
+    // S4-PARKED void documents_listNeedsView_butOpeningAFileNeedsViewSensitive() {
+    // S4-PARKED     PartnerResponse partner = partnerCreatedBySuperAdmin("2" + digits(11));
+    // S4-PARKED     UUID editor = createStaffWithPermissions("partner.edit");
+    // S4-PARKED     UUID viewer = createStaffWithPermissions("partner.view");
+    // S4-PARKED     UUID sensitiveViewer = createStaffWithPermissions("partner.view", "partner.view_sensitive");
+    // S4-PARKED     actingAs(editor, () -> documentController.upload(partner.id(), PartnerDocumentType.PAN_CARD,
+    // S4-PARKED             PartnerTestFiles.jpegPart("my pan.jpg")));
+    // S4-PARKED
+    // S4-PARKED     actingAs(viewer, () -> {
+    // S4-PARKED         assertThat(documentController.list(partner.id()).data().documents()).singleElement()
+    // S4-PARKED                 .satisfies(document -> assertThat(document.fileName()).isEqualTo("my pan.jpg"));
+    // S4-PARKED         assertThatThrownBy(() -> documentController.open(partner.id(), PartnerDocumentType.PAN_CARD))
+    // S4-PARKED                 .isInstanceOf(AccessDeniedException.class);
+    // S4-PARKED     });
+    // S4-PARKED     ResponseEntity<byte[]> file = actingAs(sensitiveViewer,
+    // S4-PARKED             () -> documentController.open(partner.id(), PartnerDocumentType.PAN_CARD));
+    // S4-PARKED
+    // S4-PARKED     assertThat(file.getBody()).isEqualTo(PartnerTestFiles.JPEG);
+    // S4-PARKED     assertThat(file.getHeaders().getContentType()).hasToString("image/jpeg");
+    // S4-PARKED     assertThat(file.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION))
+    // S4-PARKED             .isEqualTo("inline; filename=\"" + partner.partnerCode() + "-PAN_CARD.jpg\"");
+    // S4-PARKED     assertThat(file.getHeaders().getCacheControl()).isEqualTo("no-store");
+    // S4-PARKED     assertThat(file.getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+    // S4-PARKED }
 
     @Test
     void unmaskedNumbers_needViewSensitive() {

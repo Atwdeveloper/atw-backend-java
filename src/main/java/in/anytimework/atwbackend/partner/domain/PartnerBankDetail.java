@@ -112,4 +112,22 @@ public class PartnerBankDetail extends BaseEntity {
     public boolean isVerified() {
         return verifiedAt != null;
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED /**
+    // S4-PARKED  * Removes a PASSBOOK verification - used when the passbook / cancelled-cheque file is replaced or removed. A
+    // S4-PARKED  * PENNY_DROP verification never depended on that file, so it stays.
+    // S4-PARKED  *
+    // S4-PARKED  * @return true when a passbook verification was removed
+    // S4-PARKED  */
+    // S4-PARKED public boolean clearPassbookVerification() {
+    // S4-PARKED     if (verifiedAt == null || verificationMethod != PartnerBankVerificationMethod.PASSBOOK) {
+    // S4-PARKED         return false;
+    // S4-PARKED     }
+    // S4-PARKED     this.verificationMethod = null;
+    // S4-PARKED     this.verificationRef = null;
+    // S4-PARKED     this.verifiedAt = null;
+    // S4-PARKED     this.verifiedByAdminId = null;
+    // S4-PARKED     return true;
+    // S4-PARKED }
 }

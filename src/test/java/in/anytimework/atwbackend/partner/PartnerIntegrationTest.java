@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.partner;
 
+// S4-PARKED import in.anytimework.atwbackend.document.FileStorageTestConfig;
 import in.anytimework.atwbackend.masterdata.application.lookup.CitySummary;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.StateSummary;
@@ -13,6 +14,7 @@ import in.anytimework.atwbackend.partner.application.PartnerBankDetailService;
 import in.anytimework.atwbackend.partner.application.PartnerBankDetailView;
 import in.anytimework.atwbackend.partner.application.PartnerCommissionRuleService;
 import in.anytimework.atwbackend.partner.application.PartnerCommissionRuleView;
+// S4-PARKED import in.anytimework.atwbackend.partner.application.PartnerDocumentService;
 import in.anytimework.atwbackend.partner.application.PartnerKycService;
 import in.anytimework.atwbackend.partner.application.PartnerRuleApplyResult;
 import in.anytimework.atwbackend.partner.application.PartnerRuleAssignmentService;
@@ -45,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+// S4-PARKED import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -86,6 +89,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest
 @ActiveProfiles("test")
+// S4-PARKED @Import(FileStorageTestConfig.class)
 class PartnerIntegrationTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -96,6 +100,8 @@ class PartnerIntegrationTest {
     private PartnerStatusService statusService;
     @Autowired
     private PartnerKycService kycService;
+    // S4-PARKED @Autowired
+    // S4-PARKED private PartnerDocumentService documentService;
     @Autowired
     private PartnerBankDetailService bankDetailService;
     @Autowired
@@ -173,6 +179,7 @@ class PartnerIntegrationTest {
     }
 
     private void approve(UUID partnerId) {
+        // S4-PARKED PartnerTestFiles.uploadKycDocuments(documentService, partnerId);
         kycService.verify(partnerId);
         statusService.updateStatus(partnerId, PartnerStatus.ACTIVE, null);
     }
@@ -508,6 +515,7 @@ class PartnerIntegrationTest {
         String pan = randomPan();
         PartnerView partner = partnerService.create(aCommand(randomMobile(), randomEmail(), aadhaar, pan,
                 new PartnerAddressInput("IT line 1", null, place.stateId(), place.cityId(), "380015")));
+        // S4-PARKED PartnerTestFiles.uploadKycDocuments(documentService, partner.id());
         kycService.verify(partner.id());
         LocalDate today = LocalDate.now(clock);
 

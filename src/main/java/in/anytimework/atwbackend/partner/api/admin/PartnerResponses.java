@@ -4,6 +4,8 @@ import in.anytimework.atwbackend.partner.api.admin.dto.PartnerAddressRequest;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerAddressResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerBankDetailResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerCurrentRuleResponse;
+// S4-PARKED import in.anytimework.atwbackend.partner.api.admin.dto.PartnerDocumentResponse;
+// S4-PARKED import in.anytimework.atwbackend.partner.api.admin.dto.PartnerDocumentsResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerKycResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerLinkBulkResultResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerLinkResponse;
@@ -13,6 +15,7 @@ import in.anytimework.atwbackend.partner.application.PartnerAddressInput;
 import in.anytimework.atwbackend.partner.application.PartnerAddressView;
 import in.anytimework.atwbackend.partner.application.PartnerBankDetailView;
 import in.anytimework.atwbackend.partner.application.PartnerCurrentRuleView;
+// S4-PARKED import in.anytimework.atwbackend.partner.application.PartnerDocumentsView;
 import in.anytimework.atwbackend.partner.application.PartnerKycView;
 import in.anytimework.atwbackend.partner.application.PartnerLinkBulkResult;
 import in.anytimework.atwbackend.partner.application.PartnerLinkKind;
@@ -95,6 +98,14 @@ final class PartnerResponses {
         return new PartnerLinkBulkResultResponse(result.partnerId(), result.toPartnerId(), result.companyLinks(),
                 result.workerLinks(), result.succeeded(), result.failures());
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED static PartnerDocumentsResponse toResponse(PartnerDocumentsView view) {
+    // S4-PARKED     return new PartnerDocumentsResponse(view.partnerId(), view.documents().stream()
+    // S4-PARKED             .map(d -> new PartnerDocumentResponse(d.documentType(), d.fileName(), d.contentType(), d.sizeBytes(),
+    // S4-PARKED                     d.uploadedBy(), d.uploadedAt()))
+    // S4-PARKED             .toList(), view.missingForKycVerification(), view.passbookUploaded());
+    // S4-PARKED }
 
     /** {@code PageResponse} is a plain transport record with no {@code map(...)} - same helper as the S1 controller. */
     static <T, R> PageResponse<R> mapPage(PageResponse<T> page, Function<T, R> mapper) {

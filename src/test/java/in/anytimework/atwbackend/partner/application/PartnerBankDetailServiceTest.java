@@ -4,6 +4,8 @@ import in.anytimework.atwbackend.partner.domain.Partner;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetail;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetailRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerBankVerificationMethod;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentRepository;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentType;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
@@ -43,6 +45,7 @@ class PartnerBankDetailServiceTest {
 
     private final PartnerRepository partners = mock(PartnerRepository.class);
     private final PartnerBankDetailRepository bankDetails = mock(PartnerBankDetailRepository.class);
+    // S4-PARKED private final PartnerDocumentRepository partnerDocuments = mock(PartnerDocumentRepository.class);
     private final BankVerificationPort bankVerificationPort = mock(BankVerificationPort.class);
     private final PartnerViewAssembler views = mock(PartnerViewAssembler.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
@@ -50,7 +53,9 @@ class PartnerBankDetailServiceTest {
     private Partner partner;
 
     private PartnerBankDetailService service() {
-        return new PartnerBankDetailService(partners, bankDetails, bankVerificationPort, views, currentAdmin, CLOCK,
+        return new PartnerBankDetailService(partners, bankDetails,
+                // S4-PARKED partnerDocuments,
+                bankVerificationPort, views, currentAdmin, CLOCK,
                 mock(PlatformTransactionManager.class));
     }
 
@@ -119,6 +124,8 @@ class PartnerBankDetailServiceTest {
     @Test
     void verify_passbook_marksVerified_withoutCallingTheProvider() {
         PartnerBankDetail detail = onFile("RAVI PATEL");
+        // S4-PARKED when(partnerDocuments.existsByPartnerIdAndDocumentType(PARTNER_ID, PartnerDocumentType.BANK_PASSBOOK))
+        // S4-PARKED         .thenReturn(true);
 
         service().verify(PARTNER_ID, PartnerBankVerificationMethod.PASSBOOK);
 
@@ -203,6 +210,31 @@ class PartnerBankDetailServiceTest {
         verify(bankVerificationPort, never()).verify(anyString(), anyString());
         assertThat(detail.getVerificationMethod()).isEqualTo(PartnerBankVerificationMethod.PASSBOOK);
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED /** Slice 4: the admin confirms by looking at the passbook, so its file must be on record. */
+    // S4-PARKED @Test
+    // S4-PARKED void verify_passbook_withoutThePassbookFile_isRefused_andNothingIsSaved() {
+    // S4-PARKED     PartnerBankDetail detail = onFile("RAVI PATEL");
+    // S4-PARKED
+    // S4-PARKED     assertThatThrownBy(() -> service().verify(PARTNER_ID, PartnerBankVerificationMethod.PASSBOOK))
+    // S4-PARKED             .isInstanceOf(BusinessRuleException.class)
+    // S4-PARKED             .hasMessageContaining("BANK_PASSBOOK");
+    // S4-PARKED     assertThat(detail.isVerified()).isFalse();
+    // S4-PARKED     verify(bankDetails, never()).saveAndFlush(any());
+    // S4-PARKED }
+    // S4-PARKED
+    // S4-PARKED @Test
+    // S4-PARKED void verify_pennyDrop_doesNotNeedThePassbookFile() {
+    // S4-PARKED     PartnerBankDetail detail = onFile("RAVI PATEL");
+    // S4-PARKED     when(bankVerificationPort.verify(anyString(), anyString()))
+    // S4-PARKED             .thenReturn(new BankVerificationResult(true, "RAVI PATEL", "pd-ref-9"));
+    // S4-PARKED
+    // S4-PARKED     service().verify(PARTNER_ID, PartnerBankVerificationMethod.PENNY_DROP);
+    // S4-PARKED
+    // S4-PARKED     assertThat(detail.isVerified()).isTrue();
+    // S4-PARKED     verify(partnerDocuments, never()).existsByPartnerIdAndDocumentType(any(), any());
+    // S4-PARKED }
 
     @Test
     void verify_withoutBankDetails_isBusinessRuleError() {

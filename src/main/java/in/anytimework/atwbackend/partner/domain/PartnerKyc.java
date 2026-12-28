@@ -114,6 +114,22 @@ public class PartnerKyc extends BaseEntity {
         return verifiedAt != null;
     }
 
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED /**
+    // S4-PARKED  * Removes the admin's verification - used when a PAN or Aadhaar document file is replaced or removed, because
+    // S4-PARKED  * the old check proved nothing about the new file. The e-KYC mark is kept: it proves the number, not a photo.
+    // S4-PARKED  *
+    // S4-PARKED  * @return true when there was a verification to remove
+    // S4-PARKED  */
+    // S4-PARKED public boolean clearVerification() {
+    // S4-PARKED     if (verifiedAt == null) {
+    // S4-PARKED         return false;
+    // S4-PARKED     }
+    // S4-PARKED     this.verifiedAt = null;
+    // S4-PARKED     this.verifiedByAdminId = null;
+    // S4-PARKED     return true;
+    // S4-PARKED }
+
     /** The Aadhaar number was confirmed by a live e-KYC check at {@code verifiedAt}. */
     public void markAadhaarVerifiedByEkyc(Instant verifiedAt, String providerReference) {
         this.aadhaarEkycVerifiedAt = verifiedAt;

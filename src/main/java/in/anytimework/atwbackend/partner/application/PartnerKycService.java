@@ -1,8 +1,12 @@
 package in.anytimework.atwbackend.partner.application;
 
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocument;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentRepository;
+// S4-PARKED import in.anytimework.atwbackend.partner.domain.PartnerDocumentType;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
+// S4-PARKED import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.security.PartnerIdentityNumberHasher;
@@ -11,7 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+// S4-PARKED import java.util.List;
 import java.util.UUID;
+// S4-PARKED import java.util.stream.Collectors;
 
 /**
  * Correcting and verifying a partner's Aadhaar/PAN. "Verify" is an admin's confirmation that the numbers on
@@ -34,16 +40,19 @@ public class PartnerKycService {
 
     private final PartnerRepository partners;
     private final PartnerKycRepository kycs;
+    // S4-PARKED private final PartnerDocumentRepository partnerDocuments;
     private final PartnerIdentityNumberHasher identityHasher;
     private final PartnerViewAssembler views;
     private final CurrentAdmin currentAdmin;
     private final Clock clock;
 
     PartnerKycService(PartnerRepository partners, PartnerKycRepository kycs,
+                      // S4-PARKED PartnerDocumentRepository partnerDocuments,
                       PartnerIdentityNumberHasher identityHasher, PartnerViewAssembler views,
                       CurrentAdmin currentAdmin, Clock clock) {
         this.partners = partners;
         this.kycs = kycs;
+        // S4-PARKED this.partnerDocuments = partnerDocuments;
         this.identityHasher = identityHasher;
         this.views = views;
         this.currentAdmin = currentAdmin;
@@ -80,11 +89,27 @@ public class PartnerKycService {
         PartnerChecks.lockEditable(partners, partnerId);
         PartnerKyc kyc = findKyc(partnerId);
         if (!kyc.isVerified()) {
+            // S4-PARKED requireKycDocuments(partnerId, kyc);
             kyc.markVerified(currentAdmin.id().orElse(null), clock.instant());
             kyc = kycs.saveAndFlush(kyc);
         }
         return views.toKycView(kyc);
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED /**
+    // S4-PARKED  * Runs while the partner row is locked; removing or replacing a document locks the same row, so a document
+    // S4-PARKED  * cannot disappear between this check and the verification being saved.
+    // S4-PARKED  */
+    // S4-PARKED private void requireKycDocuments(UUID partnerId, PartnerKyc kyc) {
+    // S4-PARKED     List<PartnerDocumentType> uploaded = partnerDocuments.findByPartnerId(partnerId).stream()
+    // S4-PARKED             .map(PartnerDocument::getDocumentType).toList();
+    // S4-PARKED     List<PartnerDocumentType> missing = PartnerDocumentRules.missingForKyc(uploaded, kyc.isAadhaarVerifiedByEkyc());
+    // S4-PARKED     if (!missing.isEmpty()) {
+    // S4-PARKED         throw new BusinessRuleException("Upload these documents before verifying KYC: "
+    // S4-PARKED                 + missing.stream().map(Enum::name).collect(Collectors.joining(", ")) + ".");
+    // S4-PARKED     }
+    // S4-PARKED }
 
     private PartnerKyc findKyc(UUID partnerId) {
         return kycs.findByPartnerId(partnerId)
