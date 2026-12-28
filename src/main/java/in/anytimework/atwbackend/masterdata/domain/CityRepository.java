@@ -8,4 +8,7 @@ import java.util.UUID;
 public interface CityRepository extends JpaRepository<City, UUID> {
 
     List<City> findByStateIdOrderByName(UUID stateId);
+
+    /** True only when the city exists AND belongs to the given state - one indexed primary-key probe. */
+    boolean existsByIdAndStateId(UUID id, UUID stateId);
 }

@@ -1,0 +1,81 @@
+package in.anytimework.atwbackend.partner.api.admin;
+
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerAddressRequest;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerAddressResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerBankDetailResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerCurrentRuleResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerKycResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerRuleAssignmentResponse;
+import in.anytimework.atwbackend.partner.application.PartnerAddressInput;
+import in.anytimework.atwbackend.partner.application.PartnerAddressView;
+import in.anytimework.atwbackend.partner.application.PartnerBankDetailView;
+import in.anytimework.atwbackend.partner.application.PartnerCurrentRuleView;
+import in.anytimework.atwbackend.partner.application.PartnerKycView;
+import in.anytimework.atwbackend.partner.application.PartnerRuleAssignmentView;
+import in.anytimework.atwbackend.partner.application.PartnerView;
+import in.anytimework.atwbackend.shared.api.PageResponse;
+
+import java.util.function.Function;
+
+/**
+ * Mapping shared by the partner admin controllers - views to responses (several controllers return the same
+ * partner/KYC/bank/address shapes), plus the address request to its input - so each mapping is written exactly
+ * once. Pure field copying - no logic, no masking (masking already happened in the application layer).
+ */
+final class PartnerResponses {
+
+    private PartnerResponses() {
+    }
+
+    static PartnerResponse toResponse(PartnerView view) {
+        return new PartnerResponse(view.id(), view.partnerCode(), view.fullName(), view.dateOfBirth(), view.gender(),
+                view.fatherName(), view.mobileNumber(), view.mobileVerified(), view.mobileVerifiedAt(), view.email(),
+                view.workExperienceYears(), view.status(), view.statusReason(), view.approvedAt(),
+                view.kyc() == null ? null : toResponse(view.kyc()),
+                view.bankDetail() == null ? null : toResponse(view.bankDetail()),
+                view.addresses().stream().map(PartnerResponses::toResponse).toList(),
+                view.currentRule() == null ? null : toResponse(view.currentRule()),
+                view.createdAt(), view.updatedAt());
+    }
+
+    static PartnerKycResponse toResponse(PartnerKycView view) {
+        return new PartnerKycResponse(view.aadhaarNumber(), view.panNumber(), view.verified(), view.verifiedAt(),
+                view.verifiedBy(), view.aadhaarVerifiedByEkyc(), view.aadhaarEkycVerifiedAt(),
+                view.aadhaarEkycReference());
+    }
+
+    /** An optional address: null stays null. */
+    static PartnerAddressInput toInput(PartnerAddressRequest request) {
+        return request == null ? null : new PartnerAddressInput(request.line1(), request.line2(), request.stateId(),
+                request.cityId(), request.pincode());
+    }
+
+    static PartnerBankDetailResponse toResponse(PartnerBankDetailView view) {
+        return new PartnerBankDetailResponse(view.accountHolderName(), view.bankName(), view.accountNumber(),
+                view.ifscCode(), view.verified(), view.verificationMethod(), view.verificationRef(), view.verifiedAt(),
+                view.verifiedBy(), view.payoutHoldUntil());
+    }
+
+    static PartnerAddressResponse toResponse(PartnerAddressView view) {
+        return new PartnerAddressResponse(view.id(), view.addressType(), view.line1(), view.line2(), view.stateId(),
+                view.cityId(), view.pincode());
+    }
+
+    static PartnerRuleAssignmentResponse toResponse(PartnerRuleAssignmentView view) {
+        return new PartnerRuleAssignmentResponse(view.id(), view.commissionRuleId(), view.commissionRuleName(),
+                view.effectiveFrom(), view.state(), view.reason(), view.assignedBy(), view.assignedAt(),
+                view.cancelledAt(), view.cancelledBy(), view.cancelReason());
+    }
+
+    private static PartnerCurrentRuleResponse toResponse(PartnerCurrentRuleView view) {
+        return new PartnerCurrentRuleResponse(view.assignmentId(), view.commissionRuleId(), view.commissionRuleName(),
+                view.effectiveFrom());
+    }
+
+    /** {@code PageResponse} is a plain transport record with no {@code map(...)} - same helper as the S1 controller. */
+    static <T, R> PageResponse<R> mapPage(PageResponse<T> page, Function<T, R> mapper) {
+        return new PageResponse<>(page.content().stream().map(mapper).toList(), page.page(), page.size(),
+                page.totalElements(), page.totalPages(), page.first(), page.last());
+    }
+}

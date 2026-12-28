@@ -26,4 +26,11 @@ public interface GeographyLookupService {
     boolean stateExists(UUID stateId);
 
     boolean cityExists(UUID cityId);
+
+    /**
+     * True only when the city exists and belongs to the given state. {@link #cityExists} alone accepts an
+     * address like "state = Kerala, city = Jaipur"; callers that want a consistent address (first: the
+     * partner module) check this instead. False for an unknown city or an unknown state.
+     */
+    boolean cityBelongsToState(UUID cityId, UUID stateId);
 }

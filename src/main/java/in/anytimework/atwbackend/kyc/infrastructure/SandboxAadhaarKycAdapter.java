@@ -63,8 +63,15 @@ class SandboxAadhaarKycAdapter implements AadhaarKycPort {
         this.properties = properties;
     }
 
+    /** Worker registration (unchanged behaviour): sends the fixed worker purpose. */
     @Override
     public String sendOtp(String aadhaarNumber) {
+        return sendOtp(aadhaarNumber, OTP_REQUEST_REASON);
+    }
+
+    /** Sends {@code reason} as Sandbox's {@code reason} field (the purpose of the e-KYC request). */
+    @Override
+    public String sendOtp(String aadhaarNumber, String reason) {
         String token = authenticate();
         OtpSendResponse response;
         try {
@@ -73,7 +80,7 @@ class SandboxAadhaarKycAdapter implements AadhaarKycPort {
                     .header("Authorization", token)
                     .header("x-api-key", properties.apiKey())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new OtpSendRequest("in.co.sandbox.kyc.aadhaar.okyc.otp.request", aadhaarNumber, "Y", OTP_REQUEST_REASON))
+                    .body(new OtpSendRequest("in.co.sandbox.kyc.aadhaar.okyc.otp.request", aadhaarNumber, "Y", reason))
                     .retrieve()
                     .body(OtpSendResponse.class);
         } catch (ResourceAccessException e) {
