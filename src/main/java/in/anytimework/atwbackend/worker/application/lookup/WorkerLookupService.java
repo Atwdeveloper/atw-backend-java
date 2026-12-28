@@ -49,6 +49,14 @@ public interface WorkerLookupService {
     boolean isActive(UUID workerId);
 
     /**
+     * {@code true} only if the worker exists and is still REGISTERED or KYC_PENDING (signed up, never ACTIVE yet).
+     * The partner module's gate for "a partner can onboard only a NEW worker" - answered as a boolean so no other
+     * module needs {@code WorkerStatus} itself. {@code false} for a non-existent or soft-deleted id, never throws
+     * (same convention as {@link #isActive}).
+     */
+    boolean isOnboarding(UUID workerId);
+
+    /**
      * {@code workerId}'s UAN/ESIC numbers - from this phase, read by the payroll module's anomaly
      * detector (missing-UAN/missing-ESIC worklist entries) and its ECR/ESIC report. Empty (not a summary
      * with two null fields) when this worker has no {@code worker_statutory_detail} row at ALL yet -

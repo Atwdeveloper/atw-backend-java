@@ -59,6 +59,12 @@ class CompanyLookupServiceImpl implements CompanyLookupService {
     }
 
     @Override
+    public boolean isPendingVerification(UUID companyId) {
+        return companies.findById(companyId)
+                .map(company -> company.getStatus() == CompanyStatus.PENDING_VERIFICATION).orElse(false);
+    }
+
+    @Override
     public boolean addressBelongsToCompany(UUID companyId, UUID addressId) {
         return companyAddresses.existsByIdAndCompanyId(addressId, companyId);
     }

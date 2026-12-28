@@ -56,4 +56,16 @@ class GeographyLookupServiceImplTest {
 
         assertThat(service.cityExists(cityId)).isFalse();
     }
+
+    @Test
+    void cityBelongsToState_isTrueOnlyForTheCitysOwnState() {
+        UUID cityId = UUID.randomUUID();
+        UUID ownState = UUID.randomUUID();
+        UUID otherState = UUID.randomUUID();
+        when(cities.existsByIdAndStateId(cityId, ownState)).thenReturn(true);
+        when(cities.existsByIdAndStateId(cityId, otherState)).thenReturn(false);
+
+        assertThat(service.cityBelongsToState(cityId, ownState)).isTrue();
+        assertThat(service.cityBelongsToState(cityId, otherState)).isFalse();
+    }
 }

@@ -54,4 +54,9 @@ class GeographyLookupServiceImpl implements GeographyLookupService {
     public boolean cityExists(UUID cityId) {
         return cities.existsById(cityId);
     }
+
+    @Override
+    public boolean cityBelongsToState(UUID cityId, UUID stateId) {
+        return cities.existsByIdAndStateId(cityId, stateId);
+    }
 }

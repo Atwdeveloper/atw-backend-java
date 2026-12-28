@@ -16,6 +16,7 @@ import java.util.Base64;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
@@ -60,6 +61,35 @@ class SandboxAadhaarKycAdapterTest {
         String referenceId = adapter.sendOtp("999988887777");
 
         assertThat(referenceId).isEqualTo("ref-456");
+        server.verify();
+    }
+
+    @Test
+    void sendOtp_withoutAReason_sendsTheWorkerRegistrationPurpose_asBefore() {
+        expectAuthentication();
+        server.expect(requestTo("http://sandbox.test/kyc/aadhaar/okyc/otp"))
+                .andExpect(jsonPath("$.reason").value("Worker Registration KYC"))
+                .andExpect(jsonPath("$.consent").value("Y"))
+                .andRespond(withSuccess("""
+                        {"data":{"reference_id":"ref-456"}}
+                        """, MediaType.APPLICATION_JSON));
+
+        adapter.sendOtp("999988887777");
+
+        server.verify();
+    }
+
+    @Test
+    void sendOtp_withAReason_sendsThatPurpose() {
+        expectAuthentication();
+        server.expect(requestTo("http://sandbox.test/kyc/aadhaar/okyc/otp"))
+                .andExpect(jsonPath("$.reason").value("Partner Registration KYC"))
+                .andExpect(jsonPath("$.aadhaar_number").value("999988887777"))
+                .andRespond(withSuccess("""
+                        {"data":{"reference_id":"ref-789"}}
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThat(adapter.sendOtp("999988887777", "Partner Registration KYC")).isEqualTo("ref-789");
         server.verify();
     }
 
