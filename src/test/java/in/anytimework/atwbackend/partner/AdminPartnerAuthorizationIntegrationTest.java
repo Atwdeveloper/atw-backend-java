@@ -72,7 +72,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Proves the Slice 2 and 2b endpoints' access rules on the real, Spring-proxied controller beans (same approach as
  * {@code AdminPartnerCommissionRuleAuthorizationIntegrationTest}). {@code @PreAuthorize} runs before the method
  * body, so a denied call never reaches the database and its ids can be placeholders. Creating the staff roles also
- * proves V82 seeded every new permission code (role creation only accepts known codes).
+ * proves V92 seeded every new permission code (role creation only accepts known codes).
  */
 @SpringBootTest
 @ActiveProfiles("test")

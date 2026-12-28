@@ -7,7 +7,8 @@ import org.springframework.http.HttpStatus;
  * An attendance change refused because payroll has already credited the day (payroll redesign step 1h-3, plan §18
  * AJ-16, AP-6): HTTP 422 with its own error code {@value #DAY_CREDITED}, so the app can explain that the day is locked instead
  * of showing a generic rule failure. Nothing was saved. Thrown only by {@link CreditedDayLock#requireNotCredited}, with
- * one of its {@link CreditedDayLock.LockedEdit} messages; Phase 2's payroll corrections will replace the refusal there.
+ * one of its {@link CreditedDayLock.LockedEdit} messages. Since payroll redesign step 2a-2 a credited day is changed
+ * only by a correction request ({@code AttendanceCorrectionService}, plan §18 AS-44); the refusal itself stays.
  */
 public class DayCreditedException extends ApplicationException {
 

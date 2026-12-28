@@ -302,13 +302,16 @@ public class DevSeedVacancies {
      * locked pay terms for this vacancy on ..."). Every seeded vacancy started weeks ago, so this moves the start of
      * that one lock period ({@code vacancy_pay_structure.effective_from}) back to the vacancy's start date, as if the
      * vacancy had been published then. A plain SQL update because the entity maps the column as never-updatable.
-     * Safe here: the vacancy was published a moment ago, so it has exactly one period and no credits yet.
+     * Only the PUBLISH period moves: since payroll redesign step 2e a vacancy can also have later MOVE and LOCK_BREAK
+     * periods (a Super Admin's pay terms changes), and those keep their dates. Safe here: the vacancy was published a
+     * moment ago, so its PUBLISH period is its only one and it has no credits yet; anything but exactly one row
+     * updated means publishing didn't lock its pay terms.
      */
     private void backDatePayTerms(UUID vacancyId, LocalDate vacancyStartDate) {
-        int updated = jdbc.update("UPDATE vacancy_pay_structure SET effective_from = ? WHERE vacancy_id = ?",
-                vacancyStartDate, vacancyId);
+        int updated = jdbc.update("UPDATE vacancy_pay_structure SET effective_from = ? "
+                + "WHERE vacancy_id = ? AND change_kind = 'PUBLISH'", vacancyStartDate, vacancyId);
         if (updated != 1) {
-            throw new IllegalStateException("Expected exactly one pay-terms period for vacancy " + vacancyId
+            throw new IllegalStateException("Expected exactly one PUBLISH pay-terms period for vacancy " + vacancyId
                     + " right after publishing, found " + updated);
         }
     }

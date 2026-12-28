@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryRounding;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryVersionStatus;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -101,6 +102,32 @@ class StatutoryRulesTest {
         return StatutoryRules.check(proposal, context(List.of(FIRST_VERSION)));
     }
 
+    /**
+     * The context the service gives a late notice (step 2a-3): the comparison with the version it replaces, and the
+     * date of the next live version after it ({@code null} when none).
+     */
+    private static StatutoryRules.Context lateNoticeContext(List<LocalDate> liveDates,
+                                                            LateNoticeComparison.Result comparison,
+                                                            LocalDate nextLiveDate) {
+        StatutoryRules.Context plain = context(liveDates);
+        return new StatutoryRules.Context(plain.today(), plain.newCategory(), plain.componentIds(),
+                plain.liveVersionDates(), plain.previousRows(), plain.otherCategoryNames(), comparison, nextLiveDate);
+    }
+
+    /** The saved EPF version from {@link #FIRST_VERSION} with the fixture's rows, in display order. */
+    private static StatutoryVersionView epfVersion() {
+        List<StatutoryRowView> rows = new ArrayList<>();
+        List<StatutorySnapshot.Row> snapshotRows = epfRows();
+        for (int i = 0; i < snapshotRows.size(); i++) {
+            StatutorySnapshot.Row r = snapshotRows.get(i);
+            rows.add(new StatutoryRowView(r.componentId(), UUID.randomUUID(), i + 1, r.name(), r.paidBy(),
+                    r.reportField(), r.active(), r.ratePercent(), r.wageCeiling(), r.stopAtAge(),
+                    r.moveToComponentId(), null, r.rounding()));
+        }
+        return new StatutoryVersionView(UUID.randomUUID(), FIRST_VERSION, StatutoryVersionStatus.ACTIVE, true,
+                EligibilityRule.EVERYONE, null, EligibilityPeriod.MONTH, true, false, "Seeded EPF", null, null, rows);
+    }
+
     private static List<String> fields(StatutoryRules.Result result) {
         return result.problems().stream().map(StatutoryRules.Problem::field).toList();
     }
@@ -130,12 +157,148 @@ class StatutoryRulesTest {
         assertThat(check(proposal(TODAY.plusDays(1), false, epf(epfRows()))).ok()).isTrue();
     }
 
+    /**
+     * A late government notice may start on a date that has already started, and the warning says what payroll does
+     * with the credits already made from it (step 2a-3, plan §18 AT-9): a rate change gets arrears. The comparison is
+     * the one the service makes: the proposal against the version it replaces.
+     */
     @Test
     void lateNotice_allowsAPastDate_andWarnsAboutArrears() {
-        StatutoryRules.Result result = check(proposal(LocalDate.of(2026, 10, 1), true, epf(epfRows())));
+        StatutoryProposal notice = proposal(LocalDate.of(2026, 10, 1), true,
+                epf(epfWith(EDLI, r -> withRate(r, "0.75"))));
+
+        StatutoryRules.Result result = StatutoryRules.check(notice, lateNoticeContext(List.of(FIRST_VERSION),
+                LateNoticeComparison.compare(epfVersion(), notice.snapshot()), null));
 
         assertThat(result.ok()).isTrue();
-        assertThat(result.warnings()).anyMatch(w -> w.contains("Back-dated") && w.contains("arrears"));
+        assertThat(result.warnings()).containsExactly("Back-dated change (late government notice): credits already "
+                + "made from 01-Oct-2026 get arrears for the rate change (EDLI 0.50% → 0.75%), one correction credit "
+                + "per credit, paid in the first month that isn't released. Payroll posts them right after you save "
+                + "and checks again every night.");
+    }
+
+    /**
+     * With a later live version, the notice's range ends the day before it, and the warning names that day; every rate
+     * the notice changes is listed, in the rows' order (step 2a-3, plan §18 AT-9). The later version's own warning
+     * still follows.
+     */
+    @Test
+    void lateNotice_beforeALaterVersion_warnsOfArrearsUpToTheDayBeforeIt_forEveryRateItChanges() {
+        LocalDate july = LocalDate.of(2026, 7, 1);
+        List<StatutorySnapshot.Row> rows = new ArrayList<>();
+        for (StatutorySnapshot.Row r : epfRows()) {
+            rows.add(r.componentId().equals(EE_PF) ? withRate(r, "10")
+                    : r.componentId().equals(EDLI) ? withRate(r, "0.75") : r);
+        }
+        StatutoryProposal notice = proposal(LocalDate.of(2026, 4, 1), true, epf(rows));
+
+        StatutoryRules.Result result = StatutoryRules.check(notice, lateNoticeContext(List.of(FIRST_VERSION, july),
+                LateNoticeComparison.compare(epfVersion(), notice.snapshot()), july));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(result.warnings()).containsExactly(
+                "Back-dated change (late government notice): credits already made from 01-Apr-2026 to 30-Jun-2026 get "
+                        + "arrears for the rate change (Employee PF 12.00% → 10.00%; EDLI 0.50% → 0.75%), one "
+                        + "correction credit per credit, paid in the first month that isn't released. Payroll posts "
+                        + "them right after you save and checks again every night.",
+                "A later change from 01-Jul-2026 is already scheduled. It was made from the older values, so check "
+                        + "that it still has the right numbers.");
+    }
+
+    /** A notice that only renames a row or changes a report field moves no money (step 2a-3, plan §18 AT-8, AT-9). */
+    @Test
+    void lateNotice_thatChangesOnlyNamesOrReportFields_warnsThatNoCreditAlreadyMadeChanges() {
+        List<StatutorySnapshot.Row> rows = new ArrayList<>();
+        for (StatutorySnapshot.Row r : epfRows()) {
+            rows.add(r.componentId().equals(ADMIN) ? withName(r, "PF Admin Charges")
+                    : r.componentId().equals(EDLI) ? new StatutorySnapshot.Row(r.componentId(), r.name(), r.paidBy(),
+                    "ECR: EDLI", r.active(), r.ratePercent(), r.wageCeiling(), r.stopAtAge(), r.moveToComponentId(),
+                    r.rounding()) : r);
+        }
+        StatutoryProposal notice = proposal(LocalDate.of(2026, 10, 1), true, epf(rows));
+
+        StatutoryRules.Result result = StatutoryRules.check(notice, lateNoticeContext(List.of(FIRST_VERSION),
+                LateNoticeComparison.compare(epfVersion(), notice.snapshot()), null));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(result.warnings()).containsExactly("Back-dated change (late government notice): only names or "
+                + "report fields change, so no credit already made changes.");
+    }
+
+    /**
+     * A notice that changes more than rates (a ceiling, a row switched off) gets no automatic arrears: the warning
+     * gives the reasons and sends the Super Admin to settle by hand (step 2a-3, plan §18 AS-22, AT-9), even though it
+     * also changes a rate.
+     */
+    @Test
+    void lateNotice_thatChangesMoreThanRates_warnsThatNoArrearsAreWorkedOut_withTheReasons() {
+        List<StatutorySnapshot.Row> rows = new ArrayList<>();
+        for (StatutorySnapshot.Row r : epfRows()) {
+            rows.add(r.componentId().equals(EE_PF) ? new StatutorySnapshot.Row(r.componentId(), r.name(), r.paidBy(),
+                    r.reportField(), r.active(), r.ratePercent(), new BigDecimal("21000"), r.stopAtAge(),
+                    r.moveToComponentId(), r.rounding())
+                    : r.componentId().equals(EDLI) ? withActive(r, false)
+                    : r.componentId().equals(ADMIN) ? withRate(r, "0.65") : r);
+        }
+        StatutoryProposal notice = proposal(LocalDate.of(2026, 10, 1), true, epf(rows));
+
+        StatutoryRules.Result result = StatutoryRules.check(notice, lateNoticeContext(List.of(FIRST_VERSION),
+                LateNoticeComparison.compare(epfVersion(), notice.snapshot()), null));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(result.warnings()).containsExactly("Back-dated change (late government notice) that isn't only a "
+                + "rate change (the wage ceiling of Employee PF changed; EDLI was switched off): payroll works out no "
+                + "arrears for credits already made from 01-Oct-2026. Settle what they owe by hand (CA list item 16).");
+    }
+
+    /**
+     * Without a comparison (the service has none when no live version starts before the date, which the checker
+     * refuses anyway) there is no late-notice warning at all.
+     */
+    @Test
+    void lateNotice_withoutAComparison_givesNoLateNoticeWarning() {
+        StatutoryRules.Result result = check(proposal(LocalDate.of(2026, 10, 1), true,
+                epf(epfWith(EDLI, r -> withRate(r, "0.75")))));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(result.warnings()).isEmpty();
+    }
+
+    /**
+     * The three late-notice texts (step 2a-3, §9 of the build brief), each with an open range (no later version) and a
+     * closed one (the day before the next live version); the names-only text names no range.
+     */
+    @Test
+    void lateNoticeWarning_givesTheThreeTexts_withAnOpenAndAClosedRange() {
+        LocalDate april = LocalDate.of(2026, 4, 1);
+        LocalDate july = LocalDate.of(2026, 7, 1);
+        LateNoticeComparison.RateChange esic = new LateNoticeComparison.RateChange(UUID.randomUUID(), "Employee ESIC",
+                PaidBy.WORKER, UUID.randomUUID(), null, new BigDecimal("0.7500"), new BigDecimal("1"));
+        LateNoticeComparison.Result ratesOnly = new LateNoticeComparison.Result(true, List.of(), List.of(esic));
+        LateNoticeComparison.Result namesOnly = new LateNoticeComparison.Result(true, List.of(), List.of());
+        LateNoticeComparison.Result more = new LateNoticeComparison.Result(false,
+                List.of("the wage ceiling of Employee PF changed", "a row was added (New Levy)"), List.of(esic));
+
+        String arrears = "Back-dated change (late government notice): credits already made %s get arrears for the "
+                + "rate change (Employee ESIC 0.75% → 1.00%), one correction credit per credit, paid in the first "
+                + "month that isn't released. Payroll posts them right after you save and checks again every night.";
+        assertThat(StatutoryRules.lateNoticeWarning(april, null, ratesOnly))
+                .isEqualTo(arrears.replace("%s", "from 01-Apr-2026"));
+        assertThat(StatutoryRules.lateNoticeWarning(april, july, ratesOnly))
+                .isEqualTo(arrears.replace("%s", "from 01-Apr-2026 to 30-Jun-2026"));
+
+        String names = "Back-dated change (late government notice): only names or report fields change, so no credit "
+                + "already made changes.";
+        assertThat(StatutoryRules.lateNoticeWarning(april, null, namesOnly)).isEqualTo(names);
+        assertThat(StatutoryRules.lateNoticeWarning(april, july, namesOnly)).isEqualTo(names);
+
+        String byHand = "Back-dated change (late government notice) that isn't only a rate change (the wage ceiling of "
+                + "Employee PF changed; a row was added (New Levy)): payroll works out no arrears for credits already "
+                + "made %s. Settle what they owe by hand (CA list item 16).";
+        assertThat(StatutoryRules.lateNoticeWarning(april, null, more))
+                .isEqualTo(byHand.replace("%s", "from 01-Apr-2026"));
+        assertThat(StatutoryRules.lateNoticeWarning(april, july, more))
+                .isEqualTo(byHand.replace("%s", "from 01-Apr-2026 to 30-Jun-2026"));
     }
 
     @Test

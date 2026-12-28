@@ -13,6 +13,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -24,6 +25,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -94,5 +97,38 @@ class PayrollAnomalyServiceTest {
         assertThat(view.resolvedByAdminId()).isEqualTo(resolvingAdmin);
         assertThat(view.resolvedAt()).isEqualTo(clock.instant());
         assertThat(view.resolutionNote()).isEqualTo("corrected the deduction");
+        assertThat(view.periodMonth()).as("only a MONTH_NET_NEGATIVE names a month").isNull();
+    }
+
+    @Test
+    void resolve_aMonthNetNegative_isRefused_becauseItResolvesByItself() {
+        // Plan §18 AS-62: it resolves once the worker's net for the month is back at zero or more, never by hand.
+        PayrollAnomaly anomaly = persisted(PayrollAnomaly.monthNetNegative(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), YearMonth.of(2026, 1), Instant.parse("2026-02-01T00:00:00Z"), "below zero"));
+        when(anomalies.findByIdForUpdate(anomaly.getId())).thenReturn(Optional.of(anomaly));
+
+        assertThatThrownBy(() -> service().resolve(anomaly.getId(), UUID.randomUUID(), "looked at it"))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This anomaly resolves by itself once the worker's net for the month is back at zero or "
+                        + "more, so it can't be resolved by hand.");
+        assertThat(anomaly.isResolved()).isFalse();
+        verify(anomalies, never()).save(any());
+    }
+
+    @Test
+    void list_aMonthNetNegative_namesItsMonth() {
+        PayrollAnomaly anomaly = persisted(PayrollAnomaly.monthNetNegative(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), YearMonth.of(2026, 1), Instant.parse("2026-02-01T00:00:00Z"), "below zero"));
+        Pageable pageable = PageRequest.of(0, 20);
+        when(anomalies.findAll(nullable(org.springframework.data.jpa.domain.Specification.class), eq(pageable)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(anomaly)));
+
+        var result = service().list(new PayrollAnomalySearchCriteria(null, null, null, null), pageable);
+
+        assertThat(result.content()).singleElement().satisfies(view -> {
+            assertThat(view.anomalyType()).isEqualTo(PayrollAnomalyType.MONTH_NET_NEGATIVE);
+            assertThat(view.periodMonth()).isEqualTo(YearMonth.of(2026, 1));
+            assertThat(view.payrollCreditId()).isEqualTo(anomaly.getPayrollCreditId());
+        });
     }
 }

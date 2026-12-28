@@ -55,7 +55,9 @@ import java.time.LocalDate;
  *   absences auto-exit them, warehouse_packer's day 1 is a no-show), then sweeps every assignment not yet settled -
  *   releases Ajay's HELD day, forfeits Sanjay's HELD credits, credits the remaining days and settles the finished
  *   assignments. No separate close-out call is needed.</li>
- *   <li><b>7.</b> Month close for two companies.</li>
+ *   <li><b>7.</b> The month release and full close for two companies: Shree Ram's September to November released
+ *   and fully closed, BlueOak's November released only. Apex and Metro stay open, so their Salary pay stays
+ *   Pending.</li>
  *   <li><b>8.</b> One auto-raised anomaly resolved.</li>
  * </ul>
  * <p><strong>Waiting for the day credits</strong> (plan §18 AP-4). Before steps 3, 5 and 7 the run waits, polling every
@@ -161,8 +163,8 @@ public class DevDataSeeder implements ApplicationRunner {
         awaitDayCredits("the full sweep (steps 5 and 6)");
         payroll.runFullSweep(ctx);
 
-        // 7. Month close.
-        awaitDayCredits("the month close (step 7)");
+        // 7. Month release and full close.
+        awaitDayCredits("the month release (step 7)");
         payroll.seedMonthClose(ctx);
 
         // 8. One anomaly resolved, the rest left open as a worklist.

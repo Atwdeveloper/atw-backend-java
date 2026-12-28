@@ -1,6 +1,9 @@
 package in.anytimework.atwbackend.payroll.statutory.application;
 
-import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactService;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategory;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryRepository;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryVersion;
@@ -14,7 +17,7 @@ import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
-import in.anytimework.atwbackend.shared.kernel.ActorRefs;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,10 +26,8 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,18 @@ import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryF
  * advisory lock, so two Super Admins changing the law at once run one after the other and the checks that span
  * several categories (row names unique everywhere) stay correct. Versions are never edited; only a future one can
  * be cancelled.</p>
+ *
+ * <p><b>Late notices</b> (step 2a-3, plan §18 AS-22, AT-5, AT-9): the preview and the save of a late notice compare it
+ * with the version it replaces ({@link LateNoticeComparison}), so the warning says whether credits already made get
+ * automatic arrears. Saving one publishes {@link StatutoryLateNoticeSavedEvent} in the same transaction; payroll posts
+ * the arrears after it commits.</p>
+ *
+ * <p><b>Impact and notices to companies</b> (step 2d): the preview also says who and what the change touches
+ * ({@link ChangeImpactService#statutoryPreview}: the running vacancies, workers and companies it reaches, its monthly
+ * money from last month's credits, and for a late notice the credits already made). Every saved change, future or late,
+ * publishes {@link PayrollChangeSavedEvent} and every cancelled one {@link PayrollChangeWithdrawnEvent}, in the same
+ * transaction; payroll's change notices email the companies after it commits. A new category publishes nothing: it
+ * starts off in every Pay Structure, so it reaches no vacancy yet.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -68,17 +81,22 @@ public class StatutoryService {
     private final StatutoryCategoryVersionRepository versions;
     private final StatutoryComponentRepository components;
     private final StatutoryComponentRateRepository rates;
-    private final AdminActorLookupService adminActorLookup;
+    private final StatutoryVersionViews versionViews;
+    private final ChangeImpactService impacts;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public StatutoryService(StatutoryCategoryRepository categories, StatutoryCategoryVersionRepository versions,
                             StatutoryComponentRepository components, StatutoryComponentRateRepository rates,
-                            AdminActorLookupService adminActorLookup, Clock clock) {
+                            StatutoryVersionViews versionViews, ChangeImpactService impacts,
+                            ApplicationEventPublisher events, Clock clock) {
         this.categories = categories;
         this.versions = versions;
         this.components = components;
         this.rates = rates;
-        this.adminActorLookup = adminActorLookup;
+        this.versionViews = versionViews;
+        this.impacts = impacts;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -105,7 +123,7 @@ public class StatutoryService {
             shown.addAll(later);
         }
 
-        Map<UUID, StatutoryVersionView> viewsById = viewsById(shown);
+        Map<UUID, StatutoryVersionView> viewsById = versionViews.viewsById(shown);
         return all.stream().map(category -> {
             StatutoryCategoryVersion current = inForce.get(category.getId());
             return new StatutoryCategoryView(category.getId(), category.getCode(), category.getName(),
@@ -118,12 +136,13 @@ public class StatutoryService {
     public List<StatutoryVersionView> history(UUID categoryId) {
         requireCategory(categoryId);
         List<StatutoryCategoryVersion> all = versions.findByStatutoryCategoryIdOrderByEffectiveFromDescCreatedAtDesc(categoryId);
-        return List.copyOf(viewsById(all).values());
+        return List.copyOf(versionViews.viewsById(all).values());
     }
 
     /**
      * The impact preview of a change (plan §4.2): runs the same checks as the save (a problem gives 422), then lists
-     * what changes and works out each row on a sample monthly base. Saves nothing.
+     * what changes, works out each row on a sample monthly base, and says who and what the change touches
+     * ({@link ChangeImpactService#statutoryPreview}, step 2d). Saves nothing.
      */
     public StatutoryPreviewView preview(UUID categoryId, StatutoryProposal proposal, BigDecimal sampleMonthlyBase) {
         BigDecimal base = sampleMonthlyBase != null ? sampleMonthlyBase : DEFAULT_SAMPLE_BASE;
@@ -136,7 +155,9 @@ public class StatutoryService {
         return new StatutoryPreviewView(
                 StatutoryChangeDescriber.describe(evaluation.previous(), proposal.snapshot()),
                 evaluation.warnings(),
-                StatutorySample.compute(evaluation.previous(), proposal.snapshot(), base));
+                StatutorySample.compute(evaluation.previous(), proposal.snapshot(), base),
+                impacts.statutoryPreview(categoryId, evaluation.previous(), proposal.snapshot(),
+                        proposal.effectiveFrom(), proposal.lateNotice()));
     }
 
     // ================================================================================================== writes
@@ -179,7 +200,13 @@ public class StatutoryService {
         return changeResult(category, version, result.warnings());
     }
 
-    /** "Change from a date": a new version of the whole category (rules + every row). */
+    /**
+     * "Change from a date": a new version of the whole category (rules + every row). A late notice also publishes
+     * {@link StatutoryLateNoticeSavedEvent} in this transaction, so payroll posts its arrears once the save commits
+     * (step 2a-3, plan §18 AT-5). Every save, future or late, publishes {@link PayrollChangeSavedEvent} in this
+     * transaction too, so the affected companies are emailed once it commits (step 2d). A save that rolls back
+     * publishes nothing.
+     */
     @Transactional
     public StatutoryChangeResult changeFromDate(UUID categoryId, StatutoryProposal proposal) {
         requireProposal(proposal);
@@ -188,10 +215,18 @@ public class StatutoryService {
         Evaluation evaluation = evaluate(category, proposal);
         throwIfProblems(evaluation.result().problems());
         StatutoryCategoryVersion version = saveVersion(categoryId, proposal, evaluation.existingComponents());
+        if (proposal.lateNotice()) {
+            events.publishEvent(new StatutoryLateNoticeSavedEvent(version.getId()));
+        }
+        events.publishEvent(new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, version.getId()));
         return changeResult(category, version, evaluation.warnings());
     }
 
-    /** Cancels a change whose date is still ahead. A version in force can only be replaced by a newer change. */
+    /**
+     * Cancels a change whose date is still ahead. A version in force can only be replaced by a newer change. Publishes
+     * {@link PayrollChangeWithdrawnEvent} in this transaction, so the companies told about the change hear that it is
+     * withdrawn once the cancel commits (step 2d).
+     */
     @Transactional
     public StatutoryChangeResult cancelFutureVersion(UUID categoryId, UUID versionId) {
         categories.acquireWriteLock(WRITE_LOCK_KEY);
@@ -217,6 +252,7 @@ public class StatutoryService {
                 .toList();
         version.cancel();
         versions.save(version);
+        events.publishEvent(new PayrollChangeWithdrawnEvent(ChangeSourceKind.STATUTORY_VERSION, version.getId()));
         return changeResult(category, version, warnings);
     }
 
@@ -248,13 +284,29 @@ public class StatutoryService {
         Set<UUID> rowsToList = previous != null
                 ? previous.rows().stream().map(StatutorySnapshot.Row::componentId).collect(Collectors.toSet())
                 : existing.stream().map(StatutoryComponent::getId).collect(Collectors.toSet());
+
+        // A late notice's warning depends on what it changes against the version it replaces (step 2a-3, plan §18
+        // AT-9: rates only, nothing that moves money, or more), and on where its range ends: the next live version.
+        LateNoticeComparison.Result lateNoticeComparison = null;
+        LocalDate nextLiveDate = null;
+        if (proposal.lateNotice() && previousVersion != null) {
+            StatutoryVersionView replaced = versionViews.viewsById(List.of(previousVersion)).get(previousVersion.getId());
+            lateNoticeComparison = LateNoticeComparison.compare(replaced, proposal.snapshot());
+            nextLiveDate = mine.stream()
+                    .map(StatutoryCategoryVersion::getEffectiveFrom)
+                    .filter(d -> d.isAfter(effectiveFrom))
+                    .min(LocalDate::compareTo)
+                    .orElse(null);
+        }
         StatutoryRules.Context context = new StatutoryRules.Context(
                 today(),
                 false,
                 rowsToList,
                 mine.stream().map(StatutoryCategoryVersion::getEffectiveFrom).toList(),
                 previous == null ? List.of() : previous.rows(),
-                otherCategoryRowNames(categoryId, effectiveFrom, live, categories.findAll()));
+                otherCategoryRowNames(categoryId, effectiveFrom, live, categories.findAll()),
+                lateNoticeComparison,
+                nextLiveDate);
         StatutoryRules.Result result = StatutoryRules.check(proposal, context);
 
         List<String> warnings = new ArrayList<>(result.warnings());
@@ -323,7 +375,7 @@ public class StatutoryService {
     private StatutoryChangeResult changeResult(StatutoryCategory category, StatutoryCategoryVersion version,
                                                List<String> warnings) {
         return new StatutoryChangeResult(category.getId(), category.getCode(), category.getName(),
-                viewsById(List.of(version)).get(version.getId()), warnings);
+                versionViews.viewsById(List.of(version)).get(version.getId()), warnings);
     }
 
     /** Every live version, grouped by category, oldest first. One query: a few dozen rows at most. */
@@ -345,52 +397,6 @@ public class StatutoryService {
             current = version;
         }
         return current;
-    }
-
-    /**
-     * Views of several versions, in the given order, in three batch queries whatever the count (rates, the rows'
-     * display order, the admins' names) - no N+1.
-     */
-    private Map<UUID, StatutoryVersionView> viewsById(Collection<StatutoryCategoryVersion> shown) {
-        if (shown.isEmpty()) {
-            return Map.of();
-        }
-        List<StatutoryComponentRate> allRates = rates.findByStatutoryCategoryVersionIdIn(
-                shown.stream().map(StatutoryCategoryVersion::getId).toList());
-        Map<UUID, Integer> order = allRates.isEmpty() ? Map.of() : components.findByIdIn(
-                        allRates.stream().map(StatutoryComponentRate::getStatutoryComponentId).collect(Collectors.toSet()))
-                .stream().collect(Collectors.toMap(StatutoryComponent::getId, StatutoryComponent::getDisplayOrder));
-        Map<UUID, List<StatutoryRowView>> rowsByVersion = new HashMap<>();
-        allRates.stream().collect(Collectors.groupingBy(StatutoryComponentRate::getStatutoryCategoryVersionId))
-                .forEach((versionId, list) -> rowsByVersion.put(versionId, rowViews(list, order)));
-
-        Set<UUID> adminIds = ActorRefs.parseableAdminIds(shown.stream().map(StatutoryCategoryVersion::getCreatedBy).toList());
-        Map<UUID, String> adminNames = adminIds.isEmpty() ? Map.of() : adminActorLookup.findNames(adminIds);
-
-        Map<UUID, StatutoryVersionView> result = new LinkedHashMap<>();
-        for (StatutoryCategoryVersion v : shown) {
-            result.put(v.getId(), new StatutoryVersionView(v.getId(), v.getEffectiveFrom(), v.getStatus(),
-                    v.isCategoryActive(), v.getEligibilityRule(), v.getWageLimit(), v.getEligibilityPeriod(),
-                    v.isApplyFiftyPercentRule(), v.isLateNotice(), v.getReason(), v.getCreatedAt(),
-                    ActorRefs.fromAuditString(v.getCreatedBy(), adminNames),
-                    rowsByVersion.getOrDefault(v.getId(), List.of())));
-        }
-        return result;
-    }
-
-    /** One version's rows in display order, with the age rule's target named as it is in that same version. */
-    private static List<StatutoryRowView> rowViews(List<StatutoryComponentRate> versionRates, Map<UUID, Integer> order) {
-        Map<UUID, String> names = versionRates.stream().collect(
-                Collectors.toMap(StatutoryComponentRate::getStatutoryComponentId, StatutoryComponentRate::getName));
-        return versionRates.stream()
-                .sorted(Comparator.comparingInt(r -> order.getOrDefault(r.getStatutoryComponentId(), Integer.MAX_VALUE)))
-                .map(r -> new StatutoryRowView(r.getStatutoryComponentId(), r.getId(),
-                        order.getOrDefault(r.getStatutoryComponentId(), 0), r.getName(), r.getPaidBy(),
-                        r.getReportField(), r.isActive(), r.getRatePercent(), r.getWageCeiling(),
-                        r.getStopAtAge(), r.getMoveToComponentId(),
-                        r.getMoveToComponentId() == null ? null : names.get(r.getMoveToComponentId()),
-                        r.getRounding()))
-                .toList();
     }
 
     private static StatutorySnapshot snapshot(StatutoryCategoryVersion v, List<StatutoryComponentRate> rows) {

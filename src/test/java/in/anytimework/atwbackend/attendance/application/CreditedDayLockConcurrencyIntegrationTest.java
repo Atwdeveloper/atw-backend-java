@@ -14,13 +14,13 @@ import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.vacancy.application.CreateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
 import in.anytimework.atwbackend.vacancy.application.VacancyService;
@@ -125,8 +125,8 @@ class CreditedDayLockConcurrencyIntegrationTest {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
     /** {@code CreditedDayLock.LockedEdit.ENTRY_PAID_DAY_OFF}'s refusal, copied word for word (AP-6). */
     private static final String PAID_DAY_OFF_REFUSAL = "The week-off of %s is already credited to payroll as a paid "
-            + "day off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "day off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
 
     @Autowired
     private AttendanceDayCreditor creditor;
@@ -151,7 +151,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
     @Autowired
     private DesignationService designationService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -194,7 +194,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
                 .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
         stateId = state.id();
         cityId = geography.listCities(stateId).get(0).id();
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, MIN_DAILY_WAGE,
+        minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateId, skillCategoryId, MIN_DAILY_WAGE,
                 LocalDate.of(2020, 1, 1)));
     }
 
@@ -250,6 +250,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
             }
             for (UUID companyId : companyIds) {
                 bestEffort("DELETE FROM attendance_setting WHERE company_id = ?", companyId);
+                bestEffort("DELETE FROM payroll_change_notice_recipient WHERE company_id = ?", companyId);
                 bestEffort("DELETE FROM company WHERE id = ?", companyId);
             }
         } finally {
@@ -302,7 +303,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
         assertThat(creditsOn(assignment, sunday)).singleElement().satisfies(credit -> {
             assertThat(credit.type()).isEqualTo("SALARY_DAY");
             assertThat(credit.attendanceId()).as("a row-less paid day off").isNull();
-            assertThat(credit.status()).isEqualTo("OPEN");
+            assertThat(credit.status()).as("Salary pay waits Pending (step 1i)").isEqualTo("PENDING");
             assertThat(credit.payrollMonth()).isEqualTo(OCT_1);
         });
     }
@@ -420,7 +421,7 @@ class CreditedDayLockConcurrencyIntegrationTest {
             assertThat(creditsOn(assignment, day)).as("%s: one credit", day).singleElement().satisfies(credit -> {
                 assertThat(credit.type()).isEqualTo("SALARY_DAY");
                 assertThat(credit.attendanceId()).isEqualTo(rowId);
-                assertThat(credit.status()).isEqualTo("OPEN");
+                assertThat(credit.status()).as("Salary pay waits Pending (step 1i)").isEqualTo("PENDING");
             });
         }
     }

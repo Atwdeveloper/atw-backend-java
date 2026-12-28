@@ -8,7 +8,8 @@ import org.springframework.stereotype.Component;
  *
  * <p>{@code @ApplicationModuleListener} = run after the publishing transaction commits, asynchronously,
  * in a fresh transaction, tracked by the event publication registry. If the send throws, the event
- * stays incomplete and is retried (e.g. on restart), giving at-least-once delivery.</p>
+ * stays incomplete and is retried by the outbox job ({@code shared.outbox.OutboxMaintenance}), giving at-least-once
+ * delivery.</p>
  */
 @Component
 class EmailRequestedListener {

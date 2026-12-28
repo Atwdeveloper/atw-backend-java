@@ -153,8 +153,8 @@ class PayrollCreditOnEventsIntegrationTest {
 
     /**
      * (a) A day made final - its manual entry approved by another admin - is credited by its event alone: one DAY
-     * credit for the day, OPEN, pointing at its attendance, paid in October and worth the whole Daily pay rate. No
-     * sweep runs.
+     * credit for the day, RELEASED at once (Daily pay), pointing at its attendance, paid in October and worth the whole
+     * Daily pay rate. No sweep runs.
      */
     @Test
     void aDayMadeFinalIsCreditedByItsEvent_withoutTheSweep() {
@@ -168,7 +168,7 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(credits)
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::attendanceId,
                         CreditRow::payrollMonth)
-                .containsExactly(tuple(OCT_5, "DAY", "OPEN", day.row().id(), OCT_1));
+                .containsExactly(tuple(OCT_5, "DAY", "RELEASED", day.row().id(), OCT_1));
         assertThat(credits.get(0).trial()).isFalse();
         assertThat(money(fx.insidePayRateOf(credits.get(0).id()))).as("a whole shift earns the whole pay rate")
                 .isEqualByComparingTo("1000.00");
@@ -201,7 +201,7 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(dayOnly)
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::payrollMonth)
                 .as("the day is credited now; its overtime waits for its decision")
-                .containsExactly(tuple(OCT_5, "DAY", "OPEN", OCT_1));
+                .containsExactly(tuple(OCT_5, "DAY", "RELEASED", OCT_1));
 
         // The day is credited, so its attendance is locked, but its overtime can still be decided (plan §18 AP-6).
         approve(mondayOvertime, 60);
@@ -210,7 +210,7 @@ class PayrollCreditOnEventsIntegrationTest {
         List<CreditRow> withOvertime = fx.credits(a.applicationId());
         assertThat(withOvertime)
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::payrollMonth)
-                .containsExactly(tuple(OCT_5, "DAY", "OPEN", OCT_1), tuple(OCT_5, "OVERTIME", "OPEN", OCT_1));
+                .containsExactly(tuple(OCT_5, "DAY", "RELEASED", OCT_1), tuple(OCT_5, "OVERTIME", "RELEASED", OCT_1));
         assertThat(withOvertime.get(0).id()).as("the day credit is the same row: never worked out again")
                 .isEqualTo(dayOnly.get(0).id());
         CreditRow overtime = withOvertime.get(1);
@@ -227,7 +227,7 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(fx.credits(a.applicationId())).filteredOn(c -> c.date().equals(OCT_6))
                 .extracting(CreditRow::type, CreditRow::status, CreditRow::attendanceId, CreditRow::payrollMonth)
                 .as("a rejected overtime pays nothing; the day keeps its own credit")
-                .containsExactly(tuple("DAY", "OPEN", tuesday.row().id(), OCT_1));
+                .containsExactly(tuple("DAY", "RELEASED", tuesday.row().id(), OCT_1));
         assertThat(publications(a)).as("every decision published its day again").isEqualTo(4);
         assertThat(failedPublications(a)).isZero();
     }
@@ -257,7 +257,7 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(fx.credits(a.applicationId()))
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::attendanceId,
                         CreditRow::payrollMonth)
-                .containsExactly(tuple(OCT_5, "DAY", "OPEN", day.row().id(), OCT_1));
+                .containsExactly(tuple(OCT_5, "DAY", "RELEASED", day.row().id(), OCT_1));
         assertThat(publications(a)).as("one event: the approval's").isEqualTo(1);
         assertThat(failedPublications(a)).isZero();
     }
@@ -286,8 +286,8 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(fx.credits(a.applicationId()))
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::attendanceId,
                         CreditRow::payrollMonth)
-                .containsExactly(tuple(OCT_4, "DAY", "OPEN", sunday.row().id(), OCT_1),
-                        tuple(OCT_4, "WEEK_OFF_WORK", "OPEN", sunday.row().id(), OCT_1));
+                .containsExactly(tuple(OCT_4, "DAY", "RELEASED", sunday.row().id(), OCT_1),
+                        tuple(OCT_4, "WEEK_OFF_WORK", "RELEASED", sunday.row().id(), OCT_1));
         assertThat(publications(a)).as("three events, three publications").isEqualTo(3);
         assertThat(failedPublications(a)).as("the repeats found the credits made and added none").isZero();
     }
@@ -327,7 +327,7 @@ class PayrollCreditOnEventsIntegrationTest {
         assertThat(fx.credits(a.applicationId()))
                 .extracting(CreditRow::date, CreditRow::type, CreditRow::status, CreditRow::attendanceId,
                         CreditRow::payrollMonth)
-                .containsExactly(tuple(OCT_6, "DAY", "OPEN", day.row().id(), OCT_1));
+                .containsExactly(tuple(OCT_6, "DAY", "RELEASED", day.row().id(), OCT_1));
         assertThat(failedPublications(a)).as("the sweep leaves the outbox alone").isEqualTo(1);
     }
 

@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Collection;
+import java.util.Map;
 import java.util.OptionalInt;
 import java.util.UUID;
 
@@ -49,6 +51,13 @@ public interface VacancyPayTermsService {
      * that date or its locked version has no active Overtime Pay (Piece Rate).
      */
     OptionalInt overtimeStartsAfterHours(UUID vacancyId, LocalDate date);
+
+    /**
+     * {@link #overtimeStartsAfterHours(UUID, LocalDate)} for many vacancies in a few queries (the Payroll Settings
+     * change warning, payroll redesign step 1h-4): the hours in force on {@code date}, or for a vacancy whose pay terms
+     * start after {@code date}, the hours of its first period. A vacancy with no such hours is left out.
+     */
+    Map<UUID, Integer> overtimeStartsAfterHours(Collection<UUID> vacancyIds, LocalDate date);
 
     /**
      * One shift's paid time in whole minutes (plan §18 AJ-7): start to end (an end at or before the start is the next

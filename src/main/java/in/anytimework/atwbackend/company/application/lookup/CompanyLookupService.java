@@ -21,6 +21,9 @@ import java.util.UUID;
  * {@link CompanySummary}'s own Javadoc anticipated) - both answer with a plain boolean/UUID rather
  * than ever exposing {@code CompanyStatus}/{@code CompanyAddress} themselves across the module
  * boundary, same reasoning {@link CompanySummary} already documents for its own shape.</p>
+ *
+ * <p>{@link #noticeContacts} and {@link #addressStateIds} (payroll redesign step 2d) serve payroll's change notices
+ * and change impact previews: both read many companies or addresses in a few batch queries, never one per id.</p>
  */
 public interface CompanyLookupService {
 
@@ -68,4 +71,21 @@ public interface CompanyLookupService {
      * for a genuine match whose stateId is simply unset.
      */
     Optional<UUID> addressStateIdIfBelongsToCompany(UUID companyId, UUID addressId);
+
+    /**
+     * Who to email about a payroll change, for each of {@code companyIds} (payroll's change notices go to each
+     * affected company's OWNER, owner decision 26 Dec 2026): the company's name and its OWNER login's name and email.
+     * Only an ACTIVE company (not deleted) whose OWNER login is ACTIVE and not deleted is in the map; every other id
+     * is left out, never an error, so the caller can count the companies it has no one to email at. Should a company
+     * ever have more than one such owner, the earliest created is used. Reads in batches of at most 1,000 ids.
+     */
+    Map<UUID, CompanyNoticeContact> noticeContacts(Collection<UUID> companyIds);
+
+    /**
+     * The state of each of {@code addressIds}, by address id, for the addresses that exist (not deleted) and have a
+     * state; every other id is left out. The batch read payroll's minimum wage change preview needs (payroll redesign
+     * step 2d): unlike {@link #addressStateIdIfBelongsToCompany} it checks no ownership, because the caller already
+     * holds each vacancy's own address id. Reads in batches of at most 1,000 ids.
+     */
+    Map<UUID, UUID> addressStateIds(Collection<UUID> addressIds);
 }

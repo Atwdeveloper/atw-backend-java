@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -25,9 +27,8 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
@@ -39,7 +40,7 @@ import java.util.function.Supplier;
 /**
  * The ONE routine that turns an attendance day into payroll credits (payroll redesign step 1h-3, plan §18 AP-4, AJ-10,
  * AL-3, AO-1). The day-final event's listener ({@link AttendanceDayFinalizedListener}) and the payroll walk
- * ({@link PayrollCreditSweepService}: "retry now" today, step 1h-4's nightly retry later) both credit through it, so a
+ * ({@link PayrollCreditSweepService}: the nightly job and "retry now") both credit through it, so a
  * day is paid by the same rule whichever path gets there first. Safe to repeat: payroll makes only the credits a day
  * doesn't have yet ({@code PayrollCreditIngestionService#ingestDay}), so a second call for a credited day adds nothing,
  * and a day sent while its overtime or week-off work waited for a decision gets only that extra credit once it is
@@ -52,6 +53,18 @@ import java.util.function.Supplier;
  * never the day-final event); nothing for absences and leave (the EL
  * fund pays leave in Phase 2) and nothing outside the employed days (before day 1, after the leaving day, a day-1
  * no-show: AI-4).</p>
+ *
+ * <p><b>Corrections</b> (payroll redesign step 2a-2, plan §18 AS-44): a correction of a credited day hands payroll's
+ * correction engine the day as it should have been ({@link #correctedRequest}), built by the same {@link #workedDay} a
+ * day's credit is built by, so a corrected day and a credited day can never be read differently. Its context
+ * ({@link #correctionContextFor}) never reads the trial clock, so it is safe inside the correction's own transaction.</p>
+ *
+ * <p><b>The month-end adjustment</b> (payroll redesign step 2b, plan §18 AU-8, rule R7d): after the day-final event's
+ * day is handled, the routine also checks the Fixed-mode month-end adjustment of the day's month on a Salary assignment
+ * ({@link SalaryMonthPoster}; nothing until that month's employed days have ended). A day of an ended month credited
+ * late - a late approval, or a correction's newly planned Salary day credited after the correction commits (AS-33) -
+ * changes what the month paid, and a settled assignment's month is never walked again. The walk checks each month
+ * itself, at its last employed day.</p>
  *
  * <p><b>Transactions and locks</b> (the contract C1-C6 in {@link CreditedDayLock}'s Javadoc, and its global lock
  * order):</p>
@@ -69,17 +82,22 @@ import java.util.function.Supplier;
  *       transaction would silently replace, and payroll's release runs in its own READ COMMITTED transaction (payroll
  *       refuses to pick a payroll month inside an older snapshot, AP-2). So none of these may run inside the walk's
  *       snapshot read.</li>
+ *   <li>The event's month check ({@link SalaryMonthPoster#post}) runs last, outside any transaction, after the day's
+ *       credit and the release have committed: the poster opens its own READ COMMITTED transaction (REQUIRES_NEW),
+ *       which payroll joins, so the check reads the day just credited.</li>
  * </ul>
  *
  * <p><b>Why a held credit is never left behind.</b> Let X be the day whose commit passes an unpaid trial. X's event
  * runs after that commit, and its release check releases every HELD credit committed by then (payroll's release takes
  * the assignment's lock first, so it waits for a credit in flight). A HELD credit committed later was made by a routine
  * that read the trial clock before X committed; that routine's own release check runs after its credit commits, sees
- * the trial passed, and releases it. Settlement releases or forfeits whatever is left.</p>
+ * the trial passed, and releases it. Settlement releases or forfeits whatever is left. A month-end adjustment (step 2b)
+ * is saved HELD only while one of its month's Salary day credits is HELD when it is posted (payroll decides under the
+ * assignment's lock), so it is released or forfeited together with them.</p>
  *
  * <p><b>Why a release never passes the PF ceiling.</b> A HELD credit is added to its month's running totals only when it
  * is released, as saved (plan §18 AI-14). So a day of a trial that is already passed is credited after the trial's held
- * credits are released (the walk releases them before it walks, the event before its day), and payroll caps an OPEN
+ * credits are released (the walk releases them before it walks, the event before its day), and payroll caps a payable
  * credit against the trial's credits still HELD in its payroll month as well (one saved by a routine racing the pass,
  * plan §18 AP-2).</p>
  */
@@ -94,6 +112,8 @@ class AttendanceDayCreditor {
     private final VacancyAssignmentLookupService assignmentLookup;
     private final PayrollCreditIngestionService payroll;
     private final CreditedDayLock creditedDayLock;
+    /** The month-end adjustment check (step 2b, R7d); it never depends on this class, so there is no cycle. */
+    private final SalaryMonthPoster salaryMonthPoster;
     private final Clock clock;
     /**
      * One day's transaction: REQUIRES_NEW at the default isolation (READ COMMITTED), so a day commits or rolls back on
@@ -103,7 +123,8 @@ class AttendanceDayCreditor {
 
     AttendanceDayCreditor(AttendanceRepository attendances, AttendanceApprovals approvals,
                           AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
-                          PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock, Clock clock,
+                          PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock,
+                          SalaryMonthPoster salaryMonthPoster, Clock clock,
                           PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -111,6 +132,7 @@ class AttendanceDayCreditor {
         this.assignmentLookup = assignmentLookup;
         this.payroll = payroll;
         this.creditedDayLock = creditedDayLock;
+        this.salaryMonthPoster = salaryMonthPoster;
         this.clock = clock;
         this.dayTransaction = new TransactionTemplate(transactionManager);
         this.dayTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -120,10 +142,16 @@ class AttendanceDayCreditor {
      * Handles one {@link AttendanceDayFinalizedEvent}: reads the assignment, works out its context, releases the unpaid
      * trial's held credits first when the context says the trial is passed (as the walk does before it walks), credits
      * the day ({@link #creditDay}), then releases the held credits if the trial is passed now
-     * ({@link #releaseHeldCreditsIfTrialPassed}). An application that no longer exists, or was never accepted, has
-     * nothing to credit: the event is done. Run outside any transaction (the listener has none).
+     * ({@link #releaseHeldCreditsIfTrialPassed}). Last, on a Salary assignment, it checks the month-end adjustment of
+     * the day's month ({@link SalaryMonthPoster#post}, {@code DAY_CREDITED}; step 2b, R7d), which does nothing until
+     * that month's employed days have ended. The check runs whether or not a credit was made now, so a resent event
+     * checks too; the month is the event's date's (a row's date never changes). An application that no longer exists,
+     * or was never accepted, has nothing to credit: the event is done. Run outside any transaction (the listener has
+     * none).
      *
-     * @throws RuntimeException whatever crediting the day threw (nothing was saved for it); the listener rethrows it
+     * @throws RuntimeException whatever crediting the day or checking its month threw (nothing was saved for that
+     *                          step; a day credited before its month's check failed stays credited, and a resend only
+     *                          checks again); the listener rethrows it
      */
     void creditFromEvent(AttendanceDayFinalizedEvent event) {
         VacancyAssignmentSummary assignment;
@@ -147,6 +175,11 @@ class AttendanceDayCreditor {
         log.debug("Attendance {} on {} for assignment {}: {} credit(s) made, waiting for {}", event.attendanceId(),
                 event.attendanceDate(), event.vacancyApplicationId(), credit.creditsCreated(), credit.waiting());
         releaseHeldCreditsIfTrialPassed(ctx);
+        if (ctx.salary()) {
+            // R7d: a late credit (or a correction's newly planned Salary day, AS-33) changes an ended month's facts,
+            // and a settled assignment is never walked again. Nothing happens while the month's employed days go on.
+            salaryMonthPoster.post(ctx, YearMonth.from(event.attendanceDate()), MonthEndAdjustmentTrigger.DAY_CREDITED);
+        }
     }
 
     /**
@@ -156,11 +189,26 @@ class AttendanceDayCreditor {
      * silently replace. The caller has checked that the assignment was accepted.
      */
     AssignmentPayContext contextFor(VacancyAssignmentSummary assignment) {
+        return context(assignment, true);
+    }
+
+    /**
+     * {@link #contextFor} for a correction of a credited day (payroll redesign step 2a-2, plan §18 AS-44), with no trial:
+     * {@code trialOn} false and {@code trialPassed} true, and the trial clock never read. The correction engine reads
+     * neither the trial nor the pay rate of the request it is handed: it pins both from the snapshot of the credit it
+     * corrects (step 2a-1). So this context is safe inside the transaction that previews, submits or approves a
+     * correction, where {@link #contextFor} is not (it would read the trial clock inside that transaction).
+     */
+    AssignmentPayContext correctionContextFor(VacancyAssignmentSummary assignment) {
+        return context(assignment, false);
+    }
+
+    private AssignmentPayContext context(VacancyAssignmentSummary assignment, boolean withTrial) {
         ZoneId zone = clock.getZone();
         UUID id = assignment.vacancyApplicationId();
         LocalDate first = assignment.firstEmployedDay(zone);
         LocalDate last = lastEmployedDay(id, assignment, first, zone);
-        boolean trialOn = trialOn(assignment);
+        boolean trialOn = withTrial && trialOn(assignment);
         boolean trialPassed = !trialOn || attendanceService.isTrialPassed(id);
         return new AssignmentPayContext(assignment, PayStructureType.valueOf(assignment.vacancyType().name()),
                 AttendanceService.shiftOf(assignment), first, last, assignment.assignmentEndedAt() != null, trialOn,
@@ -239,9 +287,11 @@ class AttendanceDayCreditor {
 
     /**
      * Releases the unpaid trial's HELD credits when {@code ctx} already says the trial is passed (no fresh read of the
-     * trial clock): the event does it before it credits its day, as the walk does before it walks.
+     * trial clock): the event does it before it credits its day, as the walk does before it walks, and
+     * {@link SalaryMonthChangedListener} before it checks a month (package-private for it). Run it outside any
+     * transaction (payroll's release runs in its own).
      */
-    private void releaseHeldCreditsOfPassedTrial(AssignmentPayContext ctx) {
+    void releaseHeldCreditsOfPassedTrial(AssignmentPayContext ctx) {
         UUID id = ctx.vacancyApplicationId();
         if (ctx.trialOn() && ctx.trialPassed() && !ctx.assignment().trialPeriodPaid() && payroll.hasHeldCredits(id)) {
             payroll.releaseHeldCredits(id);
@@ -250,9 +300,10 @@ class AttendanceDayCreditor {
 
     /**
      * Releases the assignment's HELD credits when its unpaid trial is passed now, reading the trial clock afresh. Run it
-     * after a day's credit has committed, outside any transaction (payroll's release runs in its own): a credit saved
-     * HELD a moment before the trial was passed is released by the check that follows it (see the class Javadoc).
-     * Nothing to do without an unpaid trial, or with nothing held.
+     * after a day's credit (or a month's adjustment, {@link SalaryMonthChangedListener}) has committed, outside any
+     * transaction (payroll's release runs in its own): a credit saved HELD a moment before the trial was passed is
+     * released by the check that follows it (see the class Javadoc). Nothing to do without an unpaid trial, or with
+     * nothing held.
      */
     void releaseHeldCreditsIfTrialPassed(AssignmentPayContext ctx) {
         if (!ctx.trialOn() || ctx.assignment().trialPeriodPaid()) {
@@ -294,14 +345,71 @@ class AttendanceDayCreditor {
         if (!status.creditable()) {
             return DayCredit.NOTHING; // an absence, a paid leave day, another type's unworked week-off: no credit
         }
-        boolean weekOff = ctx.weekOff(date);
-        Day worked = new Day(date, DayKind.WORKED, weekOff, row.getId(), row.getCheckInAt(), row.getCheckOutAt(),
-                status.overtimePending() ? null : paidOvertimeMinutes(ctx.assignment(), row, current),
-                ctx.pieceRate() ? AttendanceApprovals.paidUnits(current) : null,
-                Math.toIntExact(attendanceService.minutesInShift(ctx.assignment(), row)),
-                weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected());
-        int created = payroll.ingestDay(ctx.request(worked));
+        int created = payroll.ingestDay(ctx.request(workedDay(ctx, row, current, status)));
         return status.extraPending() ? DayCredit.extraPending(created) : new DayCredit(created, null);
+    }
+
+    /**
+     * The worked day payroll is handed for {@code row} (a creditable day, {@code status} from {@link DayPayStatus#of}
+     * with {@code current}): its times, the overtime its decision allows ({@code null} while that decision is pending,
+     * {@link #paidOvertimeMinutes}), the Piece Rate units allowed, its minutes inside the shift, and whether its
+     * Week-off Work pays now (a worked week-off whose week-off decision is approved, or that needs none). The ONE
+     * "facts to day" path: the crediting of a day and a correction of it (payroll redesign step 2a-2, plan §18 AS-44,
+     * {@link #correctedRequest}) both build their worked day here.
+     */
+    Day workedDay(AssignmentPayContext ctx, Attendance row, List<AttendanceApproval> current, DayPayStatus status) {
+        return workedDay(ctx, row.getId(), row, current, status);
+    }
+
+    /**
+     * {@link #workedDay(AssignmentPayContext, Attendance, List, DayPayStatus)} for {@code facts} that may be an unsaved
+     * copy of the day ({@link Attendance#unsavedCopy}, which has no id): the day's {@code attendanceId} is given apart.
+     */
+    Day workedDay(AssignmentPayContext ctx, UUID attendanceId, Attendance facts, List<AttendanceApproval> current,
+                  DayPayStatus status) {
+        LocalDate date = facts.getAttendanceDate();
+        boolean weekOff = ctx.weekOff(date);
+        return new Day(date, DayKind.WORKED, weekOff, attendanceId, facts.getCheckInAt(), facts.getCheckOutAt(),
+                status.overtimePending() ? null : paidOvertimeMinutes(ctx.assignment(), facts, current),
+                ctx.pieceRate() ? AttendanceApprovals.paidUnits(current) : null,
+                Math.toIntExact(attendanceService.minutesInShift(ctx.assignment(), facts)),
+                weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected());
+    }
+
+    /**
+     * The day as it should have been, for payroll's correction engine (payroll redesign step 2a-2, plan §18 AS-38,
+     * AS-44, AS-52): {@code row}'s facts and {@code current} decisions as they stand once a correction is written. A
+     * day not worked is a Salary paid day off on a Salary week-off (never an absence there: a Salary week-off is paid
+     * whether or not the worker came, AI-3), else an absence; a worked day is {@link #workedDay}, with the
+     * {@link DayPayStatus} of these facts and decisions. Use it with {@link #correctionContextFor}.
+     *
+     * @throws IllegalStateException for a worked day that isn't creditable as it stands (a decision about the day still
+     *                               pending, Piece Rate units not decided): the correction service refuses those first
+     */
+    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, Attendance row, List<AttendanceApproval> current) {
+        return correctedRequest(ctx, row.getId(), row, current);
+    }
+
+    /**
+     * {@link #correctedRequest(AssignmentPayContext, Attendance, List)} for {@code facts} that may be an unsaved copy of
+     * the day, with the corrected facts written to it, and {@code current} the decisions the approval would leave: a
+     * correction's preview, which writes nothing, hands payroll exactly the day its approval will (plan §18 AS-44).
+     */
+    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, UUID attendanceId, Attendance facts,
+                                             List<AttendanceApproval> current) {
+        LocalDate date = facts.getAttendanceDate();
+        boolean weekOff = ctx.weekOff(date);
+        if (facts.getStatus() != AttendanceStatus.PRESENT) {
+            return ctx.request(ctx.salary() && weekOff
+                    ? Day.paidDayOff(date, attendanceId)
+                    : Day.absent(date, weekOff, attendanceId));
+        }
+        DayPayStatus status = DayPayStatus.of(facts, current, ctx.pieceRate(), ctx.salary());
+        if (!status.creditable()) {
+            throw new IllegalStateException("The corrected day " + date + " of assignment " + ctx.vacancyApplicationId()
+                    + " isn't creditable as it stands: it waits for " + status.waiting());
+        }
+        return ctx.request(workedDay(ctx, attendanceId, facts, current, status));
     }
 
     private DayCredit inDayTransaction(Supplier<DayCredit> work) {
@@ -340,9 +448,8 @@ class AttendanceDayCreditor {
         if (!assignment.overtimeAllowed() || recorded == null || recorded <= 0) {
             return null;
         }
-        Instant overtimeFrom = AttendanceService.overtimeCountsFrom(row.getCheckInAt(), row.getAttendanceDate(),
-                assignment, clock.getZone());
-        long afterShiftEnd = Math.max(0, Duration.between(overtimeFrom, row.getCheckOutAt()).toMinutes());
+        long afterShiftEnd = AttendanceService.minutesAfterShiftEnd(row.getCheckInAt(), row.getCheckOutAt(),
+                row.getAttendanceDate(), assignment, clock.getZone());
         OptionalInt minimum = attendanceService.minimumOvertimeMinutes(assignment, row.getAttendanceDate());
         if (minimum.isEmpty() || afterShiftEnd < minimum.getAsInt()) {
             return null; // e.g. the check-out was edited back inside the grace or below the "starts after" hours

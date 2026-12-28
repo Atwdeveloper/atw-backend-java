@@ -18,6 +18,14 @@ public interface MinimumWageRateRepository extends JpaRepository<MinimumWageRate
             UUID stateId, UUID skillCategoryId, LocalDate effectiveFrom, ActiveStatus status);
 
     /**
+     * The row of a (state, skill category) pair with this status on exactly this date. For ACTIVE there is at most
+     * one, by the same partial unique index as {@link #existsByStateIdAndSkillCategoryIdAndEffectiveFromAndStatus}: a
+     * late government notice for that date replaces it (payroll redesign step 2d, AS-34).
+     */
+    Optional<MinimumWageRate> findByStateIdAndSkillCategoryIdAndEffectiveFromAndStatus(
+            UUID stateId, UUID skillCategoryId, LocalDate effectiveFrom, ActiveStatus status);
+
+    /**
      * The applicable version as of a date: the latest active row whose effective_from has arrived.
      * Unrelated to the admin list() endpoint's filtering - this resolves a single currently-in-force
      * rate (used by {@code MinimumWageRateLookupServiceImpl} and the {@code GET .../effective}
@@ -25,6 +33,23 @@ public interface MinimumWageRateRepository extends JpaRepository<MinimumWageRate
      */
     Optional<MinimumWageRate> findFirstByStateIdAndSkillCategoryIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDesc(
             UUID stateId, UUID skillCategoryId, ActiveStatus status, LocalDate effectiveFrom);
+
+    /**
+     * The next version after a date: the earliest row with this status whose effective_from is strictly later. Backs
+     * the preview's "a later rate already starts" warning and {@code MinimumWageRateLookupService.nextActiveFrom}
+     * (payroll redesign step 2d).
+     */
+    Optional<MinimumWageRate> findFirstByStateIdAndSkillCategoryIdAndStatusAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(
+            UUID stateId, UUID skillCategoryId, ActiveStatus status, LocalDate effectiveFrom);
+
+    /**
+     * The ids of every row of one (state, skill category) pair, whatever its status, oldest date first. A payroll
+     * credit pins the rate row it was worked out with, so these are what payroll matches credits against when it
+     * counts the credits a late notice touches ({@code MinimumWageRateLookupService.rateIdsOf}, step 2d).
+     */
+    @Query("SELECT r.id FROM MinimumWageRate r WHERE r.stateId = :stateId AND r.skillCategoryId = :skillCategoryId "
+            + "ORDER BY r.effectiveFrom, r.createdAt")
+    List<UUID> findIdsOfPair(@Param("stateId") UUID stateId, @Param("skillCategoryId") UUID skillCategoryId);
 
     /**
      * The id of the single current row (same "latest ACTIVE row with effective_from &lt;= asOf" rule as

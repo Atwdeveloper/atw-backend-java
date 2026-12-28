@@ -13,9 +13,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryFormat.date;
 import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryFormat.normalizeName;
+import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryFormat.ratePercent;
 import static in.anytimework.atwbackend.payroll.statutory.application.StatutoryFormat.side;
 
 /**
@@ -45,6 +47,12 @@ public final class StatutoryRules {
      * @param previousRows       the rows of the version in force just before the proposed date (empty if none)
      * @param otherCategoryNames normalized row name -> the name of the OTHER category that uses it, for every row
      *                           of every other category's version in force on the proposed date or later
+     * @param lateNoticeComparison for a late notice to an existing category: the proposal compared with the live
+     *                           version it replaces (the one with the latest date before the proposed date, plan §18
+     *                           AT-9); {@code null} otherwise, or when no version starts before the proposed date (a
+     *                           date the checker refuses anyway). The late-notice warning depends on it
+     * @param nextLiveDate       the date of the category's next live version after the proposed date, where a late
+     *                           notice's range ends (exclusive); {@code null} when none is saved
      */
     public record Context(
             LocalDate today,
@@ -52,8 +60,19 @@ public final class StatutoryRules {
             Set<UUID> componentIds,
             List<LocalDate> liveVersionDates,
             List<StatutorySnapshot.Row> previousRows,
-            Map<String, String> otherCategoryNames
+            Map<String, String> otherCategoryNames,
+            LateNoticeComparison.Result lateNoticeComparison,
+            LocalDate nextLiveDate
     ) {
+
+        /**
+         * A context without the late-notice inputs: a new category (whose late-notice warning needs none), or a check
+         * with no version to compare with.
+         */
+        public Context(LocalDate today, boolean newCategory, Set<UUID> componentIds, List<LocalDate> liveVersionDates,
+                       List<StatutorySnapshot.Row> previousRows, Map<String, String> otherCategoryNames) {
+            this(today, newCategory, componentIds, liveVersionDates, previousRows, otherCategoryNames, null, null);
+        }
     }
 
     /** One problem. {@code field} is a request path such as {@code rows[1].ratePercent}, or {@code null}. */
@@ -100,9 +119,8 @@ public final class StatutoryRules {
             } else if (context.newCategory()) {
                 warnings.add("Back-dated from " + date(effectiveFrom) + " (late government notice). The new category starts "
                         + "OFF in every Pay Structure, so no credit already made changes.");
-            } else {
-                warnings.add("Back-dated change (late government notice): credits already made from " + date(effectiveFrom)
-                        + " will be corrected with arrears lines, which arrive in Phase 2.");
+            } else if (context.lateNoticeComparison() != null) {
+                warnings.add(lateNoticeWarning(effectiveFrom, context.nextLiveDate(), context.lateNoticeComparison()));
             }
         }
         if (context.liveVersionDates().contains(effectiveFrom)) {
@@ -118,6 +136,31 @@ public final class StatutoryRules {
                     .forEach(later -> warnings.add("A later change from " + date(later) + " is already scheduled. It was made "
                             + "from the older values, so check that it still has the right numbers."));
         }
+    }
+
+    /**
+     * The late-notice warning (step 2a-3, plan §18 AS-22, AT-9): what payroll does with the credits already made for the
+     * notice's dates, from {@code effectiveFrom} to the day before the next live version (open when there is none).
+     * Only a rate change gets automatic arrears; a notice that changes nothing that moves money changes no credit; any
+     * other change is settled by hand.
+     */
+    static String lateNoticeWarning(LocalDate effectiveFrom, LocalDate nextLiveDate, LateNoticeComparison.Result comparison) {
+        String range = "from " + date(effectiveFrom) + (nextLiveDate == null ? "" : " to " + date(nextLiveDate.minusDays(1)));
+        if (!comparison.rateOnly()) {
+            return "Back-dated change (late government notice) that isn't only a rate change ("
+                    + String.join("; ", comparison.reasons()) + "): payroll works out no arrears for credits already made "
+                    + range + ". Settle what they owe by hand (CA list item 16).";
+        }
+        if (comparison.rateChanges().isEmpty()) {
+            return "Back-dated change (late government notice): only names or report fields change, so no credit already "
+                    + "made changes.";
+        }
+        String rates = comparison.rateChanges().stream()
+                .map(c -> c.name() + " " + ratePercent(c.oldRatePercent()) + " → " + ratePercent(c.newRatePercent()))
+                .collect(Collectors.joining("; "));
+        return "Back-dated change (late government notice): credits already made " + range + " get arrears for the rate "
+                + "change (" + rates + "), one correction credit per credit, paid in the first month that isn't released. "
+                + "Payroll posts them right after you save and checks again every night.";
     }
 
     // ------------------------------------------------------------------------------------ category rules

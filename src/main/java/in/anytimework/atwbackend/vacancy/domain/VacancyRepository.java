@@ -7,6 +7,10 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -22,6 +26,78 @@ public interface VacancyRepository extends JpaRepository<Vacancy, UUID>, JpaSpec
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select v from Vacancy v where v.id = :id")
     Optional<Vacancy> findByIdForUpdate(@Param("id") UUID id);
+
+    /**
+     * The published vacancies that allow overtime and end on or after {@code date}, by code: backs payroll's
+     * {@code PublishedOvertimeVacancyLookup} (the Payroll Settings change warning, payroll redesign step 1h-4).
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.shiftStartTime as shiftStartTime, "
+            + "v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.overtimeAllowed = true and v.endDate >= :date order by v.vacancyCode asc")
+    List<OvertimeVacancyRow> findPublishedWithOvertimeEndingOnOrAfter(@Param("date") LocalDate date);
+
+    /** One row of {@link #findPublishedWithOvertimeEndingOnOrAfter}. */
+    interface OvertimeVacancyRow {
+        UUID getId();
+
+        String getVacancyCode();
+
+        LocalTime getShiftStartTime();
+
+        LocalTime getShiftEndTime();
+    }
+
+    /**
+     * Every published vacancy that ends on or after {@code date}, by code, as plain values (no entity loaded): backs
+     * payroll's {@code RunningVacancyLookup} (the change impact previews and change notices, payroll redesign step 2d).
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.companyId as companyId, "
+            + "v.companyAddressId as companyAddressId, v.designationId as designationId, "
+            + "v.vacancyType as vacancyType, v.startDate as startDate, v.endDate as endDate, "
+            + "v.shiftStartTime as shiftStartTime, v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.endDate >= :date order by v.vacancyCode asc")
+    List<RunningVacancyRow> findPublishedEndingOnOrAfter(@Param("date") LocalDate date);
+
+    /**
+     * {@link #findPublishedEndingOnOrAfter} narrowed to the vacancies among {@code ids}, by code: backs payroll's
+     * {@code RunningVacancyLookup#findRunning} (payroll redesign step 2e: the vacancies a pay terms move or lock break
+     * can still change on its date). An id that matches no published vacancy ending on or after {@code date} is left
+     * out. The caller keeps each IN list to at most 1,000 ids.
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.companyId as companyId, "
+            + "v.companyAddressId as companyAddressId, v.designationId as designationId, "
+            + "v.vacancyType as vacancyType, v.startDate as startDate, v.endDate as endDate, "
+            + "v.shiftStartTime as shiftStartTime, v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.id in :ids "
+            + "and v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.endDate >= :date order by v.vacancyCode asc")
+    List<RunningVacancyRow> findPublishedEndingOnOrAfterByIdIn(@Param("ids") Collection<UUID> ids,
+                                                               @Param("date") LocalDate date);
+
+    /** One row of {@link #findPublishedEndingOnOrAfter} and {@link #findPublishedEndingOnOrAfterByIdIn}. */
+    interface RunningVacancyRow {
+        UUID getId();
+
+        String getVacancyCode();
+
+        UUID getCompanyId();
+
+        UUID getCompanyAddressId();
+
+        UUID getDesignationId();
+
+        VacancyType getVacancyType();
+
+        LocalDate getStartDate();
+
+        LocalDate getEndDate();
+
+        LocalTime getShiftStartTime();
+
+        LocalTime getShiftEndTime();
+    }
 
     /** Atomic, gap-tolerant source for the human-facing vacancy_code - see CompanyService.generateCompanyCode's identical pattern. */
     @Query(value = "SELECT nextval('vacancy_code_seq')", nativeQuery = true)

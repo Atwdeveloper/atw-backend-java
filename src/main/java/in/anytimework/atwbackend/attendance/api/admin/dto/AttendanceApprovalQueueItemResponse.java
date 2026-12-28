@@ -30,12 +30,18 @@ public record AttendanceApprovalQueueItemResponse(
                 + "the assignment ended when that came earlier.")
         boolean checkOutPrefilled,
         @Schema(nullable = true, description = "The overtime minutes recorded for the day.") Integer overtimeMinutes,
-        @Schema(nullable = true, description = "PIECE_RATE only: the units recorded for the day.") BigDecimal unitsCompleted
+        @Schema(nullable = true, description = "PIECE_RATE only: the units recorded for the day.") BigDecimal unitsCompleted,
+        @Schema(nullable = true, description = "CORRECTION only (left out for every other subject): the correction's "
+                + "reason, its corrected and prior facts, the amounts of the preview its maker reviewed, how old the "
+                + "day is, and once approved what payroll posted. The day's fields above show the day as it stands "
+                + "now.")
+        CorrectionRequestResponse correction
 ) {
     public static AttendanceApprovalQueueItemResponse from(AttendanceApprovalQueueItem i) {
         return new AttendanceApprovalQueueItemResponse(AttendanceApprovalResponse.from(i.approval()),
                 i.vacancyApplicationId(), i.vacancyId(), i.companyId(), i.workerId(), i.workerCode(), i.workerName(),
                 i.attendanceDate(), i.attendanceStatus(), i.entryMethod(), i.checkInAt(), i.checkOutAt(),
-                i.checkOutPrefilled(), i.overtimeMinutes(), i.unitsCompleted());
+                i.checkOutPrefilled(), i.overtimeMinutes(), i.unitsCompleted(),
+                CorrectionRequestResponse.from(i.correction()));
     }
 }

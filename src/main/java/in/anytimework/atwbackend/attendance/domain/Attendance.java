@@ -11,6 +11,7 @@ import lombok.Getter;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -104,10 +105,14 @@ public class Attendance extends BaseEntity {
     /**
      * True once this day was flagged as a forgotten check-out ({@link #markForgottenCheckout}): {@link #checkOutAt} was
      * pre-filled with the day's limit because the worker never checked out - the shift end, or the moment the
-     * assignment ended when that came earlier (plan §18 AO-Q3; an extension clash keeps the shift end). A permanent
+     * assignment ended when that came earlier (plan §18 AO-Q3; an extension clash keeps the shift end). A lasting
      * fact about the day (payroll redesign step 1h-2): it stays true after an approver moves the time earlier or an
-     * admin enters the day again, so the check-out of a flagged day can never move later than that limit by any path
-     * (plan §18 AJ-13; plan answer 3: a forgotten check-out stays capped at the shift end).
+     * admin enters the day again, so the check-out of a flagged day can't move later than that limit by a manual entry,
+     * an approval or a correction of it (plan §18 AJ-13; plan answer 3: a forgotten check-out stays capped at the shift
+     * end). Nothing clears it: an approved correction keeps it too ({@link #applyCorrection}, payroll redesign step
+     * 2a-2, plan §18 AS-47, TR-ATT-31), so every later correction of the day is still capped at that limit. (Clearing
+     * it on a correction would let a second correction move the check-out past the shift end; the 2a-2 review found
+     * that hole.)
      */
     @Column(name = "check_out_prefilled", nullable = false)
     private boolean checkOutPrefilled;
@@ -169,14 +174,15 @@ public class Attendance extends BaseEntity {
     }
 
     /**
-     * A {@code SYSTEM_DERIVED} absence-or-leave closure row - written only by
-     * {@code AttendanceService.closeOutMissedDays} for a past expected working day nobody ever punched in
-     * for. {@code status} is always one of {@link AttendanceStatus#ABSENT_EXCUSED}/
-     * {@link AttendanceStatus#ABSENT_UNEXCUSED} from this constructor (never {@code PRESENT}/
-     * {@code ON_LEAVE_PAID} - a day with no punch at all can never be {@code PRESENT}, and
-     * {@code ON_LEAVE_PAID} requires EL-balance data this phase does not yet compute - see that method's
-     * own Javadoc) - not itself validated here (dumb constructor, same "service owns the external rule"
-     * convention as every other entity in this codebase); carries no check-in/check-out data at all.
+     * A {@code SYSTEM_DERIVED} row with no check-in/check-out data at all, written by the system, never by a person's
+     * entry: {@code AttendanceService.closeOutMissedDays}'s absence-or-leave closure row for a past expected working
+     * day nobody ever punched in for ({@link AttendanceStatus#ABSENT_EXCUSED}/{@link AttendanceStatus#ABSENT_UNEXCUSED}
+     * - never {@code PRESENT}/{@code ON_LEAVE_PAID}: a day with no punch at all can never be {@code PRESENT}, and
+     * {@code ON_LEAVE_PAID} requires EL-balance data this phase does not yet compute - see that method's own Javadoc),
+     * and, since payroll redesign step 2a-2, the {@link AttendanceStatus#WEEK_OFF} row a correction request creates for
+     * a credited Salary week-off that had no row, matching its paid day off (plan §18 AS-53). {@code status} is not
+     * itself validated here (dumb constructor, same "service owns the external rule" convention as every other entity
+     * in this codebase).
      */
     public Attendance(UUID vacancyApplicationId, LocalDate attendanceDate, AttendanceStatus status) {
         this.vacancyApplicationId = vacancyApplicationId;
@@ -311,5 +317,104 @@ public class Attendance extends BaseEntity {
         this.overtimeMinutes = null;
         this.unitsCompleted = null;
         this.unitsRecordedByAdminId = null;
+    }
+
+    /**
+     * Writes an approved correction's facts to the day as a worked day (payroll redesign step 2a-2, plan §18 AS-45,
+     * AS-60): its check-in and check-out, its {@code status} ({@link AttendanceStatus#PRESENT}: a worked day), the
+     * overtime minutes the corrected times record (worked out by the service with the check-out rule, null for none),
+     * and the Piece Rate units when {@code units} is given ({@code null} keeps the day's units). A dumb setter:
+     * {@code AttendanceCorrectionService} checked every rule first, and never sends a change to a face-verified punch
+     * (AS-46), so face and location fields are never touched.
+     *
+     * <p>A time the correction changes is marked as entered by hand, as a manual entry marks it: {@code entryMethod}
+     * becomes {@link EntryMethod#MANUAL} and {@code adminId} its recorder (AS-60). A correction that changes only the
+     * units or the overtime minutes keeps both. {@link #checkOutPrefilled} is never cleared: a day that was a forgotten
+     * check-out stays capped at its limit for every later correction too (AS-47, see that field). {@code adminId}
+     * also becomes the units' recorder when {@code units} is given.</p>
+     *
+     * @throws IllegalArgumentException when {@code status} isn't {@code PRESENT} or a time is missing: only a worked
+     *                                  day has times
+     */
+    public void applyCorrection(Instant checkInAt, Instant checkOutAt, Integer recordedOvertimeMinutes, BigDecimal units,
+                                UUID adminId, AttendanceStatus status) {
+        if (status != AttendanceStatus.PRESENT || checkInAt == null || checkOutAt == null) {
+            throw new IllegalArgumentException("A corrected worked day is PRESENT with both times, not " + status
+                    + " from " + checkInAt + " to " + checkOutAt);
+        }
+        boolean checkInChanges = !Objects.equals(this.checkInAt, checkInAt);
+        boolean checkOutChanges = !Objects.equals(this.checkOutAt, checkOutAt);
+        if (checkInChanges || checkOutChanges) {
+            this.entryMethod = EntryMethod.MANUAL;
+            this.recordedByAdminId = adminId;
+        }
+        this.status = status;
+        this.checkInAt = checkInAt;
+        this.checkOutAt = checkOutAt;
+        this.overtimeMinutes = recordedOvertimeMinutes;
+        if (units != null) {
+            this.unitsCompleted = units;
+            this.unitsRecordedByAdminId = adminId;
+        }
+    }
+
+    /**
+     * An approved correction of the day to "absent" (payroll redesign step 2a-2, plan §18 AS-52): the day becomes
+     * {@code absenceOrWeekOff} - an absence (excused when leave covers it, else unexcused), or
+     * {@link AttendanceStatus#WEEK_OFF} on one of the assignment's week-off days (an unworked week-off, never an
+     * absence; the service picks it) - and loses its times, its recorded overtime and its units, as a rejected manual
+     * entry does ({@link #rejectManualEntry}). Unlike that, it never refuses a face-verified punch: the service refuses
+     * to correct such a day to absent before calling this (AS-46). {@code entryMethod} and {@link #checkOutPrefilled}
+     * stay as they are.
+     *
+     * @throws IllegalArgumentException when {@code absenceOrWeekOff} is neither an absence nor {@code WEEK_OFF}
+     */
+    public void correctToAbsent(AttendanceStatus absenceOrWeekOff) {
+        if (absenceOrWeekOff != AttendanceStatus.ABSENT_EXCUSED && absenceOrWeekOff != AttendanceStatus.ABSENT_UNEXCUSED
+                && absenceOrWeekOff != AttendanceStatus.WEEK_OFF) {
+            throw new IllegalArgumentException("A day corrected to absent becomes an absence or a week-off, not "
+                    + absenceOrWeekOff);
+        }
+        this.status = absenceOrWeekOff;
+        this.checkInAt = null;
+        this.checkOutAt = null;
+        this.overtimeMinutes = null;
+        this.unitsCompleted = null;
+        this.unitsRecordedByAdminId = null;
+    }
+
+    /**
+     * An unsaved copy of this day: every fact copied, but no id, and never saved (payroll redesign step 2a-2, plan §18
+     * AS-44). A correction's preview writes the corrected facts to the copy with the same {@link #applyCorrection} or
+     * {@link #correctToAbsent} the approval later runs on the day itself, so the preview and the approval hand payroll
+     * the same day, while the day itself is left untouched (a preview writes nothing).
+     */
+    public Attendance unsavedCopy() {
+        Attendance copy = new Attendance();
+        copy.vacancyApplicationId = vacancyApplicationId;
+        copy.attendanceDate = attendanceDate;
+        copy.status = status;
+        copy.entryMethod = entryMethod;
+        copy.checkInAt = checkInAt;
+        copy.checkInLatitude = checkInLatitude;
+        copy.checkInLongitude = checkInLongitude;
+        copy.checkInMockLocation = checkInMockLocation;
+        copy.checkInDeviceId = checkInDeviceId;
+        copy.checkInFaceVerified = checkInFaceVerified;
+        copy.checkInFaceScore = checkInFaceScore;
+        copy.checkOutAt = checkOutAt;
+        copy.checkOutLatitude = checkOutLatitude;
+        copy.checkOutLongitude = checkOutLongitude;
+        copy.checkOutMockLocation = checkOutMockLocation;
+        copy.checkOutDeviceId = checkOutDeviceId;
+        copy.checkOutFaceVerified = checkOutFaceVerified;
+        copy.checkOutFaceScore = checkOutFaceScore;
+        copy.checkOutPrefilled = checkOutPrefilled;
+        copy.overtimeMinutes = overtimeMinutes;
+        copy.recordedByAdminId = recordedByAdminId;
+        copy.bulkEntry = bulkEntry;
+        copy.unitsCompleted = unitsCompleted;
+        copy.unitsRecordedByAdminId = unitsRecordedByAdminId;
+        return copy;
     }
 }

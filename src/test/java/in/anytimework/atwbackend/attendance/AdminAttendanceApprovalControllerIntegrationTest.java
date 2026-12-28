@@ -42,13 +42,13 @@ import in.anytimework.atwbackend.kyc.application.dto.AadhaarOtpChallengeDto;
 import in.anytimework.atwbackend.kyc.application.dto.AadhaarVerificationResultDto;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -170,16 +170,15 @@ class AdminAttendanceApprovalControllerIntegrationTest {
     // pay is settled (AP-1), copied word for word from CreditedDayLock, which is package-private.
     private static final String ENTRY_LOCKED = "The shift of %s is already credited to payroll, so its attendance is "
             + "locked and can't be entered again. Overtime or week-off work still waiting for a decision can be "
-            + "approved (overtime with fewer minutes) or rejected; any other change needs a payroll correction, which "
-            + "isn't available yet.";
+            + "approved (overtime with fewer minutes) or rejected; to change anything else, send a correction request "
+            + "for the day.";
     private static final String PAID_DAY_OFF_LOCKED = "The week-off of %s is already credited to payroll as a paid day "
-            + "off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
     private static final String UNITS_LOCKED = "The shift of %s is already credited to payroll with its approved "
-            + "units, so units can't be recorded again. A different count needs a payroll correction, which isn't "
-            + "available yet.";
-    private static final String SETTLED = "This assignment's pay is settled, so its attendance can't be changed; that "
-            + "needs a payroll correction, which isn't available yet.";
+            + "units, so units can't be recorded again. To change the count, send a correction request for the day.";
+    private static final String SETTLED = "This assignment's pay is settled, so attendance can't be entered or changed "
+            + "here any more. A day already credited to payroll can still be corrected with a correction request.";
 
     @Autowired
     private AdminAttendanceApprovalController attendanceController;
@@ -202,7 +201,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
     @Autowired
     private SkillCategoryService skillCategoryService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -374,6 +373,15 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         return anAssignmentFixture(actor, SHIFT_START, SHIFT_END, DayOfWeek.SUNDAY);
     }
 
+    /**
+     * A day the everyday fixture works, {@code days} from today (the Monday after, when that is its Sunday off): a
+     * leave on a week-off draws no Earned Leave (plan §18 AQ-11), so a test that counts EL days must not land on one.
+     */
+    private LocalDate aWorkingDayIn(int days) {
+        LocalDate day = LocalDate.now(clock).plusDays(days);
+        return day.getDayOfWeek() == DayOfWeek.SUNDAY ? day.plusDays(1) : day;
+    }
+
     /** The everyday shift and week-off on a PIECE_RATE vacancy paying 25.00 a unit. */
     private AssignmentFixture aPieceRateAssignmentFixture(UUID actor) {
         return anAssignmentFixture(actor, VacancyType.PIECE_RATE, new BigDecimal("25.00"), SHIFT_START, SHIFT_END,
@@ -408,7 +416,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
                     .filter(s -> !geography.listCities(s.id()).isEmpty())
                     .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
             UUID cityId = geography.listCities(stateCity.id()).get(0).id();
-            minimumWageRateService.create(new CreateMinimumWageRateRequest(stateCity.id(), skillCategoryId,
+            minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateCity.id(), skillCategoryId,
                     new BigDecimal("650.00"), LocalDate.of(2020, 1, 1)));
 
             CompanyAddressRequest address = new CompanyAddressRequest(CompanyAddressType.REGISTERED_OFFICE, true,
@@ -846,7 +854,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         awaitTheCredits(fixture);
         assertThat(creditsOn(fixture, day))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", day.withDayOfMonth(1), recorded.row().id()));
+                .containsExactly(tuple("SALARY_DAY", "PENDING", day.withDayOfMonth(1), recorded.row().id()));
 
         // AP-6: a credited day is locked. Entering it again is refused with its own code, and changes nothing.
         assertThatThrownBy(() -> recordEntry(maker, fixture, day, at(day, SHIFT_START), at(day, SHIFT_END)))
@@ -889,7 +897,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         sweepService.sweepOne(fixture.vacancyApplicationId());
         assertThat(creditsOn(fixture, sunday))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", sunday.withDayOfMonth(1), null));
+                .containsExactly(tuple("SALARY_DAY", "PENDING", sunday.withDayOfMonth(1), null));
 
         // AP-6: the week-off paid as a day off is locked. It can't be entered as worked any more, and nothing is saved.
         assertThatThrownBy(() -> recordPlainDay(maker, fixture, sunday))
@@ -915,7 +923,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
                 new ApproveAttendanceRequest(null, new BigDecimal("30"), null)));
         awaitTheCredits(fixture);
         assertThat(creditsOn(fixture, day)).extracting(Credit::type, Credit::status, Credit::attendanceId)
-                .containsExactly(tuple("DAY", "OPEN", entered.row().id()));
+                .containsExactly(tuple("DAY", "RELEASED", entered.row().id()));
 
         // AP-6: the units were credited with the day, so they can't be recorded again; the day keeps its count.
         assertThatThrownBy(() -> actingAs(maker, () -> attendanceController.recordUnitsCompleted(entered.row().id(),
@@ -971,7 +979,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         AssignmentFixture fixture = anAssignmentFixture(actor);
         actingAs(actor, () -> leaveController.adjustElBalance(new AdjustElBalanceRequest(fixture.workerId(), fixture.companyId(), new BigDecimal("5"))));
         LeaveApplicationResponse applied = actingAs(actor, () -> leaveController.apply(
-                new ApplyLeaveRequest(fixture.vacancyApplicationId(), LocalDate.now(clock).plusDays(15))).data());
+                new ApplyLeaveRequest(fixture.vacancyApplicationId(), aWorkingDayIn(15))).data());
 
         LeaveApplicationResponse decided = actingAs(actor, () -> leaveController.decide(applied.id(), new DecideLeaveRequest(true)).data());
 
@@ -1004,7 +1012,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
         AssignmentFixture fixture = anAssignmentFixture(actor);
         actingAs(actor, () -> leaveController.adjustElBalance(new AdjustElBalanceRequest(fixture.workerId(), fixture.companyId(), new BigDecimal("3"))));
         LeaveApplicationResponse applied = actingAs(actor, () -> leaveController.apply(
-                new ApplyLeaveRequest(fixture.vacancyApplicationId(), LocalDate.now(clock).plusDays(16))).data());
+                new ApplyLeaveRequest(fixture.vacancyApplicationId(), aWorkingDayIn(16))).data());
         actingAs(actor, () -> leaveController.decide(applied.id(), new DecideLeaveRequest(true))); // consumes 1, leaving 1 used / 2 available
 
         assertThatThrownBy(() -> actingAs(actor, () ->

@@ -81,7 +81,14 @@ public class AdminPayrollSettingController {
             Runs the same checks as Schedule except the reason (422 with the problem list if any fail), then \
             returns the value before and after and the preview in plain words. Month days, the cancellation \
             windows and the Piece Rate one-day wage add a worked example (e.g. salary ₹20,000, 31-day month, 2 \
-            unpaid absences: ₹18,709.68 → ₹18,461.54 for Fixed 26).""")
+            unpaid absences: ₹18,709.68 → ₹18,461.54 for Fixed 26).
+
+            `impact` counts the running vacancies (published, ending on or after the change's date) the setting \
+            reaches, by its scope (every vacancy, the Salary ones, the other types, the Piece Rate ones, or for \
+            the night shift window those whose shift touches the old or the new window), their workers assigned \
+            today and their companies (the top 10 by workers). `companiesNotified` says whether saving emails \
+            those companies: false, with nothing counted, for a setting that only new Pay Structures, new \
+            vacancies or internal checks use.""")
     public ApiResponse<PayrollSettingPreviewResponse> preview(@Valid @RequestBody ScheduleSettingChangeRequest request) {
         return ApiResponse.ok(PayrollSettingPreviewResponse.from(settingService.preview(toCommand(request))));
     }
@@ -96,7 +103,11 @@ public class AdminPayrollSettingController {
             setting's type and limits (Month days Fixed N 20-31; cancellation windows: hours above 0 and going \
             down, % 0-100 and never going down, the first window without hours); one change per date (cancel the \
             scheduled one first); not the value already in force on that date; for the grace period, the minimum \
-            ≤ default ≤ maximum on every date from the change on.""")
+            ≤ default ≤ maximum on every date from the change on.
+
+            Right after the save, the owner of each company with a running vacancy the setting reaches is \
+            emailed (not for a setting whose preview says `companiesNotified: false`); \
+            `GET /api/v1/admin/payroll/change-notices` shows who was told.""")
     public ApiResponse<PayrollSettingChangeResponse> schedule(@Valid @RequestBody ScheduleSettingChangeRequest request) {
         return ApiResponse.ok(PayrollSettingChangeResponse.from(settingService.schedule(toCommand(request))));
     }
@@ -108,7 +119,8 @@ public class AdminPayrollSettingController {
 
             Only a change whose date is still ahead. It is kept with `status: CANCELLED` (history) and its date is \
             free again. A value already in force can't be cancelled: schedule a new change instead. Later changes \
-            of the same setting come back in `warnings` to check.""")
+            of the same setting come back in `warnings` to check. The companies that were emailed about the \
+            change are told it is withdrawn.""")
     public ApiResponse<PayrollSettingChangeResponse> cancel(@PathVariable UUID id) {
         return ApiResponse.ok(PayrollSettingChangeResponse.from(settingService.cancel(id)));
     }

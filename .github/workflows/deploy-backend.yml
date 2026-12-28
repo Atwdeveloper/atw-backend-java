@@ -93,3 +93,6 @@ jobs:
           key_vault_name: ${{ vars.KEY_VAULT_NAME }}
           runtime_identity_resource_id: ${{ vars.RUNTIME_IDENTITY_RESOURCE_ID }}
           app_config_endpoint: ${{ vars.APP_CONFIG_ENDPOINT }}
+          # Replica size. 0.25 CPU / 0.5Gi ran out of memory on 27 Dec 2026 (exit code 137).
+          cpu: '0.5'
+          memory: '1.0Gi'

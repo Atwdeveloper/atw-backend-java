@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.masterdata.api.admin;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.BulkUpdateMinimumWageRateStatusRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.MinimumWageRateFilterOptionsResponse;
+import in.anytimework.atwbackend.masterdata.api.admin.dto.MinimumWageRatePreviewResponse;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.MinimumWageRateResponse;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.UpdateActiveStatusRequest;
 import in.anytimework.atwbackend.masterdata.application.MinimumWageRateSearchCriteria;
@@ -44,16 +45,21 @@ import java.util.UUID;
  * {@code effectiveFrom}. Also deliberately has no delete/bulk-delete endpoint at all - see
  * {@code MinimumWageRateService}'s Javadoc for why deleting statutory history rows is never
  * appropriate here, unlike the delete-with-guards pattern used by other masterdata entities.
- * Every endpoint requires the matching {@code minimum_wage.*} permission.
+ * Every endpoint requires the matching {@code minimum_wage.*} permission; a late government notice also needs a
+ * Super Admin (checked by the service, payroll redesign step 2d, AS-34).
  */
 @RestController
 @RequestMapping(ApiVersions.V1 + "/admin/masterdata/minimum-wage-rates")
 @Tag(name = "Masterdata - Minimum Wage Rates", description = "The statutory minimum daily wage for a (state, "
         + "skill category) pair, effective from a given date. Rows are IMMUTABLE once created and this entity "
-        + "has NO edit and NO delete/bulk-delete endpoint at all - a rate correction is always a brand-new "
-        + "`create` carrying its own `effectiveFrom`, never an in-place edit, and a mis-entered row is retracted "
-        + "via status (`POST /{id}/status` -> `INACTIVE`), never removed - this table is an append-only "
-        + "statutory history needed to reconstruct exactly what rate legally applied on any past payroll date. "
+        + "has NO edit and NO delete/bulk-delete endpoint at all - a rate change is always a brand-new "
+        + "`create` carrying its own `effectiveFrom`, never an in-place edit, and a row is never removed - this "
+        + "table is an append-only statutory history needed to reconstruct exactly what rate legally applied on "
+        + "any past payroll date. A new rate starts tomorrow or later; a date that has already started is saved "
+        + "only as a late government notice (Super Admin, with a reason), which replaces the rate saved for that "
+        + "same date, if any. Only a rate that hasn't started can be switched off (`POST /{id}/status` -> "
+        + "`INACTIVE`), and a rate switched off stays off. Saving a rate, or switching off a future one, emails "
+        + "the affected companies' owners; `POST /preview` shows who is affected before saving. "
         + "This is also the ONE masterdata entity that is paginated even on List: unlike "
         + "Department/Industry/Designation/Skill/Skill Category (small, bounded reference lists), this table "
         + "grows without bound as rates change over the years.")
@@ -95,7 +101,8 @@ public class AdminMinimumWageRateController {
                                     "skillCategoryName": "Skilled",
                                     "minDailyRate": 650.00,
                                     "effectiveFrom": "2026-04-01",
-                                    "status": "ACTIVE"
+                                    "status": "ACTIVE",
+                                    "lateNotice": false
                                   }
                                 ],
                                 "page": 0, "size": 100, "totalElements": 1, "totalPages": 1, "first": true, "last": true
@@ -112,7 +119,8 @@ public class AdminMinimumWageRateController {
             @Parameter(description = "Return only rates for one of these skill categories. Repeat the param for multiple values. Omit for every skill category.")
             @RequestParam(required = false) Set<UUID> skillCategoryIds,
             @Parameter(description = "Return only rates whose status is one of these values - e.g. only ACTIVE "
-                    + "to see currently-live rows, or only INACTIVE to see retracted ones. Omit for every status.")
+                    + "to see live rows, or only INACTIVE to see the ones switched off or replaced by a late government "
+                    + "notice. Omit for every status.")
             @RequestParam(required = false) Set<ActiveStatus> statuses,
             @Parameter(description = "Standard Spring page/size/sort params - see this operation's description.")
             @SortDefault(sort = "effectiveFrom", direction = Sort.Direction.DESC) Pageable pageable) {
@@ -154,7 +162,8 @@ public class AdminMinimumWageRateController {
                                     "skillCategoryName": "Skilled",
                                     "minDailyRate": 650.00,
                                     "effectiveFrom": "2026-04-01",
-                                    "status": "ACTIVE"
+                                    "status": "ACTIVE",
+                                    "lateNotice": false
                                   }
                                 ],
                                 "page": 0, "size": 100, "totalElements": 1, "totalPages": 1, "first": true, "last": true
@@ -200,7 +209,7 @@ public class AdminMinimumWageRateController {
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Rate found",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = MinimumWageRateResponse.class), examples = @ExampleObject(value = """
-                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "ACTIVE" }, "error": null }"""))),
+                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "ACTIVE", "lateNotice": false }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Unknown rate id",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
                             { "success": false, "data": null, "error": { "code": "RESOURCE_NOT_FOUND", "message": "Minimum wage rate not found", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
@@ -220,7 +229,7 @@ public class AdminMinimumWageRateController {
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Effective rate resolved",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = MinimumWageRateResponse.class), examples = @ExampleObject(value = """
-                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "ACTIVE" }, "error": null }"""))),
+                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "ACTIVE", "lateNotice": false }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "No ACTIVE rate configured for this state/skill-category as of that date",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
                             { "success": false, "data": null, "error": { "code": "RESOURCE_NOT_FOUND", "message": "No minimum wage rate configured for this state/skill-category as of 2024-01-01", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
@@ -236,42 +245,118 @@ public class AdminMinimumWageRateController {
     @PostMapping
     @PreAuthorize("@authz.has('minimum_wage.create')")
     @Operation(summary = "Create a new minimum wage rate version", description = """
-            Permission: `minimum_wage.create`.
+            Permission: `minimum_wage.create`; a late government notice also needs a Super Admin.
 
             Always creates a new, independent, immutable version - there is no request type for editing an \
             existing rate's value. Validation: `stateId`/`skillCategoryId` required and must reference existing \
-            rows; `minDailyRate` required, > 0, up to 8 integer and 2 fraction digits; `effectiveFrom` required.
+            rows; `minDailyRate` required, > 0, up to 8 integer and 2 fraction digits; `effectiveFrom` required; \
+            `reason` at most 500 characters.
 
-            Business rule: an `ACTIVE` rate for this exact (`stateId`, `skillCategoryId`, `effectiveFrom`) \
-            combination must not already exist. If this is a correction to a row entered in error, deactivate \
-            the old row first (`POST /{id}/status`), then create the new version.""")
+            Dates: a new rate starts tomorrow or later (India date); today or earlier is refused with 422. A date \
+            that has already started is saved only as a late government notice: `lateNotice: true`, by a Super \
+            Admin (anyone else gets 403), with a `reason` (422 without one), for today or earlier (422 for a \
+            future date). A late notice for a date that already has an `ACTIVE` rate replaces it: that rate is \
+            switched off and the new one names it in `replacesRateId`. Credits already made from that date keep \
+            the old minimum wage: nothing is posted automatically, staff settle them by hand.
+
+            Other rules: a future-dated rate must not collide with an `ACTIVE` rate of the same (`stateId`, \
+            `skillCategoryId`, `effectiveFrom`) (409): to change a rate that hasn't started, switch it off \
+            (`POST /{id}/status`), then create the new one. A rate equal to the one already in force on that \
+            date is refused (422). Saving emails the owners of the companies with running vacancies of this state \
+            and skill category, after the save (a failed email never undoes it). `POST /preview` runs the same \
+            checks and shows who is affected, without saving.""")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Rate created",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = MinimumWageRateResponse.class), examples = @ExampleObject(value = """
-                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "ACTIVE" }, "error": null }"""))),
+                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 700.00, "effectiveFrom": "2027-04-01", "status": "ACTIVE", "lateNotice": false }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`stateId`/`skillCategoryId` does not exist, or a request-body field failed validation",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
                             { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Unknown state.", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }"""))),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "An ACTIVE rate for this state/skill-category/effectiveFrom combination already exists",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "A late government notice asked by someone who isn't a Super Admin",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "CONFLICT", "message": "An active rate for this state/skill-category already exists effective from 2026-04-01. Deactivate it first if this is a correction, then create the new version.", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
+                            { "success": false, "data": null, "error": { "code": "ACCESS_DENIED", "message": "You do not have permission to perform this action", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "A future-dated rate on a date that already has an ACTIVE rate for this state/skill-category",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "CONFLICT", "message": "An active rate for this state and skill category already starts on 1 Apr 2027. Switch it off first (only a rate that hasn't started can be switched off), then create the new one.", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "A date the late-notice option doesn't allow, a late notice without a reason, or the rate already in force on that date",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "BUSINESS_RULE_VIOLATION", "message": "A minimum wage starts from tomorrow (2 Nov 2026) or later. A date that has already started is saved only as a late government notice (Super Admin, with a reason).", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
     })
     public ApiResponse<MinimumWageRateResponse> create(@Valid @RequestBody CreateMinimumWageRateRequest request) {
         return ApiResponse.ok(minimumWageRateService.create(request));
     }
 
+    @PostMapping("/preview")
+    @PreAuthorize("@authz.has('minimum_wage.create')")
+    @Operation(summary = "Preview a new minimum wage rate before saving it", description = """
+            Permission: `minimum_wage.create`; previewing a late government notice also needs a Super Admin.
+
+            Takes the same body as `POST /` and runs the same checks in the same order, with the same errors \
+            (400, 403, 409, 422), but saves nothing. Returns the rate before and after, what changes in words, \
+            the warnings (a late government notice; the rate it replaces; a later rate already saved) and \
+            `impact`: the running vacancies, workers and companies of this state and skill category, what their \
+            bills and wages change by per day (`minimumWageMoney`), and for a late notice the credits already \
+            made from its date (`alreadyCredited`), which are settled by hand. Counts use today's designations, \
+            company addresses and assignments. `impact` has the same shape as the statutory and Payroll Settings \
+            previews' (`statutoryMoney` is always absent here).""")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Preview worked out; nothing saved",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = MinimumWageRatePreviewResponse.class), examples = @ExampleObject(value = """
+                            {
+                              "success": true,
+                              "data": {
+                                "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2",
+                                "stateName": "Rajasthan",
+                                "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a",
+                                "skillCategoryName": "Skilled",
+                                "effectiveFrom": "2027-04-01",
+                                "lateNotice": false,
+                                "rateBefore": 650.00,
+                                "rateAfter": 700.00,
+                                "changes": [ "Minimum wage, Rajasthan · Skilled: ₹650.00 → ₹700.00 a day, from 1 Apr 2027." ],
+                                "warnings": [],
+                                "impact": {
+                                  "countedOn": "2027-04-01",
+                                  "scope": "Running vacancies whose designation is in this skill category, at a company address in this state",
+                                  "vacancies": 3, "workers": 40, "companies": 1, "companiesNotified": true,
+                                  "topCompanies": [ { "companyId": "1d2e3f4a-5b6c-4d7e-8f90-a1b2c3d4e5f6", "companyName": "Acme Packaging Pvt Ltd", "vacancies": 3, "workers": 40 } ],
+                                  "minimumWageMoney": { "vacanciesBelow": 2, "workersBelow": 18, "companyBillChangePerDay": 1450.00, "workerWagesChangePerDay": 1260.00, "vacanciesQuoted": 3, "vacanciesNotQuoted": 0, "notes": [] },
+                                  "notes": [ "Counts are the vacancies published and running on or after 01-Apr-2027 and the workers assigned to them today." ]
+                                }
+                              },
+                              "error": null
+                            }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "The same refusals as `POST /`",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "BUSINESS_RULE_VIOLATION", "message": "A late government notice needs a reason, for example the government notification's number and date.", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
+    })
+    public ApiResponse<MinimumWageRatePreviewResponse> preview(@Valid @RequestBody CreateMinimumWageRateRequest request) {
+        return ApiResponse.ok(MinimumWageRatePreviewResponse.from(minimumWageRateService.preview(request)));
+    }
+
     @PostMapping("/{id}/status")
     @PreAuthorize("@authz.has('minimum_wage.toggle_status')")
-    @Operation(summary = "Set a rate's status", description = "Permission: `minimum_wage.toggle_status`. Explicit "
-            + "target status, not a blind toggle. This is the ONLY way to retract a wrongly-entered rate - there "
-            + "is no delete endpoint for this entity; see this tag's description.")
+    @Operation(summary = "Set a rate's status", description = """
+            Permission: `minimum_wage.toggle_status`. Explicit target status, not a blind toggle; there is no \
+            delete endpoint for this entity (see this tag's description).
+
+            `INACTIVE` switches off a rate that hasn't started yet (its `effectiveFrom` is after today, India \
+            date), e.g. one entered by mistake; the companies told about it get a "withdrawn" email. Only a rate \
+            that hasn't started can be switched off: a rate that has started is history for the days it covered \
+            (422); to correct it, a Super Admin saves a late government notice for the same date (`POST /`). \
+            `ACTIVE` is refused (422) for a rate that was switched off: it stays off - create it again with a \
+            future date, or a Super Admin saves a late government notice. Asking for the status a rate already \
+            has changes nothing and returns it as it is.""")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Status updated",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = MinimumWageRateResponse.class), examples = @ExampleObject(value = """
-                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 650.00, "effectiveFrom": "2026-04-01", "status": "INACTIVE" }, "error": null }"""))),
+                            { "success": true, "data": { "id": "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d", "stateId": "4b2f8e1a-6c3d-4f9a-9e21-7a5d3c8f10b2", "stateName": "Rajasthan", "skillCategoryId": "8c7b6a5d-4e3f-4d2c-9b1a-7f6e5d4c3b2a", "skillCategoryName": "Skilled", "minDailyRate": 700.00, "effectiveFrom": "2027-04-01", "status": "INACTIVE", "lateNotice": false }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Unknown rate id",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
-                            { "success": false, "data": null, "error": { "code": "RESOURCE_NOT_FOUND", "message": "Minimum wage rate not found", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
+                            { "success": false, "data": null, "error": { "code": "RESOURCE_NOT_FOUND", "message": "Minimum wage rate not found", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }"""))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "Switching off a rate that has started, or switching on a rate that was switched off",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
+                            { "success": false, "data": null, "error": { "code": "BUSINESS_RULE_VIOLATION", "message": "A minimum wage that has already started can't be switched off: it is history for the days it covered. To correct it, a Super Admin saves a late government notice for the same date.", "fieldErrors": null, "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))
     })
     public ApiResponse<MinimumWageRateResponse> updateStatus(
             @Parameter(description = "Rate id.", required = true) @PathVariable UUID id,
@@ -281,14 +366,15 @@ public class AdminMinimumWageRateController {
 
     @PostMapping("/bulk-status")
     @PreAuthorize("@authz.has('minimum_wage.toggle_status')")
-    @Operation(summary = "Set status for several rates at once", description = "Permission: "
-            + "`minimum_wage.toggle_status`. E.g. retracting several wrongly-entered rates in one call. Partial "
-            + "success is normal; check `data.failures` for any id that was skipped and why. No bulk-delete "
-            + "counterpart exists - this entity never has a delete endpoint at all.")
+    @Operation(summary = "Set status for several rates at once", description = """
+            Permission: `minimum_wage.toggle_status`. The same rules as `POST /{id}/status`, per id - e.g. \
+            withdrawing several future rates in one call. Partial success is normal; check `data.failures` for \
+            any id that was skipped and why (the refusal text, or "Not found"); the others still change. No \
+            bulk-delete counterpart exists - this entity never has a delete endpoint at all.""")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Batch processed (see `data.successCount` / `data.failures`)",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = BulkActionResult.class), examples = @ExampleObject(value = """
-                            { "success": true, "data": { "successCount": 1, "failures": [ { "id": "99999999-9999-4999-8999-999999999999", "reason": "Not found" } ] }, "error": null }"""))),
+                            { "success": true, "data": { "successCount": 1, "failures": [ { "id": "5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e", "reason": "A minimum wage that has already started can't be switched off: it is history for the days it covered. To correct it, a Super Admin saves a late government notice for the same date." }, { "id": "99999999-9999-4999-8999-999999999999", "reason": "Not found" } ] }, "error": null }"""))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "`ids` was empty",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = """
                             { "success": false, "data": null, "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "fieldErrors": [ { "field": "ids", "message": "must not be empty" } ], "timestamp": "2026-11-01T10:25:00Z", "traceId": "303a4b5c6d071829" } }""")))

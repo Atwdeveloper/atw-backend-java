@@ -28,8 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Proves, against the real local Postgres (Flyway-migrated, so V81 itself is exercised), the guarantees a
- * Mockito test cannot: V81's constraints really reject bad rows even when the service is bypassed, and
+ * Proves, against the real local Postgres (Flyway-migrated, so V91 itself is exercised), the guarantees a
+ * Mockito test cannot: V91's constraints really reject bad rows even when the service is bypassed, and
  * {@link PartnerCommissionRuleService#makeDefault}'s flush ordering really works with the one-default
  * partial unique index - including under concurrency.
  *

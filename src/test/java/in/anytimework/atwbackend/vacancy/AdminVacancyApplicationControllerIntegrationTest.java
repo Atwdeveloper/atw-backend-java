@@ -15,13 +15,13 @@ import in.anytimework.atwbackend.kyc.application.dto.AadhaarOtpChallengeDto;
 import in.anytimework.atwbackend.kyc.application.dto.AadhaarVerificationResultDto;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayValue;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -117,7 +117,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
     @Autowired
     private SkillCategoryService skillCategoryService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -214,7 +214,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
     }
 
     private void createMinimumWageRate(UUID stateId, UUID skillCategoryId, BigDecimal minDailyRate) {
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, minDailyRate, LocalDate.of(2020, 1, 1)));
+        minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateId, skillCategoryId, minDailyRate, LocalDate.of(2020, 1, 1)));
     }
 
     private record CompanyFixture(UUID companyId, UUID addressId, UUID stateId) {

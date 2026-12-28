@@ -349,9 +349,13 @@ Returned by **five** different endpoints in §5.1 (list, get, create, update, pu
 `payValues` holds **only the company's picks** (sorted by `componentId`), each `{componentId, value,
 startsAfterHours}`; a component left out gets its Pay Structure default. The values payroll actually uses
 after publish (all of them, defaults included, with the version and the quote) are the vacancy's **pay
-terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). The vacancy
-keeps no cost snapshot of its own any more. `warnings` is transient and informational-only, populated
-**only** on the response to `POST /{id}/publish`; every other endpoint that returns this DTO leaves it `[]`.
+terms**: `GET /api/v1/admin/payroll/vacancies/{id}/pay-terms` (`docs/payroll-api.md` §6.12). Since payroll
+redesign step 2e (on Azure dev since 27 Dec 2026, revision 0000089) a Super Admin can change a published
+vacancy's pay terms from a date tomorrow or later, by moving it to a newer Pay Structure version or breaking its
+lock on some values (`docs/payroll-api.md` §6.12.1): payroll adds a later pay terms period, and `payValues` stays as
+it was published. The vacancy keeps no cost snapshot of its own any more. `warnings` is transient and
+informational-only, populated **only** on the response to `POST /{id}/publish`; every other endpoint that returns
+this DTO leaves it `[]`.
 
 `payoutFrequency` is always set (no longer nullable since step 1g): the server copies it from the vacancy type's
 rule (§4.5) — while `DRAFT` it follows the type, and from publish on it is fixed. A vacancy uses one trial unit:
@@ -435,6 +439,7 @@ and `PIECE_RATE` → `DAILY`). The server copies it into every vacancy of that t
 ```
 
 `removalReason`/`exitRating` are required **unless** `companyCaused: true` — see §5.2 for the exact rule.
+`companyCaused` itself must always be sent, `false` included (§5.2).
 
 ### 4.8 `VacancyRefillSignalResponse`
 
@@ -727,11 +732,12 @@ there is no "list of cost previews" to compare it against (§7). **Status: 200 O
    Overtime Pay, and since the 23 Dec follow-up overtime that can never be recorded), so the form can show them
    before publishing. Publish's trial check (step 4) is not part of
    the quote.
-3. **Published vacancy** (`locked: true`): the **locked** version and values (never re-picked), with today's
-   law, Payroll Settings and minimum wage, and the vacancy's **current** `payRate` (it can only have gone up
-   since publish). Because the settings are today's, the overtime block can appear here after publish (a Super
-   Admin lowered the cut-off or raised the earliest check-in); the vacancy stays published and its locked
-   "starts after" doesn't change.
+3. **Published vacancy** (`locked: true`): the **locked** version and values of its pay terms period in force
+   today (never re-picked by the company; since step 2e a Super Admin's move or lock break shows here only from its
+   date, `docs/payroll-api.md` §6.12.1), with today's law, Payroll Settings and minimum wage, and the vacancy's
+   **current** `payRate` (it can only have gone up since publish). Because the settings are today's, the overtime
+   block can appear here after publish (a Super Admin lowered the cut-off or raised the earliest check-in); the
+   vacancy stays published and its locked "starts after" doesn't change.
 
 | Code | HTTP | Why |
 |---|---|---|
@@ -862,7 +868,8 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
 
 Path `vacancyId` + body `RemoveWorkerRequest` (§4.7): `workerId` (UUID, required), `removalReason`
 (`PERFORMANCE`\|`MISCONDUCT`\|`ROLE_ENDED`\|`OTHER`, conditionally required — see below), `exitRating`
-(integer 1–5, conditionally required), `companyCaused` (boolean, defaults `false` if omitted).
+(integer 1–5, conditionally required), `companyCaused` (boolean, **required**: always send it, `false` included.
+Leaving it out gives `400 MALFORMED_REQUEST`, which names no field; Swagger doesn't list it as required).
 
 **Response:** `ApiResponse<VacancyApplicationResponse>` (§4.6) — same shared DTO, now reflecting the
 ended assignment. **Status: 200 OK.**
@@ -895,7 +902,7 @@ reachable through this endpoint).
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | The worker has no currently-active assignment on this vacancy. |
 | `VALIDATION_ERROR` | 400 | `removalReason` missing while `companyCaused=false`; `exitRating` missing while `companyCaused=false`; `exitRating` outside 1–5 (Bean Validation); `workerId` missing. |
-| `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON, or `removalReason` is an unknown enum literal. |
+| `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON, `removalReason` is an unknown enum literal, or `companyCaused` left out of the body (a plain `boolean`: send `false` too). |
 
 #### GET `/{vacancyId}/applications`
 
@@ -955,9 +962,10 @@ controller; there is no single-GET-by-id to compare it against (§7). **Status: 
 5. A signal is **closed** (`OPEN → CLOSED`) **exclusively** by a successful
    `POST .../applications/assign` (§5.2) against that vacancy — the only closing path. Closed signals are
    permanent history and are never shown by this endpoint.
-6. **Confirmed gap, not a silent omission:** no scheduled sweep exists to auto-close a stale `OPEN` signal
-   once a vacancy's `endDate` later drifts to within the minimum-days window without ever being refilled —
-   flagged directly in the owning migration's own column comment (see §8, Open Question 9).
+6. **Confirmed gap, not a silent omission:** no scheduled job auto-closes a stale `OPEN` signal once a
+   vacancy's `endDate` later drifts to within the minimum-days window without ever being refilled. None of the
+   background jobs of step 1h-4 closes one: the nightly payroll sweep's auto-exit and day-1 no-show endings can only
+   raise one (item 3). Flagged directly in the owning migration's own column comment (see §8, Open Question 9).
 7. This endpoint (and this whole sub-module) **never** searches for, contacts, or notifies a candidate
    replacement worker — see §3.5.
 
@@ -1039,10 +1047,10 @@ this module, endpoint by endpoint:
    superseded by `vacancy_application.view`/`vacancy_application.assign` (§2), so the live permission
    catalog (`GET /api/v1/admin/permissions`) no longer lists them. `vacancy.cancel` stays — reserved for the
    not-yet-built cancellation flow (§3.1).
-9. **Confirmed, deliberately deferred gap:** no scheduled sweep exists to auto-close a stale `OPEN` refill
-   signal once a vacancy's `endDate` later drifts to within the minimum-days window without ever being
-   refilled (§5.3) — documented directly in the owning migration's own column comment, not a silent
-   omission.
+9. **Confirmed, deliberately deferred gap:** no scheduled job auto-closes a stale `OPEN` refill signal (step
+   1h-4's background jobs close none) once a vacancy's `endDate` later drifts to within the minimum-days window
+   without ever being refilled (§5.3) — documented directly in the owning migration's own column comment, not a
+   silent omission.
 10. **`CompanyRef.companyCode` (§4.1) is always `null` on every response in this document this phase** —
     the underlying view only batch-resolves the company's display name, not its code. A known, flagged
     limitation in the code itself, not a bug.

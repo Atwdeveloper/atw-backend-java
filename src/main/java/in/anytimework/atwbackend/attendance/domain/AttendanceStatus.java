@@ -24,9 +24,10 @@ public enum AttendanceStatus {
     ABSENT_EXCUSED,
     ABSENT_UNEXCUSED,
     /**
-     * A week-off day that has a record but was not worked: today only a rejected manual entry on a week-off date
-     * (plan §18 AP-3). Pays like a week-off with no record: a Salary paid day off, nothing for other types; never an
-     * absence.
+     * A week-off day that has a record but was not worked: a rejected manual entry on a week-off date (plan §18 AP-3),
+     * a correction of a worked week-off to absent (payroll redesign step 2a-2, AS-52), or the row a correction request
+     * creates for a credited Salary week-off that had none (AS-53). Pays like a week-off with no record: a Salary paid
+     * day off, nothing for other types; never an absence.
      */
     WEEK_OFF
 }

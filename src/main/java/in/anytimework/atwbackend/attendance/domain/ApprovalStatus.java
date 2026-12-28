@@ -12,7 +12,10 @@ public enum ApprovalStatus {
     APPROVED,
     /** Approved by its maker at entry, because no other admin could approve it (MS §7.4). */
     SELF_APPROVED,
-    /** Approved by the system on billing day (plan §18 AL-7; written from step 1h-4). */
+    /**
+     * Approved by the system on billing day: a request still pending from an earlier month, as recorded (plan §18
+     * AL-7; the nightly job, step 1h-4). No admin is the decider.
+     */
     SYSTEM_APPROVED,
     /** Rejected by an admin, always with a reason (plan §18 AJ-14). */
     REJECTED,

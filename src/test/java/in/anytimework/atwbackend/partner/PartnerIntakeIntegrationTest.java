@@ -50,11 +50,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Slice 2b - the Aadhaar e-KYC way of adding a partner - against the real local Postgres (so V83 itself is
+ * Slice 2b - the Aadhaar e-KYC way of adding a partner - against the real local Postgres (so V93 itself is
  * exercised), with the stub Aadhaar provider (only OTP 123456 works) and SMS captured instead of sent. Proves
  * what a Mockito test cannot: the staged Aadhaar number really is ciphertext on disk and really is wiped, the
  * proofs really are single-use even when two registrations race, wrong codes really are counted in the
- * database although the call fails, and V83's CHECK constraints reject impossible rows.
+ * database although the call fails, and V93's CHECK constraints reject impossible rows.
  *
  * <p>The test database is shared and never rolled back: every mobile, Aadhaar, PAN and client IP is random
  * (the IP and the numbers are also rate-limit keys in Redis), and every test makes its own default rule.</p>

@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -92,6 +93,25 @@ public interface VacancyApplicationRepository extends JpaRepository<VacancyAppli
      */
     @Query("select a.id from VacancyApplication a where a.status = :status and a.assignmentEndedAt is null")
     List<UUID> findIdsByStatusAndAssignmentEndedAtIsNull(@Param("status") VacancyApplicationStatus status);
+
+    /**
+     * The worker of every currently-active assignment on any of these vacancies - {@code status} matches and
+     * {@code assignmentEndedAt} is still null, the same predicate as every other "active assignment" read in this
+     * interface (callers pass {@code ACCEPTED}) - as plain values, no entity loaded. Backs payroll's
+     * {@code RunningVacancyLookup} (payroll redesign step 2d: the change impact previews and change notices count
+     * these workers). The caller keeps each IN list to at most 1,000 vacancy ids.
+     */
+    @Query("select a.vacancyId as vacancyId, a.workerId as workerId from VacancyApplication a "
+            + "where a.vacancyId in :vacancyIds and a.status = :status and a.assignmentEndedAt is null")
+    List<AssignedWorkerRow> findWorkerIdsByVacancyIdInAndStatusAndAssignmentEndedAtIsNull(
+            @Param("vacancyIds") Collection<UUID> vacancyIds, @Param("status") VacancyApplicationStatus status);
+
+    /** One row of {@link #findWorkerIdsByVacancyIdInAndStatusAndAssignmentEndedAtIsNull}. */
+    interface AssignedWorkerRow {
+        UUID getVacancyId();
+
+        UUID getWorkerId();
+    }
 
     /**
      * The payroll sweep's work list (payroll redesign step 1f): the id of every {@code ACCEPTED} assignment whose

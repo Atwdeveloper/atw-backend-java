@@ -108,8 +108,8 @@ class ManualAttendanceServiceTest {
     /** When the decisions a test puts in the store beforehand were asked for (earlier today). */
     private static final Instant EARLIER = at(TODAY, 8, 0);
     /** The refusal for an assignment whose pay is settled (plan §18 AP-1), word for word. */
-    private static final String SETTLED = "This assignment's pay is settled, so its attendance can't be changed; that "
-            + "needs a payroll correction, which isn't available yet.";
+    private static final String SETTLED = "This assignment's pay is settled, so attendance can't be entered or changed "
+            + "here any more. A day already credited to payroll can still be corrected with a correction request.";
 
     private final AttendanceRepository attendances = mock(AttendanceRepository.class);
     private final AttendanceAdjustmentRepository adjustments = mock(AttendanceAdjustmentRepository.class);
@@ -361,20 +361,19 @@ class ManualAttendanceServiceTest {
     private static String entryLocked(String date) {
         return "The shift of " + date + " is already credited to payroll, so its attendance is locked and can't be "
                 + "entered again. Overtime or week-off work still waiting for a decision can be approved (overtime "
-                + "with fewer minutes) or rejected; any other change needs a payroll correction, which isn't available "
-                + "yet.";
+                + "with fewer minutes) or rejected; to change anything else, send a correction request for the day.";
     }
 
     /** The refusal of an entry on a week-off credited as a paid day off ({@code LockedEdit.ENTRY_PAID_DAY_OFF}). */
     private static String paidDayOffLocked(String date) {
         return "The week-off of " + date + " is already credited to payroll as a paid day off, so attendance can't be "
-                + "entered for it. That change needs a payroll correction, which isn't available yet.";
+                + "entered for it. To record work on it, send a correction request for the day.";
     }
 
     /** The refusal of units on a credited shift ({@code LockedEdit.UNITS}), word for word. */
     private static String unitsLocked(String date) {
         return "The shift of " + date + " is already credited to payroll with its approved units, so units can't be "
-                + "recorded again. A different count needs a payroll correction, which isn't available yet.";
+                + "recorded again. To change the count, send a correction request for the day.";
     }
 
     /** {@code count} different assignment ids. */
@@ -2012,7 +2011,7 @@ class ManualAttendanceServiceTest {
 
     @Test
     void recordUnitsCompleted_onACreditedDay_isRefusedWithDayCredited_andKeepsTheCreditedUnits() {
-        // A Piece Rate day credited with its approved 10 units: a different count needs a payroll correction.
+        // A Piece Rate day credited with its approved 10 units: a different count needs a correction request.
         Attendance day = punchedInAndOut(DAY);
         day.recordUnitsCompleted(new BigDecimal("10"), recordedByAdminId);
         AttendanceApproval units = seed(AttendanceApproval.units(day.getId(), new BigDecimal("10"), recordedByAdminId,

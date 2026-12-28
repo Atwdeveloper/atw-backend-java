@@ -111,6 +111,21 @@ public final class PayCalculator {
         return new Run(input).calculate();
     }
 
+    /**
+     * The most a statutory row with a monthly wage ceiling may take from one worker in one month:
+     * {@code wageCeiling × ratePercent ÷ 100} (spec §3.3), unrounded at {@link #MC}. Example: Employee PF at 12% of a
+     * ₹15,000 ceiling is ₹1,800.00 a month.
+     *
+     * <p>The ONE formula for that limit: the engine's own cap ({@code capAtCeiling}) and a correction's cap (plan §18
+     * AS, step 2a: a correction's increase on such a row is cut to the month's headroom) both use it, so the two can
+     * never disagree about where the ceiling is.</p>
+     */
+    public static BigDecimal monthlyCap(BigDecimal wageCeiling, BigDecimal ratePercent) {
+        Objects.requireNonNull(wageCeiling, "wageCeiling");
+        Objects.requireNonNull(ratePercent, "ratePercent");
+        return wageCeiling.multiply(ratePercent, MC).divide(HUNDRED, MC);
+    }
+
     /** One calculation's working state; thrown away afterwards, so {@link PayCalculator} itself holds nothing. */
     private static final class Run {
 
@@ -602,10 +617,9 @@ public final class PayCalculator {
         }
 
         /**
-         * The wage-ceiling cap (mockup L722-729, spec §3.3): a row with a ceiling pays at most
-         * {@code ceiling × rate ÷ 100} a month, less what that row already took this month for this worker (all
-         * companies: the worker's running total, plan §9.5). Try it passes its "Employee PF already this month" for the
-         * Worker rows only.
+         * The wage-ceiling cap (mockup L722-729, spec §3.3): a row with a ceiling pays at most {@link #monthlyCap} a
+         * month, less what that row already took this month for this worker (all companies: the worker's running
+         * total, plan §9.5). Try it passes its "Employee PF already this month" for the Worker rows only.
          */
         private void capAtCeiling(List<WorkRow> rows) {
             for (WorkRow r : rows) {
@@ -613,7 +627,7 @@ public final class PayCalculator {
                 if (ceiling == null || ceiling.signum() == 0) {
                     continue;
                 }
-                BigDecimal maxAmount = ceiling.multiply(r.row.ratePercent(), MC).divide(HUNDRED, MC);
+                BigDecimal maxAmount = monthlyCap(ceiling, r.row.ratePercent());
                 BigDecimal already = credit.alreadyThisMonth(r.row.componentId());
                 BigDecimal headroom = maxAmount.subtract(already, MC).max(BigDecimal.ZERO);
                 if (r.amount.compareTo(headroom.add(EPSILON, MC)) > 0) {

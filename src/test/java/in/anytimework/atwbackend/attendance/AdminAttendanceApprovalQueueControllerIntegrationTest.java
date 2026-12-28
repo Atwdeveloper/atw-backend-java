@@ -36,13 +36,13 @@ import in.anytimework.atwbackend.kyc.application.dto.AadhaarOtpChallengeDto;
 import in.anytimework.atwbackend.kyc.application.dto.AadhaarVerificationResultDto;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
@@ -162,11 +162,11 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     // Two refusals of a credited day (plan §18 AP-6: 422, code DAY_CREDITED; %s is the day), copied word for word from
     // CreditedDayLock, which is package-private.
     private static final String DECISION_LOCKED = "The shift of %s is already credited to payroll, so this request "
-            + "can't be decided any more: on a credited day only overtime and week-off work can still be approved or "
-            + "rejected. Any other change needs a payroll correction, which isn't available yet.";
+            + "can't be decided any more: on a credited day only overtime, week-off work and correction requests can "
+            + "still be approved or rejected. To change anything else, send a correction request for the day.";
     private static final String PAID_DAY_OFF_LOCKED = "The week-off of %s is already credited to payroll as a paid day "
-            + "off, so attendance can't be entered for it. That change needs a payroll correction, which isn't "
-            + "available yet.";
+            + "off, so attendance can't be entered for it. To record work on it, send a correction request for the "
+            + "day.";
 
     @Autowired
     private AdminAttendanceApprovalQueueController approvalQueueController;
@@ -193,7 +193,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
     @Autowired
     private SkillCategoryService skillCategoryService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -359,7 +359,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
                     .filter(s -> !geography.listCities(s.id()).isEmpty())
                     .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
             UUID cityId = geography.listCities(stateCity.id()).get(0).id();
-            minimumWageRateService.create(new CreateMinimumWageRateRequest(stateCity.id(), skillCategoryId,
+            minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateCity.id(), skillCategoryId,
                     new BigDecimal("650.00"), LocalDate.of(2020, 1, 1)));
 
             CompanyAddressRequest address = new CompanyAddressRequest(CompanyAddressType.REGISTERED_OFFICE, true,
@@ -668,7 +668,8 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
                         tuple(ApprovalSubject.NORMAL_DAY, 0L, 0L),
                         tuple(ApprovalSubject.OVERTIME, 1L, 0L),
                         tuple(ApprovalSubject.WEEK_OFF_WORK, 0L, 0L),
-                        tuple(ApprovalSubject.UNITS, 0L, 0L));
+                        tuple(ApprovalSubject.UNITS, 0L, 0L),
+                        tuple(ApprovalSubject.CORRECTION, 0L, 0L));
 
         // A decided request stops counting; narrowing by the company gives the same counts (its only assignment).
         actingAs(approver, () -> approvalQueueController.approve(currentDecision(overtimeDay, ApprovalSubject.OVERTIME).id(), null));
@@ -1084,7 +1085,7 @@ class AdminAttendanceApprovalQueueControllerIntegrationTest {
         // Paid like a Salary week-off with no row: one Salary day, which keeps the row's id.
         assertThat(creditsOn(fixture, sunday))
                 .extracting(Credit::type, Credit::status, Credit::payrollMonth, Credit::attendanceId)
-                .containsExactly(tuple("SALARY_DAY", "OPEN", sunday.withDayOfMonth(1),
+                .containsExactly(tuple("SALARY_DAY", "PENDING", sunday.withDayOfMonth(1),
                         rejected.approval().attendanceId()));
         // AP-6: paid as a day off, the week-off is locked. It can't be entered as worked any more.
         assertThatThrownBy(() -> recordPlainDay(maker, fixture, sunday))

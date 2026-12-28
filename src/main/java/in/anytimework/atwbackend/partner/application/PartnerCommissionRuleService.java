@@ -27,7 +27,7 @@ import java.util.UUID;
  * The partner commission-rule catalog (spec section 12.7): create a rule, relabel it, choose the single
  * default rule that every new partner is bound to, and retire rules no longer offered.
  *
- * <p>Business rules enforced here (the database repeats the important ones as a backstop - see V81):</p>
+ * <p>Business rules enforced here (the database repeats the important ones as a backstop - see V91):</p>
  * <ul>
  *   <li>The two shares come out of the same service fee, so together they must not exceed 100%.</li>
  *   <li>Names are unique ignoring case.</li>

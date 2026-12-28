@@ -122,7 +122,8 @@ public class AdminAttendanceController {
             **Payroll:** once nothing that holds the whole day waits for a decision (a late arrival, a normal \
             day, and on Piece Rate the units), payroll credits the day in the background moments after the \
             check-out; from then on the day's attendance is locked (a manual entry or units for it are refused \
-            with 422 `DAY_CREDITED`). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day \
+            with 422 `DAY_CREDITED`; a change goes through a correction request for the day, which another \
+            admin approves). A pending `OVERTIME` or `WEEK_OFF_WORK` decision doesn't hold the day \
             back: its extra credit follows when it is approved.
 
             **The closing time:** a day takes its check-out until the EARLIER of its shift end plus \
@@ -135,7 +136,11 @@ public class AdminAttendanceController {
             check-in opens; a 24-hour 08:00-08:00 shift at its end, 08:00. At or after the closing time: \
             **422 `CHECK_OUT_CLOSED`** - and the day IS flagged as a forgotten check-out (check-out set to \
             the shift end, no overtime, waiting for an approver, who may move it earlier). That flag is saved \
-            even though the request failed.
+            even though the request failed. The hourly job flags such a day on its own (5 past every hour), so \
+            it is no longer open; a check-out after its closing time still gets the same 422 \
+            `CHECK_OUT_CLOSED` while that flag waits for an approver (also for a day an admin flagged, once its \
+            closing time has passed). Before the closing time of a day an admin flagged early, or once the flag \
+            was decided: 422 "No open check-in to check out of on this assignment."
 
             **After the assignment ended** (removed, auto-exit, day-1 no-show, extension clash) no check-out \
             is taken. Moments after the ending, in the background, the day still open is flagged as a \

@@ -13,7 +13,9 @@ import org.springframework.http.HttpStatus;
  *       cut-off, or the next date's check-in opening when that is sooner, never before the shift end (AL-10, AO-Q1);
  *       or, once the assignment has ended, any check-out of a day still open (AO-Q3). The day WAS flagged as a
  *       forgotten check-out (pre-filled at the shift end, or at the ending when that came earlier) and that flag is
- *       saved: it waits for an approver, who may move the time earlier.</li>
+ *       saved: it waits for an approver, who may move the time earlier. Also a check-out after that closing time for
+ *       the assignment's latest day when it was already flagged (by the hourly job, step 1h-4, or an admin) and the
+ *       flag still waits for an approver: the same answer as before the flag, nothing new is saved.</li>
  * </ul>
  */
 public class AttendanceTimeLimitException extends ApplicationException {

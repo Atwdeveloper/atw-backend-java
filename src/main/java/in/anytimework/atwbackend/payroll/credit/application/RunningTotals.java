@@ -3,6 +3,8 @@ package in.anytimework.atwbackend.payroll.credit.application;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollRunningTotal;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollRunningTotalRepository;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -10,6 +12,7 @@ import java.time.YearMonth;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,12 +29,18 @@ import java.util.UUID;
  * <p>{@link #lock} creates any missing rows and locks them until the transaction ends, always in the same order, so
  * credits of the same worker and month (two assignments, two sweeps, two app instances) run one after the other
  * instead of both using the same headroom. {@link #peek} reads without locking, for an unpaid-trial (HELD) credit,
- * which is worked out against the totals but not added to them until it is released (plan §18 N).</p>
+ * which is worked out against the totals but not added to them until it is released (plan §18 N), and for a
+ * correction's preview.</p>
+ *
+ * <p>A new credit only adds ({@link Month#add(PayResult)}). A correction (plan §18 AS) and a release from HELD apply
+ * signed lines ({@link Month#applySigned}): a total can go down, never below zero.</p>
  *
  * <p>Runs inside the caller's transaction.</p>
  */
 @Component
 class RunningTotals {
+
+    private static final Logger log = LoggerFactory.getLogger(RunningTotals.class);
 
     private final PayrollRunningTotalRepository repository;
 
@@ -97,7 +106,7 @@ class RunningTotals {
                     .toList());
         }
 
-        /** Adds saved statutory lines (a release adds its credits' lines). */
+        /** Adds lines that are never negative (a new credit's own statutory rows: {@link #add(PayResult)}). */
         void add(List<Line> lines) {
             if (!locked) {
                 throw new IllegalStateException("Only locked totals can grow");
@@ -108,6 +117,44 @@ class RunningTotals {
                     t.add(line.base(), line.amount());
                 }
             }
+        }
+
+        /**
+         * Applies saved statutory lines of either sign: a correction's change (plan §18 AS), and a release from HELD,
+         * whose credits may include HELD corrections with negative lines. The lines of each row are netted first (so
+         * the order of the credits never matters: a correction's −20 and its original's +60 make +40 whichever comes
+         * first), then applied with {@link PayrollRunningTotal#applyCorrection}: an increase is added in full, and a
+         * decrease is taken off but never below zero. What could not be taken off is logged (WARN) and returned, so a
+         * correction can record it. Only rows this month was locked for change; the rest have no ceiling.
+         *
+         * @return what each row could not take off, only for rows that had such a shortfall (usually empty)
+         * @throws IllegalStateException when the totals were only peeked at
+         */
+        Map<UUID, PayrollRunningTotal.Shortfall> applySigned(List<Line> lines) {
+            if (!locked) {
+                throw new IllegalStateException("Only locked totals can change");
+            }
+            Map<UUID, BigDecimal[]> net = new LinkedHashMap<>();
+            for (Line line : lines) {
+                if (rows.containsKey(line.componentId())) {
+                    BigDecimal[] sum = net.computeIfAbsent(line.componentId(),
+                            k -> new BigDecimal[] {BigDecimal.ZERO, BigDecimal.ZERO});
+                    sum[0] = sum[0].add(line.base());
+                    sum[1] = sum[1].add(line.amount());
+                }
+            }
+            Map<UUID, PayrollRunningTotal.Shortfall> shortfalls = new LinkedHashMap<>();
+            net.forEach((componentId, sum) -> {
+                PayrollRunningTotal t = rows.get(componentId);
+                PayrollRunningTotal.Shortfall shortfall = t.applyCorrection(sum[0], sum[1]);
+                if (shortfall.base().signum() != 0 || shortfall.amount().signum() != 0) {
+                    log.warn("The running total of statutory component {} for worker {} in {} would have gone below"
+                                    + " zero: {} of base and {} of amount could not be taken off (it stays at zero)",
+                            componentId, t.getWorkerId(), t.getPeriodMonth(), shortfall.base(), shortfall.amount());
+                    shortfalls.put(componentId, shortfall);
+                }
+            });
+            return shortfalls;
         }
 
         /** One statutory line's row, base and amount. */

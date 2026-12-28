@@ -5,10 +5,12 @@ who knows the business (from the old Laravel app) but is still learning Spring B
 module does, why it behaves the way it does, the full request→database flow, the complete database schema
 (every table, every column, with example rows), and how the three modules talk to each other.
 
-Everything here was read directly out of the real Flyway migrations (`V45`–`V79`) and the real service
+Everything here was read directly out of the real Flyway migrations (`V45`–`V86`) and the real service
 classes (`VacancyService`, `VacancyApplicationService`, `AttendanceService`, `ManualAttendanceService`,
-`AttendanceApprovalService`, `LeaveApplicationService`, `PayrollCreditSweepService`, `AttendanceDayCreditor`, the
-new credit engine's `PayrollCreditService` in `payroll/credit/application`, `PayrollMonthCloseService`,
+`AttendanceApprovalService`, `AttendanceCorrectionService`, `LeaveApplicationService`, `PayrollCreditSweepService`, `AttendanceDayCreditor`,
+step 2b's `SalaryMonthPoster`, `AttendanceJobs`, the
+new credit engine's `PayrollCreditService`, the correction engine's `PayrollCorrectionServiceImpl`, step 2a-3's
+`LateNoticeArrearsServiceImpl` and step 2b's `MonthEndAdjuster` in `payroll/credit/application`, `PayrollMonthCloseService`,
 `DeductionService`) — not guessed. Where the code
 itself flags something as a judgment call, a known gap, or a question for you, that is called out explicitly.
 (The old `PayrollSplitCalculator` and the old `payroll/application/PayrollCreditService` were deleted in payroll
@@ -40,8 +42,8 @@ those.
 >   overtime), never more than the time from the scheduled shift end (or the check-in, when later) to the
 >   check-out (and nothing when that time is within the grace or below the "starts after" hours).
 > - **Trial:** a trial day is a normal credit with `trial = true` (the `TRIAL` credit type is gone). An unpaid
->   trial keeps its credits `HELD`; **passed → released** (`OPEN`), **not passed when the assignment
->   finishes → forfeited**.
+>   trial keeps its credits `HELD`; **passed → released** (`OPEN`; since step 1i `PENDING` or `RELEASED`, §4.10),
+>   **not passed when the assignment finishes → forfeited**.
 > - **Settle:** the sweep runs the attendance close-out first, credits up to **yesterday**, reports failures
 >   and waiting days, and keeps visiting an assignment until it is **settled** (finished, every day credited,
 >   no `HELD` credit left).
@@ -82,7 +84,8 @@ those.
 > - **Time limits:** a check-in only inside its shift's check-in window (`EARLIEST_CHECK_IN_HOURS`, 2 hours
 >   before the start, up to the shift end); a check-out only until the cut-off (`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`,
 >   4 hours after the shift end) — after that the day is flagged as a forgotten check-out. Two new Payroll
->   Settings: **26 keys** now. (Since the AO follow-up below the check-out limit is the day's **closing time**.)
+>   Settings: **26 keys** then (27 since step 1h-4 added `BILLING_DAY`). (Since the AO follow-up below the
+>   check-out limit is the day's **closing time**.)
 > - **Manual entry follows the punch rules** (same window, no future times, a check-out before the cut-off —
 >   now the closing time — can't replace a face-verified check-in, records overtime); the forgotten check-out
 >   flag waits for the shift end (since the AO follow-up, not once the assignment has ended) and flags a day
@@ -157,6 +160,140 @@ those.
 > §3.1, §3.3, §3.5–§3.7, §4.4, §4.8, §4.10, §4.11, §5 and §6 below are updated. API: `docs/attendance-api.md`
 > §2.4 and `docs/payroll-api.md` ("Changes in step 1h-3"). The decisions: `docs/payroll-redesign-plan.md` §18 AP.
 
+> **Payroll redesign step 1h-4 (24 Dec 2026) — the background jobs** (plan §18 AJ-13, AJ-15, AJ-18, AJ-20, AL-5,
+> AL-7; migration `V81`). What changed, in short:
+> - **Three timers run inside the backend**, at India times whatever the server's zone, each on **one app copy at
+>   a time** however many copies Azure starts (the new lease table `scheduled_job`). The daily rhythm is in §1:
+>   - **every hour, at 5 past — forgotten check-outs:** every open day whose check-out has closed is flagged, and
+>     every open day of an ended assignment (§3.3); a check-out after the flag, on a running assignment, still gets
+>     `CHECK_OUT_CLOSED` while the flag waits for an approver (§3.2);
+>   - **every night, at 01:00 — the nightly job:** the leave applications nobody answered become
+>     `SILENTLY_APPROVED` (§3.4); on billing day the attendance requests still pending from earlier months are
+>     approved by the system, `SYSTEM_APPROVED` (§3.3); then the payroll walk, exactly what "retry now" does (§4.4);
+>   - **every 15 minutes — the outbox:** after-commit events whose listener failed are retried with a back-off,
+>     the hopeless ones move to the new table `event_publication_dead_letter`, and finished ones are deleted after
+>     7 days (§4.4). A restart no longer resends events.
+> - **Billing day:** a new Payroll Setting `BILLING_DAY`, default the 5th (AJ-20; the spec says the 3rd): **27
+>   keys** now (§4.2).
+> - **"Retry now" is optional:** `POST /api/v1/admin/payroll/credits/sweep` is unchanged, but nobody has to press
+>   it every day any more.
+> - **Payroll Settings warn:** lowering the forgotten check-out cut-off, or raising the earliest check-in, warns
+>   (never blocks) when published vacancies that allow overtime could no longer record it, in the preview's new
+>   `warnings` and on saving (AO-Q2's reverse case, §4.2).
+> - **Earned Leave on a leave approval** (explicit or silent): drawn only for one of the assignment's working days
+>   (not a week-off) that the worker didn't work, with a whole EL day left; otherwise the leave is approved unpaid (§3.4). These
+>   rules aren't in the spec and wait for your confirmation (§6).
+> - **No job closes a month:** both closes stay admin actions (§4.10); AJ-20's release on billing day is step 1i.
+>   *(Since step 1i the nightly job releases last month on billing day when nobody did; it still never fully
+>   closes a month.)*
+>
+> §1, §3.2–§3.5, §3.7, §4.2, §4.4, §4.8, §4.10, §4.11, §5 and §6 below are updated. Operations (the optional
+> settings, reading `scheduled_job`, the dead letters): `HANDOVER.md`, "Background jobs". The decisions:
+> `docs/payroll-redesign-plan.md` §18.
+
+> **Payroll redesign step 1i (24 Dec 2026) — Salary money: Pending and Released** (plan §18 AJ-19 to AJ-22 and
+> AR; migration `V82`). What changed, in short:
+> - **A credit's `status` is its money state:** `HELD` (an unpaid trial's pay, not payable yet), `PENDING` (Salary
+>   pay waiting), `RELEASED` (officially credited; the future wallet reads these) or `FORFEITED`. `OPEN`,
+>   `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are gone, and so is the credit's `payroll_month_close_id`; new
+>   columns `vacancy_type`, `released_at` and `release_kind` (`AT_ONCE`, `MONTH_RELEASE`, `EXIT`) (§4.8, §4.11).
+> - **Daily, Hourly and Piece Rate pay is Released at once; Salary pay waits** (every credit of a Salary
+>   assignment, its overtime and week-off work too) until its month is released or the worker leaves (§4.10).
+> - **"Release last month"** is the existing close-earnings action, now safe to press twice (`200`,
+>   `changed: false`), for one company or, new, for all companies at once; a new month overview lists one month's
+>   companies with their Pending and Released pay (§4.10).
+> - **The nightly job gets a fourth step, the Salary release:** on billing day at 01:00, last month is released for
+>   every company nobody released. Each nightly step now runs even when an earlier one fails (§1).
+> - **Release at exit:** when a Salary assignment ends, or its vacancy's end date passes, its Pending pay is
+>   released at once, by a new listener (`attendance.release-pay-at-exit`) and by the nightly walk; only that
+>   assignment's pay (§4.10).
+> - **Close fully** needs a released month and its billing day, and moves no credit; a month in the wrong state now
+>   gets a clear `422` instead of a `500` (§4.10).
+> - **Billing day** takes 2 to 7 (it was 2 to 28) until the lawyer answers on the payment deadlines (§4.2).
+> - **"Released" is not "paid out":** no wallet exists yet, so no money moves.
+>
+> §1, §4.2, §4.8, §4.10, §4.11, §5 and §6 below are updated. API: `docs/payroll-api.md` ("Breaking changes in step
+> 1i"). Operations: `HANDOVER.md`, "Background jobs". The decisions, your six answers and the known limits:
+> `docs/payroll-redesign-plan.md` §18 AR.
+
+> **Payroll redesign step 2a-2 (25 Dec 2026) — correction requests**, with step 2a-1's correction engine (plan §18
+> AS; migrations `V83` and `V84`). What changed, in short:
+> - **Step 2a-1 (`V83`), the correction engine:** a credited day's fix is a **new** credit of type `CORRECTION`,
+>   positive or negative, worth what the day should pay minus what is already posted for it, line by line; a new
+>   header table `payroll_correction` records why, who asked, who approved and the fingerprint of the amounts
+>   reviewed (§4.10, §4.11). It had no endpoint of its own.
+> - **Step 2a-2 (`V84`), correction requests:** an admin previews and sends a correction of a credited day with a
+>   reason; a second admin approves it with the fingerprint of a fresh preview, and the approval writes the facts
+>   and posts the `CORRECTION` credits in one transaction. A new approvals queue subject `CORRECTION`, new columns
+>   on `attendance_approval`, a stricter self-approval (at most ₹5,000.00 of gross change, also for the day's
+>   self-approved changes in all, nothing newly payable),
+>   and billing day never approves one (§3.3, §3.7).
+> - **The credited-day texts** now point to a correction request instead of "a payroll correction, which isn't
+>   available yet" (§3.3).
+> - **Money:** a correction is paid in its credit's month while that month isn't released, otherwise in the next one
+>   that isn't, and starts by the credit's rule; a negative Released correction is "to recover" (§4.10).
+> - **Anomalies:** four new types, `CORRECTION_LIMITED` and `DEDUCTION_OVER_WALL` (step 2a-1), `MONTH_NET_NEGATIVE`
+>   (a worker's month net below zero; it resolves by itself) and `RELEASE_SHORTFALL` (step 2a-2), and a fifth
+>   nightly step, the month-net re-check (§1, §4.9).
+> - **Reports:** the pay slip's Corrections block and `toRecover`, the corrections list
+>   (`GET /api/v1/admin/payroll/corrections`), and the salary sheet's day count (an interim rule, §4.10).
+> - **Deploy:** `V84` only adds, so the version still serving keeps working; it runs on Azure dev since 25 Dec 2026.
+>
+> §1, §3.3, §3.7, §4.5, §4.9, §4.10, §4.11 and §6 below are updated. API: `docs/attendance-api.md` §4.8 and
+> `docs/payroll-api.md` ("Changes in step 2a-2"). Operations: `HANDOVER.md`, "Background jobs". The decisions:
+> `docs/payroll-redesign-plan.md` §18 AS.
+
+> **Payroll redesign step 2a-3 (26 Dec 2026) — late-notice arrears** (plan §18 AT; migration `V85`). **On Azure dev
+> since 26 Dec 2026 (V85).** What changed, in short:
+> - **Arrears instead of a refusal:** when a Super Admin saves a late government notice (a statutory change for a date
+>   that has already started) that only changes rates, payroll posts, for every credit already made for its dates,
+>   one `CORRECTION` credit with a statutory line of the new kind `ARREARS` (base 0; the amount is the saved base ×
+>   (new rate − old rate) ÷ 100), under a `payroll_correction` header with the source `LATE_NOTICE` and no maker or
+>   checker. It is paid in the first month that isn't released and starts by the correction's rule (§4.10).
+> - **When:** right after the save (an after-commit listener, `LateNoticeArrearsListener`) and every night (a sixth
+>   nightly step, `Arrears`, §1). A 10-minute settle time keeps a rate notice `PENDING` until the nightly pass has
+>   looked once more (§4.10).
+> - **Settled by hand:** a notice that changes more than rates (`NOT_AUTOMATIC`) gets no arrears, and a credit whose
+>   line isn't plain base × rate raises the new anomaly `ARREARS_NOT_AUTOMATIC` (§4.9).
+> - **Corrections of fact** (§4.10): a day whose rates a late notice changed is no longer refused; it is worked out
+>   under the statutory versions it was last priced under.
+> - **New:** the table `payroll_late_notice_arrears` (one row per notice: `PENDING`, `DONE` or `NOT_AUTOMATIC`, §4.11)
+>   and `GET /api/v1/admin/payroll/late-notices` for admins.
+> - **Deploy:** `V85` only adds, so the version still serving keeps working; rolling back is safe only until the first
+>   arrears or `ARREARS_NOT_AUTOMATIC` (`HANDOVER.md`).
+>
+> §1, §4.6, §4.9, §4.10, §4.11 and §6 below are updated. API: `docs/payroll-api.md` ("Changes in step 2a-3", §6.14)
+> and `docs/attendance-api.md` §4.8. Operations: `HANDOVER.md`, "Late-notice arrears". The decisions:
+> `docs/payroll-redesign-plan.md` §18 AT.
+
+> **Payroll redesign step 2b (26 Dec 2026) — the Fixed month-end adjustment** (plan §18 AU; migration `V86`).
+> **Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.** What changed, in short:
+> - **Fixed Month days now changes pay:** in Fixed mode (Payroll Setting `MONTH_DAYS` = Fixed N) an unpaid absence
+>   costs salary ÷ N instead of salary ÷ days in the month (the Salary day credit it doesn't get). At the month's
+>   end payroll posts the difference as one new credit, `MONTH_END_ADJUSTMENT`, per Salary assignment and work month:
+>   either sign, one earning line with no component, a month line that is never a day (§4.10). Example 4: ₹20,000, a
+>   31-day month, 2 unpaid absences, Fixed 26 → −248.138958.
+> - **Calendar mode (the default) changes nothing:** with nothing posted for the month, payroll answers "no change"
+>   before it reads anything, so step 2b can never refuse or block anything in Calendar mode.
+> - **No statutory on it yet:** no PF, ESIC, Bonus, EL, deductions or top-up until the CA confirms (its net is its
+>   gross), so **keep Calendar in production**; the Payroll Settings preview of a change to Fixed now says so (§4.2).
+> - **When:** the payroll walk checks each Salary month at its last employed day (§1, §4.4); an approved correction
+>   or an Earned Leave draw for a past day sends a new event, `SalaryMonthChangedEvent` (listener
+>   `attendance.salary-month-changed`); and a late-credited day of an ended month checks too. Each check posts only
+>   the difference from what is already posted, as a new row.
+> - **Reports:** a "Month-end adjustment (Oct 2026)" row on the pay slip and one "Month-end adjustment" row per
+>   worker on the salary sheet, after the component rows; the earning calendar lists it last on its date; the
+>   ECR/ESIC file never sees it; a negative one released after its month's Salary day pay is "to recover" (§4.10).
+> - **No rounding change:** all of rule P's month-end rounding moved to step 2c (owner decision, 26 Dec), so today's
+>   pay slip shows Example 4's adjustment as −₹248.13 (the interim rule rounds a negative figure toward zero).
+> - **Deploy:** `V86` only adds, so the version still serving keeps working; rolling back is safe only until the first
+>   adjustment (`HANDOVER.md`).
+>
+> §1, §3.3, §3.4, §4.2, §4.4, §4.5, §4.6, §4.9, §4.10, §4.11 and §6 below are updated. API: `docs/payroll-api.md`
+> (the credits, the credit detail and the reports) and `docs/attendance-api.md`. Operations: `HANDOVER.md`, "The
+> Fixed month-end adjustment". The decisions: `docs/payroll-redesign-plan.md` §18 AU (its CA questions: §17 items
+> 38 to 44).
+
 ---
 
 ## Table of contents
@@ -209,6 +346,29 @@ forbids and the build literally fails on). So the class that bridges attendance-
 because Attendance is the one module that is already allowed to depend on *both* Vacancy and Payroll at
 once. This is probably the single most important architectural fact to remember when you're trying to find
 "where does X happen" in the codebase.
+
+**The daily rhythm — what runs by itself (since payroll step 1h-4, `V81`).** Besides the requests admins make,
+three timers run inside the backend: Spring's `@Scheduled`, at India times whatever the server's zone. Think of
+Laravel's task scheduler, but with no cron entry to add on the server. The attendance timers are
+`AttendanceJobTimers` → `AttendanceJobs` (in the Attendance module, for the same reason as the sweep above); the
+outbox timer is `OutboxMaintenanceJob` → `OutboxMaintenance` (in `shared/outbox`).
+
+| When (India time) | Job (its `scheduled_job` name) | What it does |
+|---|---|---|
+| Every hour, at 5 past | Forgotten check-outs (`attendance.forgotten-checkouts`) | Flags as a forgotten check-out every open day (checked in, never checked out) whose check-out has closed, pre-filled for an approver, and every open day of an ended assignment (§3.3). A 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
+| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4), and *(since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day (§4.10); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
+| Every 15 minutes | Outbox (`outbox.maintenance`) | Retries the after-commit events whose listener failed (a day's credit, an ending's forgotten check-outs, an email, a KYC result) with a back-off, moves the hopeless ones to `event_publication_dead_letter`, and deletes finished ones after 7 days (§4.4). |
+
+**One app copy at a time.** Azure can run several copies of the app, and every copy's timer fires.
+`ScheduledJobRunner` lets only one of them do the work: it first claims the job's row in `scheduled_job` (a lease
+that ends at `locked_until`: the method the ShedLock library uses, without the library, AL-5) and, when the run
+succeeds, records the period it finished (the hour, the date, the month for the billing-day approvals, the minute
+for the outbox). A second copy whose timer fires a moment later finds the lease taken or the period done, and
+skips. A failed run leaves its period open, so the next timer tries it again; that is what the 02:00–06:00 timers
+are for: they re-run a night that failed or found no copy running, and otherwise skip. Every job is safe to repeat
+(each item has its own lock and check), so an overlap costs time, never money. No job closes a month (§4.10). The
+optional settings (turning the timers off on a copy, changing their times, the outbox limits) and how to read the
+jobs' state are in `HANDOVER.md`, "Background jobs".
 
 ---
 
@@ -687,6 +847,16 @@ worked example:
 | Leaves **beyond grace**, but not enough extra time to count as overtime | still only scheduled shift end | none |
 | Leaves beyond grace **and** meets the configured overtime minimum | full actual time past shift end is recorded as `overtime_minutes` (since step 1h counted from the check-in when the worker came after the shift end: in 19:00, out 21:00 after an 18:00 end = 120 minutes) | an `OVERTIME` decision when the company's overtime mode is `MANUAL` — the default since step 1h-2 (AJ-11) — **always**, whatever else the day waits for |
 
+**A late check-out after the hourly job** (since step 1h-4, `AttendanceService.closedAndFlagged`). The hourly job
+(§3.3) often flags a day before the worker tries to check out, so nothing is open any more. A check-out on a
+running assignment then still gets the same `422 CHECK_OUT_CLOSED` (the same message, naming the closing time and
+the pre-filled check-out), as long as the assignment's latest day is that flagged day and its `FORGOTTEN_CHECKOUT`
+request is still pending. A day an admin flagged early (the flag action, after the shift end but before the
+closing time) gets that answer only once its closing time has passed. Before that, once the request is decided, or
+when the latest day isn't such a day, a check-out with nothing open gets `422 BUSINESS_RULE_VIOLATION` "No open
+check-in to check out of on this assignment." An ended assignment with nothing open gets that refusal too, naming
+when it ended.
+
 ### 3.3 Manual entry, bulk entry, "forgotten checkout", and the approvals queue
 
 Sometimes a worker can't punch online (device issue, etc.) — an admin records it on their behalf
@@ -735,8 +905,9 @@ Sometimes a worker can't punch online (device issue, etc.) — an admin records 
   credited (`422 DAY_CREDITED`, a new error code, checked after the employment checks and under the day's locks,
   before every time rule; on a week-off date with no row, or only a `WEEK_OFF` row, the message says it was
   credited as a paid day off). "Credited" means payroll holds any credit for that assignment and date, of any type
-  or status (`HELD` and `FORFEITED` too); credits are never deleted, so a credited day never unlocks — changing
-  one needs a payroll correction (Phase 2). The check is race-free because it runs while holding a lock every
+  or status (`HELD` and `FORFEITED` too); credits are never deleted, so a credited day never unlocks — since
+  step 2a-2 changing one needs a correction request ("Correction requests" below), which posts new `CORRECTION`
+  credits. The check is race-free because it runs while holding a lock every
   crediting path also takes: the attendance row (`FOR UPDATE`), or the assignment's **day lock** (a
   transaction-level advisory lock, `CreditedDayLock.lockDays`) when the day may have no row yet; every path takes
   its locks in one global order (day lock → attendance row → its decisions → payroll's locks), so two of them
@@ -749,7 +920,8 @@ Sometimes a worker can't punch online (device issue, etc.) — an admin records 
   since step 1h-2 a disabled admin no longer counts), demanding a second approver would deadlock the record
   forever — so the system stamps the maker's decisions `SELF_APPROVED` immediately instead of `PENDING`. A
   decision opened by the worker's own punch (late arrival, normal day, overtime, week-off) has no maker: any
-  approver decides it.
+  approver decides it. A correction request (since step 2a-2) self-approves only within stricter limits
+  ("Correction requests" below).
 * **Forgotten checkout** — the missing check-out is pre-filled with the day's **limit**
   (`AttendanceService.forgottenCheckoutLimit`): the **scheduled** shift-end time, or the moment the assignment
   ended when that came earlier (after an extension clash always the shift end) — never a guessed actual time, and
@@ -757,17 +929,28 @@ Sometimes a worker can't punch online (device issue, etc.) — an admin records 
   `FORGOTTEN_CHECKOUT` decision waits for a person. Since step 1h-2 a day is flagged by a check-out after the
   closing time, by the next check-in while it is still open past the closing time, or by the admin's explicit
   action — which waits until the shift has ended (since the AO follow-up, not once the assignment has ended) and
-  flags a day only once (re-flagging used to reopen an already-approved day). Since the AO follow-up an
+  flags a day only once (re-flagging used to reopen an already-approved day). **Since step 1h-4 the hourly job
+  flags it too** (§1; `AttendanceJobs.flagClosedCheckOuts`): at 5 past every hour it takes every assignment with
+  an open day (`AttendanceRepository.findAssignmentIdsWithOpenDay`) and calls
+  `AttendanceService.flagForgottenCheckouts` for each, in its own transaction. That flags a running assignment's
+  open day once its check-out has closed (`checkOutClosesAt`, §3.2), so a 09:00–18:00 shift with the 4-hour
+  cut-off is flagged by the 22:05 run, and an ended assignment's open days at once; the decision has no maker
+  (`requested_by_admin_id` NULL); on a running assignment, a late check-out for a day it flagged still gets
+  `CHECK_OUT_CLOSED` while that request is pending (§3.2). One assignment that fails (a missing Payroll Setting,
+  say) is logged and the others go on. Before step 1h-4 such a day stayed open until a punch or an admin
+  flagged it (the punches still do). Since the AO follow-up an
   **ending** flags it too (plan §18 AO-Q3): every ending publishes a `VacancyAssignmentEndedEvent` inside its
   own transaction (Spring Modulith keeps it in the `event_publication` table, an "outbox"), and after that
   commits `VacancyAssignmentEndedListener` calls `AttendanceService.flagForgottenCheckouts` — think of a Laravel
   queued listener that runs after the commit. It runs asynchronously, at least once, and is safe to repeat (a
   flagged day is no longer open). An extension clash in the middle of a shift is pre-filled at a shift end still
   to come; approving it before then pays the same. An entry or check-in saved just after the listener ran can
-  still leave a day open; step 1h-4's hourly job is the backstop. The decision is never self-approved, but the
-  admin who flagged it **may approve it** (the time comes from the shift or the ending, not from them). It
-  **can't be rejected**: it can only be *corrected downward* — approved with an edited time between the check-in
-  and the limit, never later — and the edit is logged in `attendance_adjustment`. (The business spec also wants
+  still leave a day open; the hourly job is the backstop (it flags an ended assignment's open days at its next
+  run). The decision is never self-approved, but the admin who flagged it **may approve it** (the time comes from
+  the shift or the ending, not from them); one still pending from an earlier month on billing day is approved by
+  the system at its pre-filled time (below). It **can't be rejected**: it can only be *corrected downward* —
+  approved with an edited time between the check-in and the limit, never later — and the edit is logged in
+  `attendance_adjustment`. (The business spec also wants
   the *company owner specifically* to approve this — there's no company-portal login yet to enforce that
   distinction, so today any admin with the approve permission can do it; a known, documented limitation, plan
   §18 AO-14.)
@@ -778,7 +961,7 @@ Sometimes a worker can't punch online (device issue, etc.) — an admin records 
   decision. The approver may approve the count **or fewer**, or reject it (0 units paid; the minimum-wage
   top-up still applies when `PIECE_RATE_MIN_WAGE_TOP_UP` is On, plan §18 AN-4). Only valid for a `PRESENT` day
   on a `PIECE_RATE` assignment. Since step 1h-3 units can't be recorded on a settled assignment or a credited day
-  either (`422`, as above).
+  either (`422`, as above); since step 2a-2 a credited day's count is changed by a correction request (below).
 
 **The approvals queue** (`AttendanceApprovalService`, `/api/v1/admin/attendance/approvals`, since step 1h-2,
 plan §18 AO-12) is where every decision is made:
@@ -788,7 +971,8 @@ plan §18 AO-12) is where every decision is made:
   AO-20); a **summary** with the pending and overdue counts per subject. A decision pending for 24 hours or more
   is **overdue** — only a flag and a count; reminder emails wait for the company portal (AL-6).
 * **Approve** — as it stands, or with an edit for three subjects only: fewer overtime minutes, fewer units, an
-  earlier forgotten check-out (AO-6).
+  earlier forgotten check-out (AO-6). A `CORRECTION` (since step 2a-2) is approved only with the fingerprint of the
+  approver's fresh preview ("Correction requests" below).
 * **Reject** — always with a reason (1 to 500 characters, counted after trimming, AO-20). What it does depends
   on the subject: a rejected **manual entry makes the day an absence** (`ABSENT_EXCUSED` when a leave
   application that isn't rejected —
@@ -801,9 +985,36 @@ plan §18 AO-12) is where every decision is made:
   pay 0. A forgotten check-out can't be rejected. Nor can a manual entry whose day has a **face-verified
   check-out**: the punch proves the worker was there, and the rejection would erase it for good
   (`Attendance.rejectManualEntry` refuses it too) — correct the check-in by entering the day again without a
-  check-out, then decide that entry (AO-17).
+  check-out, then decide that entry (AO-17). A rejected correction (since step 2a-2) changes nothing: the day keeps
+  its facts and pay.
 * **Bulk approve** — 1 to 200 decisions, each approved as it stands in its own transaction; failures are
-  listed per id.
+  listed per id. A `CORRECTION` always fails there (since step 2a-2): it is approved on its own, after its amounts
+  are reviewed.
+* **Billing day: the system decides what is left** (since step 1h-4, plan §18 AJ-15, AL-7;
+  `AttendanceApprovalService.systemApprovePending`, called by the nightly job, §1). Once a month, on the first
+  night on or after the **Billing day** (the Payroll Setting `BILLING_DAY` in force that day, default the 5th,
+  §4.2), every request still `PENDING` on a day **before the 1st of the current month**, except a correction
+  request (since step 2a-2), is approved by the system: `SYSTEM_APPROVED`, no admin (`decided_by_admin_id` NULL; the API shows the System actor as
+  `{ "name": "System", "userType": "SYSTEM" }`, with no `id` key, because the API leaves out null fields),
+  `decided_at` = then. Every subject but `CORRECTION`, as recorded: overtime for all the recorded minutes,
+  units as recorded, a forgotten check-out at its pre-filled time (never reset to the shift end: an ended
+  assignment's pre-fill can be earlier), late arrivals, normal days, week-off work and manual entries. Each goes
+  the way an admin's approval goes (`lockForDecision`, with the system as the decider): the day and then the
+  request are locked, it must still be pending, and on a credited day only overtime and week-off work pass (a correction
+  request is never on the list: the query leaves it out, and the entity and `V84`'s CHECK refuse a system approval
+  of one); only the two checks about a person don't apply (it needs no signed-in admin, and it is nobody's maker). Never a bulk
+  `UPDATE`: each request has its own transaction, so one that can't be approved any more (decided after the list
+  was read, or on a credited day) is skipped and logged, one that fails unexpectedly is logged with its error, and
+  the others go on. A day left final publishes the day-final event, so payroll credits it moments later (§4.4).
+  The run has its own `scheduled_job` row (`attendance.billing-day-approvals`, its period the month), so a missed
+  night is caught up the next night, and a request about an earlier month entered after this month's run waits for
+  the next billing day. A skipped request is not a failure, but if any request fails unexpectedly, that row is
+  saved as FAILED and the month is not marked done (`AttendanceJobs.billingDayApprovals`; the rest of the nightly
+  job goes on): the next night approves the ones still pending (the approved ones no longer are), until none
+  fails. Requests that keep failing until the month ends are approved on the next month's billing day: a month
+  late, not lost. With no Billing day in force the step is skipped and logged. *Example:* with Billing day
+  5, the 01:00 run on 5 January approves everything still pending about 31 December or earlier; a request about
+  3 January waits for 5 February.
 * **Open the day** — `GET /api/v1/admin/attendance/{attendanceId}/history` (`attendance.view`, plan §18 AO-16;
   `ManualAttendanceService.getDetail`), read-only: the day with its current decisions, who entered it by hand,
   every decision ever made about it (oldest first, replaced and cancelled ones included) and every edit — the only
@@ -811,10 +1022,65 @@ plan §18 AO-12) is where every decision is made:
 
 Approve and reject lock the attendance row first, then the decision, so two admins deciding the same day queue
 up; the second one is told the request is no longer waiting. A decided row never changes again (AO-2). Since
-payroll step 1h-3 that is part of the global lock order above, and on a day payroll has credited only overtime and
-week-off work can still be decided (each adds or skips only its own extra credit); any other request is refused
-with `422 DAY_CREDITED` (plan §18 AP-6). A decision that makes its day final publishes the day-final event, so
+payroll step 1h-3 that is part of the global lock order above, and on a day payroll has credited only overtime,
+week-off work and (since step 2a-2) correction requests can still be decided (overtime and week-off work each add or
+skip only their own extra credit); any other request is refused with `422 DAY_CREDITED` (plan §18 AP-6). A decision that makes its day final publishes the day-final event, so
 payroll credits the day moments after the commit (§4.4).
+
+**Correction requests** (since payroll step 2a-2, plan §18 AS-43 to AS-66; `AttendanceCorrectionService`,
+`AdminAttendanceCorrectionController`, migration `V84`). A credited day never unlocks for entries, units or ordinary
+decisions, but since step 2a-2 it can be **corrected**: the day's facts change and payroll posts the difference as new
+`CORRECTION` credits (§4.10), so nothing saved before is edited (the spec's "ledgers are append-only; corrections are
+new rows"). Think of it as a maker-checker form whose submit carries a price tag:
+
+* **Preview** (`POST /api/v1/admin/attendance/assignments/{assignmentId}/days/{date}/corrections/preview`,
+  `attendance.manual_entry`): the maker sends the corrected facts (both times, or `absent: true`; Piece Rate units,
+  left out to keep the approved ones; Manual-mode overtime minutes, left out for 0) and a reason (1 to 500
+  characters). The service checks them in a fixed order (the refusals and their texts are in
+  `docs/attendance-api.md` §4.8): a face-verified punch never changes, and any time sent in the same minute as the
+  one on file is kept to the second (AS-46). It builds the corrected day without saving it and asks payroll what it
+  would post (`PayrollCorrectionService.previewCorrection`): one change per credit of the day whose pay changes, the
+  credit types the corrected day newly needs (`newCreditTypes`, made by normal crediting after the approval, AS-33),
+  what is left as it is (`notCorrected`), the totals, and a **fingerprint** (a SHA-256 of what would be posted).
+  Writes nothing.
+* **Submit** (`POST .../corrections`), with that fingerprint, in one transaction: the assignment's day lock, then
+  the row `FOR UPDATE` (a credited Salary week-off with no row first gets the `WEEK_OFF` row its paid day off stands
+  for, AS-53; it moves no money and stays if the request is rejected), every check again, the preview again — a
+  different fingerprint is `409` "The amounts changed since they were reviewed (the month was released, or another
+  change reached this day). Review the correction again." — then a `CORRECTION` row in `attendance_approval` with
+  the corrected facts, the prior facts, the reason and the previewed amounts (§3.7). It replaces any pending
+  correction of the day.
+* **Self-approval, stricter than for other requests** (AS-55): only when no other active admin holds
+  `attendance.approve`, the absolute gross change is at most `SELF_APPROVAL_LIMIT` (₹5,000.00), the day's
+  self-approved change in all is too (the stored `preview_gross_change` of the day's earlier `SELF_APPROVED`
+  corrections, read from the whole history, added with their signs: a change can't be split into small
+  self-approved ones), and `newCreditTypes` is empty (new types are priced only after approval, so their cost can't
+  be measured before).
+  Then the request is applied in the same transaction. Otherwise it waits, and the preview's `waitsBecause` says
+  why. Billing day never approves one (`ApprovalSubject.systemApprovable()` is false for it, and `V84`'s
+  `chk_attendance_approval_correction_not_system` refuses it too), so a request above the limit waits until a
+  second approver exists.
+* **Approve** (the queue's approve, with the `fingerprint` of the checker's own fresh preview,
+  `GET /api/v1/admin/attendance/approvals/{approvalId}/correction-preview`): `AttendanceApprovalService.approveLocked`
+  hands a pending `CORRECTION` to `AttendanceCorrectionService.approveLocked`, which, in the same transaction and
+  holding the row and request locks, checks the stored facts again (the day may have changed since the submit);
+  writes the facts to the day with the decisions they bring (a decided `UNITS` row for changed units, a decided
+  `OVERTIME` row in Manual mode, a `WEEK_OFF_WORK` request on a newly worked week-off in Manual mode; a correction
+  to absent ends the day's other decisions except week-off work); marks the request approved; has payroll post with
+  the fingerprint (`PayrollCorrectionService.correctDay`: a `409` or `422` there rolls everything back); writes one
+  `attendance_adjustment` row per changed field, by the checker, with the request's reason (AS-59); sends the
+  day-final event, so new credit types are credited after the commit (not when payroll left a credit as it was,
+  such as a forfeited trial day, AS-54); on a Salary assignment (since step 2b), publishes `SalaryMonthChangedEvent`,
+  so the day's month gets its Fixed month-end adjustment checked again after the commit (§4.10); moves the settled
+  mark back before the day; and, for a day corrected to an
+  unexcused absence, runs the auto-exit check (AS-52). A retry of an approved correction answers `200` with the same
+  item. Bulk approve refuses a correction ("A correction request is approved on its own, after reviewing its
+  amounts: open it and approve it."), and the maker never approves their own.
+* **Reject** records `REJECTED` with the reason; the day keeps its facts and pay.
+* **While it waits it holds nothing** (`ApprovalSubject.holdsDay()` is false for `CORRECTION`, AS-57): the walk,
+  settling and Salary paid days off ignore it, and the day stays paid as it was. The other way round, another
+  request of the day still waiting blocks a correction ("4 Dec 2026 has an overtime request waiting for a decision.
+  Decide it first, then correct the day.", AS-49), because a correction posted while overtime waits could pay twice.
 
 ### 3.4 Leave applications and EL (Earned Leave)
 
@@ -824,24 +1090,41 @@ A worker's leave request, recorded by an admin on their behalf (again, no worker
 * At most **one** leave application ever exists per (assignment, date) pair — even a rejected one blocks a
   second attempt for the same date.
 * **Explicit decision** (`decide`) — approve or reject.
-* **Silent approval** — the spec's own rule: if nobody ever responds and the leave date arrives, the
-  application is automatically flipped to `SILENTLY_APPROVED` (same EL consequence as an explicit approval).
-* **EL consumption** — only for a **`SALARY`**-type vacancy, and only if the worker has EL balance remaining
-  at that company (`worker_el_balance`): approving (explicitly or silently) consumes exactly 1 EL day and
-  marks the application `el_applied` (paid leave). No balance left → still counted as "leave, not absence"
-  for attendance purposes, just unpaid.
+* **Silent approval** — the spec's own rule (§7.6, "no response = approved leave"): since step 1h-4 the nightly
+  job (01:00, §1) calls `LeaveApplicationService.resolveSilentApprovals` with yesterday's date, so every
+  application still `PENDING` whose leave date is yesterday or earlier is flipped to `SILENTLY_APPROVED` (same EL
+  consequence as an explicit approval, `applyElIfEligible`). So a company can still answer during the leave day
+  itself (`decide` has no date check); from 01:00 after it, silence means approved and `decide` refuses the
+  application as already resolved. Each application is locked and re-checked in its own transaction, so one an
+  admin decided meanwhile is left alone. Nothing in pay waits for it: the close-out already treats a pending
+  leave like an approved one (§3.5). There is no HTTP endpoint for it.
+* **EL consumption** (`applyElIfEligible`) — only for a **`SALARY`**-type vacancy. Approving (explicitly or
+  silently) consumes exactly 1 EL day and marks the application `el_applied` (paid leave) only if all three hold
+  (since step 1h-4's review): (1) the leave date is one of the assignment's working days (`EmployedDays`, the
+  rule check-in and manual entry use: not for an application never accepted or a day-1 no-show, not before day
+  1, after the vacancy's end date or after the assignment ended) and not a week-off (Salary already pays a
+  week-off as a day off); (2) the worker's attendance that day isn't
+  `PRESENT` (they didn't come to work after all); (3) at least one whole EL day remains at that company
+  (`worker_el_balance`; a part-day balance such as 0.5 draws nothing, where before `WorkerElBalance.consume`
+  threw and the approval failed). Otherwise the application is still approved (or silently approved),
+  `el_applied` stays false and the day is unpaid: still "leave, not absence" for attendance purposes, never an
+  unannounced absence. The spec (§7.6) only says an applied leave with EL balance is filled from EL and paid;
+  these three rules aren't in it and wait for your confirmation (§6). Known limit: an EL day drawn by an
+  approval made in advance stays drawn even if the worker then works that day. Since step 2b a draw for a day
+  before today (normally the nightly silent approval) also publishes `SalaryMonthChangedEvent`, so that Salary
+  month's Fixed month-end adjustment is checked again: the day turns from an unpaid absence into paid leave (§4.10).
 
 ### 3.5 Deriving absence, and the 3-day auto-exit rule
 
 For every active assignment, a daily process (`closeOutMissedDays` — since payroll step 1f it runs as the
-**first step of the payroll sweep**, §4.4; still no scheduled job) walks forward from the day after the
-assignment's **settled mark** (since step 1h-3, §3.7; before, the day after the latest payroll credit) through
-yesterday (not from the newest attendance row: a day missed before a later check-in is still found), and for
-every non-week-off day with **no punch at all**, creates a `SYSTEM_DERIVED` row. Since step 1h-3 it takes the
-assignment's day lock first (§3.3), the lock a manual entry and the paying of a row-less week-off take too. Since step
-1h-2 it waits until a shift has ended (plan §18 AO-9): a night shift ending this morning still takes its
-check-in until it ends, so it isn't marked absent before then (the payroll sweep's walk stops at the same day:
-one shared rule, `AttendanceService.lastEndedShiftDate`, AO-19). It
+**first step of the payroll sweep**, §4.4, which since step 1h-4 the nightly job runs at 01:00, §1) walks
+forward from the day after the assignment's **settled mark** (since step 1h-3, §3.7; before, the day after the
+latest payroll credit) through yesterday (not from the newest attendance row: a day missed before a later
+check-in is still found), and for every non-week-off day with **no punch at all**, creates a `SYSTEM_DERIVED`
+row. Since step 1h-3 it takes the assignment's day lock first (§3.3), the lock a manual entry and the paying of a
+row-less week-off take too. Since step 1h-2 it waits until a shift has ended (plan §18 AO-9): a night shift
+ending this morning still takes its check-in until it ends, so it isn't marked absent before then (the payroll
+sweep's walk stops at the same day: one shared rule, `AttendanceService.lastEndedShiftDate`, AO-19). It
 never starts before the assignment's **day 1** (AO follow-up, plan §18 AO-Q4; `ShiftCalendar.firstEmployedDay`):
 the shift of the date the worker was accepted — or of the vacancy's start date when that is later — unless that
 shift had already ended at the acceptance; then the next date. Day 1 never goes back before the acceptance date:
@@ -911,7 +1194,7 @@ pass inside the vacancy's working days (§2.5 step 4).
 | `check_in_device_id` | VARCHAR(255) nullable | |
 | `check_in_face_verified` / `check_in_face_score` | BOOLEAN / DOUBLE (-1..1) | |
 | `check_out_at` / `check_out_latitude` / `check_out_longitude` / `check_out_mock_location` / `check_out_device_id` / `check_out_face_verified` / `check_out_face_score` | mirror of the check-in columns | |
-| `check_out_prefilled` | BOOLEAN default false | true once the day is flagged as a forgotten check-out (the admin action, a late check-out, the next check-in or the assignment's ending, §3.3) — stays true for good |
+| `check_out_prefilled` | BOOLEAN default false | true once the day is flagged as a forgotten check-out (the admin action, a late check-out, the next check-in, the assignment's ending or, since step 1h-4, the hourly job, §3.3) — stays true for good |
 | `is_bulk_entry` | BOOLEAN default false | true only for a bulk manual-entry row |
 | `overtime_minutes` | INT nullable | ≥ 0 — the overtime **recorded**; what payroll pays is decided on the `OVERTIME` decision (§4.9) |
 | `recorded_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` — who entered the day by hand |
@@ -938,27 +1221,29 @@ current row per subject** ("current" = `superseded_at IS NULL`); older ones stay
 |---|---|---|
 | `id` | UUID PK | the `{approvalId}` of the queue's approve/reject |
 | `attendance_id` | UUID NOT NULL | FK → `attendance`, `CASCADE` |
-| `subject` | VARCHAR(30) NOT NULL | `MANUAL_ENTRY`/`FORGOTTEN_CHECKOUT`/`LATE_ARRIVAL`/`NORMAL_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`UNITS` (CHECK) |
-| `status` | VARCHAR(20) NOT NULL | `PENDING`/`APPROVED`/`SELF_APPROVED`/`SYSTEM_APPROVED`/`REJECTED`/`CANCELLED` (CHECK). `SYSTEM_APPROVED` has no writer yet (step 1h-4's billing-day approvals, AL-7) |
-| `requested_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` — the **maker**: who entered the day or the units, or flagged the forgotten check-out; NULL when the worker's punch or the system asked |
+| `subject` | VARCHAR(30) NOT NULL | `MANUAL_ENTRY`/`FORGOTTEN_CHECKOUT`/`LATE_ARRIVAL`/`NORMAL_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`UNITS`/`CORRECTION` (CHECK; `CORRECTION` since `V84`, step 2a-2) |
+| `status` | VARCHAR(20) NOT NULL | `PENDING`/`APPROVED`/`SELF_APPROVED`/`SYSTEM_APPROVED`/`REJECTED`/`CANCELLED` (CHECK). `SYSTEM_APPROVED` is written by the billing-day approvals (since step 1h-4, AL-7, §3.3), never on a `CORRECTION` (`V84`'s `chk_attendance_approval_correction_not_system`) |
+| `requested_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL` — the **maker**: who entered the day or the units, flagged the forgotten check-out, or asked for the correction; NULL when the worker's punch or the system asked |
 | `requested_at` | TIMESTAMPTZ NOT NULL | when it was asked; pending for 24 hours or more = overdue |
 | `requested_minutes` / `approved_minutes` | INT nullable | `OVERTIME` only: the minutes recorded / the minutes approved (1 up to the recorded ones, set once approved) |
 | `requested_units` / `approved_units` | NUMERIC(10,2) nullable | `UNITS` only: the units recorded / the units approved (0 up to the recorded ones, set once approved) |
 | `entered_check_in_at` / `entered_check_out_at` | TIMESTAMPTZ nullable | `MANUAL_ENTRY` only: the times the admin entered — kept even after a rejection clears them from the day (AN-2) |
-| `decided_by_admin_id` / `decided_at` | UUID / TIMESTAMPTZ nullable | who decided and when; `decided_at` is set exactly when the row is no longer `PENDING` (a cancelled row: when it was cancelled, no admin); an admin only on `APPROVED`/`SELF_APPROVED`/`REJECTED` |
+| `decided_by_admin_id` / `decided_at` | UUID / TIMESTAMPTZ nullable | who decided and when; `decided_at` is set exactly when the row is no longer `PENDING` (a cancelled row: when it was cancelled, no admin; a `SYSTEM_APPROVED` row: when the system approved it, no admin); an admin only on `APPROVED`/`SELF_APPROVED`/`REJECTED` |
 | `reject_reason` | VARCHAR(500) nullable | set exactly when `REJECTED`, never blank |
 | `superseded_at` | TIMESTAMPTZ nullable | when it stopped being current: a newer request of the same subject replaced it, or it no longer applied (below); NULL = current. A `PENDING` row is always current; a `CANCELLED` one never is |
+| `request_reason`; `corrected_check_in_at` / `corrected_check_out_at`, `corrected_units` NUMERIC(10,2), `corrected_overtime_minutes`, `marks_absent` BOOLEAN NOT NULL default false; `prior_status`, `prior_check_in_at` / `prior_check_out_at`, `prior_units`, `prior_overtime_minutes`; `preview_fingerprint` VARCHAR(64), `preview_gross_change` / `preview_net_change` NUMERIC(14,6) | nullable (but `marks_absent`) | **`V84`, step 2a-2**, a `CORRECTION` row only (`chk_attendance_approval_correction_columns` keeps them empty, `marks_absent` false, on every other subject): the maker's reason; the corrected facts (both times, units, overtime minutes, or `marks_absent`); the day's facts when the correction was asked for, kept for the audit; and the preview the maker reviewed (its fingerprint and its gross and net change, so the queue shows the amounts without running the payroll engine per row). Other CHECKs: `_required` (the reason, the prior status and the preview), `_facts` (absent with no times, units or minutes, or both times with the check-out after the check-in), `_numbers` (no negative number) and `_not_system` (never `SYSTEM_APPROVED`) |
 | audit columns + `version` | | optimistic locking |
 
 Other CHECKs: a `FORGOTTEN_CHECKOUT` row is never `REJECTED` or `SELF_APPROVED` (a person approves it — the
-business spec's §0.4 and §7.5, as the migration notes); the minutes, units and entered times appear only on their
-own subject. Indexes: the unique partial index
-`uq_attendance_approval_current` on (`attendance_id`, `subject`) where `superseded_at IS NULL` (the backstop for
-two requests racing on the same day), `idx_attendance_approval_attendance_id` (a day's history, oldest first) and
+business spec's §0.4 and §7.5, as the migration notes — or, still pending from an earlier month on billing day,
+the system: `SYSTEM_APPROVED` is allowed); the minutes, units and entered times appear only on their own subject.
+Indexes: the unique partial index `uq_attendance_approval_current` on (`attendance_id`, `subject`) where
+`superseded_at IS NULL` (the backstop for two requests racing on the same day),
+`idx_attendance_approval_attendance_id` (a day's history, oldest first) and
 `idx_attendance_approval_status_requested_at` (the queue: by status, oldest request first).
 
 **A decided row never changes.** A new request of the same subject on the same day (the day entered again, units
-recorded again) replaces the current one: a pending one becomes `CANCELLED`, a decided one keeps its decision, and
+recorded again, a correction asked for again) replaces the current one: a pending one becomes `CANCELLED`, a decided one keeps its decision, and
 both get `superseded_at`. A row that no longer applies is retired the same way: a manual entry retires the day's
 forgotten check-out, late arrival and normal day rows (and its overtime row when the new times record none or
 overtime needs no approval), and rejecting a manual entry retires the day's other current rows (AO-7). So
@@ -999,7 +1284,8 @@ from day 1 every time.
 
 The sweep moves it forward over each walk's unbroken run of settled days (also when a day fails, before the failure
 is reported); a manual entry on or before it moves it back to the day before the entry
-(`AttendanceService.reopenPayProgress`), so the next walk visits that day again. No row = start at day 1. `V79`
+(`AttendanceService.reopenPayProgress`), so the next walk visits that day again (since step 2a-2 an approved
+correction does the same). No row = start at day 1. `V79`
 adds no rows: the first sweep after it walks every unsettled assignment from day 1 once.
 
 #### `attendance_setting` — one company's grace window + approval-routing modes
@@ -1022,10 +1308,10 @@ adds no rows: the first sweep after it walks every unsettled assignment from day
 |---|---|---|
 | `id` | UUID PK | |
 | `attendance_id` | UUID NOT NULL | FK → `attendance`, `CASCADE` |
-| `field_name` | VARCHAR(50) | today, always `check_out_at` — written when an approver moves a forgotten check-out's time earlier (§3.3); read back through the day history endpoint (§3.3, "Open the day") |
+| `field_name` | VARCHAR(50) | `check_out_at` when an approver moves a forgotten check-out's time earlier (§3.3); since step 2a-2 also one row per field an approved correction changes: `check_in_at`, `check_out_at`, `status`, `units_completed` or `overtime_minutes` (a missing value written as `none`). Read back through the day history endpoint (§3.3, "Open the day") |
 | `old_value` / `new_value` | VARCHAR(255) | stringified, generic |
 | `changed_by_admin_id` | UUID NOT NULL | FK → `admin_user`, `RESTRICT` (never null — always a real actor) |
-| `reason` | VARCHAR(500) nullable | always NULL today: no endpoint takes a reason for the edit |
+| `reason` | VARCHAR(500) nullable | NULL for a forgotten check-out's moved time (no endpoint takes a reason for it); since step 2a-2 a correction's rows carry the request's reason |
 | `created_at` | TIMESTAMPTZ | no `updated_at`/`version` — this row is never edited once written |
 
 #### `leave_application`
@@ -1079,8 +1365,8 @@ from 01-Jan-2026): Employee PF 12%; Employer EPF 3.67%, EPS 8.33%, EDLI 0.50%, P
 13%); PF wage ceiling ₹15,000/month; Employee ESIC 0.75%; Employer ESIC 3.25%; Gratuity 4.81% (flat, uncapped).
 A row or category Inactive on the date counts as 0; no version in force is an error.
 
-**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 26 keys since
-step 1h-2). The ones this guide's flows read:
+**Everything else → Payroll Settings** (`payroll_setting`, `docs/payroll-api.md` §6.6 and §7, 27 keys since
+step 1h-4). The ones this guide's flows read:
 
 | `setting_key` | Value from 01-Jan-2026 | What it's for |
 |---|---|---|
@@ -1090,7 +1376,7 @@ step 1h-2). The ones this guide's flows read:
 | `SALARY_MIN_WAGE_CHECK_DAYS` | 26 | days used in the SALARY minimum-wage check and SALARY↔hourly conversions (was `STANDARD_MONTH_DAYS`) |
 | `NORMAL_WORKING_DAY_HOURS` | 8 | used in SALARY/DAILY↔hourly conversions |
 | `NIGHT_SHIFT_WINDOW` | 22:00–06:00 | the night window for transport safety (§2.5) — no longer hardcoded |
-| `MONTH_DAYS` | Calendar | Salary month days; step 1f credits always use calendar days (Fixed is saved and previewed, its month-end adjustment is Phase 2) |
+| `MONTH_DAYS` | Calendar | Salary month days. The Salary day credits always use calendar days; since step 2b (`V86`; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085) Fixed N adds a month-end adjustment per Salary assignment and month that cuts each unpaid absence at salary ÷ N (§4.10). It carries no statutory yet, so keep Calendar in production: the impact preview of a change to Fixed ends with "Fixed adds a month-end adjustment line to each Salary worker's month. Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep Calendar in production." (it said "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2)." before) |
 | `MAX_TOTAL_DEDUCTION_PERCENT` / `MIN_WAGE_WALL` | 50% / On | the deduction walls (§4.7) |
 | `BONUS_EL_PAYOUT_OTHER` / `BONUS_EL_PAYOUT_SALARY` | With each credit / Into the fund | where Bonus and EL go: the wallet (Daily/Hourly/Piece Rate) or their fund (Salary), §4.5 |
 | `PIECE_RATE_MIN_WAGE_TOP_UP` | Off | whether a Piece Rate day is topped up to the minimum wage (§4.5) |
@@ -1099,10 +1385,24 @@ step 1h-2). The ones this guide's flows read:
 | `AUTO_EXIT_ABSENCE_DAYS` | 3 | the auto-exit threshold (§3.5) |
 | `GRACE_PERIOD_DEFAULT_MINUTES` / `MIN` / `MAX` | 30 / 0 / 60 | attendance grace-window bounds |
 | `EARLIEST_CHECK_IN_HOURS` | 2 hours (whole hours, 0–12; `V78`, step 1h-2) | how long before a shift starts its check-in window opens; a check-in (or manual entry) outside every shift's window is refused (§3.2). Since the AO follow-up the day before stops taking its check-out then (never before its own shift end), and publish refuses overtime that could never be recorded before that (§2.5) |
-| `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | 4 hours (whole hours, 1–12; `V78`, step 1h-2) | how long after a shift ends a check-out is still taken (since the AO follow-up, less when the next day's check-in opens sooner); after that the day is flagged as a forgotten check-out (§3.2, §3.3), and publish refuses overtime that could never be recorded before it (§2.5) |
+| `FORGOTTEN_CHECKOUT_CUTOFF_HOURS` | 4 hours (whole hours, 1–12; `V78`, step 1h-2) | how long after a shift ends a check-out is still taken (since the AO follow-up, less when the next day's check-in opens sooner); after that the day is flagged as a forgotten check-out (§3.2, §3.3; since step 1h-4 also by the hourly job), and publish refuses overtime that could never be recorded before it (§2.5) |
 | `AUTO_REFILL_MIN_DAYS_REMAINING` | 7 | the auto-refill eligibility threshold (§2.8) |
 | `GROSS_PAY_CAP_ENFORCEMENT` | Warn | whether exceeding a designation's daily gross pay cap warns or blocks publish |
 | `STATUTORY_MIN_OVERTIME_MULTIPLIER` / `STATUTORY_MIN_EL_DAYS_SALARY` | 2× / 1.25 days a month | Pay Structure Activate checks (§6.10 of the payroll API doc) |
+| `BILLING_DAY` | the 5th ("5 of the month"; whole number, 2–7 since step 1i (2–28 before, plan §18 AR-24, until the lawyer answers on the Code on Wages deadlines); `V81`, step 1h-4) | the billing-day approvals: on the first night on or after this day (01:00) the system approves the attendance requests still pending from earlier months (§1, §3.3); since step 1i the same night releases last month's Salary pay for every company nobody released, and a month can be fully closed only from this day (§4.10). Its "used for" text: "On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month's Salary pay if nobody did. A month can be fully closed from its billing day." Plan §18 AJ-20 chose the 5th (the spec says the 3rd) |
+
+**The overtime warning (since step 1h-4, plan §18 AO-Q2's reverse case).** Lowering
+`FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, or raising `EARLIEST_CHECK_IN_HOURS`, shrinks the check-out window, so a
+published vacancy's overtime may no longer be recordable. Publish refuses such overtime (§2.5), but a vacancy
+already published keeps its locked "starts after" hours. So the Payroll Settings preview (its new `warnings`
+list) and the saved change (`warnings`, which it already had) warn: they name each PUBLISHED vacancy that allows
+overtime and still runs from the first shift the change affects (the change's date for the cut-off; the day
+before for the earliest check-in, because the next date's check-in opens sooner), whose overtime was reachable
+with the old value and isn't with the new one (up to 10 vacancy codes, then "and K more"), e.g. *"From the
+10-Jan-2027 shift, no overtime could be recorded on 1 published vacancy that allows it: a check-out would be taken
+only until before the overtime starts. VAC0000001 (starts after 1 h; check-out taken until 1 h after the shift
+end). ..."* It never blocks: the change may be right. Like the publish check, it counts neither the company's
+grace nor later scheduled changes of either setting (`OvertimeReachWarnings`).
 
 The old `payroll_rate` table and its admin API were dropped in step 1c. The two keys only the old engine read,
 `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT`, were deleted in step 1f (`V74`): Bonus and EL now come from
@@ -1151,16 +1451,30 @@ on `designation` (Masterdata).
    the day's credit is made, and the `OVERTIME` / `WEEK_OFF_WORK` credit follows when that decision is approved
    (none when it is rejected). A Salary week-off nobody worked (no row, or a `WEEK_OFF` row) is never paid by an
    event — only by the sweep below, with its waits.
-4. If crediting fails (e.g. a Payroll Setting isn't set for that date), nothing is saved for the day, the
-   listener logs the error (WARN for a business refusal, ERROR otherwise) and the event's outbox row stays
-   unfinished. The next sweep retries the day (and lists the reason in `problems` if it still fails); a restart
-   of the backend resends the event; step 1h-4 adds a scheduled resubmission.
+4. If crediting fails (e.g. a Payroll Setting isn't set for that date), nothing is saved for the day, and the
+   listener logs the error (WARN for a business refusal, ERROR otherwise) and throws it again, so Spring Modulith
+   marks the event's outbox row FAILED (swallowing it would mark the row completed and lose the retry). Since
+   step 1h-4 the **outbox job** (`OutboxMaintenance`, every 15 minutes, §1) sends a failed event to its listener
+   again: 15 minutes after the first try, then 30 minutes, 1 hour, 2 hours, then every 4 hours (each on the
+   job's next run after it is due). After 8 tries (about 16 hours) it moves the event to
+   `event_publication_dead_letter` and logs an ERROR, for a person to look at (`HANDOVER.md`, "Background
+   jobs"); for a day's credit the nightly walk is the backstop anyway. An event still unfinished an hour after it
+   was sent or last retried (its app copy stopped, in a deploy say) is marked FAILED and retried the same way; it
+   may only be slow, so its listener can then get a second, overlapping delivery (accepted: every listener is safe
+   to run twice, also at the same time). At most 100 events are retried per run (fewer while earlier retries are
+   still running), the due ones looked for among the 1,000 oldest failed events. The nightly sweep retries the day too, and lists the reason in
+   `problems` if it still fails. Finished events are deleted after 7 days. A restart no longer resends events:
+   `EVENTS_REPUBLISH_ON_RESTART` is off by default, because with several copies every starting copy would resend
+   every unfinished event at once, even ones another copy is still handling. Every listener is safe to run twice,
+   also at the same time (a day is never credited twice, a flagged day is no longer open), so a retry never pays twice.
 
-`PayrollCreditSweepService` (lives in the Attendance module — see §1 for why) is started by
-`POST /api/v1/admin/payroll/credits/sweep` (no scheduler yet). Since step 1h-3 it is the **"retry now"** behind
-the events (AP-8): it still runs the close-out, pays Salary week-offs, settles finished assignments and credits any
-final day not credited yet (after a failed event, say). One run does this (full API: `docs/attendance-api.md`
-§4.6):
+`PayrollCreditSweepService` (lives in the Attendance module — see §1 for why) runs **every night at 01:00** as
+the last step of the nightly job (since step 1h-4, §1), and on demand from
+`POST /api/v1/admin/payroll/credits/sweep` (permission `payroll.run_sweep`). Since step 1h-3 it is the **"retry
+now"** behind the events (AP-8): it still runs the close-out, pays Salary week-offs, settles finished assignments
+and credits any final day not credited yet (after a failed event, say). Since step 1h-4 nobody has to press it:
+the button stays for an admin who wants the credits sooner, e.g. right after fixing a missing Payroll Setting.
+One run does this (full API: `docs/attendance-api.md` §4.6):
 
 1. **Close-out first** (§3.5): absences are recorded for every active assignment up to yesterday (since step 1h-2
    only up to the day before while yesterday's night shift is still going on; since step 1h-3 from the day after
@@ -1205,7 +1519,8 @@ final day not credited yet (after a failed event, say). One run does this (full 
        week-off date (rejected, it is an unworked week-off). A row-less one is paid under the assignment's day
        lock (§3.3).
      * `ABSENT_EXCUSED` / `ABSENT_UNEXCUSED` / `ON_LEAVE_PAID` → no credit, the walk goes on (an EL leave day is
-       paid later from the EL fund, Phase 2).
+       paid later from the EL fund, Phase 2). In Fixed Month days mode the month-end adjustment (since step 2b,
+       below) then changes each unpaid absence's cut to salary ÷ N (§4.10).
      * A working day with **no row at all** → on an active assignment it waits (`ATTENDANCE_MISSING`); on an
        ended one it is an unpaid absence and the walk goes on (the close-out never visits ended assignments).
      * A day that **isn't final yet** is reported as *waiting*: `APPROVAL_PENDING` (a decision that holds the
@@ -1221,6 +1536,18 @@ final day not credited yet (after a failed event, say). One run does this (full 
    * **The settled mark** (since step 1h-3, AP-5) moves forward over the unbroken run of settled days the walk
      began with and stops before the first day that isn't; it is moved also when a day fails, before the failure
      is reported.
+   * **The month-end adjustment** (since step 2b, `V86`; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085;
+     §4.10): on a Salary assignment, right after a pass walks a month's last employed day (the month's end, or the
+     leaving day or the vacancy's end date when that comes first), the month's Fixed month-end adjustment is checked
+     (`SalaryMonthPoster`), in both passes, even while that day or an earlier one still waits. It runs before that
+     day can count as settled: when payroll refuses (its safety check, §4.10), the assignment fails like a failing
+     day (listed in `problems`), and the mark stays before the month's last employed day, so the next walk checks
+     again. A waiting day decided later is counted when the walk passes the month's end again, or by the day's own
+     event. In Calendar mode it posts nothing.
+   * **Release at exit** (since step 1i, §4.10): a Salary assignment that ended, or whose vacancy's end date has
+     passed, first gets its exit marker and its covered `PENDING` credits released (`EXIT`), before the trial
+     release and before settling, so a settled Salary assignment always has its marker. A failure here counts as
+     the assignment's problem for the run, and it isn't settled that run.
    * **Trial** (§4.8): an unpaid trial that has been passed gets its `HELD` credits released before the walk, and
      (since step 1h-3) again after a walk that made credits.
    * **Settle:** once every day of the window was walked — its last day only after that day's shift has ended,
@@ -1234,7 +1561,8 @@ final day not credited yet (after a failed event, say). One run does this (full 
      not-ended assignments, so the sweep visits them again.
 3. **The answer is a result object** — counts (`absencesRecorded`, `assignmentsVisited`, `daysProcessed`,
    `creditsCreated`, `assignmentsSettled`), the `problems` (an assignment that failed, with a message the admin
-   can act on, e.g. a missing Payroll Setting) and the `waiting` days, the first 100 of each.
+   can act on, e.g. a missing Payroll Setting) and the `waiting` days, the first 100 of each. `creditsCreated`
+   counts day credits only, never a month-end adjustment (since step 2b).
 
 **Transactions:** the sweep writes nothing in a transaction of its own. Since step 1h-3 each day is credited in its
 own READ COMMITTED transaction by `AttendanceDayCreditor` (payroll refuses to pick a payroll month inside an older
@@ -1245,8 +1573,11 @@ and their decisions in one read-only `REPEATABLE READ` snapshot (a `TransactionT
 finished before any day of the page is credited — approve and reject change a day and its decision in one go, and
 two separate reads could see the old day with the new decision (plan §18 AO-19). `isTrialPassed` reads its days
 and decisions the same way (`@Transactional(readOnly = true, isolation = REPEATABLE_READ)`). Running the sweep
-again is always safe: `payroll_credit` is unique per (assignment, date, credit type), so a day is never paid
-twice.
+again is always safe, even when an admin's run overlaps the nightly one: `payroll_credit` is unique per
+(assignment, date, credit type), so a day is never paid twice. Since step 2b each month-end adjustment check runs
+in a READ COMMITTED transaction of its own too (`SalaryMonthPoster`), and a month's adjustment is never posted
+twice: each check posts only the difference from what is already posted, and `adjustment_seq` is unique per
+assignment and month (§4.10).
 
 ### 4.5 How one credit is worked out — the engine
 
@@ -1258,7 +1589,8 @@ uses), called by the credit writer `payroll/credit/application/PayrollCreditServ
    (`vacancy_pay_structure`), the statutory versions, the minimum wage and the Payroll Settings. If one is
    missing, the day stops with a message saying what to set up — nothing is guessed.
 2. **Earning:** Daily = the day rate; Hourly = rate × the shift's paid hours (the shift minus an unpaid lunch);
-   Piece Rate = approved units × rate; Salary = salary ÷ days in the month (always calendar days in step 1f).
+   Piece Rate = approved units × rate; Salary = salary ÷ days in the month (always calendar days; since step 2b a
+   Fixed Month days month gets a month-end adjustment for its unpaid absences, §4.10).
    Since step 1h a **part day** earns its **share of the shift** (plan §18 AJ-8): the minutes present inside the
    shift ÷ the shift's minutes start to end, so an unpaid lunch comes off in proportion; Piece Rate still earns
    per unit, and the minimum-wage floor shrinks by the same share. Attendance works the minutes out
@@ -1284,8 +1616,10 @@ uses), called by the credit writer `payroll/credit/application/PayrollCreditServ
    (`payroll_credit_statutory`), the versions it used and a JSON snapshot of the settings and facts.
 
 **Credit types** (`credit_type`): `DAY` (a worked Daily/Hourly/Piece Rate day), `SALARY_DAY` (one employed day of
-a Salary month), `OVERTIME`, `WEEK_OFF_WORK`, and later `FESTIVAL_WORK` and `CORRECTION`. One worked day can make
-up to three credits; an Extra Pay credit that comes to ₹0 is not saved. A trial day is not a type any more: it is
+a Salary month), `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (since step 2a-2: a correction's signed difference,
+§4.10), `MONTH_END_ADJUSTMENT` (since step 2b, `V86`: in Fixed Month days mode, what Fixed changes in a Salary
+month's cut for its unpaid absences, either sign; one per Salary assignment and month, plus a difference row per
+later change; a month line, never a day, §4.10) and later `FESTIVAL_WORK`. One worked day can make up to three credits (plus its corrections); an Extra Pay credit that comes to ₹0 is not saved. A trial day is not a type any more: it is
 `trial = true` on the credit.
 
 **Worked example — Daily ₹1,000, 8 paid hours** (plan Example 1 × 10, the seeded Daily Pay Structure, Bonus and
@@ -1320,6 +1654,10 @@ none.
 | 2 unpaid absences | 20,000 − 2 × 20,000 ÷ 31 = **₹18,709.68** |
 | Joins on the 15th | 20,000 × 17 ÷ 31 = **₹10,967.74** |
 
+That is Calendar Month days, the default. In **Fixed** mode (N days) an unpaid absence costs salary ÷ N instead:
+with Fixed 26 the "2 unpaid absences" month pays ₹18,461.54, and the −248.138958 between the two is the month's
+`MONTH_END_ADJUSTMENT` credit (since step 2b, §4.10).
+
 On a Salary vacancy Bonus and EL are paid **on top** and go **into their funds** (`BONUS_EL_PAYOUT_SALARY` = Into
 the fund): they are part of the gross but not of the wallet pay — the credit's `fund_total`. Plan Example 2
 (₹20,000, full 30-day month): Bonus ₹833.00 and EL ₹833.33 go to the funds; net to wallet ₹18,618.77.
@@ -1330,7 +1668,9 @@ Bonus ₹15.44, EL ₹9.26 (all fit inside the ₹210); net ₹186.37; the credi
 **Precision:** every line keeps **6 decimal places**, and a credit's totals are the sums of its saved lines, so
 `net_amount = gross_amount − worker_statutory_total − fund_total − total_deductions_applied` holds exactly (a
 database CHECK). Rounding happens once, at month end per worker, upward (CEILING) on the reports — don't "fix"
-`payroll_credit`'s `NUMERIC(14,6)` columns to 2 dp.
+`payroll_credit`'s `NUMERIC(14,6)` columns to 2 dp. (Upward on a negative figure means toward zero: the
+month-end adjustment's −248.138958 shows as −₹248.13, §4.10. Rule P's month-end rounding, which replaces this
+interim rule, is step 2c.)
 
 ### 4.6 Statutory — PF, ESIC, gratuity (and any row added later)
 
@@ -1352,6 +1692,16 @@ when needed, a note. A row that comes out ₹0 because of a cap or the age-58 mo
 * **ESIC eligibility** is decided once per worker, category and half-year and kept for the period
   (`statutory_eligibility`). Until the CA says which wage decides it (plan §17 item 3) everyone is eligible and
   the decision is saved as provisional.
+* **A late government notice** (since step 2a-3; on Azure dev since 26 Dec 2026; plan §18 AT): a version saved for a
+  date that has already started never re-prices a saved credit. When it only changes rates, the credits already made
+  for its dates get arrears: one `CORRECTION` credit each, with an `ARREARS` line per changed row worth the saved
+  base × the rate difference (base 0, so the ECR/ESIC wages don't change; §4.10).
+* **The Fixed month-end adjustment** (since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; §4.10)
+  carries no statutory line for now: PF, ESIC and the other rows stay worked out on the Salary day credits (the
+  calendar-day pay), a late notice gives it no arrears, and the ECR/ESIC wages don't include it. Whether
+  statutory, the ceilings, Bonus and EL should follow the adjusted month pay is a CA question (plan §17 item 38,
+  linked to items 7, 9, 11, 28 and 33; in Example 4 Employee PF would be about ₹14.89 lower if the salary rows
+  followed the cut). Until it is answered, keep Month days on Calendar in production.
 
 > ⚠️ **Still waiting on a chartered accountant:** the seeded statutory base ticks (ESIC on Basic only, HRA and
 > Conveyance excluded) and the 50% rule come from the spec, whose own matrix for this rule was illegible in the
@@ -1389,16 +1739,18 @@ and a `DEDUCTION_CAPPED` anomaly is raised automatically (§4.9) — nothing fai
 Every credit inside the vacancy's trial window gets `trial = true` (Salary: the first trial days from day 1,
 §3.5; other types: as many days as the trial hours need at the shift's length). If the trial is
 **unpaid** (`trial_period_paid = false`), those credits are computed **in full** but saved `HELD` — not yet
-payable, and not yet added to the PF running totals. `isTrialPassed` (§3.6) is checked by the sweep and, since
-step 1h-3, by each day-final event (release only): once when the event works out its pay context (a trial
-already passed has its `HELD` credits released before the day is credited) and again after the day is
-credited:
+payable, and not yet added to the PF running totals. `isTrialPassed` (§3.6) is checked by the sweep (every night
+since step 1h-4) and, since step 1h-3, by each day-final event (release only): once when the event works out its
+pay context (a trial already passed has its `HELD` credits released before the day is credited) and again after
+the day is credited:
 
-* **Passed** → every `HELD` credit for that assignment flips to `OPEN` (now payable), oldest month first, and
+* **Passed** → every `HELD` credit for that assignment is released (now payable), oldest month first, and
   their capped statutory lines are added to the running totals then. Since step 1h-3 (plan §18 AP-2) a `HELD`
   credit's `payroll_month` is provisional: on release each moves into the first month, from its own payroll
-  month on, that isn't fully closed, its running totals are added in that month, and it becomes
-  `EARNINGS_CLOSED` at once when that month's earnings are already closed.
+  month on, that isn't fully closed, and its running totals are added in that month. Since step 1i its new
+  money state follows the start rule (§4.10): Daily, Hourly or Piece Rate pay becomes `RELEASED` (`AT_ONCE`);
+  Salary pay becomes `RELEASED` (`MONTH_RELEASE`) when that month is already released, `RELEASED` (`EXIT`) when
+  the worker's exit covers the day, and `PENDING` otherwise.
 * **Not passed when the assignment finishes** (it ended, or the vacancy's end date passed) → every `HELD` credit
   is `FORFEITED` — the worker loses that pay permanently (**a deliberate business rule you confirmed**, not a
   default I chose). One-time deductions taken by those credits stay used up.
@@ -1432,51 +1784,323 @@ day's own credit still pays the hours (plan §18 AJ-14, AL-3).
 | `MISSING_DOB` | the worker has no date of birth on file, so the age rules used 0 (worker-level, new in step 1f) |
 | `NEGATIVE_NET` | a credit's own net amount computed below zero |
 | `DEDUCTION_CAPPED` | requested deductions exceeded one of the two walls above |
+| `CORRECTION_LIMITED` | *(since step 2a-1)* a correction's statutory increase was cut because the worker's month had already reached the row's monthly wage ceiling; the correction's statutory line says how much |
+| `DEDUCTION_OVER_WALL` | *(since step 2a-1)* after a correction lowered a day's pay, the deductions already taken that day no longer fit the walls; nothing is refunded automatically, an admin settles it by hand |
+| `MONTH_NET_NEGATIVE` | *(since step 2a-2)* the worker's payable net for one payroll month is below zero (below); resolves by itself |
+| `RELEASE_SHORTFALL` | *(since step 2a-2)* a trial release couldn't take part of its lines' amounts off a month's running totals, which stay at zero (a shortfall on the wages alone is only logged: `base_used` feeds no figure); an admin checks that month's PF/ESIC figures and resolves it by hand |
+| `ARREARS_NOT_AUTOMATIC` | *(since step 2a-3; on Azure dev since 26 Dec 2026)* a late notice changes rates, but payroll couldn't work out this credit's arrears by itself (a line capped at a ceiling, moved at an age or cut by an earlier correction, the law the credit was last priced under differs from the notice in more than rates, or its saved calculation can't be read); raised on the original credit, naming the notice (`statutory_category_version_id`), at most once per notice and credit, resolved or not (`uq_payroll_anomaly_late_notice_credit`); the credit then gets no arrears on any row (all or none); staff settle it by hand and resolve it (§4.10) |
 
 A worker-level anomaly is raised **once while unresolved**; a unique partial index makes this safe even when two
 sweeps run at the same time.
 
-### 4.10 Month close — the two-step close
+**The month-net check** (since step 2a-2, plan §18 AS-62; `MonthNetCheck`). A worker's **payable net** for a
+payroll month is the exact sum of `net_amount` over their `PENDING` and `RELEASED` credits paid in that month, across
+companies. A correction that takes pay back can push it below zero. Each posting checks the months it changes
+(crediting, a trial release, a correction): below zero raises one `MONTH_NET_NEGATIVE` for that worker and month,
+naming the credit whose posting took it below zero, with `period_month` set (the partial unique index
+`uq_payroll_anomaly_open_month_net` keeps one open; the raise uses `ON CONFLICT`); back at zero or more resolves it
+by itself, with no admin ("Resolved automatically: the month's net is back at ₹0.00."). An admin can't resolve it
+by hand (`422` "This anomaly resolves by itself once the worker's net for the month is back at zero or more, so it
+can't be resolved by hand."). Two postings at the same moment can each miss the other's change, so the nightly
+job's fifth step (§1) re-checks every open one and every worker-month with a credit created or changed in the last 2
+days (by `updated_at`: a trial's release changes a month's net without creating a credit).
 
-`payroll_month_close`, one row per (company, calendar month), per Sec 9.2:
+A **month-end adjustment** (since step 2b, §4.10) never raises `NEGATIVE_NET`, even when negative (it is a change to
+the month's pay, like a correction); the month-net check runs right after it is posted. In a **floor month** (Fixed
+mode, every working day an unpaid absence) it can take back all the wallet pay of the month's Salary days, while the
+statutory already withheld on them isn't given back, so the month's net goes below zero and raises
+`MONTH_NET_NEGATIVE` (a known limit of step 2b, §6).
+
+### 4.10 Month close — the release and the full close
+
+`payroll_month_close`, one row per (company, calendar month), per Sec 9.2. Since step 1i (plan §18 AR) its first
+step is the **release** ("Release last month"), and the full close moves no credit:
 
 ```
-OPEN  ──closeEarnings()──→  EARNINGS_CLOSED  ──closeFully()──→  FULLY_CLOSED (terminal)
-"1st, 10:00: no new            "3rd, billing: remaining items
- attendance for the month"      system-approved; salary sheets,
-                                 ECR, ESIC file, invoice generated"
+OPEN  ──release (closeEarnings)──→  EARNINGS_CLOSED, shown "Released"  ──closeFully()──→  FULLY_CLOSED (terminal)
+Salary pay PENDING                   Salary pay RELEASED                                   nothing more counts
+                                     from the 1st (an admin), or at 01:00                  from billing day (an admin)
+                                     on billing day (the nightly job)
 ```
 
-Both steps are explicit admin-triggered actions (no scheduler decides *when* the 1st/3rd has "arrived" —
-that's an operational decision, not something this code assumes), but since step 1h-3 only a month that has ended
-(India time) can be closed: an earlier call is `422 BUSINESS_RULE_VIOLATION` "December 2026 hasn't ended yet, so
-it can't be closed. Its earnings can be closed from 1 Jan 2027." (plan §18 AP-7; `PayrollMonthCloseService`,
-checked after the company and before the state). `closeEarnings` moves every still-`OPEN` credit **paid in the
-month** (its `payroll_month`, since step 1h-3) to `EARNINGS_CLOSED`; `closeFully` moves everything paid in the
-month not already `PENDING_WALLET_CREDIT` (i.e. `OPEN` *or* `EARNINGS_CLOSED`) to `PENDING_WALLET_CREDIT` — named
-for what *should* happen next (an actual wallet credit), since no Wallet module exists yet to actually move
-money. TRRN/challan filing details (government portal reconciliation) are recorded manually afterward — never
-computed, since this codebase can't see a government portal.
+**The money states (since step 1i, plan §18 AR-1 to AR-3).** Every credit's `status` is its money state, decided
+when the credit is written, under the locks the writer already takes:
+
+* `HELD`: an unpaid trial's pay, not decided yet (§4.8);
+* Daily, Hourly or Piece Rate pay: `RELEASED` at once (`release_kind = AT_ONCE`);
+* Salary pay (every credit of a Salary assignment: `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`): `RELEASED`
+  (`MONTH_RELEASE`) when its payroll month is already released; else `RELEASED` (`EXIT`) when the worker's exit
+  marker covers the day; else `PENDING`;
+* `FORFEITED`: the unpaid trial failed (§4.8).
+
+The key is the credit's own `vacancy_type`, copied from the vacancy when the credit is written. `released_at` and
+`release_kind` are filled exactly when a credit is `RELEASED`. A `PENDING` credit only ever sits in a payroll
+month that is still `OPEN` (or has no close row yet). Pending and Released amounts are **net** pay (after PF, ESIC,
+the funds and deductions); the month view, the overview, the payslip and the salary sheet add each worker's month
+total rounded up to the paisa. **"Released" means officially credited, not paid out:** no Wallet module exists
+yet to move money (the future wallet reads the `RELEASED` credits).
+
+**The release ("Release last month"; `PayrollMonthCloseService.closeEarnings` → `MonthReleaser`).** An admin can
+release a month from 00:00 India time on the 1st of the next month (an earlier call is `422
+BUSINESS_RULE_VIOLATION` "December 2026 hasn't ended yet, so it can't be released or closed. It can be released
+from 1 Jan 2027."), for one company, or for all companies at once (`closeEarningsForAllCompanies`: each company in
+its own transaction; failures are listed, not fatal). It takes the month's exclusive lock, finds or creates the
+close row, moves it to `EARNINGS_CLOSED` (recording who: `earnings_closed_by_admin_id`, empty for the System), and
+turns every `PENDING` credit of the company **paid in the month** (its `payroll_month`) into `RELEASED`
+(`MONTH_RELEASE`) with **one bulk UPDATE**. Pressing it again is harmless (`200`, `changed: false`). If nobody
+releases a month by billing day, the nightly job does, at 01:00 that day (its Salary release step, §1), with the
+System as the actor. *Example:* with billing day 5, nothing happens for December on 4 Jan; at 01:00 on 5 Jan
+December is released for every company nobody released. A release always runs its bulk UPDATE, even on a month
+already released, and logs a WARN if it finds Pending credits there (it never should).
+
+**The full close (`closeFully`).** Allowed only once the month is released, and only from its billing day (the
+`BILLING_DAY` in force today, in the month after):
+
+* before billing day: `422` "December 2026 can't be fully closed before its billing day, 5 Jan 2027: until then
+  companies can still approve its attendance, and on billing day the system approves what is left.";
+* not released yet: `422` "December 2026 can't be fully closed yet: it hasn't been released. Release it first
+  ("Release last month"): that closes its earnings and releases its Salary pay.";
+* already fully closed: `200` with `changed: false` (checked before the billing-day rule).
+
+It moves **no** credit (none is Pending after the release, and later credits of a released month start
+Released) and records `fully_closed_by_admin_id`. It is always an admin action; the nightly job never does it.
+TRRN/challan filing details (government portal reconciliation) are recorded manually afterward — never computed,
+since this codebase can't see a government portal.
+
+**Release at exit (since step 1i, plan §18 AR-10, AR-11, AR-22).** When a Salary worker leaves, that assignment's
+Pending pay is released at once (`RELEASED`, `EXIT`). `payroll_exit_release` holds one marker per assignment:
+`ENDED` (every day) when the assignment ends, or `VACANCY_END_DATE` (through the vacancy's end date) when that
+date passes. Two triggers: the listener `ReleasePayAtExitListener` (id `attendance.release-pay-at-exit`, in the
+Attendance module because payroll can't listen to vacancy events) on `VacancyAssignmentEndedEvent`, Salary
+assignments only; and the nightly walk, before the trial release and settling. The marker is only ever widened,
+under payroll's assignment lock, and credits written later for covered days start `RELEASED` (`EXIT`). A vacancy
+extension makes the days after the marker's date `PENDING` again, until the new end date passes or the assignment
+ends. Only that assignment's pay is released, not the worker's other assignments'. Suspending a company ends no
+assignment, so its workers' Pending waits for the monthly release until Phase 2 (plan §18 AR-25).
+
+**Billing day since step 1h-4.** The diagram's "remaining items system-approved" happens by itself: on the first
+night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th; the spec's §9.4 says the
+3rd, plan §18 AJ-20), the nightly job approves every attendance request still pending about an earlier month, except correction
+requests (since step 2a-2), as `SYSTEM_APPROVED` (§3.3), and a day it makes final is credited like any other late day (in a released month it
+starts Released). Since step 1i the same night then releases last month (above).
 
 Once `FULLY_CLOSED`, a month can never be reopened — any correction becomes a **new** credit in a **later**
-month (the `CORRECTION` credit type is seeded for this but not yet wired up).
+month (since step 2a-2, below).
+
+**Corrections and the month** (steps 2a-1 and 2a-2, plan §18 AS; `PayrollCorrectionServiceImpl.correctDay`, called
+inside the attendance approval's transaction, §3.3). A credit is never updated or worked out again. When an approved
+correction request changes a credited day, payroll works the day out again from the corrected facts, under the pay
+terms the day was paid under and the statutory law it was last priced under (the law it was paid under; since step
+2a-3, a late notice's once that notice's arrears are posted for it), and posts one `CORRECTION` credit for each credit of the day whose
+amounts change, worth the difference line by line (earning lines of kind `ARREARS`, statutory lines of kind
+`CORRECTION`), with `corrects_credit_id` (the credit corrected) and `payroll_correction_id` (its header, §4.11).
+Before that, each original is worked out again from what it saved and must give back exactly the saved amounts (the
+reproduce guard), and the preview's fingerprint must still match (else `409`).
+* **Its month** (AS-6): the corrected credit's payroll month while that month isn't released, otherwise the first
+  later month that isn't, so a released month's Released pay is never changed in place.
+* **Its start** (AS-7): a `HELD` original gives a `HELD` correction (released or forfeited with the trial); Daily,
+  Hourly and Piece Rate pay is `RELEASED` (`AT_ONCE`) at once, a negative change too; Salary pay is `PENDING`, or
+  `RELEASED` (`EXIT`) when the release-at-exit marker covers the day. `MONTH_RELEASE` never happens at write time. A
+  `FORFEITED` original gets no correction (AS-15): only the attendance changes.
+* **Negative Released pay** (AS-10): a correction that lowers pay already released is `RELEASED` with a negative
+  net, shown as **"to recover"**. No wallet exists, so nothing is taken back yet.
+* **Statutory and deductions:** the statutory difference goes through the month's running totals (the code floors
+  them at zero); a later-month increase is limited by both months' wage ceilings, an interim rule for the CA (AS-43),
+  and a cut raises `CORRECTION_LIMITED`. Deductions are neither claimed nor refunded (AS-21): when the lower pay no
+  longer fits the deductions already taken, `DEDUCTION_OVER_WALL` asks an admin to settle it by hand. A correction
+  never raises `NEGATIVE_NET` (AS-28).
+* **Refused for now:** a day whose pay terms changed after it was paid (AS-29), a day for which a statutory category
+  started or stopped applying since (AT-7), and festival work (AS-37). Since step 2a-3 a day whose statutory rates a
+  late notice changed is no longer refused.
+* **Reports:** corrections count, signed, in the month they are paid in: the pay slip (with a Corrections block, the
+  worker's corrections from every company on the slip, and `toRecover`, the month's negative Released correction net
+  shown as a positive amount), the salary sheet, and the ECR/ESIC file (a correction's statutory differences). The
+  salary sheet's `creditDaysCount` (AS-64, interim, for the CA) counts a date only when the worker has a `DAY` or
+  `SALARY_DAY` credit for it paid in this month and that credit plus its corrections paid in this month nets above
+  zero in gross; a correction paid in a later month never adds or removes a day there. The earning calendar shows
+  each correction as a row of its own, after the day's own rows. The corrections list
+  (`GET /api/v1/admin/payroll/corrections`) has one row per correction and payroll month.
+
+**Late-notice arrears** (step 2a-3, plan §18 AT; `V85` runs on Azure dev since 26 Dec 2026;
+`LateNoticeArrearsServiceImpl`, `LateNoticeArrearsListener`, `PayrollCorrectionServiceImpl.postArrearsDay`,
+`ArrearsCalculator`). A late government notice is a statutory category version saved with `late_notice` for a date
+that has already started. A saved credit is never worked out again, so when such a notice only changes rates,
+payroll posts the difference as arrears:
+* **Which credits:** every original credit (not a correction, not forfeited) with a line of the notice's category in
+  the notice's range (from its date to the next live version's, or open), whose last-priced versions (those of its
+  latest correction that isn't forfeited, else its own snapshot's) still have that category at an older version.
+  `LateNoticeCandidateDays` reads the days in pages of 200 in (assignment, day) order, along
+  `idx_payroll_credit_app_date`. Festival work credits get arrears too.
+* **What is posted:** per day, one `payroll_correction` header (`source = 'LATE_NOTICE'`, the notice in
+  `statutory_category_version_id`, no maker or checker; unique per notice, assignment and day, so a re-run posts
+  nothing twice), and per original credit one `CORRECTION` credit with one `ARREARS` statutory line per changed row:
+  the saved base × (new rate − old rate) ÷ 100 at 6 decimals, with base 0 (CHECK
+  `chk_payroll_credit_statutory_arrears_base`: arrears pay no new wages), on the notice's rate row, with a note such
+  as `Arrears: ₹500.00 × (1.00% − 0.75%), late government notice of 20-May-2026`. No earning lines: gross 0, net =
+  minus the worker's change.
+* **Its month and start:** as any correction (above): the first month that isn't released; `HELD` with a held
+  original, Daily, Hourly and Piece Rate `RELEASED` at once, Salary `PENDING` (or `RELEASED` at exit). A Released
+  one that lowers pay is "to recover". The running totals and wage ceilings apply as for a correction (a cut raises
+  `CORRECTION_LIMITED`), deductions aren't touched, and the month-net check runs last.
+* **Not automatic:** a credit with a row whose lines aren't plain base × rate (capped at a ceiling, moved at an age or
+  cut by an earlier correction: |Σ amount − Σ base × rate ÷ 100| > 0.0001), or whose saved calculation can't be read,
+  gets no arrears on any row and raises `ARREARS_NOT_AUTOMATIC` on it (§4.9), once per notice. A notice that changes more than rates (who is
+  eligible, a ceiling, an age rule, the rounding, Paid by, a row added or removed, the 50% rule, …) gets none at all
+  and is marked `NOT_AUTOMATIC` with the reasons. One that changes only names or report fields changes no money
+  (`DONE`).
+* **When:** right after the save (`StatutoryLateNoticeSavedEvent` → `LateNoticeArrearsListener`, after the commit,
+  through the outbox), and every night for each notice not finished (the nightly job's sixth step, §1). Each day is
+  its own transaction under the assignment's lock, so a failed day undoes only itself and leaves the notice `PENDING`
+  for the next night. Only a pass that starts at least 10 minutes after the save
+  (`atw.payroll.late-notice-arrears.settle-time`) may mark the notice `DONE`, so a day credited at the moment of the
+  save is still found.
+* **Reports:** arrears count in the month they are paid in, like any correction: the pay slip's Corrections block
+  (with the header's change summary, e.g. `Arrears: Employee ESIC 0.75% → 1.00% from 01-Apr-2026`), the salary sheet,
+  and the ECR/ESIC file (the amounts add; base 0 adds no wages; whether EPFO's arrear columns are needed is a CA
+  question, plan §17 item 37).
+
+**The Fixed month-end adjustment** (step 2b, plan §18 AU; `V86`, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085;
+payroll's `MonthEndAdjuster` and `MonthEndAdjustmentCalculator`, attendance's `SalaryMonthPoster` and
+`SalaryMonthDays`). The Payroll Setting **Month days** (`MONTH_DAYS`, §4.2) is Calendar (the default) or Fixed with N
+days. A Salary month is paid as one `SALARY_DAY` credit per employed day except an unpaid absence, each worth salary ÷
+days in the month (§4.5), so an unpaid absence costs salary ÷ days in the month: that is the Calendar answer. In Fixed
+mode an unpaid absence must cost salary ÷ N instead. A saved credit is never edited, so at the month's end payroll
+posts the difference as one new credit, `MONTH_END_ADJUSTMENT`, per Salary assignment and work month. The approved
+formula (plan §6 Example 4 and §18 AG, AU-3; the engine's `SalaryMonth`, unchanged):
+
+```
+month total = salary × (employed days − paid leave days) ÷ days in month − unpaid absences × salary ÷ N   (never below 0)
+adjustment  = month total − what the Salary day credits pay (salary × the days they pay ÷ days in month)
+```
+
+As long as the month stays above ₹0 this is simply unpaid absences × salary × (1 ÷ days in month − 1 ÷ N): negative
+when N is below the month's days, positive when it is above (Fixed 30 in a 28-day February, ₹28,000, 1 unpaid
+absence: +66.666667; the formula stands, there is no cap, AU-7). Paid leave days are on neither side: no Salary day
+credit pays them (an EL day is paid from the EL fund, Phase 2), and they are never cut.
+
+*Example 4* (plan §6; salary ₹20,000, October 2026 has 31 days, employed all month, 2 unpaid absences, Fixed 26):
+
+| Step | Amount |
+|---|---|
+| The 29 `SALARY_DAY` credits (31 days − 2 absences), 20,000 ÷ 31 each | ₹18,709.68 |
+| What the month should pay in Fixed 26: 20,000 × 31 ÷ 31 − 2 × 20,000 ÷ 26 | ₹18,461.54 |
+| **The adjustment**, one credit, saved to 6 decimals | **−248.138958** |
+| On today's pay slip, the row "Month-end adjustment (Oct 2026)" | −₹248.13 |
+
+The plan's Example 4 (§6) says −₹248.14. Today's pay slip shows −₹248.13 because every month figure is still rounded
+by the interim rule (3 decimals half up, then up to the paisa), and "up" on a negative figure is toward zero; the pay
+slip's rows can also miss the gross by a paisa. Rule P's month-end rounding (the lines to the paisa with the leftover
+on the Balance of Pay Rate line, the statutory rows by their own rule, the net up to the rupee) moved from step 2b to
+step 2c by the owner's decision of 26 Dec (AU-16), and is built once the CA answers plan §17 item 7 (its questions are
+item 40). If a correction later turns a third day into an unpaid absence, the month's next check posts a second row
+of −124.069479 (number 2): the new target, −372.208437, minus the −248.138958 already posted.
+
+* **When it is checked** (AU-8, AU-14). Only a month whose last employed day's shift has ended, and each time from
+  scratch: payroll works out the month's target again and posts only its difference from what the month's earlier
+  adjustments (not forfeited) posted, so a repeat posts nothing.
+  * (a) **The payroll walk** (§4.4), right after it walks the month's last employed day (the month's end, or the
+    leaving day or the vacancy's end date when that comes first), in both passes (trigger `WALK`, or `CHECK` before
+    settling). That is the usual moment: the nightly run at 01:00 on the 1st, for a day shift.
+  * (b) **An approved correction** of a day of the month (§3.3): `SalaryMonthChangedEvent` with cause `CORRECTION`,
+    handled after the commit by `SalaryMonthChangedListener` (id `attendance.salary-month-changed`, through the
+    outbox). A settled assignment is never walked again, so for its months only the events, (b) to (d), check.
+  * (c) **An Earned Leave draw for a past day** (§3.4): the same event, cause `EL_DRAW`. A draw made in advance sends
+    nothing (the walk checks later).
+  * (d) **A day of an ended month credited late by its own event** (a late approval, or a day a correction newly made
+    payable): the day's routine checks the month after crediting (trigger `DAY_CREDITED`), also on a resend.
+* **How each day of the month counts** (`SalaryMonthDays`, AU-4), within the assignment's employed days of the
+  month, first match wins: a `PRESENT` row is **worked** (even when EL was drawn for it in advance, and even while its
+  check-out or a decision is still pending); an Earned Leave draw for the date (`el_applied`) is **paid leave**; with
+  no row, a week-off is a **paid day off** and any other day is **unpaid** on an ended assignment but **waiting** on a
+  running one; an `ON_LEAVE_PAID` row is **paid leave**; a row whose day still waits for a decision is **waiting**;
+  `ABSENT_UNEXCUSED` and `ABSENT_EXCUSED` (a pending leave, or one approved without EL, included) are **unpaid**;
+  anything else (an unworked `WEEK_OFF` row) counts as neither. A waiting day counts as nothing until it is decided:
+  the walk's settled mark stays before it, so the next walk checks the month again (or the day's own event does).
+* **Salary and N** (AU-5): the salary is the pay rate saved with the month's latest Salary day credit; once the
+  month has an adjustment, later rows keep the first row's salary (corrections fix facts, never prices). N is the
+  Month days that credit saved: Fixed N, or for Calendar the days in the month, where the formula gives 0, so any
+  earlier rows are reversed. A month with no Salary day credit that isn't forfeited has nothing to adjust
+  (`NOT_APPLICABLE`).
+* **The floor** (AU-6): the adjustment never takes back more than the month's Salary day credits and their corrections
+  (not forfeited) paid to the wallet in the Pay Rate Breakup (`paidSalary`), so a floor month ends at exactly ₹0; the
+  credit detail's `floorApplied` says when it applied. It never limits a positive adjustment.
+* **Calendar mode is inert** (AU-17). With nothing posted for the month, payroll answers `NO_CHANGE` before it reads
+  any fact or runs any check, so in Calendar mode step 2b can never refuse or block anything (the walk crosses every
+  Salary month end). Only a month that already holds an adjustment goes on and reverses it. That needs the month's own
+  Month days to read Calendar after the adjustment was posted, which only a missing setting can cause (Month days
+  changes only from a coming 1st, and earlier dates keep their value), so scheduling Calendar again later reverses
+  nothing.
+* **The credit** (AU-1, AU-11, AU-12): exactly one earning line, kind `MONTH_END_ADJUSTMENT`: no component, Pay Rate
+  Breakup, inside the pay rate, to the wallet, either sign, never zero. No statutory, fund, deduction or minimum-wage
+  top-up for now (interim, until the CA answers), so its net is its gross. It is dated on the month's last employed
+  day with no attendance row, and it is never edited: a later change posts a new row for the difference, numbered 2,
+  3, … (`adjustment_seq`). It is a month line, never a day, so every day-level read leaves it out: the credited-day
+  lock (the date's attendance stays open until that day itself is credited), the walk's own planning, a day's
+  correction chain, the late-notice candidates and the salary sheet's day count.
+* **Its month and start** (AU-9, AU-10): the correction rule. It is paid in its work month while that isn't released,
+  else in the first later month that isn't. It starts `HELD` when one of the month's Salary day credits is `HELD` (an
+  undecided unpaid trial; it is released or forfeited with them, and its `trial` label follows), else `PENDING`, or
+  `RELEASED` (`EXIT`) when the worker's exit marker covers its date. It never starts as part of a month release: the
+  month it is paid in is never one already released.
+* **"To recover"** (AU-15, AU-18: AS-10's rule, made precise for the adjustment): a `RELEASED` adjustment below zero
+  is to recover only when some of its work month's Salary day pay was released **before** it was. That happens to a
+  leaver's adjustment posted after the exit released the month's days (for example ₹30,000, April, 1 unpaid absence,
+  Fixed 26: −153.846154, posted `RELEASED` at the exit), and to a difference posted after its month's release and paid
+  in a later month. One released in the same batch as the month's Salary days (the month's release, an exit that
+  releases a `PENDING` month, a trial's release: each stamps one time on all it releases) was taken off in that
+  release, so it is not to recover. `PayrollCreditView.isToRecover` asks `findFirstSalaryDayRelease` for that one
+  case. Corrections keep their rule: a negative `RELEASED` correction is always to recover.
+* **The safety check** (AU-13, AU-19): payroll refuses to post (a plain business error, with no anomaly; nothing is
+  saved) when a date attendance counts as an unpaid absence still has a Salary day that pays: "The month-end
+  adjustment for October 2026 can't be worked out: attendance says 14 Oct 2026 was an unpaid absence, but payroll
+  still pays a Salary day for it. Correct the day first." It should never fire (the credited-day lock, and
+  corrections posted in the approval's own transaction, keep the two in step); it stops a bug from compounding. It
+  also refuses when the credit it reads the salary and Month days from (the latest Salary day credit, or the month's
+  first adjustment) saved no usable values ("… the Salary day credit of 31-Oct-2026 didn't save a usable salary or
+  Month days. Nothing was posted."). On the walk the refusal is the assignment's problem: it is listed in the walk's
+  `problems` every night and blocks that day until it is fixed. On an event the outbox retries it, then
+  dead-letters it, so for a settled assignment it shows only in the logs and the dead letters.
+* **Reports** (AU-22): the pay slip lists, after the component rows, one row per month adjusted and destination,
+  "Month-end adjustment (Oct 2026)" (`lineKind` `MONTH_END_ADJUSTMENT`, the month in `workMonth`, which is earlier
+  than the slip's month when the difference was paid after that month's release), rounded like every month figure;
+  the totals and line items include it. The salary sheet has one "Month-end adjustment" row per worker adding up
+  every adjustment paid that month, and its day count never counts one. The earning calendar lists it last on its
+  date (several by number). It carries no statutory line, so the ECR/ESIC file never sees it. The credits list
+  filters it with `creditTypes=MONTH_END_ADJUSTMENT`, and the credit detail's `monthEndAdjustment` block shows every
+  step of the arithmetic (`docs/payroll-api.md`).
+* **Keep Calendar in production** (AU-20, AU-21) until the CA answers how statutory treats the line and whether
+  Fixed N is lawful at its edges (plan §17 items 38 and 39). Nothing in the code enforces it (there is no switch);
+  the Payroll Settings preview of a change to Fixed says so (§4.2). Test Fixed on dev.
+* **How the code is wired:** attendance's `SalaryMonthPoster` works out the month's window, checks its last shift has
+  ended, opens one READ COMMITTED transaction and calls payroll's
+  `PayrollCreditIngestionService.postMonthEndAdjustment` with the month, the trigger and a callback that reads the
+  facts (`SalaryMonthFactsSource`). Payroll (`PayrollCreditService` → `MonthEndAdjuster`) takes the assignment's
+  lock, reads the month's credits, answers at once in Calendar mode, then calls the callback (so the facts are read
+  after every earlier writer committed), runs the safety check, works the figure out
+  (`MonthEndAdjustmentCalculator`), saves the credit and its line, and runs the month-net check (§4.9). The callback
+  is how payroll reads attendance facts without depending on the Attendance module, which Spring Modulith forbids
+  (§1).
 
 **Late credits and the payroll month** (since step 1h-3, plan §18 AP-2; it replaces step 1f's AI-24 rule, which
-created a late credit `OPEN` inside the closed month for good). Every credit keeps its work date (`credit_date`,
-which picks the rates and settings) and gets a **payroll month** (`payroll_month`), picked by `PayrollMonths` when
-it is written: the work month, unless the company has already fully closed it — then the first later month that
-isn't. A credit made while its month's earnings are closed (between the 1st and the billing day) still counts in
-that month and starts `EARNINGS_CLOSED` with that month's close, so the full close moves it. So a month the
-company has fully closed never gets a new credit of that company, and its salary sheet and ECR/ESIC file never
-change; a worker's pay slip spans every company the worker had credits under, so it can still change while
-another of them hasn't fully closed the month. The closes, those three reports and the PF running totals go by
-`payroll_month`; the earning calendar stays by work date.
+created a late credit inside the closed month for good). Every credit keeps its work date (`credit_date`, which
+picks the rates and settings) and gets a **payroll month** (`payroll_month`), picked by `PayrollMonths` when it is
+written: the work month, unless the company has already fully closed it — then the first later month that isn't.
+A credit made while its month is released (after the release, before the full close) still counts in that month
+and, since step 1i, starts `RELEASED`. A Salary credit paid in a later month because its own month was fully
+closed is `PENDING` there until that month's release (plan §18 AR-20). So a month the company has fully closed
+never gets a new credit of that company, and its salary sheet and ECR/ESIC file never change; a worker's pay slip
+spans every company the worker had credits under, so it can still change while another of them hasn't fully
+closed the month. The closes, those three reports and the PF running totals go by `payroll_month`; the earning
+calendar stays by work date.
 
 **Locking.** `PayrollMonths` locks each month it looks at in **shared** mode (`lockMonthForCredit`, a
-transaction-level advisory lock, `pg_advisory_xact_lock_shared`) before reading its state, and a close takes the
-same lock **exclusively**: a credit and the close of its month never overlap. A credit that waited for a close
-reads the state the close committed (so it must run in READ COMMITTED — `PayrollMonths` refuses an older
-snapshot), and a close that waited for the credits being written moves them too.
+transaction-level advisory lock, `pg_advisory_xact_lock_shared`) before reading its state, and a release or full
+close takes the same lock **exclusively**: a credit and the release of its month never overlap, so a credit either
+commits `PENDING` before the release (which then releases it) or sees the released month and starts `RELEASED`. A
+credit that waited for a close reads the state the close committed (so it must run in READ COMMITTED —
+`PayrollMonths` refuses an older snapshot, and so does the release). The release at exit takes payroll's
+assignment lock, then the months' locks in shared mode, oldest first (the global order: the day lock → the
+attendance row → its requests → payroll's assignment lock → the payroll month locks).
 
 ### 4.11 Database tables — Payroll module
 
@@ -1485,7 +2109,7 @@ snapshot), and a close that waited for the credits being written moves them too.
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
-| `setting_key` | VARCHAR(40) | one of the 26 `PayrollSettingKey` values (keys, types and limits live in the Java enum; `V74` deleted the rows of the two removed keys; `V78` seeded the two new attendance keys) |
+| `setting_key` | VARCHAR(40) | one of the 27 `PayrollSettingKey` values (keys, types and limits live in the Java enum; `V74` deleted the rows of the two removed keys; `V78` seeded the two new attendance keys; `V81` seeded `BILLING_DAY`) |
 | `value_number` / `value_text` / `value_json` | NUMERIC(14,4) / VARCHAR(40) / JSONB | one is set, by the key's type: a number; a choice token; a time window or cancellation windows (JSON). Month days keeps its mode in `value_text` (plus the days in `value_number` when Fixed); a CHECK enforces this |
 | `effective_from` | DATE | scheduled for a future date only, via the API |
 | `reason` | VARCHAR(500) | why it changed |
@@ -1533,25 +2157,28 @@ on the new engine).
 | `id` | UUID PK | |
 | `vacancy_application_id` | UUID NOT NULL | FK → `vacancy_application`, `RESTRICT` |
 | `worker_id` / `company_id` | UUID NOT NULL | FK, `RESTRICT` |
-| `attendance_id` | UUID nullable | FK → `attendance`, `SET NULL`; empty for a Salary week-off with no row (nobody checked in); a `WEEK_OFF` row's paid day off keeps the row's id (step 1h-3) |
+| `attendance_id` | UUID nullable | FK → `attendance`, `SET NULL`; empty for a Salary week-off with no row (nobody checked in); a `WEEK_OFF` row's paid day off keeps the row's id (step 1h-3); always empty on a `MONTH_END_ADJUSTMENT` (since `V86`: a month line, not a day) |
 | `credit_date` | DATE | the day worked (the work date): it picks the rates, minimum wage and settings |
 | `payroll_month` | DATE NOT NULL | **`V79`, step 1h-3:** the 1st of the month the credit is paid in (its pay slip, salary sheet, ECR/ESIC file and month close): the work month, or the first later month that wasn't fully closed when the credit was made or released (§4.10). CHECKs `chk_payroll_credit_payroll_month_is_month_start` and `chk_payroll_credit_payroll_month_not_before_work_month`; `V79` set every existing row to its work month |
-| `credit_type` | VARCHAR(20) | `DAY`/`SALARY_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`FESTIVAL_WORK`(not produced yet)/`CORRECTION`(Phase 2) — `TRIAL` and `FESTIVAL` are gone |
+| `credit_type` | VARCHAR(20) | `DAY`/`SALARY_DAY`/`OVERTIME`/`WEEK_OFF_WORK`/`FESTIVAL_WORK`(not produced yet)/`CORRECTION` (since step 2a-2: an approved correction's signed difference, §4.10)/`MONTH_END_ADJUSTMENT` (since step 2b, `V86`: the Fixed-mode month-end adjustment of a Salary month, dated on its last employed day, §4.10) — `TRIAL` and `FESTIVAL` are gone |
+| `vacancy_type` | VARCHAR(20) NOT NULL | **`V82`, step 1i:** the vacancy type the credit was paid under (`SALARY`/`DAILY`/`HOURLY`/`PIECE_RATE`), copied from the vacancy when the credit is written and never changed. The key of the money state (§4.10). CHECKs: `SALARY_DAY` only on `SALARY`, `DAY` only on the other types; `PENDING` only on `SALARY`; `AT_ONCE` only on the other types |
 | `trial` | BOOLEAN NOT NULL | the day is inside the vacancy's trial window (a label; payability is `status`) |
 | `vacancy_pay_structure_id` + `pay_structure_version_id` | UUID NOT NULL | the vacancy lock period and its Pay Structure version (one composite FK → `vacancy_pay_structure`, `RESTRICT`) |
 | `minimum_wage_rate_id` | UUID NOT NULL | FK → `minimum_wage_rate`, `RESTRICT` — the minimum wage in force |
-| `gross_amount` | NUMERIC(14,6) NOT NULL | ≥ 0 — the sum of the earning lines (was `gross_earning`) — **6 decimal places, not 2!** |
-| `worker_statutory_total` / `company_statutory_total` | NUMERIC(14,6) NOT NULL | ≥ 0 — sums of the statutory lines paid by the worker / the company |
-| `fund_total` | NUMERIC(14,6) NOT NULL | between 0 and `gross_amount` — the part of the gross paid into funds, not the wallet |
+| `gross_amount` | NUMERIC(14,6) NOT NULL | ≥ 0 (any sign on a `CORRECTION`, since `V83`, and on a `MONTH_END_ADJUSTMENT`, since `V86`, where it is never 0) — the sum of the earning lines (was `gross_earning`) — **6 decimal places, not 2!** |
+| `worker_statutory_total` / `company_statutory_total` | NUMERIC(14,6) NOT NULL | ≥ 0 (any sign on a `CORRECTION`, `V83`; always 0 on a `MONTH_END_ADJUSTMENT`, `V86`) — sums of the statutory lines paid by the worker / the company |
+| `fund_total` | NUMERIC(14,6) NOT NULL | between 0 and `gross_amount` (not checked on a `CORRECTION`, `V83`, or a `MONTH_END_ADJUSTMENT`, `V86`, where it is always 0) — the part of the gross paid into funds, not the wallet |
 | `total_deductions_applied` | NUMERIC(14,6) default 0 | ≥ 0 |
-| `net_amount` | NUMERIC(14,6) NOT NULL | = gross − worker statutory − fund total − deductions, **exactly** (CHECK `chk_payroll_credit_net_adds_up`); can be negative (→ a `NEGATIVE_NET` anomaly, never blocked) |
+| `net_amount` | NUMERIC(14,6) NOT NULL | = gross − worker statutory − fund total − deductions, **exactly** (CHECK `chk_payroll_credit_net_adds_up`); can be negative (→ a `NEGATIVE_NET` anomaly, never blocked; never raised for a `CORRECTION`, whose negative net is pay taken back, or a `MONTH_END_ADJUSTMENT`, whose net equals its gross) |
 | `min_wage_top_up` / `below_minimum_wage` | NUMERIC(14,6) / BOOLEAN NOT NULL | what the engine added to reach the minimum wage (already inside the lines) / whether the day earned less before it |
 | `overtime_minutes` | INT nullable | set (> 0) on every `OVERTIME` credit and on no other (CHECK) |
 | `settings_snapshot` | JSONB NOT NULL | the settings and facts the engine used (for "explain this credit later") |
-| `corrects_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` — Phase 2 corrections |
-| `status` | VARCHAR(20) default `OPEN` | `HELD`/`OPEN`/`EARNINGS_CLOSED`/`PENDING_WALLET_CREDIT`/`FORFEITED` |
-| `payroll_month_close_id` | UUID nullable | FK → `payroll_month_close`, `SET NULL` |
-| UNIQUE (`vacancy_application_id`, `credit_date`, `credit_type`) | | the crediting's idempotency key (events and the sweep alike) — never double-credits the same day; since step 1h-3 it also answers the credited-day lock's "does this assignment have a credit on this date?" |
+| `corrects_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` — on a `CORRECTION` (since step 2a-1, `V83`), the credit it corrects; empty on every other credit (CHECK `chk_payroll_credit_correction_links`) |
+| `payroll_correction_id` | UUID nullable | **`V83`, step 2a-1:** FK → `payroll_correction`, `RESTRICT` — the header a `CORRECTION` credit was posted under; set exactly on a `CORRECTION` (the same CHECK) |
+| `adjustment_seq` | INTEGER nullable | **`V86`, step 2b:** a `MONTH_END_ADJUSTMENT`'s number within its assignment and work month (1 for the month's first, then 2, 3, … for each difference row); set exactly on that type and at least 1 (CHECK `chk_payroll_credit_adjustment_seq`); unique per (assignment, work month, number) (`uq_payroll_credit_adjustment_seq`), the database's stop against posting the same difference twice |
+| `status` | VARCHAR(20) NOT NULL, no default | **the money state since `V82` (step 1i):** `HELD`/`PENDING`/`RELEASED`/`FORFEITED` (§4.10). The old `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` were mapped by `V82` (plan §18 AR-18) and the `'OPEN'` default dropped |
+| `released_at` / `release_kind` | TIMESTAMPTZ / VARCHAR(20), nullable | **`V82`, step 1i:** when and why the credit was released: `AT_ONCE` (Daily, Hourly, Piece Rate), `MONTH_RELEASE` (Salary, with its month) or `EXIT` (Salary, at the worker's exit). Set exactly when `status = RELEASED` (CHECK) |
+| UNIQUE (`vacancy_application_id`, `credit_date`, `credit_type`) WHERE `credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')` | | partial since `V83` (a day can be corrected more than once; since `V86` month-end adjustments are left out too, as several rows of one month share its date); the crediting's idempotency key (events and the sweep alike) — never double-credits the same day. Since step 1h-3 it also answered the credited-day lock's "does this assignment have a credit on this date?", which since `V83` the plain index `idx_payroll_credit_app_date` serves |
 | audit columns | | |
 
 Dropped by `V74`: `basic`, `hra`, `conveyance`, `bonus`, `el`, `employee_pf`, `employee_esic`,
@@ -1561,10 +2188,45 @@ Added by `V79` (step 1h-3): the indexes `idx_payroll_credit_worker_payroll_month
 `credit_date`: a pay slip, oldest work date first) and `idx_payroll_credit_company_payroll_month` (`company_id`,
 `payroll_month`: the month close, salary sheet and ECR/ESIC file).
 
+Changed by `V82` (step 1i, plan §18 AR-16): `payroll_month_close_id` and its foreign key are dropped (a credit's
+company and payroll month already name its month's close row). `idx_payroll_credit_company_payroll_month` is
+replaced by `idx_payroll_credit_payroll_month_company` (`payroll_month`, `company_id`: every company-and-month
+lookup, and one month's companies for the overview and the releases), and the partial index
+`idx_payroll_credit_pending` (`payroll_month`, `company_id`) `WHERE status = 'PENDING'` finds the months still
+holding Pending pay. The exit release used the unique (assignment, date, type) key (since `V83` the plain
+`idx_payroll_credit_app_date`).
+
+Changed by `V83` (step 2a-1, plan §18 AS): `payroll_correction_id` and the CHECK tying both correction links to the
+`CORRECTION` type; the unique (assignment, date, type) index made partial (every type but `CORRECTION`); the new
+indexes `idx_payroll_credit_app_date` (`vacancy_application_id`, `credit_date`: every read by assignment the full
+unique index used to serve), `uq_payroll_credit_correction_original` (`payroll_correction_id`,
+`corrects_credit_id`) `WHERE credit_type = 'CORRECTION'` (one correction per header and original) and
+`idx_payroll_credit_corrects_credit` (`corrects_credit_id`, partial: the corrections of a credit); and the four sign
+CHECKs (gross, statutory totals, fund total, minimum-wage top-up) exempt `CORRECTION`. Added by `V84` (step 2a-2):
+`idx_payroll_credit_correction_company_month` (`company_id`, `payroll_month`) `WHERE credit_type = 'CORRECTION'`, for
+the corrections list, and `idx_payroll_credit_updated_at` (`updated_at`), for the nightly month-net step's credits
+created or changed since its start. The month-net sum reads one worker's payroll month through `V79`'s
+`idx_payroll_credit_worker_payroll_month`, so it has no index of its own.
+
+Changed by `V86` (step 2b, plan §18 AU; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085): the type
+`MONTH_END_ADJUSTMENT` (`chk_payroll_credit_credit_type` re-created); the gross and fund-range CHECKs exempt it like
+`CORRECTION` (`chk_payroll_credit_gross_amount_non_negative`, `chk_payroll_credit_fund_total_range`, same names); the
+new `chk_payroll_credit_month_end_adjustment_shape` (a `SALARY` credit with no attendance row and a gross that isn't
+0, whose statutory totals, fund total, deductions and top-up are all 0 and which is never below the minimum wage, so
+its net equals its gross); the column `adjustment_seq` with its CHECK and unique index (above); and the unique
+(assignment, date, type) index re-created to leave adjustments out. It changed no data. The month-end adjustment reads
+one assignment's month through `idx_payroll_credit_app_date`, so it has no new index besides the unique one.
+
 **Example row** for the Daily ₹1,000 example in §4.5 (a worked day, outside the trial, ₹50 Food deduction):
 `credit_type=DAY`, `trial=false`, `gross_amount=1000.000000`, `worker_statutory_total=63.750000`,
 `company_statutory_total=105.300000`, `fund_total=0.000000`, `total_deductions_applied=50.000000`,
-`net_amount=886.250000`, `min_wage_top_up=0.000000`, `below_minimum_wage=false`, `status=OPEN`.
+`net_amount=886.250000`, `min_wage_top_up=0.000000`, `below_minimum_wage=false`, `vacancy_type=DAILY`,
+`status=RELEASED`, `release_kind=AT_ONCE`, `released_at` = when it was credited. (The same day on a Salary
+vacancy: `credit_type=SALARY_DAY`, `vacancy_type=SALARY`, `status=PENDING`, no release time or kind, until its
+month is released or the worker leaves.) The month-end adjustment of Example 4 (§4.10, since `V86`):
+`credit_type=MONTH_END_ADJUSTMENT`, `credit_date` = the month's last employed day, `attendance_id` empty,
+`gross_amount=-248.138958`, `net_amount=-248.138958`, every statutory, fund, deduction and top-up amount
+`0.000000`, `adjustment_seq=1`, `vacancy_type=SALARY`, `status=PENDING`.
 
 #### `payroll_credit_earning` — one earning line per component (`V74`)
 
@@ -1572,16 +2234,18 @@ Added by `V79` (step 1h-3): the indexes `idx_payroll_credit_worker_payroll_month
 |---|---|---|
 | `id` | UUID PK | |
 | `payroll_credit_id` | UUID NOT NULL | FK → `payroll_credit`, `CASCADE` |
-| `pay_component_id` | UUID nullable | FK → `pay_component`, `RESTRICT`; set on every `COMPONENT` line (empty only for Phase 2 system lines). Indexed |
-| `line_kind` | VARCHAR(30) | `COMPONENT` (the only kind step 1f writes) / `MONTH_END_ADJUSTMENT` / `ARREARS` (Phase 2) |
+| `pay_component_id` | UUID nullable | FK → `pay_component`, `RESTRICT`; set on every `COMPONENT` line and, since `V83`, every `ARREARS` line (empty only on a `MONTH_END_ADJUSTMENT` line, since `V86`). Indexed |
+| `line_kind` | VARCHAR(30) | `COMPONENT` (the engine's lines) / `MONTH_END_ADJUSTMENT` (since step 2b, `V86`: a month-end adjustment credit's one line: no component, `PAY_RATE_BREAKUP`, inside the pay rate, not extra pay, to the `WALLET`, either sign, never 0; CHECK `chk_payroll_credit_earning_adjustment_shape`) / `ARREARS` (since step 2a-1: a correction's difference on one component, either sign) |
 | `section` | VARCHAR(30) | `PAY_RATE_BREAKUP` / `BENEFITS` / `EXTRA_PAY` |
 | `inside_pay_rate` / `extra_pay_part` | BOOLEAN | inside the pay rate (e.g. an Included bonus) or on top / the Extra Pay part of a component |
 | `goes_to` | VARCHAR(20) | `WALLET` / `FUND` |
-| `amount` | NUMERIC(14,6) | ≥ 0 on a `COMPONENT` line |
+| `amount` | NUMERIC(14,6) | ≥ 0 on a `COMPONENT` line; either sign on an `ARREARS` or `MONTH_END_ADJUSTMENT` line |
 | UNIQUE (`payroll_credit_id`, `pay_component_id`, `extra_pay_part`, `line_kind`) | | a line can't be saved twice |
+| UNIQUE (`payroll_credit_id`) WHERE `line_kind = 'MONTH_END_ADJUSTMENT'` | | **`V86`:** `uq_payroll_credit_earning_one_adjustment`, exactly one adjustment line per credit (the key above can't hold it: its component is empty, and empty values never collide) |
 
 Example: the Daily ₹1,000 credit has five lines — Basic 500, HRA 250, Conveyance 183.35, Advance bonus 41.65,
-EL 25 — all `COMPONENT`, `goes_to=WALLET`.
+EL 25 — all `COMPONENT`, `goes_to=WALLET`. The Example 4 month-end adjustment (§4.10) has one line:
+`line_kind=MONTH_END_ADJUSTMENT`, no component, `section=PAY_RATE_BREAKUP`, `goes_to=WALLET`, `amount=-248.138958`.
 
 #### `payroll_credit_statutory` — one statutory line per row (`V74`)
 
@@ -1591,8 +2255,9 @@ EL 25 — all `COMPONENT`, `goes_to=WALLET`.
 | `payroll_credit_id` | UUID NOT NULL | FK → `payroll_credit`, `CASCADE` |
 | `statutory_component_id` + `statutory_component_rate_id` | UUID NOT NULL | the row and the exact rate row used (composite FK → `statutory_component_rate`, `RESTRICT`) |
 | `paid_by` | VARCHAR(20) | `WORKER` / `COMPANY` |
-| `base_amount` / `amount` | NUMERIC(14,6) | ≥ 0 — the wages the rate was applied to / the result |
+| `base_amount` / `amount` | NUMERIC(14,6) | ≥ 0 on a `CALCULATED` line (either sign on a `CORRECTION` line, `V83`; an `ARREARS` line's base is always 0 and its amount either sign, `V85`) — the wages the rate was applied to / the result |
 | `note` | VARCHAR(300) nullable | why it is what it is, e.g. "capped: ₹1,800 already this month (all companies), max ₹1,800 a month" |
+| `line_kind` | VARCHAR(20) NOT NULL default `CALCULATED` | **`V83`, step 2a-1:** `CALCULATED` (worked out by the engine, never negative) or `CORRECTION` (a correction's difference on one statutory row, either sign); every line from before `V83` is `CALCULATED`. **`V85`, step 2a-3:** `ARREARS` (a late notice's rate change on one row, with `base_amount` 0: CHECK `chk_payroll_credit_statutory_arrears_base`). The credit detail shows it as `lineKind` |
 | UNIQUE (`payroll_credit_id`, `statutory_component_id`) | | |
 
 #### `payroll_running_total` — what a worker already paid this month on a capped row (`V74`)
@@ -1601,7 +2266,8 @@ One row per (worker, month, statutory row with a wage ceiling — Employee PF to
 (NUMERIC(14,6)). Created on first use and locked (`SELECT … FOR UPDATE`) by every credit that reads it, so two
 credits of one worker can't both use the same headroom. `HELD` credits are added only when released. Since step
 1h-3 its `period_month` is the credit's **payroll month** (no DDL change), and a released credit is added in the
-month it is released into, as saved (no new cap). An `OPEN` credit of an unpaid trial whose `HELD` credits are
+month it is released into, as saved (no new cap). The money state doesn't change it: a `PENDING` credit counts as
+soon as it is saved, like a `RELEASED` one (step 1i). A payable credit of an unpaid trial whose `HELD` credits are
 still in its payroll month (the trial was passed a moment ago, and their release follows) is therefore worked
 out against them too, so the release can't pass the cap (plan §18 AP-2).
 
@@ -1616,6 +2282,27 @@ One row per (worker, statutory category, period start): `period_start`, `period_
 `payroll_credit_id` + `worker_deduction_id` + `amount` NUMERIC(14,6) ≥ 0 (after the walls). Written with the
 credit, never worked out again; the payslip and the earning calendar read it.
 
+#### `payroll_correction` — one header per posted correction (`V83`, step 2a-1; `change_summary` since `V84`; late-notice arrears since `V85`)
+
+The audit record and the idempotency key of a correction (plan §18 AS): why, who asked, who approved, whether that
+was the same admin, and the fingerprint of the amounts the approver reviewed. It is written even when no credit
+changes, so every approved correction leaves its trail. Since `V85` it also heads a late notice's arrears for one
+day (`source = 'LATE_NOTICE'`), written only for a day with arrears to post.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | `payroll_credit.payroll_correction_id` points here (`RESTRICT`) |
+| `source` | VARCHAR(20) NOT NULL | `ATTENDANCE` (an approved change of a credited day's attendance facts) or, since `V85`, `LATE_NOTICE` (a late notice's arrears, posted by payroll) (CHECK) |
+| `attendance_approval_id` | UUID | FK → `attendance_approval`, `RESTRICT`; UNIQUE (`uq_payroll_correction_attendance_approval`): one header per approval, so an approval posted twice writes nothing the second time; required for `ATTENDANCE`, empty for `LATE_NOTICE` (CHECKs `chk_payroll_correction_attendance_shape`, `chk_payroll_correction_late_notice_shape`) |
+| `statutory_category_version_id` | UUID nullable | **`V85`, step 2a-3:** the late notice whose arrears the header posted (FK → `statutory_category_version`, `RESTRICT`); set exactly on `LATE_NOTICE`. UNIQUE (`statutory_category_version_id`, `vacancy_application_id`, `credit_date`) (`uq_payroll_correction_late_notice_day`): one arrears header per notice, assignment and day |
+| `vacancy_application_id` / `credit_date` | UUID NOT NULL / DATE NOT NULL | the assignment (FK, `RESTRICT`) and the day corrected; index `idx_payroll_correction_assignment_date` |
+| `reason` | VARCHAR(500) NOT NULL | the maker's reason, never blank (CHECK); on `LATE_NOTICE`, e.g. "Late government notice (ESIC from 01-Apr-2026): ESIC notice of 18 May" |
+| `requested_by_admin_id` / `approved_by_admin_id` | UUID nullable | FK → `admin_user`, `SET NULL`: the maker and the checker; empty on `LATE_NOTICE` |
+| `self_approved` | BOOLEAN NOT NULL | the maker approved it themselves; then both admin columns name the same admin (CHECK `chk_payroll_correction_self_approved`); always false on `LATE_NOTICE` |
+| `fingerprint` | VARCHAR(64) NOT NULL | a SHA-256 of what the approver reviewed, as 64 lower-case hex digits (CHECK) |
+| `change_summary` | VARCHAR(500) nullable | **`V84`, step 2a-2:** what changed, in words (AS-61), e.g. "Check-out 17:00 → 18:00; overtime 0 → 60 min"; NULL on the headers step 2a-1 posted; on `LATE_NOTICE`, e.g. "Arrears: Employee ESIC 0.75% → 1.00% from 01-Apr-2026". The pay slip and the corrections list show it |
+| audit columns + `version` | | |
+
 #### `payroll_anomaly`
 
 | Column | Type | Notes |
@@ -1623,13 +2310,31 @@ credit, never worked out again; the payslip and the earning calendar read it.
 | `id` | UUID PK | |
 | `worker_id` / `company_id` | UUID NOT NULL | FK, `RESTRICT` |
 | `payroll_credit_id` | UUID nullable | FK → `payroll_credit`, `RESTRICT` (since `V74`) — null only for `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB` (worker-level facts) |
-| `anomaly_type` | VARCHAR(20) | `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB`/`NEGATIVE_NET`/`DEDUCTION_CAPPED` |
+| `anomaly_type` | VARCHAR(30) (VARCHAR(20) before `V85`) | `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB`/`NEGATIVE_NET`/`DEDUCTION_CAPPED`; since `V83` `CORRECTION_LIMITED`/`DEDUCTION_OVER_WALL`; since `V84` `MONTH_NET_NEGATIVE`/`RELEASE_SHORTFALL`; since `V85` `ARREARS_NOT_AUTOMATIC` (21 characters, hence the wider column; no list of values in the database: a name fits the 30 characters) |
 | `detected_at` | TIMESTAMPTZ | |
 | `details` | VARCHAR(500) nullable | |
+| `period_month` | DATE nullable | **`V84`, step 2a-2:** the 1st of the payroll month a `MONTH_NET_NEGATIVE` is about; set on that type only (CHECK `chk_payroll_anomaly_period_month`) |
+| `statutory_category_version_id` | UUID nullable | **`V85`, step 2a-3:** the late notice an `ARREARS_NOT_AUTOMATIC` is about (FK → `statutory_category_version`, `RESTRICT`); set on that type only (CHECK `chk_payroll_anomaly_late_notice`) |
 | `resolved` | BOOLEAN default false | |
-| `resolved_at` / `resolved_by_admin_id` / `resolution_note` | nullable, both-set-or-both-null with `resolved` | |
+| `resolved_at` / `resolved_by_admin_id` / `resolution_note` | nullable, both-set-or-both-null with `resolved` | since `V84` a resolved `MONTH_NET_NEGATIVE` names no admin: it resolves by itself (the relaxed CHECK `chk_payroll_anomaly_resolution_consistency`) |
 | UNIQUE (`worker_id`, `anomaly_type`) WHERE unresolved and worker-level | | `uq_payroll_anomaly_open_worker_level` (`V74`): a worker-level anomaly is raised once while open |
+| UNIQUE (`worker_id`, `period_month`) WHERE unresolved and `MONTH_NET_NEGATIVE` | | `uq_payroll_anomaly_open_month_net` (`V84`): one open month-net anomaly per worker and month, the key of the raise's `ON CONFLICT` |
+| UNIQUE (`statutory_category_version_id`, `payroll_credit_id`) WHERE the notice is set | | `uq_payroll_anomaly_late_notice_credit` (`V85`): a notice raises `ARREARS_NOT_AUTOMATIC` at most once per credit, resolved or not, so the nightly pass never raises again what staff already settled |
 | audit columns | | |
+
+#### `payroll_late_notice_arrears` — where payroll stands with each late notice (`V85`, step 2a-3)
+
+One row per late notice payroll has looked at (added the first time a pass runs for it). A notice saved but not yet
+looked at has no row; the admin list shows it as `NOT_STARTED`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `statutory_category_version_id` | UUID PK | the late notice; FK → `statutory_category_version`, `RESTRICT` |
+| `status` | VARCHAR(20) NOT NULL | `PENDING` (being worked through; a pass with a failed day, or one within the settle time, leaves it here), `DONE` (every credit already made for its dates was looked at) or `NOT_AUTOMATIC` (it changes more than rates); `DONE` and `NOT_AUTOMATIC` never run again (CHECK) |
+| `not_automatic_reason` | VARCHAR(1000) nullable | why: `Not only a rate change: ` and the reasons; set exactly on `NOT_AUTOMATIC`, never blank (CHECKs) |
+| `last_run_at` / `completed_at` | TIMESTAMPTZ nullable | the last pass, and when payroll finished with the notice (set on `DONE`, empty on `PENDING`: CHECKs) |
+| `last_summary` | VARCHAR(1000) nullable | what the last pass did, e.g. "12 day(s) posted (14 credit(s)), 1 line(s) not automatic, 0 failed." |
+| audit columns + `version` | | |
 
 #### `payroll_month_close`
 
@@ -1638,11 +2343,28 @@ credit, never worked out again; the payslip and the earning calendar read it.
 | `id` | UUID PK | |
 | `company_id` | UUID NOT NULL | FK → `company`, `RESTRICT` |
 | `period_month` | DATE | always the 1st of the month |
-| `state` | VARCHAR(20) default `OPEN` | `OPEN`/`EARNINGS_CLOSED`/`FULLY_CLOSED` |
+| `state` | VARCHAR(20) default `OPEN` | `OPEN`/`EARNINGS_CLOSED`/`FULLY_CLOSED`; the screens show `EARNINGS_CLOSED` as "Released" (since step 1i) |
 | `earnings_closed_at` / `fully_closed_at` | TIMESTAMPTZ nullable | match `state` exactly |
+| `earnings_closed_by_admin_id` / `fully_closed_by_admin_id` | UUID nullable | **`V82`, step 1i:** who released / fully closed the month, FK → `admin_user`, `SET NULL`. Empty on a step that happened = the System (the nightly job's release on billing day); months closed before `V82` show System (plan §18 AR-7) |
 | `trrn` / `challan_number` / `challan_filed_at` | nullable | manually admin-entered, never computed |
 | UNIQUE (`company_id`, `period_month`) | | |
 | audit columns | | |
+
+#### `payroll_exit_release` — the release-at-exit marker (`V82`, step 1i)
+
+One row per Salary assignment whose worker has left (plan §18 AR-10, AR-11). Read and written only under payroll's
+assignment lock; only ever widened (a later date, or `ENDED`), never narrowed.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | UUID PK | |
+| `vacancy_application_id` | UUID NOT NULL | FK → `vacancy_application`, `RESTRICT`; UNIQUE (one marker per assignment, also the lookup index) |
+| `exit_kind` | VARCHAR(20) NOT NULL | `ENDED` (the assignment ended: every day is released) or `VACANCY_END_DATE` (the vacancy's end date passed: the days up to `released_through`) |
+| `released_through` | DATE nullable | the last day released for `VACANCY_END_DATE`; empty exactly when `ENDED` (CHECK) |
+| audit columns | | |
+
+`V82` wrote a marker for every Salary assignment whose worker had already left (ended, or the vacancy's end date
+before the migration day) and released their covered Pending credits.
 
 #### `worker_deduction`
 
@@ -1735,7 +2457,9 @@ payroll_credit:
   worker_statutory_total = the Employee PF + Employee ESIC lines
   fund_total = 0               ← Daily: Bonus and EL are paid with each credit (to the wallet)
   net_amount = gross − worker statutory − fund − deductions (exactly)
-  status = OPEN                ← paid trial, nothing held
+  vacancy_type = DAILY         ← since step 1i: the money state's key
+  status = RELEASED            ← Daily pay is released at once (paid trial, nothing held)
+  release_kind = AT_ONCE, released_at = the moment it was credited
 payroll_credit_earning (one line each): Basic Pay, HRA, Conveyance, Advance bonus, EL
 payroll_credit_statutory (one line each): Employee PF, Employee ESIC (worker);
   Employer EPF, EPS, EDLI, Admin Charges, Employer ESIC, Gratuity (company)
@@ -1743,28 +2467,37 @@ payroll_credit_statutory (one line each): Employee PF, Employee ESIC (worker);
 
 The exact amounts are the engine's: see the Daily ₹1,000 worked example in §4.5 for a line-by-line result. No
 overtime credit is made (the check-out was within grace, so no overtime was recorded), and no `WEEK_OFF_WORK`
-credit (5 January is a working day, not one of the vacancy's week-offs). When an admin runs the sweep on 6 January
-(`POST /api/v1/admin/payroll/credits/sweep`), it first runs the attendance close-out (nothing to record: Ramesh
-punched in), then walks `app-0001` from its day 1: 5 January already has its credit, so the walk adds nothing
-(`daysProcessed = 1`, `creditsCreated = 0`) and moves the settled mark to 5 January. Before step 1h-3 this sweep
-was what made `credit-0001`.
+credit (5 January is a working day, not one of the vacancy's week-offs). When the nightly job runs the sweep at
+01:00 on 6 January (since step 1h-4; an admin's "Retry now", `POST /api/v1/admin/payroll/credits/sweep`, does the
+same), it first runs the attendance close-out (nothing to record: Ramesh punched in), then walks `app-0001` from
+its day 1: 5 January already has its credit, so the walk adds nothing (`daysProcessed = 1`, `creditsCreated = 0`)
+and moves the settled mark to 5 January. Before step 1h-3 this sweep was what made `credit-0001`, and before step
+1h-4 an admin had to run it.
 
 **5. If the trial had been unpaid instead**: credits inside the trial window are saved `status = HELD` while the
-trial isn't passed yet. After each day credited by an event (since step 1h-3) and on each sweep run,
-`isTrialPassed` is checked again for `app-0001`: once Ramesh's worked time exceeds 4 hours, every `HELD` credit
-flips to `OPEN` in one step, into the first month that isn't fully closed. (In this story Ramesh worked almost 9
-hours on 5 January, so by the time payroll credits that day the trial is already passed and the credit is `OPEN`
-straight away.) Had the assignment finished before Ramesh passed, the `HELD` credits
-would have been `FORFEITED` when the sweep settled it.
+trial isn't passed yet. After each day credited by an event (since step 1h-3) and on each sweep run (every night
+since step 1h-4), `isTrialPassed` is checked again for `app-0001`: once Ramesh's worked time exceeds 4 hours,
+every `HELD` credit is released in one step, into the first month that isn't fully closed, and becomes `RELEASED`
+(Daily pay; a Salary worker's would become `PENDING` until the month is released, §4.10). (In this story Ramesh
+worked almost 9 hours on 5 January, so by the time payroll credits that day the trial is already passed and the
+credit is `RELEASED` straight away.) Had the assignment finished before Ramesh passed, the `HELD` credits
+would have been `FORFEITED` when a nightly sweep settled it.
 
 **6. End of month (Payroll module)**
 
-On 1 February (January has ended; since step 1h-3 an earlier call is refused with `422`) an admin calls
-`closeEarnings` for BlueOak, January 2026 → every `OPEN` credit of that company paid in January
-(`payroll_month = 2026-01-01`, including `credit-0001`) moves to `EARNINGS_CLOSED`. On the 3rd, `closeFully`
-moves everything to `PENDING_WALLET_CREDIT` — waiting for a Wallet module that doesn't exist yet to actually pay
-it out. A January day approved on 2 February still counts in January (its credit starts `EARNINGS_CLOSED`); one
-approved after the full close keeps `credit_date` in January but gets `payroll_month = 2026-02-01`.
+On 1 February (January has ended; an earlier call is refused with `422`) an admin presses "Release last month"
+(`closeEarnings`) for BlueOak, January 2026 → January becomes `EARNINGS_CLOSED` ("Released"), and every `PENDING`
+credit of that company paid in January (`payroll_month = 2026-01-01`) becomes `RELEASED` (`MONTH_RELEASE`): the pay
+of BlueOak's Salary workers. Ramesh is a Daily worker, so `credit-0001` has been `RELEASED` since his check-out and
+the release doesn't touch it. "Released" means officially credited: no Wallet module exists yet to actually pay it
+out. A January day approved on 2 February still counts in January (its credit starts `RELEASED`). Had nobody
+pressed the button, the nightly job would have released January at 01:00 on 5 February (Billing day, default the
+5th; since step 1i). At 01:00 on 5 February the nightly job also approves, as `SYSTEM_APPROVED`, every attendance
+request still pending about January or earlier (§3.3); those days still count in January and start `RELEASED`.
+From 5 February (billing day; before it the full close is refused) the admin can `closeFully` January, which moves
+no credit. A January day approved after that keeps `credit_date` in January but gets `payroll_month = 2026-02-01`
+(a Salary worker's credit is `PENDING` there until February is released). No job fully closes a month: that is
+always the admin's action.
 
 **7. If Ramesh later quits or is removed** (Vacancy module, `removeWorker`): `app-0001.assignment_ended_at`
 gets set, `vacancy.headcount_filled` drops back to 0, and — since `vac-0001.auto_refill_enabled = true` and
@@ -1772,11 +2505,15 @@ there's still plenty of runway before `end_date` — a `vacancy_refill_signal` r
 visible to an admin to manually assign a replacement. If Ramesh is checked in at that moment, attendance flags
 that open day as a forgotten check-out once the removal commits, pre-filled at the removal time (or the shift end,
 if that came first), for an approver to confirm (§3.3). Payroll keeps going for the days Ramesh was employed: each
-final day is still credited by its event, and the next sweeps credit whatever is left of `app-0001` up to the
+final day is still credited by its event, and the nightly sweeps credit whatever is left of `app-0001` up to the
 leaving day (the removal day if Ramesh has an attendance row that day, else the day before), then stamp
 `app-0001.payroll_settled_at` and stop visiting it; from then on a manual entry for any of its days is refused
 (step 1h-3). The same happens at the
-vacancy's end date (30 June) if Ramesh stays to the end.
+vacancy's end date (30 June) if Ramesh stays to the end. Had Ramesh been a Salary worker, his `PENDING` pay of
+`app-0001` would be released at once when the removal commits (the `attendance.release-pay-at-exit` listener;
+`release_kind = EXIT`), the nightly walk does the same if that was missed, and the days credited after it start
+`RELEASED` too; at the vacancy's end date the walk releases the pay up to that date (since step 1i, §4.10). As a
+Daily worker his pay was already `RELEASED`.
 
 This is the whole loop: **Vacancy decides the deal → Attendance records the facts → Payroll turns facts into
 money**, and endings/removals in either Vacancy or Attendance always flow back through the same
@@ -1813,47 +2550,175 @@ confirmation — collected here in one place since you asked to be told about an
    per-company scoping check yet.
 4. **No worker-discovery/matching/notification engine** — `vacancy_refill_signal` only *detects and exposes*
    the need for a replacement; nothing searches for or contacts candidate workers automatically.
-5. **No scheduled jobs are wired up yet** for: the payroll credit sweep (which since step 1f runs the
-   attendance close-out of missed days as its first step; since step 1h-3 worked days are credited by events
-   without it, but absences, Salary week-offs, trial forfeits and settling still wait for it, and a failed day
-   credit waits for it or for a restart, which resends the failed event), the leave silent-approval sweep,
-   month-close, or
-   flagging forgotten check-outs (since step 1h-2 a late check-out, the next check-in or the admin's action flags
-   one, and since the AO follow-up an assignment's ending does too) — all of these are currently **callable on
-   demand only** (e.g. by an admin action or a future cron). The plan's step 1h-4 adds the background jobs
-   (hourly forgotten check-outs, nightly close-out and credits, billing-day system approvals —
-   `docs/payroll-redesign-plan.md` §18 AJ-18); how they run in Azure is still an infrastructure decision for you.
+5. **Background jobs: built in step 1h-4; month close stays manual.** The hourly forgotten check-outs, the
+   nightly job (silent leave approval, billing-day system approvals, the payroll sweep with its close-out) and
+   the outbox retries every 15 minutes run by themselves (§1; `docs/payroll-redesign-plan.md` §18 AJ-13, AJ-15,
+   AJ-18, AL-5, AL-7). They run inside the backend, on one app copy at a time, so Azure needs no scheduler or
+   extra service for them; their optional settings (turning the timers off, changing their times, the outbox
+   limits) are in `HANDOVER.md`, "Background jobs". Still on demand only: **month close**, both stages (§4.10):
+   a full close can't be undone, and when to close is an operational decision. AJ-20's salary release on billing
+   day is step 1i. `POST /api/v1/admin/payroll/credits/sweep` stays as an optional "Retry now". *(Since step 1i
+   the nightly job also releases last month on billing day when nobody did, and each nightly step runs even when
+   an earlier one fails; the full close stays an admin action, allowed from billing day.)* *(Since step 2a-2 a
+   fifth nightly step re-checks the month-net anomalies, §4.9.)* *(Since step 2a-3, which runs on Azure dev
+   since 26 Dec 2026, a sixth posts late-notice arrears, §4.10.)* *(Since step 2b, built and tested 26 Dec 2026 and
+   on Azure dev since 26 Dec 2026, revision 0000085, the nightly walk also checks each Salary month's Fixed month-end adjustment, §4.4.)*
 6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
    placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
    the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
    extended, never cancelled or shortened.
-7. **`FESTIVAL_WORK` and `CORRECTION` credit types, and `CreditType.CORRECTION`'s "a correction after
-   month-close is a new credit in a later month"** are named in the schema/enum but have no wired caller yet
-   (festival work waits for the company festival calendar; corrections, the Fixed month-days adjustment and
-   EL-leave payouts from the EL fund are Phase 2).
-8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** `PENDING_WALLET_CREDIT`
-   is payroll's current terminal state — correct money is computed and ready, but nothing yet moves it into
-   a worker's wallet or bills the company.
+7. **The `FESTIVAL_WORK` credit type** is named in the schema/enum but has no wired caller yet (festival work
+   waits for the company festival calendar; EL-leave payouts from the EL fund are Phase 2). *(Through step 2a-1
+   this item also listed `CORRECTION`: since step 2a-2 an approved correction request posts `CORRECTION` credits,
+   §3.3 and §4.10. Arrears for a late statutory notice run on Azure dev since 26 Dec 2026 (step 2a-3, V85), §4.10.
+   The Fixed month-end adjustment, also listed here as Phase 2 before, is step 2b's `MONTH_END_ADJUSTMENT` credit
+   (V86, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085), §4.10.)*
+8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** Since step 1i `RELEASED`
+   is payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`): correct money is computed, released
+   and ready, but nothing yet moves it into a worker's wallet or bills the company. The future wallet must post
+   each `RELEASED` credit exactly once, keyed by the credit's id (not by `released_at` alone).
 9. **A small step 1h-2 question** (also in `docs/attendance-api.md` §7): the approvals queue has no "current
    only" filter (a decided status also lists decisions that are no longer current). Two others are settled: a
    rejected manual entry is excused by any leave application that isn't rejected, pending ones included — the
    close-out's rule (plan §18 AO-7); and a day's full decision history and edits are read with
    `GET /api/v1/admin/attendance/{attendanceId}/history` (AO-16). The 22 Dec review's five questions (plan §18
    AO-Q1 to AO-Q5) were answered on 22 Dec and built in the AO follow-up (the box at the top); for AO-Q5, an
-   entry for an assignment that ended as a day-1 no-show stays refused. Still to come: a warning when a Payroll
-   Settings change makes live vacancies' overtime unreachable (step 1h-4); a day-1 field on the application
-   response was deferred.
+   entry for an assignment that ended as a day-1 no-show stays refused. The warning when a Payroll Settings
+   change makes live vacancies' overtime unreachable was built in step 1h-4 (§4.2); a day-1 field on the
+   application response was deferred.
 10. **Assignments with no working day keep their slot.** An assignment accepted after its vacancy's last shift
     (possible before the AO follow-up's direct-assign refusal, §2.7) has no day to close (the close-out still
     visits it on every run) and is never ended, so it keeps counting in `headcount_filled`: nothing ends
     assignments at a vacancy's end yet (`VACANCY_ENDED` has no writer). Payroll credits nothing for it and settles
     it. Direct assign now refuses new ones; old development data can simply be wiped.
-11. **Step 1h-3's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AP; step 1h-4 closes the
+11. **Step 1h-3's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AP; step 1h-4 closed the
     last three): an entry racing the settling by milliseconds is still saved (its event credits the day; on an
     unpaid trial that credit stays `HELD`); a manual entry committing just after a walk read its page can be
     passed by that walk's move of the settled mark (its own event credits it, and the check before settling finds
-    it); Salary week-offs nobody worked are paid only by the sweep; a day whose background credit failed waits for
-    the sweep or a restart; and every day credited by an event leaves a completed row in `event_publication` that
-    nothing deletes yet. Also: the `credited` flag is only on attendance report rows (not on the approvals queue
-    item or the check-in/check-out answer), and a request that itself makes its day final still answers
-    `credited: false` (the credit lands moments later).
+    it); Salary week-offs nobody worked are paid only by the sweep (since step 1h-4 it runs every night); a day
+    whose background credit failed waited for the sweep or a restart (since step 1h-4 the outbox job retries it
+    every 15 minutes with a back-off, and the nightly sweep is the backstop; a restart no longer resends); and
+    every day credited by an event leaves a completed row in `event_publication` (since step 1h-4 the outbox job
+    deletes completed rows after 7 days). Also: the `credited` flag is only on attendance report rows (not on the
+    approvals queue item or the check-in/check-out answer), and a request that itself makes its day final still
+    answers `credited: false` (the credit lands moments later).
+12. **Step 1h-4's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18):
+    * A Piece Rate day whose units were never recorded stays waiting: there is no request, so billing day has
+      nothing to approve (the sweep keeps listing it in `waiting`).
+    * A request about an earlier month that is created after the current month's billing-day run waits for the
+      next billing day (with Billing day 5: a request made on 10 February about a January day is approved on 5
+      March, unless an admin decides it first).
+    * The Payroll Settings overtime warning counts neither the company's grace nor later scheduled changes of
+      either setting.
+    * Earned Leave on a leave approval (§3.4): the three conditions (one of the assignment's working days, not a
+      week-off; the worker not present that day; a whole EL day left) aren't in the spec and wait for your confirmation; and an
+      EL day drawn by an approval made in advance stays drawn even if the worker then works that day. *Your
+      answer, 24 Dec:* that is right; it stays taken unless the leave is cancelled. No leave cancellation exists
+      yet, so it always stays for now; a future cancel action should give the EL day back.
+    * An app copy killed during the nightly run holds its lease for up to 2 hours; the 02:00–06:00 timers then
+      catch the night up.
+    * A due failed event waits behind others only when more than 1,000 failed events are waiting at once: each
+      outbox run (every 15 minutes) looks for the due ones among the 1,000 oldest failed events and sends at most
+      100 (fewer while earlier retries are still running).
+    * Database pool sizing and extra `event_publication` indexes for very large volumes are deferred.
+    * A future worker "reliability score" must not count the forgotten check-outs the system flags at an
+      assignment's ending: they are the system's, not the worker's.
+    * Publishing checks overtime only against the settings in force on the day of publishing, so a vacancy
+      published after a cut-off or earliest check-in change is scheduled, but before it applies, isn't checked
+      against it. You confirmed on 24 Dec that this stays a known limit (open).
+13. **Step 1i's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AR, with your six answers of
+    24 Dec):
+    * A Salary day credited after its month was fully closed goes into the next month that isn't fully closed and
+      is Pending there until that month's release (your answer to question 1).
+    * An admin who fully closes a month on billing day before that night's 01:00 run makes the requests the night
+      approves count in the next month (Pending there).
+    * Suspending a company ends no assignment, so its workers get no release at exit; their Pending waits for the
+      monthly release until Phase 2's orderly worker release (your answer to question 6).
+    * A leaver's last days still waiting for approval are released when approved, which can be later than the Code
+      on Wages' two working days; this is on the lawyer's list with the payment deadlines (your answer to question
+      3). Billing day is limited to 2 to 7 until the lawyer answers (question 4).
+    * After an outage of more than a month, a company-month with only Daily, Hourly or Piece Rate credits can stay
+      `OPEN` (its money is already released); close fully then needs a manual Release first.
+    * Deploying `V82` breaks the V81 app version still serving during the switch (its credit and month-close
+      calls fail until the new version takes the traffic; failed day credits are retried); rolling back past `V82`
+      needs a database restore or a re-seed (`HANDOVER.md`, "Background jobs"). On Azure dev the first nightly run
+      after the deploy releases November 2026 and any older month still holding Pending pay.
+    * For credits released from `HELD` before `V82`, `released_at` is approximate (the credit's creation time);
+      months closed before `V82` show the System as who released and fully closed them.
+    * Phase 2's corrections must follow the same start rule (before the release a correction changes the Pending;
+      after it, the correction goes into the next month). *(Built this way in step 2a-1: plan §18 AS-6, AS-7;
+      §4.10.)*
+    * Month totals add per-worker amounts rounded up to the paisa, so they can differ by paise from the unrounded
+      sum of the credits.
+    * "Released" moves no money until the wallet exists: the screens must not show it as paid out.
+14. **Steps 2a-1 and 2a-2's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AS):
+    * Deductions that no longer fit after a correction lowered a day's pay are settled by hand (nothing is refunded
+      automatically), and each further correction of that day raises `DEDUCTION_OVER_WALL` again (AS-21).
+    * A day whose pay terms changed after it was paid can't be corrected (AS-29), and festival work can't be
+      corrected yet (AS-37). *(A day whose statutory rates a late notice changed can be since step 2a-3: AT-7.)*
+    * A change to the pay engine itself makes the reproduce guard refuse to correct the credits worked out before it
+      (they can't be worked out again exactly, AS-5).
+    * Negative `RELEASED` corrections ("to recover") exist before the wallet does: nothing takes the money back yet
+      (AS-10).
+    * A held original and its correction can be released into different months (AS-27).
+    * A correction paid in a later month is limited by the wage ceilings of both months: an interim rule until the CA
+      answers (AS-43; plan §17 item 36).
+    * No notification tells anyone that a correction waits, and a correction has no time limit (AS-18, AS-19); one
+      nobody decides stays pending and overdue, since billing day never approves it (AS-17).
+    * The salary sheet's day count and the ECR wages with corrections are interim rules for the CA (AS-23, AS-64).
+    * Two postings at the same moment can leave a month-net anomaly out of date until the nightly re-check (AS-62).
+    * With no other approver, a correction above ₹5,000.00 of gross change (alone, or with the day's earlier
+      self-approved corrections), or one that makes new pay payable, waits until a second approver is added (AS-55).
+    * Deploying `V84` is safe for the version still serving (it only adds), but rolling back to the `V83` image works
+      only while no correction request and no anomaly of the two new types exists (`HANDOVER.md`, "Background
+      jobs").
+15. **Step 2a-3's known limits** (`V85` runs on Azure dev since 26 Dec 2026; accepted for now,
+    `docs/payroll-redesign-plan.md` §18 AT, "Known limits of step 2a-3"):
+    * Only rate changes get arrears automatically: anything else a notice changes is settled by hand
+      (`NOT_AUTOMATIC`; plan §17 item 16), and so is every row of a credit with a row whose lines aren't plain
+      base × rate (`ARREARS_NOT_AUTOMATIC`).
+    * A rate notice stays `PENDING` until a nightly pass at least 10 minutes after its save (the settle time).
+    * A credit whose saved snapshot can't be read is flagged `ARREARS_NOT_AUTOMATIC` (logged at ERROR) and settled
+      by hand; the notice still finishes.
+    * For a `NOT_AUTOMATIC` notice or a flagged credit, later fact corrections keep pricing under the old law, so the
+      hand settlement must allow for them.
+    * A pass running longer than an hour can be started a second time by the outbox job: money stays right, the work
+      is done twice. A day in the range of a back-dated new category still can't be corrected (open point, plan §18
+      AT).
+    * Whether EPFO's ECR needs arrears in its arrear columns, and how the ESIC return shows them, is a CA question
+      (plan §17 item 37); until it is answered they count in the month they are paid.
+    * Deploying `V85` is safe for the version still serving (it only adds), but rolling back to the `V84` image works
+      only until the first arrears or `ARREARS_NOT_AUTOMATIC` exists (`HANDOVER.md`, "Deploying V85 and rolling back
+      past it").
+16. **Step 2b's known limits** (`V86`, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; accepted for now,
+    `docs/payroll-redesign-plan.md` §18 AU):
+    * The adjustment carries no PF, ESIC, Bonus or EL and isn't in the ECR/ESIC wages: an interim rule until the CA
+      answers (plan §17 item 38; a "yes, statutory applies" answer is a code step). That is why production stays on
+      Calendar, a process rule with no switch behind it; the Payroll Settings preview says so.
+    * A floor month (every working day an unpaid absence in Fixed mode) can take back all the wallet pay of the
+      month's Salary days while the statutory already withheld on them isn't given back, so the month's net goes
+      below zero and raises `MONTH_NET_NEGATIVE` (never `NEGATIVE_NET`). The detail's `floorApplied` can also say
+      true by a few millionths when the formula's own "never below 0" was the real cause.
+    * No rounding change in step 2b: all of rule P's month-end rounding is step 2c (the owner's decision of 26 Dec,
+      AU-16), so today's pay slip shows Example 4's adjustment as −₹248.13 where the plan's §6 says −₹248.14, and
+      the slip's rows can miss the gross by a paisa.
+    * A month released before the walk covers its end gets its line in the next month (the money is right, a month
+      late): a manual release between 00:00 and the walk on the 1st, a night shift ending after the walk, or a walk
+      that fails or is refused on billing day. Press "Retry now" before a manual release on the 1st or 2nd.
+    * Until step 2f a skipped festival counts as an unpaid absence, so Fixed mode cuts it at salary ÷ N.
+    * No backfill: months the walk passed before step 2b get no line unless a later check covers them (with the
+      default Calendar, none is expected).
+    * A refusal (the safety check) blocks that month's last day on the walk until it is fixed; on an event it is
+      retried by the outbox, then dead-lettered.
+    * Two assignments in one work month give two rows; on the worker's pay slip they share the month's row when they
+      share a destination.
+    * A month with no Salary day credit that isn't forfeited (a vacancy with no week-off and every day unpaid) posts
+      nothing, where the formula with N above the month's days would pay something (a CA question, plan §17 item 39).
+    * A missing Month days setting silently counts as Calendar, as before.
+    * The month's facts are read by two READ COMMITTED statements (the days, then their decisions), not one
+      snapshot: a decision written between them is caught by the next check.
+    * Stored contracts: the event's class name (`SalaryMonthChangedEvent`) and the listener id
+      `attendance.salary-month-changed` are saved in `event_publication`, so renaming either later needs a migration
+      of the stored rows.
+    * Deploying `V86` is safe for the version still serving (it only adds), but rolling back to the `V85` image works
+      only until the first adjustment exists (`HANDOVER.md`, "Deploying V86 and rolling back past it").

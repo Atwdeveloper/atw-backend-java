@@ -13,7 +13,8 @@ import java.util.UUID;
 
 /**
  * Spec §9.4 pay slip, from the credit lines (see {@link PayslipView}): one worker's month across every company, payable
- * credits only. The list entries are flat, API-safe records shared with the application layer (no entity inside).
+ * credits only, with a Corrections block (plan §18 AS-23). The list entries are flat, API-safe records shared with the
+ * application layer (no entity inside).
  */
 public record PayslipResponse(
         UUID workerId,
@@ -24,7 +25,11 @@ public record PayslipResponse(
                 + "that isn't (each line item shows its work date and payroll month).", example = "2026-12")
         YearMonth yearMonth,
         @Schema(description = "One per (component, destination), labelled with the payslip name of the newest Pay "
-                + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND.")
+                + "Structure version used this month; a Benefit paid into its fund is its own entry with goesTo = FUND "
+                + "(lineKind COMPONENT). After them, one per (month adjusted, destination) for the Fixed-mode "
+                + "month-end adjustments paid this month (step 2b): lineKind MONTH_END_ADJUSTMENT, named \"Month-end "
+                + "adjustment (Jan 2027)\" after the month it adjusts (workMonth), no payComponentId or kind, either "
+                + "sign.")
         List<EarningAmountView> earnings,
         @Schema(description = "The worker's statutory rows (e.g. Employee PF, Employee ESIC), one per statutory row.")
         List<StatutoryAmountView> workerStatutory,
@@ -41,13 +46,34 @@ public record PayslipResponse(
         BigDecimal totalToFunds,
         @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
         BigDecimal totalNet,
-        @Schema(description = "The payable credits of the month, oldest first, unrounded (6 decimals).")
+        @Schema(description = "The part of the net still Pending: Salary pay waiting for its month's release or the "
+                + "worker's exit. A month total rounded up to the paisa on its own, so with totalReleasedNet it can "
+                + "differ from totalNet by a paisa.")
+        BigDecimal totalPendingNet,
+        @Schema(description = "The part of the net Released (officially credited): Daily, Hourly and Piece Rate pay "
+                + "at once, Salary pay with its month's release or at the worker's exit. Rounded up on its own.")
+        BigDecimal totalReleasedNet,
+        @Schema(description = "Pay already released that is owed back: the net of this month's RELEASED correction "
+                + "and month-end adjustment credits that are below zero, as a positive amount; 0.00 when none. An "
+                + "adjustment counts only when some of its month's Salary day pay was released before it was (not one "
+                + "released together with the month's Salary days). It is already inside totalReleasedNet; no money "
+                + "moves until the wallet exists.", example = "0.00")
+        BigDecimal toRecover,
+        @Schema(description = "This month's correction credits (made by approved attendance corrections), one per "
+                + "credit, by work date: the corrected day, the type of the credit corrected, what changed "
+                + "(changeSummary, times in IST), the reason, the signed changes in gross, worker statutory and net "
+                + "(6 decimals), the status and toRecover. The month totals above already include them; this block "
+                + "only shows them on their own. An empty list when none.")
+        List<PayslipView.Correction> corrections,
+        @Schema(description = "The payable credits of the month (PENDING and RELEASED), oldest first, unrounded "
+                + "(6 decimals).")
         List<PayrollCreditResponse> lineItems
 ) {
     public static PayslipResponse from(PayslipView v) {
         return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.earnings(),
                 v.workerStatutory(), v.companyStatutory(), v.deductions(), v.totalGross(), v.totalWorkerStatutory(),
-                v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(),
+                v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(), v.totalPendingNet(),
+                v.totalReleasedNet(), v.toRecover(), v.corrections(),
                 v.lineItems().stream().map(PayrollCreditResponse::from).toList());
     }
 }

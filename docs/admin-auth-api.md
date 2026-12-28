@@ -133,11 +133,11 @@ Request: `{ "email": "admin@anytimework.in" }` → **always** `{ "success": true
 If the email exists, a reset link is emailed (valid 30 min).
 
 #### POST `/reset-password`
-Request: `{ "token": "<from email link>", "newPassword": "NewSecret@123" }` → `{ "success": true }`.
+Request: `{ "token": "<from email link>", "newPassword": "<new password>" }` → `{ "success": true }`.
 Resets the password and **revokes all existing sessions**. Errors: `400 VALIDATION_ERROR` (invalid/expired token or weak password; min 8 chars).
 
 #### POST `/accept-invite`
-Request: `{ "token": "<from invite email link>", "password": "NewSecret@123" }` → `{ "success": true }`.
+Request: `{ "token": "<from invite email link>", "password": "<new password>" }` → `{ "success": true }`.
 Completes a staff invite (see 3.4): sets the account's first real password (it was created with a
 random, never-disclosed one) and clears `mustChangePassword`. Distinct from `/reset-password` — uses
 a different token kind (`INVITE`, not `PASSWORD_RESET`) issued only by `POST /api/v1/admin/staff`.
@@ -155,7 +155,7 @@ effective permission codes. For a super-admin it returns `["*"]` (treat as "all 
 Use this to show/hide UI; **the server still enforces every permission**.
 
 #### POST `/change-password`
-Request: `{ "currentPassword": "...", "newPassword": "NewSecret@123" }` → `{ "success": true }`.
+Request: `{ "currentPassword": "...", "newPassword": "<new password>" }` → `{ "success": true }`.
 Revokes all sessions (the user must log in again). Errors: `400 VALIDATION_ERROR` (wrong current password / weak new password).
 
 ### 3.3 Authenticated + permission — `/api/v1/admin/permissions`

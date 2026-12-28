@@ -18,7 +18,18 @@ public record MinimumWageRateResponse(
         @Schema(description = "Date this version becomes/became effective. Rows are immutable - a correction is "
                 + "always a new row with its own effectiveFrom, never an edit of this field.", example = "2026-04-01")
         LocalDate effectiveFrom,
-        @Schema(description = "ACTIVE (currently in force) or INACTIVE (retracted, e.g. entered in error).", example = "ACTIVE")
-        ActiveStatus status
+        @Schema(description = "ACTIVE (in force from its date) or INACTIVE (switched off before its date, or replaced "
+                + "by a late government notice). A rate switched off stays off.", example = "ACTIVE")
+        ActiveStatus status,
+        @Schema(description = "True when the rate was saved as a late government notice (Super Admin, with a reason) "
+                + "for a date that had already started.", example = "false")
+        boolean lateNotice,
+        @Schema(nullable = true, description = "Why the rate was saved, e.g. the government notification's number and "
+                + "date. Always present on a late notice; absent when none was given.",
+                example = "Labour Department notification F.12(3)/2026 of 20 Mar 2027")
+        String reason,
+        @Schema(nullable = true, description = "The rate this late government notice replaced (the ACTIVE rate of the "
+                + "same state, skill category and date, now INACTIVE). Absent on every other rate.")
+        UUID replacesRateId
 ) {
 }

@@ -47,8 +47,8 @@ public class AdminPayrollReportController {
             **Permission:** `payroll.view_reports`.
 
             One ATW slip per worker per month, aggregated across EVERY company/assignment this worker had a \
-            credit under this month - not per company. Only payable credits count (OPEN, EARNINGS_CLOSED, \
-            PENDING_WALLET_CREDIT): an unpaid trial's HELD credits and FORFEITED ones are left out.
+            credit under this month - not per company. Only payable credits count (PENDING, RELEASED): an \
+            unpaid trial's HELD credits and FORFEITED ones are left out.
 
             `month` is the payroll month: the slip holds the credits paid in that month. Normally those are the \
             days worked in it; a day of an earlier month credited (approved late, or an unpaid trial released) \
@@ -60,13 +60,33 @@ public class AdminPayrollReportController {
 
             - `earnings`: one entry per (component, `goesTo`), labelled with the payslip name of the newest Pay \
             Structure version used this month; a Benefit paid into its fund (e.g. Salary Bonus, EL) is its own \
-            entry with `goesTo = FUND`.
+            entry with `goesTo = FUND`. These have `lineKind` = `COMPONENT`. After them, one entry per (month \
+            adjusted, `goesTo`) for the Fixed-mode month-end adjustments paid this month (step 2b): `lineKind` \
+            = `MONTH_END_ADJUSTMENT`, named after the month it adjusts (e.g. "Month-end adjustment (Jan 2027)"), \
+            with that month in `workMonth` (earlier than `month` when the difference was posted after that \
+            month was released), no `payComponentId` or `kind`, either sign.
             - `workerStatutory` / `companyStatutory`: one entry per statutory row (e.g. Employee PF; Employer \
             EPF, EPS, Employer ESIC, Gratuity).
             - `deductions`: one entry per worker deduction applied this month, with its payslip name and reason.
             - Totals (`totalGross`, `totalWorkerStatutory`, `totalCompanyStatutory`, `totalDeductions`, \
             `totalToFunds`, `totalNet`) and every list amount are month totals rounded up to the paisa, each on \
             its own; `lineItems` are the payable credit rows themselves (6 decimals), oldest work date first.
+            - `totalPendingNet` / `totalReleasedNet`: the net split by money state - still `PENDING` (Salary pay \
+            waiting for its month's release or the worker's exit) and `RELEASED` (officially credited). Each is \
+            rounded up on its own, so together they can differ from `totalNet` by a paisa.
+            - `corrections` (step 2a-2): one entry per correction credit paid this month (made by an approved \
+            attendance correction): `creditId`, `payrollCorrectionId`, the corrected day (`workDate`, which can \
+            be in an earlier month), `correctedCreditType` (the type of the credit corrected), `changeSummary` \
+            (what changed, times in IST), `reason`, the signed changes `grossChange`, `workerStatutoryChange` \
+            and `netChange` (6 decimals), `status` and `toRecover`. Every total and list above already includes \
+            them; this block only shows them on their own. An empty list when none.
+            - `toRecover`: pay already released that is owed back - the net of this month's `RELEASED` \
+            corrections and month-end adjustments that are below zero, as a positive amount (`0.00` when none). \
+            An adjustment counts only when some of its month's Salary day pay was released before it was (a \
+            leaver's adjustment posted after the exit, or a difference paid after its month's release); one \
+            released together with the month's Salary days was netted in that release. It is already inside `totalReleasedNet`; no money moves until the wallet exists.
+            - Month-end adjustments (step 2b) are credits paid in the month like any other: every total above \
+            includes them, and they are in `lineItems` (`creditType` = `MONTH_END_ADJUSTMENT`).
 
             **404** when the worker doesn't exist.""")
     @Parameter(name = "workerId", description = "Worker id.")
@@ -93,7 +113,19 @@ public class AdminPayrollReportController {
             `month` is the work month: the calendar lists the credits for the days worked in it, whatever month \
             they are paid in. Each row shows its `payrollMonth`: normally the same month, but a day credited \
             (approved late, or an unpaid trial released) after its month was fully closed is paid in the next \
-            month that isn't fully closed, and is on that month's pay slip, salary sheet and ECR/ESIC file.""")
+            month that isn't fully closed, and is on that month's pay slip, salary sheet and ECR/ESIC file.
+
+            A correction credit (step 2a-2, made by an approved attendance correction) is a row of its own on the \
+            day it corrects, after that day's own rows: `jobType` = `CORRECTION`, `correction` = `true`, \
+            `correctsCreditId` = the credit it corrects, signed amounts, and its `payrollMonth` (the corrected \
+            day's month, or a later one when that month was already released).
+
+            A month-end adjustment (step 2b: in Fixed Month days mode, the change to the cut for the month's \
+            unpaid absences) is a month line, not a day worked: a row of its own dated on the month's last \
+            employed day, after everything else on that date: `jobType` = `MONTH_END_ADJUSTMENT`, signed \
+            amounts, no statutory lines and no deductions, `trial` = whether it is held with the month's \
+            undecided unpaid-trial days. A later difference row of the same month is dated the same way, after \
+            the earlier ones on that date. It never adds a day to any day count.""")
     @Parameter(name = "workerId", description = "Worker id.")
     @Parameter(name = "month", description = "Work month (the days worked), `yyyy-MM`.")
     @GetMapping("/earning-calendar")
@@ -107,13 +139,27 @@ public class AdminPayrollReportController {
             **Permission:** `payroll.view_reports`.
 
             Per company, that company's days only - one row per worker (ordered by worker code), totaled across \
-            that worker's payable credits for this company+month (HELD and FORFEITED left out). Each row has \
-            the earnings per (component, `goesTo`), the statutory amounts per (statutory row, `paidBy`), and the \
-            totals; every amount is rounded up to the paisa.
+            that worker's payable credits for this company+month (`PENDING` and `RELEASED`; HELD and FORFEITED \
+            left out). Each row has the earnings per (component, `goesTo`), the statutory amounts per (statutory \
+            row, `paidBy`), and the totals, with the net split into `pendingNet` (Salary pay waiting for its \
+            month's release or the worker's exit) and `releasedNet`; every amount is rounded up to the paisa, \
+            each on its own.
 
             `month` is the payroll month: the credits paid in that month, including any day of an earlier month \
-            credited after that month was fully closed (see the pay slip). So `creditDaysCount` (distinct work \
-            dates) can exceed the days in the month; the pay slip's line items show each credit's work date.
+            credited after that month was fully closed (see the pay slip); the pay slip's line items show each \
+            credit's work date. Correction credits paid in the month are in every amount (signed), and so are the \
+            Fixed-mode month-end adjustments (step 2b, either sign): they add one earnings entry per worker, \
+            "Month-end adjustment" (`lineKind` = `MONTH_END_ADJUSTMENT`, no component), after the component \
+            entries, adding up every adjustment paid in the month whatever month it adjusts (the pay slip shows \
+            them per month).
+
+            `creditDaysCount` (step 2a-2) counts a date only when the worker has a `DAY` or `SALARY_DAY` credit \
+            for it paid in this month and that credit plus its corrections paid in this month nets above zero in \
+            gross: a day corrected to Absent drops out, a date whose only credit paid this month is extra pay \
+            (e.g. overtime approved a month late) doesn't count, and a worked week-off is one day. A correction \
+            paid in a later month never adds or removes a day here - a closed month never changes; the later \
+            month shows the money only. Days of an earlier month paid this month count too, so it can exceed the \
+            days in the month. A month-end adjustment is never a day. Interim rule, for the CA to confirm.
 
             **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")
@@ -139,7 +185,9 @@ public class AdminPayrollReportController {
 
             `month` is the payroll month: the EPF/ESIC lines of the credits paid in that month, including any day \
             of an earlier month credited after that month was fully closed (see the pay slip); a fully closed \
-            month's file never changes.
+            month's file never changes. A correction's statutory lines (step 2a-2) count in the month the \
+            correction is paid: their signed base and amount differences are added to that month's fields. A \
+            month-end adjustment (step 2b) carries no statutory lines for now, so it is never in the file.
 
             **404** when the company doesn't exist.""")
     @Parameter(name = "companyId", description = "Company id.")

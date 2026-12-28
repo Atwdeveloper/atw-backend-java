@@ -1,5 +1,9 @@
 package in.anytimework.atwbackend.payroll.statutory.application;
 
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactView;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityPeriod;
 import in.anytimework.atwbackend.payroll.statutory.domain.EligibilityRule;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -14,13 +18,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 
@@ -30,17 +39,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * {@link StatutoryService} against the real database: the V68 seeds, the queries, the saves and the unique index.
  * {@code @Transactional}: every test rolls back, so the seeds are all each test sees and nothing leaks into the
- * shared test database.
+ * shared test database. That also holds for a late notice (step 2a-3): its {@link StatutoryLateNoticeSavedEvent} is
+ * recorded here ({@code @RecordApplicationEvents}), but the save never commits, so payroll's after-commit listener never
+ * runs an arrears pass on the law the other tests share. The same goes for the change-notice events of step 2d: no
+ * company is ever emailed from here.
  */
 @SpringBootTest
 @ActiveProfiles("test")
 @Transactional
+@RecordApplicationEvents
 class StatutoryServiceIntegrationTest {
+
+    /** How the statutory texts write a date ({@code 01-Jan-2026}). */
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH);
+    /** The arrow the late-notice texts put between an old and a new rate. */
+    private static final String ARROW = "\u2192";
 
     @Autowired
     private StatutoryService service;
     @Autowired
     private Clock clock;
+    @Autowired
+    private ApplicationEvents events;
 
     private LocalDate today() {
         return LocalDate.now(clock);
@@ -88,6 +108,26 @@ class StatutoryServiceIntegrationTest {
     private static StatutorySnapshot.Row paidBy(StatutorySnapshot.Row r, PaidBy paidBy) {
         return new StatutorySnapshot.Row(r.componentId(), r.name(), paidBy, r.reportField(), r.active(),
                 r.ratePercent(), r.wageCeiling(), r.stopAtAge(), r.moveToComponentId(), r.rounding());
+    }
+
+    private static StatutorySnapshot.Row ceiling(StatutorySnapshot.Row r, String wageCeiling) {
+        return new StatutorySnapshot.Row(r.componentId(), r.name(), r.paidBy(), r.reportField(), r.active(),
+                r.ratePercent(), new BigDecimal(wageCeiling), r.stopAtAge(), r.moveToComponentId(), r.rounding());
+    }
+
+    private static StatutorySnapshot.Row reportField(StatutorySnapshot.Row r, String reportField) {
+        return new StatutorySnapshot.Row(r.componentId(), r.name(), r.paidBy(), reportField, r.active(),
+                r.ratePercent(), r.wageCeiling(), r.stopAtAge(), r.moveToComponentId(), r.rounding());
+    }
+
+    private static String date(LocalDate date) {
+        return DAY.format(date);
+    }
+
+    /** The warning when a later live version is already saved after {@code later}'s date. */
+    private static String laterChange(LocalDate later) {
+        return "A later change from " + date(later) + " is already scheduled. It was made from the older values, so "
+                + "check that it still has the right numbers.";
     }
 
     private static StatutoryProposal proposal(StatutoryVersionView basis, LocalDate date, boolean lateNotice,
@@ -308,6 +348,174 @@ class StatutoryServiceIntegrationTest {
                 .satisfies(ex -> assertThat(fields(ex)).containsExactly("effectiveFrom"));
     }
 
+    // ================================================================================================ late notice
+
+    /**
+     * A late notice that changes only a rate (step 2a-3, plan AT-9): the warning says which credits get arrears,
+     * from the notice's date to the day before the next live version, and the rate change, old to new, each rate with
+     * at least 2 decimals. It comes first, before the warning about that later version. The preview runs the same
+     * checks, so it warns exactly as the save does.
+     */
+    @Test
+    void aRateOnlyLateNotice_warnsWhichCreditsGetArrears_andThePreviewWarnsTheSame() {
+        LocalDate x = today().minusDays(10);
+        LocalDate next = x.plusDays(7);
+        StatutoryCategoryView esic = category("ESIC", x);
+        StatutoryVersionView before = esic.inForce();
+        assertThat(rowNamed(before, "Employee ESIC").ratePercent()).isEqualByComparingTo("0.75");
+        service.changeFromDate(esic.id(), proposal(before, next, true, rows(before)));
+        StatutoryProposal notice = proposal(before, x, true,
+                change(rows(before), "Employee ESIC", r -> rate(r, "1")));
+
+        StatutoryPreviewView preview = service.preview(esic.id(), notice, null);
+        StatutoryChangeResult saved = service.changeFromDate(esic.id(), notice);
+
+        assertThat(saved.warnings().get(0)).isEqualTo("Back-dated change (late government notice): credits already "
+                + "made from " + date(x) + " to " + date(next.minusDays(1)) + " get arrears for the rate change "
+                + "(Employee ESIC 0.75% " + ARROW + " 1.00%), one correction credit per credit, paid in the first "
+                + "month that isn't released. Payroll posts them right after you save and checks again every night.");
+        assertThat(saved.warnings()).contains(laterChange(next));
+        assertThat(preview.warnings()).as("the preview warns exactly as the save").isEqualTo(saved.warnings());
+    }
+
+    /** With no live version after it, a late notice's range has no end: every credit from its date. */
+    @Test
+    void aLateNoticeWithNoLaterVersion_coversEveryCreditFromItsDate() {
+        StatutoryCategoryView epf = epf();
+        LocalDate date = today().minusDays(1);
+        assertThat(service.history(epf.id())).as("no live EPF version after %s", date)
+                .noneMatch(v -> v.status() == StatutoryVersionStatus.ACTIVE && v.effectiveFrom().isAfter(date));
+
+        StatutoryChangeResult saved = service.changeFromDate(epf.id(),
+                proposal(epf.inForce(), date, true, change(rows(epf.inForce()), "EDLI", r -> rate(r, "0.75"))));
+
+        assertThat(saved.warnings()).containsExactly("Back-dated change (late government notice): credits already "
+                + "made from " + date(date) + " get arrears for the rate change (EDLI 0.50% " + ARROW + " 0.75%), one "
+                + "correction credit per credit, paid in the first month that isn't released. Payroll posts them right "
+                + "after you save and checks again every night.");
+    }
+
+    /**
+     * A late notice that changes more than a rate (here Employee PF's wage ceiling) gets no automatic arrears: the
+     * warning names what else changed and says the credits of its range are settled by hand. The preview says the
+     * same.
+     */
+    @Test
+    void aLateNoticeThatChangesAWageCeiling_warnsItIsSettledByHand_andThePreviewWarnsTheSame() {
+        LocalDate x = today().minusDays(10);
+        LocalDate next = x.plusDays(7);
+        StatutoryCategoryView epf = category("EPF", x);
+        StatutoryVersionView before = epf.inForce();
+        service.changeFromDate(epf.id(), proposal(before, next, true, rows(before)));
+        StatutoryProposal notice = proposal(before, x, true,
+                change(rows(before), "Employee PF", r -> ceiling(r, "21000")));
+
+        StatutoryPreviewView preview = service.preview(epf.id(), notice, null);
+        StatutoryChangeResult saved = service.changeFromDate(epf.id(), notice);
+
+        assertThat(saved.warnings().get(0)).isEqualTo("Back-dated change (late government notice) that isn't only a "
+                + "rate change (the wage ceiling of Employee PF changed): payroll works out no arrears for credits "
+                + "already made from " + date(x) + " to " + date(next.minusDays(1)) + ". Settle what they owe by hand "
+                + "(CA list item 16).");
+        assertThat(preview.warnings()).as("the preview warns exactly as the save").isEqualTo(saved.warnings());
+    }
+
+    /**
+     * A late notice that only renames a row and changes a report field changes no credit, and says so; a rename is
+     * still a change, so there is no "nothing changes" warning. The preview says the same.
+     */
+    @Test
+    void aLateNoticeThatOnlyRenamesARowOrChangesAReportField_changesNoCredit() {
+        LocalDate x = today().minusDays(10);
+        StatutoryCategoryView epf = category("EPF", x);
+        StatutoryVersionView before = epf.inForce();
+        List<StatutorySnapshot.Row> rows = change(change(rows(before), "EDLI", r -> named(r, "EDLI Insurance")),
+                "Admin Charges", r -> reportField(r, "ECR file: admin charges (test)"));
+        StatutoryProposal notice = proposal(before, x, true, rows);
+
+        StatutoryPreviewView preview = service.preview(epf.id(), notice, null);
+        StatutoryChangeResult saved = service.changeFromDate(epf.id(), notice);
+
+        assertThat(saved.warnings().get(0)).isEqualTo("Back-dated change (late government notice): only names or "
+                + "report fields change, so no credit already made changes.");
+        assertThat(saved.warnings()).noneMatch(w -> w.startsWith("Nothing changes"));
+        assertThat(preview.changes()).contains("Renamed: EDLI " + ARROW + " EDLI Insurance.");
+        assertThat(preview.warnings()).as("the preview warns exactly as the save").isEqualTo(saved.warnings());
+    }
+
+    /**
+     * Only saving a late notice publishes {@link StatutoryLateNoticeSavedEvent} (plan AT-5), once, naming the saved
+     * version: a change from a future date, the preview of a late notice, a new category back-dated as a late notice
+     * (it starts OFF in every Pay Structure, so no credit changes) and a late notice the checks refuse publish nothing.
+     */
+    @Test
+    void onlySavingALateNotice_publishesItsEvent_namingTheSavedVersion() {
+        StatutoryCategoryView epf = epf();
+        StatutoryVersionView current = epf.inForce();
+        LocalDate past = today().minusDays(10);
+        StatutoryProposal lateNotice = proposal(current, past, true,
+                change(rows(current), "EDLI", r -> rate(r, "0.75")));
+
+        service.changeFromDate(epf.id(), proposal(current, today().plusDays(30), false,
+                change(rows(current), "EDLI", r -> rate(r, "0.6"))));
+        service.preview(epf.id(), lateNotice, null);
+        service.createCategory(new CreateStatutoryCategoryCommand("LATE_TEST", "Late Category Test",
+                new StatutoryProposal(past, true, "State notification received late", new StatutorySnapshot(true,
+                        EligibilityRule.EVERYONE, null, EligibilityPeriod.MONTH, false,
+                        List.of(newRow("Late Test Row", PaidBy.COMPANY, "1"))))));
+        assertThat(events.stream(StatutoryLateNoticeSavedEvent.class)).as("a future change, a preview, a new category")
+                .isEmpty();
+
+        StatutoryChangeResult saved = service.changeFromDate(epf.id(), lateNotice);
+
+        assertThat(events.stream(StatutoryLateNoticeSavedEvent.class)).singleElement()
+                .extracting(StatutoryLateNoticeSavedEvent::statutoryCategoryVersionId)
+                .isEqualTo(saved.version().id());
+        assertThatThrownBy(() -> service.changeFromDate(epf.id(), proposal(current, today().plusDays(5), true,
+                rows(current))))
+                .as("a late notice for a date still ahead is refused")
+                .isInstanceOf(BusinessRuleException.class)
+                .satisfies(ex -> assertThat(fields(ex)).contains("lateNotice"));
+        assertThat(events.stream(StatutoryLateNoticeSavedEvent.class)).as("nothing more").hasSize(1);
+    }
+
+    /**
+     * Every save of a change, from a future date or as a late notice, publishes {@link PayrollChangeSavedEvent} naming
+     * the saved version, so the companies it reaches are emailed once it commits (step 2d); cancelling a change still
+     * ahead publishes {@link PayrollChangeWithdrawnEvent} naming it. A preview, a new category (it starts OFF in every
+     * Pay Structure, so it reaches no vacancy) and a refused save publish neither.
+     */
+    @Test
+    void savingAndCancellingAChange_publishTheChangeNoticeEvents() {
+        StatutoryCategoryView epf = epf();
+        StatutoryVersionView current = epf.inForce();
+        StatutoryProposal ahead = proposal(current, today().plusDays(30), false,
+                change(rows(current), "EDLI", r -> rate(r, "0.6")));
+
+        service.preview(epf.id(), ahead, null);
+        service.createCategory(new CreateStatutoryCategoryCommand("NOTICE_TEST", "Notice Category Test",
+                newCategoryVersion(today().plusDays(10), newRow("Notice Test Row", PaidBy.COMPANY, "1"))));
+        assertThatThrownBy(() -> service.changeFromDate(epf.id(), proposal(current, today(), false, rows(current))))
+                .isInstanceOf(BusinessRuleException.class);
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("a preview, a new category, a refused save")
+                .isEmpty();
+
+        StatutoryChangeResult future = service.changeFromDate(epf.id(), ahead);
+        StatutoryChangeResult late = service.changeFromDate(epf.id(), proposal(current, today().minusDays(10), true,
+                change(rows(current), "EDLI", r -> rate(r, "0.75"))));
+
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).containsExactly(
+                new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, future.version().id()),
+                new PayrollChangeSavedEvent(ChangeSourceKind.STATUTORY_VERSION, late.version().id()));
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).isEmpty();
+
+        service.cancelFutureVersion(epf.id(), future.version().id());
+
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).containsExactly(
+                new PayrollChangeWithdrawnEvent(ChangeSourceKind.STATUTORY_VERSION, future.version().id()));
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("nothing more").hasSize(2);
+    }
+
     // ================================================================================================ cancel
 
     @Test
@@ -441,6 +649,53 @@ class StatutoryServiceIntegrationTest {
         assertThat(preview.sample().companyCostAfter()).isEqualByComparingTo("1250");
         assertThat(preview.sample().workerDeductionAfter()).isEqualByComparingTo("1200");
         assertThat(service.history(epf.id())).hasSize(versionsBefore);
+    }
+
+    /**
+     * The preview also says who and what the change touches (step 2d): the running vacancies with EPF switched on from
+     * its date, counted; the companies are emailed when it is saved; last month's money, where only EDLI changes, so
+     * the workers' deductions don't move and the companies' cost can only rise; and for a late notice the credits
+     * already made from its date to today (a change from a future date has none yet). Credits made by this test's own
+     * data are checked in {@code ChangeImpactServiceIntegrationTest}.
+     */
+    @Test
+    void thePreview_saysWhoAndWhatTheChangeTouches() {
+        StatutoryCategoryView epf = epf();
+        StatutoryVersionView current = epf.inForce();
+        LocalDate future = today().plusDays(30);
+        LocalDate past = today().minusDays(10);
+
+        ChangeImpactView ahead = service.preview(epf.id(), proposal(current, future, false,
+                change(rows(current), "EDLI", r -> rate(r, "0.6"))), null).impact();
+        ChangeImpactView late = service.preview(epf.id(), proposal(current, past, true,
+                change(rows(current), "EDLI", r -> rate(r, "0.75"))), null).impact();
+
+        assertThat(ahead.countedOn()).isEqualTo(future);
+        assertThat(ahead.scope()).isEqualTo("Running vacancies whose Pay Structure and designation have EPF switched"
+                + " on");
+        assertThat(ahead.companiesNotified()).isTrue();
+        assertThat(ahead.companies()).isLessThanOrEqualTo(ahead.vacancies());
+        assertThat(ahead.topCompanies()).hasSizeLessThanOrEqualTo(10);
+        assertThat(ahead.minimumWageMoney()).isNull();
+        assertThat(ahead.alreadyCredited()).as("a change from a future date").isNull();
+        assertThat(ahead.statutoryMoney()).satisfies(money -> {
+            YearMonth lastMonth = YearMonth.now(clock).minusMonths(1);
+            assertThat(money.basedOn()).isEqualTo(lastMonth);
+            assertThat(money.from()).isEqualTo(lastMonth.atDay(1));
+            assertThat(money.to()).isEqualTo(lastMonth.atEndOfMonth());
+            assertThat(money.workerDeductionChange()).isEqualByComparingTo("0");
+            assertThat(money.companyCostChange()).isGreaterThanOrEqualTo(BigDecimal.ZERO);
+            assertThat(money.notEstimated()).isEmpty();
+        });
+        assertThat(ahead.notes()).hasSize(2);
+
+        assertThat(late.countedOn()).isEqualTo(past);
+        assertThat(late.alreadyCredited()).isNotNull().satisfies(credited -> {
+            assertThat(credited.from()).isEqualTo(past);
+            assertThat(credited.to()).isEqualTo(today());
+            assertThat(credited.text()).contains(" already made for ")
+                    .contains(", from " + date(past) + " to " + date(today()) + ", ");
+        });
     }
 
     @Test

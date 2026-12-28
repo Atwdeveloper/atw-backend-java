@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -23,7 +24,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Pure unit tests (no Spring context, no database) for {@link DayPayStatus}, the one finality rule the trial clock, the
  * day-final event, the payroll walk and the crediting routine share (payroll redesign step 1h-3, plan §18 AJ-10, AL-3,
- * AO-1, AP-3). The rows and decisions are real entities.
+ * AO-1, AP-3), and a pending correction request that holds nothing (step 2a-2, AS-57). The rows and decisions are
+ * real entities.
  *
  * <p>Tuesday 1 December 2026 is a working day; Sunday 6 December 2026 is the week-off. Each punched day runs from 09:00
  * to 18:00 IST.</p>
@@ -93,6 +95,13 @@ class DayPayStatusTest {
                     ist(day.getAttendanceDate(), 18), REQUESTED_AT);
             case OVERTIME -> AttendanceApproval.overtime(day.getId(), 120, null, REQUESTED_AT);
             case UNITS -> AttendanceApproval.units(day.getId(), new BigDecimal("40"), maker, REQUESTED_AT);
+            case CORRECTION -> AttendanceApproval.correction(day.getId(), maker,
+                    new CorrectionFacts(null, ist(day.getAttendanceDate(), 9), ist(day.getAttendanceDate(), 19), null,
+                            null, false),
+                    CorrectionFacts.prior(day.getStatus(), day.getCheckInAt(), day.getCheckOutAt(),
+                            day.getUnitsCompleted(), day.getOvertimeMinutes()),
+                    "The worker was at work until 19:00.", "ab".repeat(32), BigDecimal.TEN, BigDecimal.TEN,
+                    REQUESTED_AT);
             default -> AttendanceApproval.request(day.getId(), subject, null, REQUESTED_AT);
         };
     }
@@ -267,6 +276,34 @@ class DayPayStatusTest {
 
         assertThat(DayPayStatus.of(weekOff, List.of(pending(weekOff, ApprovalSubject.UNITS)), false, true))
                 .isEqualTo(waiting(WaitingReason.APPROVAL_PENDING));
+    }
+
+    // ---- a correction request (payroll redesign step 2a-2, plan §18 AS-57) ---------------------------------------
+
+    /** A pending correction is treated as nothing: the day it corrects is credited the same with or without it. */
+    @Test
+    void aPendingCorrection_holdsNothing_onAWorkedDay() {
+        Attendance day = checkedOut(TUESDAY);
+
+        assertThat(DayPayStatus.of(day, List.of(pending(day, ApprovalSubject.CORRECTION)), false, false))
+                .isEqualTo(CREDITABLE);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = AttendanceStatus.class, names = {"ABSENT_EXCUSED", "ABSENT_UNEXCUSED", "ON_LEAVE_PAID"})
+    void aPendingCorrection_holdsNothing_onAnAbsenceOrALeaveDay(AttendanceStatus absence) {
+        Attendance day = withoutPunch(absence);
+
+        assertThat(DayPayStatus.of(day, List.of(pending(day, ApprovalSubject.CORRECTION)), false, true))
+                .isEqualTo(PAYS_NOTHING);
+    }
+
+    @Test
+    void aPendingCorrection_holdsNothing_onAnUnworkedWeekOff_soSalaryStillPaysTheDayOff() {
+        Attendance weekOff = unworkedWeekOff();
+
+        assertThat(DayPayStatus.of(weekOff, List.of(pending(weekOff, ApprovalSubject.CORRECTION)), false, true))
+                .isEqualTo(PAID_DAY_OFF);
     }
 
     // ---- the one rule, and the record's own guard ----------------------------------------------------------------

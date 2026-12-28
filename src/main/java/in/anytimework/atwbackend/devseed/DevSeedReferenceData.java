@@ -4,7 +4,6 @@ import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.DesignationResponse;
@@ -12,7 +11,6 @@ import in.anytimework.atwbackend.masterdata.api.admin.dto.IndustryResponse;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.SkillCategoryResponse;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.SkillService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
@@ -21,6 +19,7 @@ import in.anytimework.atwbackend.masterdata.domain.Designation;
 import in.anytimework.atwbackend.masterdata.domain.DesignationRepository;
 import in.anytimework.atwbackend.masterdata.domain.Industry;
 import in.anytimework.atwbackend.masterdata.domain.IndustryRepository;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
 import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.masterdata.domain.SkillCategory;
 import in.anytimework.atwbackend.masterdata.domain.SkillCategoryRepository;
@@ -68,7 +67,6 @@ public class DevSeedReferenceData {
     private final SkillRepository skillRepository;
     private final DesignationService designationService;
     private final DesignationRepository designationRepository;
-    private final MinimumWageRateService minimumWageRateService;
     private final MinimumWageRateRepository minimumWageRateRepository;
     private final GeographyLookupService geographyLookup;
     private final AdminUserRepository adminUsers;
@@ -78,7 +76,7 @@ public class DevSeedReferenceData {
                                 SkillCategoryService skillCategoryService, SkillCategoryRepository skillCategoryRepository,
                                 SkillService skillService, SkillRepository skillRepository,
                                 DesignationService designationService, DesignationRepository designationRepository,
-                                MinimumWageRateService minimumWageRateService, MinimumWageRateRepository minimumWageRateRepository,
+                                MinimumWageRateRepository minimumWageRateRepository,
                                 GeographyLookupService geographyLookup,
                                 AdminUserRepository adminUsers, PasswordEncoder passwordEncoder) {
         this.industryService = industryService;
@@ -89,7 +87,6 @@ public class DevSeedReferenceData {
         this.skillRepository = skillRepository;
         this.designationService = designationService;
         this.designationRepository = designationRepository;
-        this.minimumWageRateService = minimumWageRateService;
         this.minimumWageRateRepository = minimumWageRateRepository;
         this.geographyLookup = geographyLookup;
         this.adminUsers = adminUsers;
@@ -249,6 +246,8 @@ public class DevSeedReferenceData {
                 stateId, skillCategoryId, effectiveFrom, ActiveStatus.ACTIVE)) {
             return;
         }
-        minimumWageRateService.create(new CreateMinimumWageRateRequest(stateId, skillCategoryId, minDailyRate, effectiveFrom));
+        // Straight through the repository: the admin service takes future dates only (AS-34), and this
+        // seed rate starts on a past date on purpose (see seedMinimumWageRates). No change notice is sent.
+        minimumWageRateRepository.save(new MinimumWageRate(stateId, skillCategoryId, minDailyRate, effectiveFrom));
     }
 }

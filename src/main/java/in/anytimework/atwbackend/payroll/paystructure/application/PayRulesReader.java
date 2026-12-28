@@ -21,18 +21,24 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.VacancyPayStructure
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryCategoryView;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRowView;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryService;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryVersionReader;
+import in.anytimework.atwbackend.payroll.statutory.application.StatutoryVersionView;
 import in.anytimework.atwbackend.shared.api.ApiError;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -56,12 +62,13 @@ public class PayRulesReader {
     private final DesignationLookupService designations;
     private final CompanyLookupService companies;
     private final MinimumWageRateLookupService minimumWages;
+    private final StatutoryVersionReader versionReader;
 
     public PayRulesReader(PayStructureVersionRepository versions, PayStructureLoader loader,
                           StatutoryService statutoryService, DesignationStatutoryLookup designationSwitches,
                           VacancyPayStructureRepository periods, VacancyPayComponentValueRepository periodValues,
                           DesignationLookupService designations, CompanyLookupService companies,
-                          MinimumWageRateLookupService minimumWages) {
+                          MinimumWageRateLookupService minimumWages, StatutoryVersionReader versionReader) {
         this.versions = versions;
         this.loader = loader;
         this.statutoryService = statutoryService;
@@ -71,6 +78,7 @@ public class PayRulesReader {
         this.designations = designations;
         this.companies = companies;
         this.minimumWages = minimumWages;
+        this.versionReader = versionReader;
     }
 
     /**
@@ -109,7 +117,68 @@ public class PayRulesReader {
     public PreparedLaw law(PayStructureSpec spec, UUID designationId, LocalDate date) {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(date, "date");
-        List<StatutoryCategoryView> categories = statutoryService.listCategories(date);
+        return prepare(spec, designationId, date, statutoryService.listCategories(date));
+    }
+
+    /**
+     * The statutory law on {@code date} for {@code spec} as the given category versions make it (payroll redesign step
+     * 2a-3, plan §18 AT-7): like {@link #law}, with each given version in place of its category's version in force on
+     * the date, and the designation's switches still as on the date. A correction re-runs a day under the versions it
+     * was paid under and prices the corrected facts under the versions it was last priced under; a late government
+     * notice may have replaced either in the date's law since.
+     *
+     * @param versionIds the category versions, at most one per category: exactly the versions that should apply
+     * @return the law; empty when the categories that apply under these versions (active in the version, switched on in
+     *         {@code spec} and for the designation) aren't exactly the given versions' categories (a category started or
+     *         stopped applying since), a version doesn't exist, or two are of one category
+     */
+    public Optional<PreparedLaw> lawOfVersions(PayStructureSpec spec, UUID designationId, LocalDate date,
+                                               Collection<UUID> versionIds) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(date, "date");
+        Objects.requireNonNull(versionIds, "versionIds");
+        Set<UUID> wanted = Set.copyOf(versionIds);
+        List<StatutoryCategoryView> onDate = statutoryService.listCategories(date);
+        // The given version of each category: the one in force on the date when it is given, else read by its id.
+        Map<UUID, StatutoryVersionView> givenByCategory = new HashMap<>();
+        Set<UUID> inForceGiven = new HashSet<>();
+        for (StatutoryCategoryView c : onDate) {
+            if (c.inForce() != null && wanted.contains(c.inForce().id())) {
+                givenByCategory.put(c.id(), c.inForce());
+                inForceGiven.add(c.inForce().id());
+            }
+        }
+        for (UUID versionId : wanted) {
+            if (inForceGiven.contains(versionId)) {
+                continue;
+            }
+            Optional<StatutoryVersionReader.LateNotice> version = versionReader.version(versionId);
+            if (version.isEmpty()
+                    || givenByCategory.putIfAbsent(version.get().categoryId(), version.get().version()) != null) {
+                return Optional.empty();
+            }
+        }
+        List<StatutoryCategoryView> categories = onDate.stream()
+                .map(c -> {
+                    StatutoryVersionView given = givenByCategory.get(c.id());
+                    boolean asOnDate = given == null || (c.inForce() != null && given.id().equals(c.inForce().id()));
+                    return asOnDate ? c : new StatutoryCategoryView(c.id(), c.code(), c.name(), c.displayOrder(),
+                            given, c.upcoming());
+                })
+                .toList();
+        PreparedLaw law = prepare(spec, designationId, date, categories);
+        Set<UUID> applying = new HashSet<>();
+        law.versionsUsed().forEach(v -> applying.add(v.versionId()));
+        return applying.equals(wanted) ? Optional.of(law) : Optional.empty();
+    }
+
+    /**
+     * The law the engine gets from these categories, each with the version to use as its {@code inForce}: the
+     * designation's switches on the date on top, each row's rate id, and the versions that apply. {@link #law} and
+     * {@link #lawOfVersions} share it, so both build a law exactly alike.
+     */
+    private PreparedLaw prepare(PayStructureSpec spec, UUID designationId, LocalDate date,
+                                List<StatutoryCategoryView> categories) {
         DesignationStatutorySwitches switches = designationSwitches.switchesOn(designationId, date);
         EnginePreparation prepared = PayStructureRules.prepareForEngine(spec);
         PayStructureSpec forEngine = withDesignationSwitches(prepared.sanitizedSpec(), categories, switches);

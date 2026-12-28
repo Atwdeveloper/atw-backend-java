@@ -21,13 +21,13 @@ import in.anytimework.atwbackend.kyc.application.dto.AadhaarOtpChallengeDto;
 import in.anytimework.atwbackend.kyc.application.dto.AadhaarVerificationResultDto;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateDesignationRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateIndustryRequest;
-import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateMinimumWageRateRequest;
 import in.anytimework.atwbackend.masterdata.api.admin.dto.CreateSkillCategoryRequest;
 import in.anytimework.atwbackend.masterdata.application.DesignationService;
 import in.anytimework.atwbackend.masterdata.application.IndustryService;
-import in.anytimework.atwbackend.masterdata.application.MinimumWageRateService;
 import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
+import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
 import in.anytimework.atwbackend.vacancy.api.admin.AdminVacancyApplicationController;
 import in.anytimework.atwbackend.vacancy.api.admin.AdminVacancyController;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.CreateVacancyRequest;
@@ -88,8 +88,9 @@ import static org.awaitility.Awaitility.await;
  * {@code AdminAttendanceApprovalControllerIntegrationTest}'s forgotten check-out tests. The open day is seeded with
  * plain SQL, since no check-in can be made in the test profile (no face to match - see
  * {@code AdminAttendanceControllerIntegrationTest}). Afterwards the test deletes only its own rows: the day (its
- * decision goes with it) and the event's publication, once the listener is done with it. The rest of the fixture
- * stays, like every other integration test's.</p>
+ * decision goes with it) and the event's publications, once the listeners are done with them. The rest of the fixture
+ * stays, like every other integration test's (the assignment's exit marker too: since payroll redesign step 1i the
+ * same event also releases the Salary worker's pay, see {@code ExitReleaseIntegrationTest}).</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -117,7 +118,7 @@ class VacancyAssignmentEndedFlowIntegrationTest {
     @Autowired
     private SkillCategoryService skillCategoryService;
     @Autowired
-    private MinimumWageRateService minimumWageRateService;
+    private MinimumWageRateRepository minimumWageRateRepository;
     @Autowired
     private GeographyLookupService geography;
     @Autowired
@@ -198,7 +199,7 @@ class VacancyAssignmentEndedFlowIntegrationTest {
                     .filter(s -> !geography.listCities(s.id()).isEmpty())
                     .findFirst().orElseThrow(() -> new IllegalStateException("Need a seeded state with at least one city"));
             UUID cityId = geography.listCities(stateCity.id()).get(0).id();
-            minimumWageRateService.create(new CreateMinimumWageRateRequest(stateCity.id(), skillCategoryId,
+            minimumWageRateRepository.saveAndFlush(new MinimumWageRate(stateCity.id(), skillCategoryId,
                     new BigDecimal("650.00"), LocalDate.of(2020, 1, 1)));
 
             CompanyAddressRequest address = new CompanyAddressRequest(CompanyAddressType.REGISTERED_OFFICE, true,
@@ -229,7 +230,10 @@ class VacancyAssignmentEndedFlowIntegrationTest {
         });
     }
 
-    /** How many publications of the ended event of this assignment are completed ({@code true}), or not yet. */
+    /**
+     * How many publications of the ended event of this assignment are completed ({@code true}), or not yet: one per
+     * listener (this open-day flagging, and the Salary pay's release at exit, payroll redesign step 1i).
+     */
     private int publications(UUID vacancyApplicationId, boolean completed) {
         return jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE event_type = ? "
                         + "AND serialized_event LIKE ? AND (completion_date IS NOT NULL) = ?",
@@ -242,7 +246,7 @@ class VacancyAssignmentEndedFlowIntegrationTest {
             return;
         }
         try {
-            // The listener finishes with this test's event first, so it never works on rows being deleted.
+            // The listeners finish with this test's event first, so they never work on rows being deleted.
             await().atMost(Duration.ofSeconds(10)).until(() -> publications(endedAssignmentId, false) == 0);
             // And the day-credit listener with any day of this assignment made final (plan §18 AP-4). The flagged day
             // waits for its decision, so it is never final here and nothing is credited, but a change that left a day
@@ -299,8 +303,10 @@ class VacancyAssignmentEndedFlowIntegrationTest {
         assertThat(decision.getStatus()).isEqualTo(ApprovalStatus.PENDING);
         assertThat(decision.getRequestedByAdminId()).isNull();
         assertThat(approvalRepository.findByAttendanceIdOrderByCreatedAtAsc(dayId)).hasSize(1);
-        // The publication is marked completed, so a restart doesn't deliver the event again.
+        // Both listeners' publications are marked completed (this flagging, and the release of the Salary pay at the
+        // exit), so a restart doesn't deliver the event again.
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertThat(publications(fixture.vacancyApplicationId(), true)).isEqualTo(1));
+                assertThat(publications(fixture.vacancyApplicationId(), true)).isEqualTo(2));
+        assertThat(publications(fixture.vacancyApplicationId(), false)).isZero();
     }
 }

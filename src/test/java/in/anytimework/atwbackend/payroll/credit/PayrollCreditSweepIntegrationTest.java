@@ -72,6 +72,11 @@ import static org.assertj.core.api.Assertions.within;
  * unbroken run of settled days it began with (AP-8, AP-5). The attendance rows and decisions here are inserted with
  * plain SQL, which publishes no event, so the walk is the only path that credits these days and its counts are exact.
  * A credit is paid in its work month while the company hasn't fully closed it (AP-2): {@code payrollMonth}.</p>
+ *
+ * <p><b>Money states (step 1i).</b> Daily and Hourly pay is RELEASED as soon as it is credited (AT_ONCE). Every Salary
+ * vacancy here ended on a date that has passed, so the walk first records the worker's exit through that date
+ * ({@code payroll_exit_release}) and releases what was Pending (plan §18 AJ-21), and the days it then credits start
+ * RELEASED at the exit (EXIT) instead of PENDING.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -135,7 +140,9 @@ class PayrollCreditSweepIntegrationTest {
      * Scenario 1 (spec Example 4, the week-off fix): a Salary worker present on every working day of October gets one
      * SALARY_DAY credit for each of the 31 calendar days - the four Sundays as paid days off with no attendance row -
      * and the 31 credits add up to exactly the month: the pay-rate share is the salary to the paisa, and every total
-     * equals the engine's Salary month quote. A second sweep adds nothing.
+     * equals the engine's Salary month quote. The vacancy ended on 31 Oct, a date that has passed, so the walk records
+     * the exit through it before crediting and every credit starts RELEASED at the exit (step 1i). A second sweep adds
+     * nothing.
      */
     @Test
     void aSalaryOctoberIsPaidEveryCalendarDayAndAddsUpToTheSalaryAndTheMonthsQuote() {
@@ -157,7 +164,13 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(credits).extracting(CreditRow::date).doesNotHaveDuplicates()
                 .allSatisfy(date -> assertThat(date.getMonthValue()).isEqualTo(10));
         assertThat(credits).extracting(CreditRow::type).containsOnly("SALARY_DAY");
-        assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
+        assertThat(credits).extracting(CreditRow::vacancyType).containsOnly("SALARY");
+        assertThat(credits).extracting(CreditRow::status).as("released at the exit, never Pending")
+                .containsOnly("RELEASED");
+        assertThat(credits).extracting(CreditRow::releaseKind).containsOnly("EXIT");
+        assertThat(credits).allSatisfy(c -> assertThat(c.releasedAt()).isNotNull());
+        assertThat(fx.exitMarker(a.applicationId())).as("the exit recorded through the vacancy's end date")
+                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", OCT_31));
         assertThat(credits).extracting(CreditRow::trial).containsOnly(false);
         assertThat(credits).extracting(CreditRow::payrollMonth)
                 .as("paid in the work month: the company hasn't closed October (plan §18 AP-2)").containsOnly(OCT_1);
@@ -224,7 +237,9 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(typesByDay.get(OCT_1)).containsExactly("DAY");
         assertThat(typesByDay.get(OCT_2)).containsExactlyInAnyOrder("DAY", "OVERTIME");
         assertThat(typesByDay.get(OCT_4)).containsExactlyInAnyOrder("DAY", "WEEK_OFF_WORK");
-        assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
+        assertThat(credits).extracting(CreditRow::status).as("Daily pay").containsOnly("RELEASED");
+        assertThat(credits).extracting(CreditRow::releaseKind).containsOnly("AT_ONCE");
+        assertThat(fx.exitMarker(a.applicationId())).as("only Salary pay waits for an exit").isEmpty();
         assertThat(credits).extracting(CreditRow::trial).containsOnly(false);
 
         CreditRow day = only(credits, OCT_1, "DAY");
@@ -307,9 +322,10 @@ class PayrollCreditSweepIntegrationTest {
 
     /**
      * Scenario 4 (spec Example 11, first half): while an unpaid trial is not passed, the day's credit is saved HELD and
-     * adds nothing to the month's running totals; once enough time is worked, the next sweep releases it (OPEN) before
-     * crediting the new day, and the running total grows by both days. While it is HELD its day is credited all the
-     * same (plan §18 AP-6, review TEST-1): payroll answers attendance's credited-day lock for a credit in any status.
+     * adds nothing to the month's running totals; once enough time is worked, the next sweep releases it (RELEASED at
+     * once: Daily pay) before crediting the new day, and the running total grows by both days. While it is HELD its day
+     * is credited all the same (plan §18 AP-6, review TEST-1): payroll answers attendance's credited-day lock for a
+     * credit in any status.
      */
     @Test
     void anUnpaidTrialHoldsTheCreditsUntilItIsPassedAndTheNextSweepReleasesThem() {
@@ -343,7 +359,8 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(second.waiting().date()).isEqualTo(OCT_3);
         List<CreditRow> credits = fx.credits(a.applicationId());
         assertThat(credits).extracting(CreditRow::date).containsExactly(OCT_1, OCT_2);
-        assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
+        assertThat(credits).extracting(CreditRow::status).containsOnly("RELEASED");
+        assertThat(credits).extracting(CreditRow::releaseKind).containsOnly("AT_ONCE");
         assertThat(credits).extracting(CreditRow::trial).containsExactly(true, false);
         BigDecimal employeePf = money(fx.cappedStatutoryTotal(worker, OCT_1, OCT_31));
         assertThat(employeePf).as("both days' Employee PF").isPositive();
@@ -393,6 +410,9 @@ class PayrollCreditSweepIntegrationTest {
      * Scenario 6: an assignment whose vacancy reached its end date (31 Oct) is settled once every day is credited,
      * without the assignment being ended. Extending the vacancy through the real update clears the settled marker, and
      * the next sweep credits the added days (Sunday 1 Nov, a paid day off) until the first day with no attendance.
+     * Step 1i: the walk records the exit through each end date that has passed, so October's days start RELEASED at the
+     * exit; the extension's new end date (30 Nov) has passed too, so the marker moves on to it (never back) and 1 Nov
+     * starts RELEASED as well.
      */
     @Test
     void anAssignmentWhoseVacancyReachedItsEndIsSettledAndExtendingTheVacancyReopensIt() {
@@ -407,6 +427,9 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(first.waiting()).isNull();
         assertThat(first.settled()).isTrue();
         assertThat(fx.payrollSettledAt(a.applicationId())).isNotNull();
+        assertThat(fx.exitMarker(a.applicationId()))
+                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", OCT_31));
+        assertThat(fx.credits(a.applicationId())).extracting(CreditRow::releaseKind).containsOnly("EXIT");
 
         fx.extendVacancy(a.vacancyId(), NOV_30);
 
@@ -424,6 +447,10 @@ class PayrollCreditSweepIntegrationTest {
         assertThat(only(credits, NOV_1, "SALARY_DAY").attendanceId()).isNull();
         assertThat(credits).as("each credit is paid in its own work month: neither is closed (plan §18 AP-2)")
                 .allSatisfy(c -> assertThat(c.payrollMonth()).isEqualTo(c.date().withDayOfMonth(1)));
+        assertThat(fx.exitMarker(a.applicationId())).as("widened to the new end date, which has passed")
+                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", NOV_30));
+        assertThat(credits).extracting(CreditRow::status).containsOnly("RELEASED");
+        assertThat(credits).extracting(CreditRow::releaseKind).containsOnly("EXIT");
         assertThat(fx.payrollSettledAt(a.applicationId())).isNull();
     }
 
@@ -702,7 +729,7 @@ class PayrollCreditSweepIntegrationTest {
         List<CreditRow> credits = fx.credits(a.applicationId());
         assertThat(credits).extracting(CreditRow::date).containsExactly(OCT_1, OCT_2, OCT_3, OCT_5, OCT_6);
         assertThat(credits).extracting(CreditRow::type).containsOnly("DAY");
-        assertThat(credits).extracting(CreditRow::status).containsOnly("OPEN");
+        assertThat(credits).extracting(CreditRow::status).containsOnly("RELEASED");
         assertThat(settledThrough(a.applicationId())).as("every day before 7 Oct is settled").isEqualTo(OCT_6);
     }
 

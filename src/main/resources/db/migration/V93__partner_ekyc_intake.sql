@@ -1,5 +1,5 @@
 -- =============================================================================
--- V83 - Partner module, slice 2b: two ways to add a partner.
+-- V93 - Partner module, slice 2b: two ways to add a partner.
 --
 -- Like a worker, a partner can now be added in two ways from the admin panel:
 --   A. Aadhaar e-KYC: an SMS OTP proves the mobile number, an Aadhaar OTP (through the kyc module's
@@ -19,7 +19,7 @@
 -- permanent data is copied into partner/partner_kyc at registration; the staged personal data is then wiped.
 --
 -- DATE OF BIRTH and GENDER are NOT NULL: this migration needs an empty partner table. That holds in every
--- shared environment, because V81-V83 are deployed together; local databases that already had test partners
+-- shared environment, because V91-V93 are deployed together; local databases that already had test partners
 -- were reset by hand (2026-12-24, with the developer's approval).
 -- =============================================================================
 

@@ -15,7 +15,7 @@ import java.util.UUID;
 /**
  * One of a partner's two addresses (PERMANENT or CURRENT, at most one of each). Same shape as
  * {@code WorkerAddress}, reusing the shared {@link Address} embeddable, with one difference: a partner address
- * is always complete (line1, state, city and pincode are NOT NULL in V82), so it is created with its values
+ * is always complete (line1, state, city and pincode are NOT NULL in V92), so it is created with its values
  * instead of empty. Plain text, by the same decision as every other address table.
  */
 @Getter

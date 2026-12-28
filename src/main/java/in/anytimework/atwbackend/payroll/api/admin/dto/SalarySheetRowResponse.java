@@ -17,12 +17,20 @@ public record SalarySheetRowResponse(
         UUID workerId,
         String workerCode,
         String workerName,
-        @Schema(description = "The number of distinct work dates among the credits paid this month (a worked "
-                + "week-off's two credits are one day). Days of an earlier month paid this month (credited after that "
-                + "month's full close) count too, so it can exceed the days in the month.")
+        @Schema(description = "The days counted this month: a date counts only when the worker has a DAY or "
+                + "SALARY_DAY credit for it paid this month and that credit plus its corrections paid this month nets "
+                + "above zero in gross. A day corrected to Absent drops out; a date whose only credit paid this month "
+                + "is extra pay (e.g. overtime approved a month late) doesn't count; a worked week-off is one day. A "
+                + "correction paid in a later month never adds or removes a day here (a closed month never changes; "
+                + "the later month shows the money only). Days of an earlier month paid this month (credited after "
+                + "that month's full close) count too, so it can exceed the days in the month. A month-end adjustment "
+                + "is never a day. Interim rule, for the CA to confirm.")
         int creditDaysCount,
         BigDecimal totalGross,
-        @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used.")
+        @Schema(description = "One per (component, destination), named as on the newest Pay Structure version used "
+                + "(lineKind COMPONENT). Then, when the worker has Fixed-mode month-end adjustments paid this month "
+                + "(step 2b), one \"Month-end adjustment\" entry adding them up whatever months they adjust: lineKind "
+                + "MONTH_END_ADJUSTMENT, no payComponentId, kind or workMonth, either sign.")
         List<EarningAmountView> earnings,
         @Schema(description = "The part of the gross paid into the funds (e.g. Salary Bonus and EL).")
         BigDecimal totalToFunds,
@@ -32,11 +40,18 @@ public record SalarySheetRowResponse(
         List<SalarySheetRowView.Statutory> statutory,
         BigDecimal totalDeductions,
         @Schema(description = "To the wallet: gross − worker statutory − to funds − deductions.")
-        BigDecimal totalNet
+        BigDecimal totalNet,
+        @Schema(description = "The part of the net still Pending: Salary pay waiting for its month's release or the "
+                + "worker's exit. Rounded up to the paisa on its own, so with releasedNet it can differ from totalNet "
+                + "by a paisa.")
+        BigDecimal pendingNet,
+        @Schema(description = "The part of the net Released (officially credited). Rounded up to the paisa on its "
+                + "own.")
+        BigDecimal releasedNet
 ) {
     public static SalarySheetRowResponse from(SalarySheetRowView v) {
         return new SalarySheetRowResponse(v.workerId(), v.workerCode(), v.workerName(), v.creditDaysCount(),
                 v.totalGross(), v.earnings(), v.totalToFunds(), v.totalWorkerStatutory(), v.totalCompanyStatutory(),
-                v.statutory(), v.totalDeductions(), v.totalNet());
+                v.statutory(), v.totalDeductions(), v.totalNet(), v.pendingNet(), v.releasedNet());
     }
 }

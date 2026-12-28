@@ -13,9 +13,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>Shaped like {@code WorkerKycEventListener}: {@code @ApplicationModuleListener} runs it after the ending's
  * transaction commits, asynchronously, in its own transaction, tracked by Spring Modulith's event publication registry
- * (the {@code event_publication} table). A failure is logged and rethrown, so the publication stays incomplete and is
- * delivered again on the next restart; the flagging is safe to repeat. A day opened after this ran (a check-in or manual
- * entry racing the ending) is left to step 1h-4's hourly job.</p>
+ * (the {@code event_publication} table). A failure is logged and rethrown, so the publication is marked failed and the
+ * outbox job delivers it again (step 1h-4); the flagging is safe to repeat. A day opened after this ran (a check-in or
+ * manual entry racing the ending) is flagged by the hourly job.</p>
  */
 @Component
 class VacancyAssignmentEndedListener {
@@ -37,8 +37,8 @@ class VacancyAssignmentEndedListener {
                         event.vacancyApplicationId(), event.reason(), event.endedAt(), flagged);
             }
         } catch (RuntimeException e) {
-            log.error("Could not flag the open days of ended assignment {} ({}); the event stays incomplete and is "
-                    + "delivered again on the next restart", event.vacancyApplicationId(), event.reason(), e);
+            log.error("Could not flag the open days of ended assignment {} ({}); the event is marked failed and the "
+                    + "outbox job delivers it again", event.vacancyApplicationId(), event.reason(), e);
             throw e;
         }
     }

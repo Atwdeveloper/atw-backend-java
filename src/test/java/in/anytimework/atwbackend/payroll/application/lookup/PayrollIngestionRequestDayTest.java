@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequ
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -111,5 +112,46 @@ class PayrollIngestionRequestDayTest {
 
         assertThat(afterTheShift.anyTimeInShift()).isFalse();
         assertThat(worked(ATTENDANCE, CHECK_IN, CHECK_OUT, 1).anyTimeInShift()).isTrue();
+    }
+
+    // ---- an absence (only a correction sends one, plan §18 AS) ----------------------------------------------------
+
+    private static final String ABSENT_CARRIES_NOTHING = "An absent day has no check-in, check-out, minutes inside the"
+            + " shift, overtime or units";
+
+    @Test
+    void anAbsence_paysNothing_hasNoTimeInTheShift_andMayKeepItsRow() {
+        Day absent = Day.absent(DATE, true, ATTENDANCE);
+
+        assertThat(absent).isEqualTo(new Day(DATE, DayKind.ABSENT, true, ATTENDANCE, null, null, null, null, null,
+                false));
+        assertThat(absent.anyTimeInShift()).isFalse();
+        assertThat(absent.weekOffWorkPayable()).isFalse();
+        assertThat(Day.absent(DATE, false, null).attendanceId()).as("the row is optional").isNull();
+        assertThat(Day.absent(DATE, false, null).weekOff()).isFalse();
+    }
+
+    @Test
+    void anAbsence_carriesNoTime_noMinutes_noOvertime_andNoUnits() {
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, CHECK_IN, null, null, null, null,
+                false)).isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, null, CHECK_OUT, null, null, null,
+                false)).isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, null, null, 30, null, null, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, null, null, 0, null, null, false))
+                .as("not even zero overtime minutes")
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, null, null, null,
+                BigDecimal.ZERO, null, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, false, ATTENDANCE, null, null, null, null, 0, false))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ABSENT_CARRIES_NOTHING);
+    }
+
+    @Test
+    void anAbsentWeekOff_hasNoWeekOffWorkPay() {
+        assertThatThrownBy(() -> new Day(DATE, DayKind.ABSENT, true, null, null, null, null, null, null, true))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(ONLY_A_WORKED_WEEK_OFF);
     }
 }

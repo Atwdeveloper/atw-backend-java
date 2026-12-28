@@ -15,6 +15,7 @@ import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupSer
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayTermsService;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
@@ -1722,6 +1723,82 @@ class AttendanceServiceTest {
                 .hasMessage("No open check-in to check out of on this assignment.");
     }
 
+    /**
+     * Step 1h-4's hourly job flags a day whose check-out closed, so the day is no longer open. A late check-out for it
+     * still gets {@code CHECK_OUT_CLOSED} while the flag waits for an approver, with the same text as before the flag
+     * (review of step 1h-4), and nothing is saved or face-checked.
+     */
+    @Test
+    void checkOut_forADayTheHourlyJobFlagged_isStillRefusedWithCheckOutClosed() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        dayShiftAssignment().stub();
+        stubOpenDays(); // flagged at 22:05: no longer open
+        Attendance flagged = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        flagged.markForgottenCheckout(ist(tuesday, LocalTime.of(18, 0)));
+        when(attendances.findFirstByVacancyApplicationIdOrderByAttendanceDateDesc(vacancyApplicationId))
+                .thenReturn(Optional.of(flagged));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(flagged.getId())).thenReturn(List.of(
+                AttendanceApproval.request(flagged.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, null,
+                        ist(tuesday, LocalTime.of(22, 5)))));
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(23, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOfSatisfying(AttendanceTimeLimitException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(AttendanceTimeLimitException.CHECK_OUT_CLOSED))
+                .hasMessage("Check-out for the shift of 1 Dec 2026 closed at 22:00 on 1 Dec 2026. The day is flagged "
+                        + "as a forgotten check-out with the check-out at the shift end (18:00 on 1 Dec 2026); an "
+                        + "approver may move it earlier.");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    /**
+     * An admin may flag a day as a forgotten check-out once its shift ended, before its check-out closes. Until it
+     * closes (22:00 here) a check-out isn't told it closed - it hasn't: nothing is open, so it gets the plain refusal.
+     */
+    @Test
+    void checkOut_forADayAnAdminFlaggedBeforeItsCheckOutClosed_saysNothingIsOpen() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        dayShiftAssignment().stub();
+        stubOpenDays();
+        Attendance flagged = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        flagged.markForgottenCheckout(ist(tuesday, LocalTime.of(18, 0)));
+        when(attendances.findFirstByVacancyApplicationIdOrderByAttendanceDateDesc(vacancyApplicationId))
+                .thenReturn(Optional.of(flagged));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(flagged.getId())).thenReturn(List.of(
+                AttendanceApproval.request(flagged.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, UUID.randomUUID(),
+                        ist(tuesday, LocalTime.of(19, 0)))));
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(20, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isNotInstanceOf(AttendanceTimeLimitException.class)
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("No open check-in to check out of on this assignment.");
+        verify(attendances, never()).save(any());
+        verify(faceAuthService, never()).verify(any(), any(), any());
+    }
+
+    /** Once the flag was decided, nothing about that day is pending: a check-out is told nothing is open. */
+    @Test
+    void checkOut_afterTheFlaggedDayWasDecided_saysNothingIsOpen() {
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        dayShiftAssignment().stub();
+        stubOpenDays();
+        Attendance flagged = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        flagged.markForgottenCheckout(ist(tuesday, LocalTime.of(18, 0)));
+        AttendanceApproval decided = AttendanceApproval.request(flagged.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT,
+                null, ist(tuesday, LocalTime.of(22, 5)));
+        decided.systemApprove(ist(LocalDate.of(2027, 1, 5), LocalTime.of(1, 0)));
+        when(attendances.findFirstByVacancyApplicationIdOrderByAttendanceDateDesc(vacancyApplicationId))
+                .thenReturn(Optional.of(flagged));
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(flagged.getId())).thenReturn(List.of(decided));
+
+        assertThatThrownBy(() -> service(clockAt(LocalDate.of(2027, 1, 6), LocalTime.of(8, 0)))
+                .checkOut(vacancyApplicationId, new byte[]{1}, "image/jpeg", null, null, false, null))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("No open check-in to check out of on this assignment.");
+    }
+
     /** Inside the check-out's own transaction, the open days are locked first and the assignment is read after. */
     @Test
     void checkOut_locksTheOpenDaysBeforeReadingTheAssignment_insideItsTransaction() {
@@ -1768,20 +1845,64 @@ class AttendanceServiceTest {
         verify(approvalRepository, never()).save(any());
     }
 
-    /** A running assignment's days close at their own closing time (check-in, check-out, step 1h-4's job): none here. */
+    /**
+     * The hourly job (step 1h-4, plan §18 AJ-13): a running assignment's open day is flagged once its check-out has
+     * closed (09:00-18:00 with the 4-hour cut-off: 22:00), pre-filled at the shift end for an approver.
+     */
     @Test
-    void flagForgottenCheckouts_onARunningAssignment_flagsNothing_evenPastTheDaysClosingTime() {
+    void flagForgottenCheckouts_onARunningAssignment_flagsAnOpenDayOnceItsCheckOutHasClosed() {
         dayShiftAssignment().stub();
         LocalDate tuesday = LocalDate.of(2026, 12, 1);
         Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
         stubOpenDays(open);
+        stubSaveEchoesArgument();
+        Instant now = ist(tuesday, LocalTime.of(23, 5));
 
-        int flagged = service(clockAt(tuesday, LocalTime.of(23, 0))) // the day's check-out closed at 22:00
-                .flagForgottenCheckouts(vacancyApplicationId);
+        int flagged = service(clockAt(now)).flagForgottenCheckouts(vacancyApplicationId);
 
-        assertThat(flagged).isZero();
+        assertThat(flagged).isEqualTo(1);
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+        assertThat(open.isCheckOutPrefilled()).isTrue();
+        assertThat(open.getOvertimeMinutes()).isNull();
+        assertPendingRequest(singleSavedDecision(), open.getId(), ApprovalSubject.FORGOTTEN_CHECKOUT, now);
+        verify(payrollSettingLookup).getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, tuesday);
+        verify(payrollSettingLookup).getNumber(PayrollSettingKey.EARLIEST_CHECK_IN_HOURS, tuesday.plusDays(1));
+    }
+
+    /** The closing moment itself flags (the check-out is refused from then on); a minute before, the day stays open. */
+    @Test
+    void flagForgottenCheckouts_onARunningAssignment_flagsFromTheClosingMoment_neverBefore() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        stubSaveEchoesArgument();
+
+        assertThat(service(clockAt(tuesday, LocalTime.of(21, 59))).flagForgottenCheckouts(vacancyApplicationId))
+                .isZero();
         assertThat(open.getCheckOutAt()).isNull();
         verify(attendances, never()).save(any());
+        verify(approvalRepository, never()).save(any());
+
+        assertThat(service(clockAt(tuesday, LocalTime.of(22, 0))).flagForgottenCheckouts(vacancyApplicationId))
+                .isEqualTo(1);
+        assertThat(open.getCheckOutAt()).isEqualTo(ist(tuesday, LocalTime.of(18, 0)));
+    }
+
+    /** A setting with no value on the day: nothing is flagged and the job hears why (it logs it and goes on). */
+    @Test
+    void flagForgottenCheckouts_onARunningAssignment_withoutACutOffValue_flagsNothing_andSaysWhy() {
+        dayShiftAssignment().stub();
+        LocalDate tuesday = LocalDate.of(2026, 12, 1);
+        Attendance open = openPunch(tuesday, ist(tuesday, LocalTime.of(9, 0)));
+        stubOpenDays(open);
+        when(payrollSettingLookup.getNumber(PayrollSettingKey.FORGOTTEN_CHECKOUT_CUTOFF_HOURS, tuesday))
+                .thenThrow(new PayrollRateNotConfiguredException("No value for the forgotten check-out cut-off"));
+
+        assertThatThrownBy(() -> service(clockAt(tuesday, LocalTime.of(23, 5)))
+                .flagForgottenCheckouts(vacancyApplicationId))
+                .isInstanceOf(PayrollRateNotConfiguredException.class);
+        assertThat(open.getCheckOutAt()).isNull();
         verify(approvalRepository, never()).save(any());
     }
 

@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Spring-proxied controller bean under a {@code SecurityContext} built by the real
  * {@code JwtAuthenticationConverter}. {@code @PreAuthorize} runs before the method body, so a denied call
  * never touches the database and its id argument can be a placeholder. Creating the staff role also proves
- * V81 seeded the {@code partner.view} permission row (role creation only accepts known codes).</p>
+ * V91 seeded the {@code partner.view} permission row (role creation only accepts known codes).</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")

@@ -1,6 +1,11 @@
 package in.anytimework.atwbackend.payroll.settings.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactService;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.SettingImpactScope;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.engine.CancellationCompensation;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.engine.SalaryMonth;
@@ -19,6 +24,7 @@ import in.anytimework.atwbackend.shared.api.ApiError;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,6 +54,13 @@ import java.util.UUID;
  * <p><b>Transactions:</b> reads are read-only. Each write is one transaction that first takes the settings advisory
  * lock, so two Super Admins changing settings at once run one after the other and the cross-row checks (one live row
  * per date, the grace period's minimum ≤ default ≤ maximum on every date) stay correct. Rows are never edited.</p>
+ *
+ * <p><b>Impact and notices to companies</b> (payroll redesign step 2d): the preview also counts the running vacancies,
+ * workers and companies the change reaches ({@link ChangeImpactService#settingPreview}, by the setting's
+ * {@link SettingImpactScope}). Scheduling a change of a setting that reaches running vacancies publishes
+ * {@link PayrollChangeSavedEvent}, and cancelling one {@link PayrollChangeWithdrawnEvent}, in the same transaction;
+ * payroll's change notices email the companies after it commits. A setting of scope NONE (used only for new Pay
+ * Structures, new vacancies or internal checks) publishes nothing.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -61,8 +74,9 @@ public class PayrollSettingService {
     static final String FIRST_OF_MONTH = "This setting can change only from the 1st of a month.";
     static final String CANCELLED_MESSAGE = "Scheduled change cancelled.";
     /** Added to the Month days preview when the new value is Fixed (see {@link #fixedMonthDaysNote}). */
-    static final String FIXED_MONTH_DAYS_NOTE =
-            "Payroll pays calendar days until the Fixed month-end adjustment arrives (Phase 2).";
+    static final String FIXED_MONTH_DAYS_NOTE = "Fixed adds a month-end adjustment line to each Salary worker's month."
+            + " Until the CA confirms how statutory treats it, the line carries no PF, ESIC, Bonus or EL, so keep"
+            + " Calendar in production.";
 
     private static final Set<PayrollSettingKey> GRACE = EnumSet.of(PayrollSettingKey.GRACE_PERIOD_DEFAULT_MINUTES,
             PayrollSettingKey.GRACE_PERIOD_MIN_MINUTES, PayrollSettingKey.GRACE_PERIOD_MAX_MINUTES);
@@ -71,14 +85,22 @@ public class PayrollSettingService {
     private final PayrollSettingValues values;
     private final PayrollSettingReader reader;
     private final AdminActorLookupService adminActorLookup;
+    private final OvertimeReachWarnings overtimeReachWarnings;
+    private final ChangeImpactService impacts;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public PayrollSettingService(PayrollSettingRepository settings, PayrollSettingValues values,
-                                 PayrollSettingReader reader, AdminActorLookupService adminActorLookup, Clock clock) {
+                                 PayrollSettingReader reader, AdminActorLookupService adminActorLookup,
+                                 OvertimeReachWarnings overtimeReachWarnings, ChangeImpactService impacts,
+                                 ApplicationEventPublisher events, Clock clock) {
         this.settings = settings;
         this.values = values;
         this.reader = reader;
         this.adminActorLookup = adminActorLookup;
+        this.overtimeReachWarnings = overtimeReachWarnings;
+        this.impacts = impacts;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -106,7 +128,9 @@ public class PayrollSettingService {
 
     /**
      * The impact preview: runs the same checks as {@link #schedule} except the reason (422 with the problems), then
-     * says in plain words what changes, with a worked example where the mockup has one. Saves nothing.
+     * says in plain words what changes, with a worked example where the mockup has one, lists the warnings
+     * {@link #schedule} would give ({@link OvertimeReachWarnings}), and counts the running vacancies, workers and
+     * companies the change reaches ({@link ChangeImpactService#settingPreview}, step 2d). Saves nothing.
      */
     public PayrollSettingPreviewView preview(ScheduleSettingChangeCommand command) {
         Evaluation evaluation = evaluate(command, false);
@@ -118,28 +142,45 @@ public class PayrollSettingService {
                 + "keep the old value, and closed months never change." + example(key, evaluation, command.effectiveFrom());
         return new PayrollSettingPreviewView(key, command.effectiveFrom(),
                 evaluation.before() == null ? null : values.apiValue(evaluation.before()), before,
-                values.apiValue(evaluation.value()), after, text);
+                values.apiValue(evaluation.value()), after, text,
+                overtimeReachWarnings.warnings(key, evaluation.value(), evaluation.before(), command.effectiveFrom()),
+                impacts.settingPreview(key, evaluation.before(), evaluation.value(), command.effectiveFrom()));
     }
 
     // ================================================================================================== writes
 
-    /** "Schedule a change": a new row for {@code key} from a future date, with a reason. */
+    /**
+     * "Schedule a change": a new row for {@code key} from a future date, with a reason. Its warnings never block: a
+     * lower forgotten check-out cut-off or a higher earliest check-in that leaves published vacancies with overtime that
+     * can never be recorded is named ({@link OvertimeReachWarnings}, plan §18 AO-Q2's reverse case). When the setting
+     * reaches running vacancies ({@link SettingImpactScope#notifiesCompanies()}), it publishes
+     * {@link PayrollChangeSavedEvent} in this transaction, so their companies are emailed once it commits (step 2d).
+     */
     @Transactional
     public PayrollSettingChangeResult schedule(ScheduleSettingChangeCommand command) {
         Objects.requireNonNull(command, "command");
         settings.acquireWriteLock(WRITE_LOCK_KEY);
         Evaluation evaluation = evaluate(command, true);
+        List<String> warnings = overtimeReachWarnings.warnings(command.key(), evaluation.value(), evaluation.before(),
+                command.effectiveFrom());
         PayrollSettingValues.Columns columns = values.encode(evaluation.value());
         PayrollSetting row = new PayrollSetting(command.key(), columns.number(), columns.text(), columns.json(),
                 command.effectiveFrom(), PayText.cleanName(command.reason()));
-        settings.save(row);
+        PayrollSetting saved = settings.save(row);
+        if (SettingImpactScope.of(command.key()).notifiesCompanies()) {
+            events.publishEvent(new PayrollChangeSavedEvent(ChangeSourceKind.PAYROLL_SETTING, saved.getId()));
+        }
         String message = command.key().label() + " changes to " + PayrollSettingValues.display(command.key(),
                 evaluation.value()) + " from " + PayText.date(command.effectiveFrom())
                 + ". Until then the current value stays.";
-        return new PayrollSettingChangeResult(viewNow(command.key()), message, List.of());
+        return new PayrollSettingChangeResult(viewNow(command.key()), message, warnings);
     }
 
-    /** Cancels a change whose date is still ahead (plan §11 Settings rule 3). Kept as CANCELLED for the history. */
+    /**
+     * Cancels a change whose date is still ahead (plan §11 Settings rule 3). Kept as CANCELLED for the history. When
+     * the setting reaches running vacancies, it publishes {@link PayrollChangeWithdrawnEvent} in this transaction, so
+     * the companies told about the change hear that it is withdrawn once the cancel commits (step 2d).
+     */
     @Transactional
     public PayrollSettingChangeResult cancel(UUID id) {
         settings.acquireWriteLock(WRITE_LOCK_KEY);
@@ -162,6 +203,9 @@ public class PayrollSettingService {
                 .toList();
         row.cancel();
         settings.save(row);
+        if (SettingImpactScope.of(row.getSettingKey()).notifiesCompanies()) {
+            events.publishEvent(new PayrollChangeWithdrawnEvent(ChangeSourceKind.PAYROLL_SETTING, row.getId()));
+        }
         return new PayrollSettingChangeResult(viewNow(row.getSettingKey()), CANCELLED_MESSAGE, warnings);
     }
 
@@ -315,9 +359,10 @@ public class PayrollSettingService {
     }
 
     /**
-     * Fixed Month days is saved and shown, but payroll credits always use the calendar days for now: the month-end
-     * adjustment that applies Fixed comes in Phase 2 (plan §16; step 1f choice AI-8). So when the new value is Fixed,
-     * the preview says so instead of refusing it. Empty for Calendar.
+     * The Salary day credits always use the calendar days (plan §18 AI-8); Fixed Month days is applied by a month-end
+     * adjustment line added to each Salary worker's month (payroll redesign step 2b). For now that line carries no
+     * statutory, Bonus or EL (interim, until the CA confirms how statutory treats it), so when the new value is Fixed
+     * the preview says so, and advises keeping Calendar in production, instead of refusing it. Empty for Calendar.
      */
     private static String fixedMonthDaysNote(SettingValue value) {
         boolean fixed = value instanceof MonthDaysValue(MonthDays monthDays) && monthDays.mode() == MonthDaysMode.FIXED;
@@ -343,9 +388,11 @@ public class PayrollSettingService {
 
     // ================================================================================================== helpers
 
+    /** The live rows by key, of the keys this version knows only (rows of a key added later are never loaded). */
     private Map<PayrollSettingKey, List<PayrollSetting>> liveRowsByKey() {
         Map<PayrollSettingKey, List<PayrollSetting>> byKey = new EnumMap<>(PayrollSettingKey.class);
-        for (PayrollSetting row : settings.findByStatusOrderByEffectiveFromAsc(PayrollSettingStatus.ACTIVE)) {
+        for (PayrollSetting row : settings.findByStatusAndSettingKeyInOrderByEffectiveFromAsc(PayrollSettingStatus.ACTIVE,
+                EnumSet.allOf(PayrollSettingKey.class))) {
             byKey.computeIfAbsent(row.getSettingKey(), k -> new ArrayList<>()).add(row);
         }
         return byKey;

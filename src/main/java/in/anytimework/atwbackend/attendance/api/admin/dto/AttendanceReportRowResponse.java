@@ -38,7 +38,7 @@ public record AttendanceReportRowResponse(
         BigDecimal unitsCompleted,
         @Schema(description = "Whether this day is already credited to payroll. A credited day's attendance is locked: "
                 + "it can't be entered again or have its units recorded, and only its overtime or week-off work can "
-                + "still be decided; any other change needs a payroll correction (not available yet).")
+                + "still be decided; any other change goes through a correction request for the day.")
         boolean credited,
         @Schema(description = "The day's current decisions, oldest request first; empty when the day needs none.")
         List<AttendanceApprovalResponse> approvals

@@ -17,7 +17,7 @@ import java.util.UUID;
  * {@code GET/PUT .../address/{type}}. Setting a slot that is empty creates it; setting a filled slot replaces it.
  *
  * <p>Every address must point at a real state and a real city <em>of that state</em>. The state/city
- * foreign keys in V82 only prove each id exists on its own; "the city belongs to the state" is checked here
+ * foreign keys in V92 only prove each id exists on its own; "the city belongs to the state" is checked here
  * through masterdata's public {@link GeographyLookupService} (never its repositories - module boundary).</p>
  */
 @Service

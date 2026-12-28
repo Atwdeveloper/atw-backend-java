@@ -98,12 +98,12 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <body>
 <div class="banner">
   <span><b>MOCKUP</b>&nbsp; Example numbers only. Nothing here is live or saved. Refresh the page to start again. This dark bar belongs to the mockup: don’t copy it into the app.</span>
-  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.4 (23 Dec 2026: matches what is built up to step 1h-3) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.4</button></span>
+  <span>Plan: <code>docs/payroll-redesign-plan.md</code> · Mockup v3.5 (27 Dec 2026: matches what is built up to step 1i; v3.5 adds step 2e’s pay terms changes) · "Today" in this mockup = 23-Dec-2026 (the app uses the server’s date, IST) · <button class="btn sm" data-act="whatsnew">What changed in v3.5</button></span>
 </div>
 <pre id="selftest-out" hidden></pre>
 <div class="app">
   <aside class="nav" id="nav">
-    <div class="brand">ATW Admin<small>Payroll setup mockup v3.4</small></div>
+    <div class="brand">ATW Admin<small>Payroll setup mockup v3.5</small></div>
     <h4>Payroll Setup</h4>
     <a data-screen="ps">Pay Structures <span class="badge b-grey">SA</span></a>
     <a data-screen="stat">Statutory Components <span class="badge b-grey">SA</span></a>
@@ -115,10 +115,11 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
     <h4>Payroll reports</h4>
     <a data-screen="slip">Payslip</a>
     <div class="navfoot small muted">SA = only Super Admin can change it.
-      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built: on Azure dev from the payroll redesign deploy of 23 Dec 2026 (until then Azure dev runs the old API).</div>
+      <div style="margin-top:8px"><span class="badge b-green">Live on Azure dev</span> built and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.</div>
       <div style="margin-top:4px"><span class="badge b-amber">Coming later (step)</span> designed, not built yet: there is no API to call, so build no button for it.</div>
+      <div style="margin-top:4px"><span class="badge b-blue">New in step 2e</span> built in step 2e (Flyway V89) and on Azure dev since 27 Dec 2026, revision 0000089, like the green parts: the blue badge only marks what is new.</div>
       <div style="margin-top:12px"><b>Companion mockup</b><br><a href="payroll-operations-mockup.html">Attendance and payroll operations →</a><br>Approvals, the attendance day, credits, Retry now, month close and reports.</div>
-      <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v3.4</a></div>
+      <div style="margin-top:8px"><a data-act="whatsnew" href="#">What changed in v3.5</a></div>
     </div>
   </aside>
   <main id="main"></main>
@@ -129,8 +130,9 @@ tr.sec td{background:#f8f9fb;font-weight:700;color:#3b4456;font-size:12px;text-t
 <script>
 'use strict';
 /* =====================================================================================
-   ATW payroll redesign: clickable mockup (v3.4, 23 Dec 2026: matches what is built up to step 1h-3). Example numbers only.
+   ATW payroll redesign: clickable mockup (v3.5, 27 Dec 2026: matches what is built up to step 1i; v3.5 adds step 2e). Example numbers only.
    v3.4: every screen carries "Live on Azure dev", and every designed but not built element "Coming later (step)".
+   v3.5: step 2e's Move and Break a lock on Vacancy pay terms, marked "New in step 2e" (on Azure dev since 27 Dec 2026, revision 0000089).
    Codes, setting keys, value shapes and messages are the server's. The engine below only makes the example numbers:
    in the app every figure comes from the API, and the browser never works out money (see docs/payroll-ui-guide.md).
    The calculation (calc) follows the plan's engine steps (plan §5) so that the spec's
@@ -161,10 +163,13 @@ const plusDays = (iso, n) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCD
 const TOMORROW = plusDays(TODAY, 1);
 let seq = 1;
 const nid = p => (p || 'id') + (seq++);
-/* Every screen says whether it is built. "Live on Azure dev" = built: on Azure dev from the payroll redesign deploy of 23 Dec 2026.
+/* Every screen says whether it is built. "Live on Azure dev" = built and running on Azure dev: the redesign (V80) and
+   step 1h-4 (V81) since 24 Dec 2026, and step 1i (V82) from its deploy.
    "Coming later (step)" = designed, not built: there is no API for it, so the app shows no button for it. */
 const LIVE = '<span class="badge b-green">Live on Azure dev</span>';
 const LATER = step => '<span class="badge b-amber">Coming later (' + esc(step) + ')</span>';
+/* "New in step 2e" (blue) = on Azure dev since 27 Dec 2026 (Flyway V89, revision 0000089): the pay terms changes. */
+const NEW2E = '<span class="badge b-blue">New in step 2e</span>';
 /* The permission and the calls behind a screen, for the frontend developer (paths under /api/v1/admin). */
 const devNote = (perm, calls) => '<div class="devnote">' + perm + ' · API: ' + calls.map(c => '<code>' + esc(c) + '</code>').join(' · ') + '</div>';
 
@@ -255,7 +260,7 @@ const DAY_PAY_BASE = ['Basic Pay', 'House Rent Allowance', 'Conveyance Allowance
 // Round 5: Overtime has ONE base, a tick list like every other base (seed: Basic Pay only). The admin sets it and the
 // company does not pick one. Several named options with a default (round 4) were dropped; add them later only if needed.
 
-/* The 26 Payroll Settings as GET /api/v1/admin/payroll/settings returns them: key, group label, label, type, unit,
+/* The 27 Payroll Settings as GET /api/v1/admin/payroll/settings returns them: key, group label, label, type, unit,
    limits, choices, usedFor and changesOnlyFromFirstOfMonth (here: firstOfMonth). In the app, build the table from that
    call; never hard-code this list. Value shapes (send exactly these):
    NUMBER a number · CHOICE a code (choices[].value, e.g. ON) · MONTH_DAYS {mode: 'CALENDAR'} or {mode: 'FIXED', days: N}
@@ -290,7 +295,8 @@ const SETTINGS_SEED = [
   {key: 'AUTO_REFILL_MIN_DAYS_REMAINING', group: 'Attendance & vacancy', label: 'Auto-refill minimum days remaining', type: 'NUMBER', unit: 'days', limits: lim(1, 365, {wholeNumber: true}), value: 7, usedFor: 'Vacancy auto-refill: only when at least this many days remain'},
   {key: 'TRIAL_MAX_DAYS_SALARY', group: 'Attendance & vacancy', label: 'Trial max days (Salary)', type: 'NUMBER', unit: 'days', limits: lim(1, 31, {wholeNumber: true}), value: 2, usedFor: 'Vacancy trial limit'},
   {key: 'TRIAL_MAX_HOURS_OTHER', group: 'Attendance & vacancy', label: 'Trial max hours (others)', type: 'NUMBER', unit: 'hours', limits: lim(1, 24), value: 4, usedFor: 'Vacancy trial limit'},
-  {key: 'GST_PERCENT', group: 'Billing', label: 'GST', type: 'NUMBER', unit: '%', limits: lim(0, 100), value: 18, usedFor: 'Cost preview, later invoices'}
+  {key: 'GST_PERCENT', group: 'Billing', label: 'GST', type: 'NUMBER', unit: '%', limits: lim(0, 100), value: 18, usedFor: 'Cost preview, later invoices'},
+  {key: 'BILLING_DAY', group: 'Billing', label: 'Billing day', type: 'NUMBER', unit: 'of the month', limits: lim(2, 7, {wholeNumber: true}), value: 5, usedFor: 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month\'s Salary pay if nobody did. A month can be fully closed from its billing day.'}
 ];
 const GRACE_KEYS = ['GRACE_PERIOD_MIN_MINUTES', 'GRACE_PERIOD_DEFAULT_MINUTES', 'GRACE_PERIOD_MAX_MINUTES'];
 
@@ -310,7 +316,7 @@ const LAW_SEED = {
 
 /* ---------- state ---------- */
 const state = {screen: 'ps', type: 'DAILY', statTab: 'EPF', vacType: 'DAILY', vacMsg: '', vacPick: {co: 'co1', addr: 'ad1', desig: 'dg1'}, structs: {}, cats: ['EPF', 'ESIC', 'GRATUITY'],
-  law: {}, lawUpcoming: {}, lawHistory: {}, settings: [], dedTypes: [], terms: null, termsDemo: 'new', _confirm: null};
+  law: {}, lawUpcoming: {}, lawHistory: {}, settings: [], dedTypes: [], terms: null, termsDemo: 'new', typeDemo: [], payChanges: [], _confirm: null};
 const CAT_LABEL = c => (state.law[c] ? state.law[c].name : c);
 const settingObj = key => state.settings.find(s => s.key === key);
 const S = key => { const s = settingObj(key); return s ? s.value : null; };
@@ -365,7 +371,7 @@ function companyValues(data) {
 function init() {
   // Full reset, so the self-test can click through every flow and then hand back a clean page.
   Object.assign(state, {screen: 'ps', type: 'DAILY', statTab: 'EPF', vacType: 'DAILY', vacMsg: '', vacPick: {co: 'co1', addr: 'ad1', desig: 'dg1'}, structs: {}, cats: ['EPF', 'ESIC', 'GRATUITY'],
-    law: {}, lawUpcoming: {}, lawHistory: {}, settings: [], dedTypes: [], terms: null, termsDemo: 'new', _confirm: null});
+    law: {}, lawUpcoming: {}, lawHistory: {}, settings: [], dedTypes: [], terms: null, termsDemo: 'new', typeDemo: [], payChanges: [], _confirm: null});
   VTYPES.forEach(t => {
     state.structs[t.key] = {viewNo: 1, versions: [{no: 1, state: 'ACTIVE', from: '2026-01-01', by: 'System', note: 'Seeded from the spec (§2.1, §2.3, §3.1)', data: seedStructure(t.key)}]};
   });
@@ -390,8 +396,9 @@ function init() {
     {id: nid('d'), name: 'Accommodation', payslip: 'Accommodation', approval: false, status: 'Active'},
     {id: nid('d'), name: 'Travel', payslip: 'Travel', approval: false, status: 'Active'},
     {id: nid('d'), name: 'Custom', payslip: 'Other deduction', approval: true, status: 'Active'}];
-  // GET …/pay-terms periods: changeKind PUBLISH (MOVE and LOCK_BREAK come with Phase 2), reason, changedBy.name.
+  // GET …/pay-terms periods: changeKind PUBLISH, MOVE or LOCK_BREAK (step 2e), reason, changedBy.name.
   state.terms = {periods: [{from: '2026-12-01', type: 'DAILY', versionNo: 1, kind: 'PUBLISH', reason: null, by: 'Demo Admin', values: companyValues(state.structs.DAILY.versions[0].data)}]};
+  state.typeDemo = TYPE_DEMO_SEED.map(v => ({code: v.code, company: v.company, workers: v.workers, hist: [], latest: {from: v.from, type: 'DAILY', versionNo: 1, kind: v.kind, values: companyValues(state.structs.DAILY.versions[0].data)}}));
 }
 
 /* ---------- version helpers ---------- */
@@ -1192,7 +1199,7 @@ function lawActiveOn(cat, date) {
 }
 function openActivate() {
   const t = state.type, dv = draftV(t);
-  openModal('<h3>Activate ' + vlabel(t) + ' v' + dv.no + '</h3><p class="desc">After activation this version is read-only forever. Vacancies published on or after the date get it. Running vacancies keep their version. Moving one to a newer version is ' + LATER('Phase 2') + '</p>' +
+  openModal('<h3>Activate ' + vlabel(t) + ' v' + dv.no + '</h3><p class="desc">After activation this version is read-only forever. Vacancies published on or after the date get it. Running vacancies keep their version until a Super Admin moves them: Vacancy pay terms → “Move to a newer version…” ' + NEW2E + '</p>' +
     '<div class="fieldgrid"><div><label class="f">Effective from</label><input type="date" id="m_date" value="' + TOMORROW + '" min="' + TODAY + '"></div></div><label class="f">Note (shown in History)</label><input id="m_note" style="width:100%" value="' + esc(dv.note || '') + '">' +
     '<div id="m_checks"></div><p class="small muted">In the app: call <code>POST …/draft/activation-check</code> on open and on every date change, show its <code>items[]</code> as they come, and send its <code>revision</code> as <code>expectedRevision</code> to <code>…/draft/activate</code>. Each item has a <code>status</code> (OK, WARN or BLOCK) and a <code>text</code>; Activate succeeds only while <code>canActivate</code> is true (no BLOCK). The “sample pay rates” line is 9 runs: the sample minimum wage (₹283 a day) × 1, 1.5 and 3, each with the company values at their defaults, at every lower limit and at every upper limit.</p><div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn primary" id="m_act_btn" data-act="mactivate">Activate</button></div>');
   refreshChecks();
@@ -1631,6 +1638,7 @@ function openDedForm(id) {
 function renderSet() {
   let h = '<h1>Payroll Settings ' + LIVE + '</h1><p class="sub">Every setting follows the date: a change is scheduled from a future date, with a reason and an impact preview. Credits use the value in force on the date of work. A scheduled change can be cancelled before its date; a value in force can’t (schedule a new change instead).</p>';
   h += devNote('Read: <code>payroll.setup_view</code> · Schedule, Preview impact and Cancel: Super Admin only', ['GET /payroll/settings?asOf=', 'POST /payroll/settings/preview', 'POST /payroll/settings', 'DELETE /payroll/settings/{id}', 'GET /payroll/settings/{key}/history']);
+  h += '<div id="set_warn"></div>'; // the saved change's warnings[] (yellow, never blocking); empty until a Schedule answers some
   const groups = [];
   state.settings.forEach(s => { if (groups.indexOf(s.group) < 0) groups.push(s.group); });
   h += '<div class="card"><div class="tablewrap"><table><thead><tr><th>Setting</th><th>Value now</th><th>In force since</th><th>Next changes</th><th>Used for</th><th></th></tr></thead><tbody>';
@@ -1643,7 +1651,7 @@ function renderSet() {
     });
   });
   h += '</tbody></table></div><p class="small muted">Group, label, unit, limits and “Used for” come from the API. “Value now” and the next changes show the server’s <code>displayValue</code>: never format a value yourself. No value in force shows “Not set”.</p></div>';
-  h += '<div class="box b-note small">' + LATER('1h-4') + ' A warning when a new <b>Earliest check-in</b> or <b>Forgotten check-out cut-off</b> would make a published vacancy’s overtime impossible to record. Today only vacancy publish and the cost preview check it.</div>';
+  h += '<div class="box b-note small" id="set_otnote">A lower <b>Forgotten check-out cut-off</b> or a higher <b>Earliest check-in</b> (more hours before the shift start) can leave published vacancies that allow overtime with no time to record it. Then <b>Preview impact</b> and <b>Schedule</b> answer a warning naming them (<code>warnings[]</code>, shown in yellow). It never blocks: the change can still be scheduled. To see it here, lower the cut-off to 1 hour (the mockup’s published VAC0000042, a 09:00–18:00 shift, starts its overtime after 1 h).</div>';
   const md = S('MONTH_DAYS') || {mode: 'CALENDAR'};
   h += '<div class="card" id="monthcalc"><h3>See how the Month days setting works (salary) ' + LATER('Phase 2: the Fixed month-end adjustment') + '</h3><p class="desc">Formula: <b>salary × employed days ÷ days in month − unpaid absences × salary ÷ M</b>, never below 0. M = the real days in the month (Calendar) or N (Fixed). One salary day credit per employed calendar day, week-offs included. A Fixed value can be saved now, but payroll pays calendar days until the month-end adjustment line arrives (Phase 2). In the app this calculator is not built: <b>Preview impact</b> sends the worked example.</p>' +
     '<div class="row"><div><label class="f">Monthly salary (₹)</label><input type="number" id="mc_s" value="20000"></div><div><label class="f">Days in month</label><input type="number" id="mc_dim" value="31"></div><div><label class="f">Joins on day</label><input type="number" id="mc_join" value="1"></div><div><label class="f">Unpaid absences</label><input type="number" id="mc_abs" value="2"></div>' +
@@ -1783,7 +1791,7 @@ function openSetChange(key) {
   const firstOfNext = y + '-' + String(m).padStart(2, '0') + '-01';
   openModal('<h3>Schedule a change: ' + esc(s.label) + '</h3><p class="desc">Now: <b>' + esc(fmtSetting(s, s.value)) + '</b> since ' + fmtDate(s.since) + '. Used for: ' + esc(s.usedFor) + '</p>' +
     '<label class="f">New value</label>' + input + '<label class="f">From date ' + (s.firstOfMonth ? '(must be the 1st of a month)' : '(a future date)') + '</label><input type="date" id="m_date" min="' + TOMORROW + '" value="' + (s.firstOfMonth ? firstOfNext : TOMORROW) + '">' +
-    '<label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_err"></div>' +
+    '<label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_setwarn"></div><div id="m_err"></div>' +
     '<div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn" data-act="msetpreview" data-key="' + key + '">Preview impact</button><button class="btn primary" data-act="msetsave" data-key="' + key + '">Schedule</button></div>');
   if (s.type === 'MONTH_DAYS') {
     const sync = () => { const f = $$('input[name=m_md]').find(x => x.checked); $('#m_n').disabled = !(f && f.value === 'FIXED'); };
@@ -1825,6 +1833,33 @@ function settingPreviewText(s, v, date) {
     txt += ' Example (Piece Rate, 4 booked workers, cancelled within 3 h): ' + money(4 * pct * before) + ' now → ' + money(4 * pct * v) + '.';
   }
   return txt;
+}
+/* warnings[] of POST /payroll/settings/preview and POST /payroll/settings (OvertimeReachWarnings, step 1h-4): a lower
+   Forgotten check-out cut-off, or a higher Earliest check-in (more hours before the shift start), that leaves published
+   vacancies with overtime they can no longer record. Never blocks; usually empty. The mockup checks its one published
+   vacancy that allows overtime (VAC0000042 of the pay terms screen, taken as a 09:00-18:00 shift whose overtime starts
+   after 1 h). The server names every such vacancy (10 codes, then "and K more"); like it, this ignores the company's
+   grace and later scheduled changes. The text is the server's, for one vacancy and for several (its ending too). In
+   the app, show warnings[] as sent. */
+const OT_PUBLISHED = [{code: 'VAC0000042', start: '09:00', end: '18:00', startsAfter: 1}];
+function settingWarnings(s, v, date) {
+  const cutOff = s.key === 'FORGOTTEN_CHECKOUT_CUTOFF_HOURS';
+  if (!cutOff && s.key !== 'EARLIEST_CHECK_IN_HOURS') return [];
+  const before = +valueOn(s, date), after = +v;
+  if (isNaN(before) || isNaN(after) || (cutOff ? after >= before : after <= before)) return []; // only a shorter window warns
+  const day = cutOff ? date : plusDays(date, -1); // the earliest check-in shortens the day before (its next check-in opens sooner)
+  const other = cutOff ? +valueOn(settingObj('EARLIEST_CHECK_IN_HOURS'), plusDays(day, 1)) : +valueOn(settingObj('FORGOTTEN_CHECKOUT_CUTOFF_HOURS'), day);
+  const win = (x, h) => cutOff ? checkOutWindow(x.start, x.end, h, other) : checkOutWindow(x.start, x.end, other, h);
+  const wt = W => Math.floor(W / 60) === 0 ? W % 60 + ' min' : W % 60 === 0 ? Math.floor(W / 60) + ' h' : Math.floor(W / 60) + ' h ' + W % 60 + ' min';
+  const lost = OT_PUBLISHED.filter(x => x.startsAfter * 60 < win(x, before) && !(x.startsAfter * 60 < win(x, after))).map(x => {
+    const W = win(x, after);
+    return x.code + ' (starts after ' + x.startsAfter + ' h; ' + (W === 0 ? 'no check-out after the shift end' : 'check-out taken until ' + wt(W) + ' after the shift end') + ')';
+  });
+  if (!lost.length) return [];
+  const listed = lost.length <= 10 ? lost.join(', ') : lost.slice(0, 10).join(', ') + ' and ' + (lost.length - 10) + ' more';
+  return ['From the ' + fmtDate(day) + ' shift, no overtime could be recorded on ' + lost.length + (lost.length === 1 ? ' published vacancy that allows it' : ' published vacancies that allow it') +
+    ': a check-out would be taken only until before the overtime starts. ' + listed + '. ' + (lost.length === 1 ? 'This vacancy is already published, so its' : 'These vacancies are already published, so their') +
+    ' “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn\'t checked against it.'];
 }
 function openSetHistory(key) {
   const s = settingObj(key);
@@ -2076,14 +2111,22 @@ function updateVac() {
 }
 
 /* =====================================================================================
-   SCREEN: Vacancy pay terms (vacancy.view)
+   SCREEN: Vacancy pay terms (vacancy.view; changing them: Super Admin)
    ===================================================================================== */
 /* GET /payroll/vacancies/{vacancyId}/pay-terms (vacancy.view): the periods, oldest first. The header comes from
    GET /vacancies/{id}. A vacancy published before the redesign has one period that V73 backfilled with its Pay
    Structure's default values: changedBy is System, reason is empty and quoteSnapshot is {"backfilled": true}.
    V80 moved that period's start to the vacancy's first day (the earliest of its start date, its first attendance
-   day and its publish day), so it can start before publishedAt. */
+   day and its publish day), so it can start before publishedAt.
+   Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089): a Super Admin moves running vacancies to a newer
+   active version (MOVE) or sets company values of one vacancy inside its version's limits (LOCK_BREAK), from tomorrow
+   or later. Each change adds a period after the latest one; a saved change can be cancelled before its date. */
 const CHANGE_KIND = {PUBLISH: 'Published', MOVE: 'Moved', LOCK_BREAK: 'Lock break'};
+/* A period's status, as the API sends it: SCHEDULED while it starts after today, IN_FORCE until the next period has
+   started, else ENDED. effectiveTo is the day before the next period starts (none on the last period). */
+const PERIOD_STATUS = {ENDED: '<span class="badge b-grey">Ended</span>', IN_FORCE: '<span class="badge b-green">In force</span>', SCHEDULED: '<span class="badge b-amber">Scheduled</span>'};
+const periodState = (p, next) => (p.from > TODAY ? 'SCHEDULED' : !next || next.from > TODAY ? 'IN_FORCE' : 'ENDED');
+const verOf = p => st(p.type).versions.find(v => v.no === p.versionNo);
 function termsExample() {
   if (state.termsDemo !== 'old') return {head: {code: 'VAC0000042', designation: 'Polisher', company: 'Demo Company Pvt Ltd', type: 'DAILY', rate: 1000, headcount: 8, published: '01-Dec-2026'}, T: state.terms};
   return {head: {code: 'VAC0000012', designation: 'Packer', company: 'Demo Foods Pvt Ltd', type: 'DAILY', rate: 800, headcount: 5, published: '15-Jun-2026'},
@@ -2091,41 +2134,113 @@ function termsExample() {
 }
 /* The unit after a value, as the API words it (PayUnits.unitLabel): "(%)", "(×)", "(days a month)", "(₹ per night shift)". */
 const unitLabelOf = (c, type) => (c.method === 'Flat Amount' ? '(₹ per ' + perText(c, type) + ')' : unitWords(c.method) ? '(' + unitWords(c.method) + ')' : '');
+/* The values a company may set (VacancyPayQuoter.companyChoice): an active component with company limits whose value
+   can vary, or Overtime Pay whose "starts after" hours can. A lock break may set them, except Festival Pay (breakable). */
+const pcEditable = c => c.min != null && c.max != null && c.min < c.max;
+const pcHours = c => c.kind === 'Overtime Pay' && !!c.startsAfter && c.startsAfter.min < c.startsAfter.max;
+const pcChoice = c => c.status === 'Active' && c.min != null && c.max != null && (pcEditable(c) || pcHours(c));
+const pcBreakable = c => pcChoice(c) && c.kind !== 'Festival Pay';
 function renderTerms() {
   const ex = termsExample(), T = ex.T, hd = ex.head, cur = T.periods[T.periods.length - 1];
-  const ver = st(cur.type).versions.find(v => v.no === cur.versionNo);
-  let h = '<h1>Vacancy pay terms ' + LIVE + '</h1><p class="sub">A vacancy’s pay is locked when it is published: the Pay Structure version in force that day, the complete values (the company’s picks and every fixed value) and the quote. A later Pay Structure change never touches it. Read-only today.</p>';
-  h += devNote('Read: <code>vacancy.view</code>', ['GET /payroll/vacancies/{vacancyId}/pay-terms', 'GET /vacancies/{id} (the header)']);
+  const ver = verOf(cur);
+  let h = '<h1>Vacancy pay terms ' + LIVE + '</h1><p class="sub">A vacancy’s pay is locked when it is published: the Pay Structure version in force that day, the complete values (the company’s picks and every fixed value) and the quote. A later Pay Structure change never touches it by itself: only a Super Admin’s move to a newer version or lock break changes it, from tomorrow or later. ' + NEW2E + '</p>';
+  h += devNote('Read: <code>vacancy.view</code> · Move, Break a lock, a change and its cancel: Super Admin only', ['GET /payroll/vacancies/{vacancyId}/pay-terms', 'GET /vacancies/{id} (the header)', 'POST /payroll/vacancies/pay-terms/move/preview', 'POST /payroll/vacancies/pay-terms/move', 'POST /payroll/vacancies/{vacancyId}/pay-terms/break-lock/preview', 'POST /payroll/vacancies/{vacancyId}/pay-terms/break-lock', 'GET /payroll/vacancies/pay-terms/changes/{changeId}', 'POST /payroll/vacancies/pay-terms/changes/{changeId}/cancel']);
   h += '<div class="row" style="margin-bottom:10px"><span class="small muted">Example:</span><button class="btn sm' + (state.termsDemo !== 'old' ? ' primary' : '') + '" data-act="termsdemo" data-v="new">Published after the redesign</button><button class="btn sm' + (state.termsDemo === 'old' ? ' primary' : '') + '" data-act="termsdemo" data-v="old">Published before it (V73 backfill)</button></div>';
   h += '<div class="card"><h3>' + hd.code + ' · ' + esc(hd.designation) + ' (' + vlabel(hd.type) + ')</h3><div class="small muted">' + esc(hd.company) + ' · ' + money(hd.rate, 0) + ' a ' + RATE_UNIT[hd.type] + ' · ' + hd.headcount + ' workers needed · published ' + hd.published + ' <span class="muted">(vacancyCode, designation, company, vacancyType, payRate, headcountRequired, publishedAt)</span></div></div>';
-  h += '<div class="card"><h3>Periods</h3><p class="desc">Oldest first, as the API sends them. Every credit stores the period it used.</p><table><thead><tr><th>From</th><th>Version</th><th>Why</th><th>Reason</th><th>By</th><th>Saved quote</th></tr></thead><tbody>';
+  h += '<div class="card"><h3>Periods</h3><p class="desc">Oldest first, as the API sends them. Every credit stores the period it used.</p><table><thead><tr><th>From</th><th>To</th><th>Status</th><th>Version</th><th>Why</th><th>Reason</th><th>By</th><th>Saved quote</th></tr></thead><tbody>';
   T.periods.forEach((p, i) => {
-    const why = CHANGE_KIND[p.kind] + (p.detail ? ': ' + esc(p.detail) : '') + (p.kind !== 'PUBLISH' ? ' ' + LATER('Phase 2') : '');
-    const quote = p.backfilled ? '<span class="muted">Backfilled at migration: no quote</span>' : p.kind === 'PUBLISH' ? '<button class="btn sm" data-act="termsquote" data-i="' + i + '">View</button>' : '<span class="muted">—</span>';
-    h += '<tr><td>' + fmtDate(p.from) + '</td><td>' + vlabel(p.type) + ' v' + p.versionNo + '</td><td>' + why + '</td><td>' + (p.reason ? esc(p.reason) : '<span class="muted">—</span>') + '</td><td>' + esc(p.by) + '</td><td>' + quote + '</td></tr>';
+    const next = T.periods[i + 1];
+    const why = CHANGE_KIND[p.kind] + (p.detail ? ': ' + esc(p.detail) : '') + (p.changeId ? ' <button class="btn sm" data-act="termschange" data-id="' + p.changeId + '">View change</button>' : '');
+    const quote = p.backfilled ? '<span class="muted">Backfilled at migration: no quote</span>' : '<button class="btn sm" data-act="termsquote" data-i="' + i + '">View</button>';
+    h += '<tr><td>' + fmtDate(p.from) + '</td><td>' + (next ? fmtDate(plusDays(next.from, -1)) : '<span class="muted">—</span>') + '</td><td>' + PERIOD_STATUS[periodState(p, next)] + '</td><td>' + vlabel(p.type) + ' v' + p.versionNo + '</td><td>' + why + '</td><td>' + (p.reason ? esc(p.reason) : '<span class="muted">—</span>') + '</td><td>' + esc(p.by) + '</td><td>' + quote + '</td></tr>';
   });
-  h += '</tbody></table><p class="small muted">effectiveFrom, versionNo, changeKind, reason, changedBy.name, quoteSnapshot.</p>';
+  h += '</tbody></table><p class="small muted">effectiveFrom, effectiveTo, status, versionNo, changeKind, changeId (a move or a lock break: “View change” opens it), reason, changedBy.name, quoteSnapshot (a move or a lock break saves the quote of its new terms too).</p>';
   if (T.periods[0].backfilled) h += '<p class="small muted" id="terms_backfill_note">Backfilled by V73 with the Pay Structure’s default values. V80 moved its start to the vacancy’s first day, the earliest of its start date, its first attendance day and its publish day, so it can start before it was published: here on its start date, ' + fmtDate(T.periods[0].from) + '. <code>changedBy</code> is <code>{name: "System", userType: "SYSTEM"}</code>, with no id.</p>';
   h += '</div>';
-  h += '<div class="card"><h3>Values in the latest period</h3><p class="desc">The complete values: every active Benefit and Extra Pay component with a value, the fixed ones too. Stored by component, so a rename in a newer version keeps the link.</p><table><thead><tr><th>Component</th><th>Value</th><th>Overtime starts after</th></tr></thead><tbody>';
+  h += '<div class="card"><h3>Values in the latest period</h3><p class="desc">The complete values: every active Benefit and Extra Pay component with a value, the fixed ones too. Stored by component, so a rename in a newer version keeps the link.</p><table><thead><tr><th>Component</th><th>Value</th><th>Overtime starts after</th><th>Company limits</th><th>Lock break</th></tr></thead><tbody>';
   Object.keys(cur.values).forEach(id => {
     const c = findComp(ver.data, id); if (!c) return;
-    h += '<tr><td>' + esc(c.name) + '</td><td>' + fmtv(cur.values[id]) + ' <span class="muted">' + esc(unitLabelOf(c, cur.type)) + '</span></td><td>' + (c.kind === 'Overtime Pay' && c.startsAfter ? c.startsAfter.def + ' h' : '<span class="muted">—</span>') + '</td></tr>';
+    const u = unitOf(c), ot = c.kind === 'Overtime Pay' && c.startsAfter;
+    const lim = c.min == null || c.max == null ? '<span class="muted">—</span>' : (c.min === c.max ? 'Fixed at ' + fmtu(c.min, u) : fmtu(c.min, u) + ' – ' + fmtu(c.max, u)) + (ot ? ' · starts after ' + c.startsAfter.min + '–' + c.startsAfter.max + ' h' : '');
+    h += '<tr><td>' + esc(c.name) + '</td><td>' + fmtv(cur.values[id]) + ' <span class="muted">' + esc(unitLabelOf(c, cur.type)) + '</span></td><td>' + (ot ? c.startsAfter.def + ' h' : '<span class="muted">—</span>') + '</td><td>' + lim + '</td><td>' + (pcBreakable(c) ? 'Can be broken' : '<span class="muted">—</span>') + '</td></tr>';
   });
-  h += '</tbody></table><p class="small muted">values[]: componentId, name, value, unitLabel, and startsAfterHours on Overtime Pay only. They come in no set order. The response has no limits: to show them, read the version (<code>GET /payroll/pay-structures/{id}/versions/{versionId}</code>, which needs <code>payroll.setup_view</code>).</p></div>';
-  if (state.termsDemo !== 'old') h += '<div class="card"><div class="row"><h3>Move and lock breaks ' + LATER('Phase 2') + '</h3><span class="spacer"></span><button class="btn" data-act="breaklock">Break a lock…</button><button class="btn" data-act="move">Move to a newer version…</button></div><p class="desc">Designed, not built: there is no API yet, so build no buttons for them. Super Admin only: move a vacancy to a newer Pay Structure version, or change one locked value, always from a future date and never back-dated.</p></div>';
+  h += '</tbody></table><p class="small muted">values[]: componentId, name, value, unitLabel, and startsAfterHours on Overtime Pay only. They come in no set order. Since step 2e each value also has companyMin and companyMax (the same number when the Pay Structure fixes the value), startsAfterMin and startsAfterMax (Overtime Pay only) and breakable (a company choice of the version, never Festival Pay). ' + NEW2E + '</p></div>';
+  if (state.termsDemo !== 'old') h += '<div class="card"><div class="row"><h3>Change the pay terms ' + NEW2E + '</h3><span class="spacer"></span><button class="btn" data-act="breaklock">Break a lock…</button><button class="btn" data-act="move">Move to a newer version…</button></div><p class="desc">Super Admin only: hide both buttons for other admins. A change starts tomorrow or later, after the latest period starts, and adds a period: only the Pay Structure version and the company values change, never the pay rate or another vacancy field. Preview it first: the preview never blocks Save. Save needs a reason and runs every check again. Company owners are emailed (step 2d’s change notices); workers are recorded, not messaged yet. A saved change can be cancelled before its date: “View change” on its period.</p></div>';
+  else h += '<p class="small muted">This vacancy can be moved, or have a lock broken, in the same way: see the other example.</p>';
   return h;
 }
-/* The quote saved at publish. In the app: show quoteSnapshot exactly as it was saved, never work it out again
+/* The quote saved with a period (at publish, or with a move or a lock break). In the app: show quoteSnapshot exactly as it was saved, never work it out again
    (this mockup makes its example numbers with its engine). */
 function openTermsQuote(i) {
   const p = state.terms.periods[i], ver = st(p.type).versions.find(v => v.no === p.versionNo);
   const R = calc(ver.data, p.type, {rate: 1000, hours: 8, dim: 30, units: 0, minDay: 283, age: 30, esic: true, pfSoFar: 0, night: false, shifts: 1, choices: p.values});
   const row = (label, f, x) => '<tr><td>' + label + ' <span class="small muted">' + f + '</span></td><td class="money">' + money(x) + '</td></tr>';
-  openModal('<h3>Quote saved at publish</h3><p class="desc">' + vlabel(p.type) + ' v' + p.versionNo + ' · as of ' + fmtDate(p.from) + ' · for one day: a shift of 8 h. This is <code>quoteSnapshot</code> as it was saved (a <code>VacancyPayQuote</code>, the same shape as the cost preview): show it read-only.</p><table id="m_quote"><tbody>' +
+  openModal('<h3>' + (p.kind === 'PUBLISH' ? 'Quote saved at publish' : 'Quote saved with this change') + '</h3><p class="desc">' + vlabel(p.type) + ' v' + p.versionNo + ' · as of ' + fmtDate(p.from) + ' · for one day: a shift of 8 h. This is <code>quoteSnapshot</code> as it was saved (a <code>VacancyPayQuote</code>, the same shape as the cost preview): show it read-only.</p><table id="m_quote"><tbody>' +
     row('Worker’s pay (gross)', 'totals.total', R.total) + row('Worker in hand', 'totals.wallet', R.wallet) + row('Employer PF, ESIC, Gratuity', 'totals.companyStatutory', R.companyStat) + row('Payroll cost', 'totals.companyCost', R.company) +
     row('Service fee ' + FEE_PCT + '%', 'totals.fee', R.fee) + row('Before GST', 'totals.beforeGst', R.company + R.fee) + row('GST ' + fmtv(+S('GST_PERCENT')) + '%', 'totals.gst', R.gst) + '<tr class="total"><td>Total <span class="small muted">totals.grandTotal</span></td><td class="money">' + money(R.grand) + '</td></tr></tbody></table>' +
     '<div class="foot"><button class="btn" data-act="mclose">Close</button></div>');
+}
+/* ---- Step 2e: Move to a newer version and Break a lock (Super Admin). The planner below only makes the example
+   (VacancyPayChangePlanner): in the app every preview, refusal and answer comes from the API, word for word. The screen
+   vacancy is VAC0000042 with 8 workers today; a TYPE move also reaches the other running Daily vacancies of this list
+   (same pay rate and values). VAC0000045 has a lock break saved from 20-Jan-2027, so an earlier date skips it. The
+   checks on the new terms (legal limits, overtime, a minimum wage the change breaks, the gross pay cap) can skip a
+   vacancy as BLOCKED too: this example never trips them. */
+const TYPE_DEMO_SEED = [
+  {code: 'VAC0000043', company: 'Demo Company Pvt Ltd', workers: 5, from: '2026-11-15', kind: 'PUBLISH'},
+  {code: 'VAC0000044', company: 'Demo Foods Pvt Ltd', workers: 0, from: '2026-12-10', kind: 'PUBLISH'},
+  {code: 'VAC0000045', company: 'Demo Foods Pvt Ltd', workers: 4, from: '2027-01-20', kind: 'LOCK_BREAK'}];
+const REASON_REQUIRED = 'Enter a reason: it is saved with the change.';
+const PREVIEW_NOTES = ['Saving runs every check again and saves only the vacancies that still pass.', 'Workers aren\'t messaged yet (no worker app or SMS template): saving records the workers to tell.'];
+const SKIP_ORDER = ['NOT_RUNNING', 'NO_PAY_TERMS', 'ALREADY_ON_VERSION', 'OTHER_STRUCTURE', 'DATE_NOT_AFTER_CURRENT', 'CHANGE_ALREADY_SCHEDULED', 'BLOCKED', 'QUOTE_REFUSED', 'CHANGED_WHILE_SAVING'];
+/* Suggested labels; the codes and every sentence are the API's. */
+const SKIP_LABEL = {NOT_RUNNING: 'Not running', NO_PAY_TERMS: 'No pay terms', ALREADY_ON_VERSION: 'Already on the version', OTHER_STRUCTURE: 'Another Pay Structure', DATE_NOT_AFTER_CURRENT: 'Terms start on or after the date', CHANGE_ALREADY_SCHEDULED: 'Change already saved', BLOCKED: 'Blocked by a check', QUOTE_REFUSED: 'Can’t be quoted', CHANGED_WHILE_SAVING: 'Changed while saving'};
+const VCR_LABEL = {NEW_DEFAULT: 'new default', OUT_OF_LIMITS: 'outside the new limits: new default', UNIT_CHANGED: 'unit changed: new default', NOW_FIXED: 'now fixed', FIXED_VALUE_CHANGED: 'fixed value changed', NEW_COMPONENT: 'new component', DROPPED: 'dropped', BROKEN: 'lock break'};
+const fromTomorrowText = () => 'Pick a date from tomorrow (' + fmtDate(TOMORROW) + ') or later: a pay terms change never starts today or earlier.';
+/* A save's own checks, reported together: the reason, then the date (two problems get "The change has 2 problems"). */
+const saveChecks = (reason, date) => (reason ? [] : [REASON_REQUIRED]).concat(date > TODAY ? [] : [fromTomorrowText()]);
+const pcErr = ps => { $('#m_err').innerHTML = problemsHtml(ps); };
+const signedMoney = x => (x == null ? '—' : (x > 0.004 ? '+' : '') + money(x));
+const PAY_INP = {rate: 1000, hours: 8, dim: 30, units: 0, minDay: 283, age: 30, esic: true, pfSoFar: 0, night: false, choices: {}};
+const dayQuote = (p, values) => calc(verOf(p).data, p.type, Object.assign({}, PAY_INP, {choices: values}));
+/* The running vacancies a change reaches: the screen vacancy, and for a TYPE move the others. */
+function pcVacancies(all) {
+  const T = state.terms;
+  return [{code: 'VAC0000042', company: 'Demo Company Pvt Ltd', workers: 8, latest: T.periods[T.periods.length - 1], screen: true}].concat(all ? state.typeDemo : []);
+}
+const pcRow = (v, toNo) => ({vacancyCode: v.code, companyName: v.company, workers: v.workers, fromVersionNo: v.latest.versionNo, toVersionNo: toNo, outcome: 'CHANGE', valueChanges: [], blocks: [], warnings: [], v: v, to: {type: v.latest.type, versionNo: toNo}});
+/* A date not after the latest period's start: the period saved at publish, or a change already saved (cancel it first). */
+const dateSkip = p => (p.kind === 'PUBLISH' ? {outcome: 'SKIP', skipReason: 'DATE_NOT_AFTER_CURRENT', skipText: 'Its pay terms start on ' + fmtDate(p.from) + ': pick a later date.'} :
+  {outcome: 'SKIP', skipReason: 'CHANGE_ALREADY_SCHEDULED', skipText: 'A change from ' + fmtDate(p.from) + ' is already saved: pick a later date, or cancel that change first.'});
+/* A value change that may lower pay only warns (PayValueChange.lowersPay): a new unit (always: numbers in two units
+   can't be compared), a dropped component whose value isn't 0, or a value that goes down. The server also warns when
+   Overtime starts later; this mockup keeps no per-vacancy Overtime hours. */
+const lowersPay = ch => ch.reason === 'UNIT_CHANGED' || (ch.after == null ? ch.before !== 0 : ch.before != null && ch.after < ch.before);
+const lowersPayText = ch => (ch.reason === 'UNIT_CHANGED' ? 'This may change ' + ch.name + ' for the vacancy\'s current workers: its unit changes, ' + fmtv(ch.before) + ' ' + (ch.unitLabelBefore || ch.unitLabel) + ' → ' + fmtv(ch.after) + ' ' + ch.unitLabel + '.' :
+  ch.after == null ? 'This may lower pay for the vacancy\'s current workers: ' + ch.name + ' is dropped.' :
+  'This lowers ' + ch.name + ' for the vacancy\'s current workers: ' + fmtv(ch.before) + ' → ' + fmtv(ch.after) + (ch.unitLabel ? ' ' + ch.unitLabel : '') + '.');
+/* AW-1 "keep real choices" (VacancyPayValueCarry.move), for the values (this mockup keeps no per-vacancy Overtime
+   hours): a value the company really chose (it could set it, and it isn't the old default) stays when the new version
+   lets the company set it, in the same unit and inside the new limits; otherwise the new version's value applies.
+   Lists each value that differs (a new unit always, with unitLabelBefore), then each component the new version drops. */
+function carryMove(oldD, newD, held, type) {
+  const valued = c => c.status === 'Active' && c.kind !== 'Cancellation Compensation', values = {}, changes = [];
+  const change = (c, before, after, reason, ub) => changes.push({componentId: c.id, name: c.name, unitLabel: unitLabelOf(c, type), unitLabelBefore: ub || null, before: before, after: after, reason: reason});
+  newD.benefits.concat(newD.extra).filter(valued).forEach(c => {
+    const o = findComp(oldD, c.id), had = o && valued(o) ? (held[c.id] != null ? held[c.id] : o.value) : null;
+    let v = c.value, reason;
+    if (had == null) reason = 'NEW_COMPONENT';
+    else if (!pcChoice(c)) reason = pcChoice(o) ? 'NOW_FIXED' : 'FIXED_VALUE_CHANGED';
+    else {
+      const sameUnit = o.method === c.method && o.paidWhen === c.paidWhen, real = pcEditable(o) && had !== o.value;
+      if (pcEditable(c) && sameUnit && real && had >= c.min && had <= c.max) v = had;
+      reason = !sameUnit ? 'UNIT_CHANGED' : !pcEditable(c) && pcEditable(o) ? 'NOW_FIXED' : real ? 'OUT_OF_LIMITS' : 'NEW_DEFAULT';
+    }
+    values[c.id] = v;
+    if (had !== v || reason === 'UNIT_CHANGED') change(c, had, v, reason, reason === 'UNIT_CHANGED' ? unitLabelOf(findComp(oldD, c.id), type) : null);
+  });
+  oldD.benefits.concat(oldD.extra).filter(valued).forEach(o => { const c = findComp(newD, o.id); if (!c || !valued(c)) change(o, held[o.id] != null ? held[o.id] : o.value, null, 'DROPPED'); });
+  return {values: values, changes: changes};
 }
 function openMove() {
   const T = state.terms, cur = T.periods[T.periods.length - 1];
@@ -2138,50 +2253,156 @@ function openMove() {
   let minDate = newer[0].from > TOMORROW ? newer[0].from : TOMORROW;
   if (cur.from >= minDate) minDate = plusDays(cur.from, 1);
   const defDate = plusDays(TODAY, 14) > minDate ? plusDays(TODAY, 14) : minDate;
-  openModal('<h3>Move to a newer version ' + LATER('Phase 2') + '</h3><p class="desc">Never back-dated. Credits before the date keep the old version; nothing saved is recomputed.</p>' +
-    '<label class="f">Which vacancies?</label><label class="inline"><input type="radio" name="m_scope" value="one" checked>Only this vacancy (8 workers)</label><label class="inline"><input type="radio" name="m_scope" value="all">All running ' + vlabel(cur.type) + ' vacancies (12 vacancies, 85 workers)</label>' +
-    '<div class="fieldgrid"><div><label class="f">Move to</label><select id="m_ver">' + opts + '</select></div><div><label class="f">From date</label><input type="date" id="m_date" min="' + minDate + '" value="' + defDate + '"></div></div>' +
-    '<label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_err"></div>' +
+  openModal('<h3>Move to a newer version ' + NEW2E + '</h3><p class="desc">Moves the pay terms to a newer <b>active</b> version of the same Pay Structure from a date: tomorrow or later, after each vacancy’s latest period starts, and not before the version’s own start. Only the version and the company values change: a value the company really chose stays where the new version still allows it, otherwise the new version’s default applies. The days before the date keep the old terms; nothing saved is recomputed.</p>' +
+    '<label class="f">Which vacancies? (scope)</label><label class="inline"><input type="radio" name="m_scope" value="one" checked>Only this vacancy (VACANCY)</label><label class="inline"><input type="radio" name="m_scope" value="all">Every running ' + vlabel(cur.type) + ' vacancy, with or without workers (TYPE)</label>' +
+    '<div class="fieldgrid"><div><label class="f">Move to</label><select id="m_ver">' + opts + '</select></div><div><label class="f">From (the first day of the new terms)</label><input type="date" id="m_date" min="' + minDate + '" value="' + defDate + '"></div></div>' +
+    '<label class="f">Reason (needed to save, not to preview; never emailed)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_err"></div>' +
     '<div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn" data-act="mmovepreview">Preview impact</button><button class="btn primary" data-act="mmovesave">Move</button></div>');
 }
+/* The example day quotes of the screen vacancy before and after the dialog's move (the self-test reads them). */
 function moveImpact() {
-  const T = state.terms, cur = T.periods[T.periods.length - 1];
-  const oldV = st(cur.type).versions.find(v => v.no === cur.versionNo), newV = st(cur.type).versions.find(v => v.no === +$('#m_ver').value);
-  const inp = {rate: 1000, hours: 8, dim: 30, units: 0, minDay: 283, age: 30, esic: true, pfSoFar: 0, night: false, choices: {}};
-  const a = calc(oldV.data, cur.type, Object.assign({}, inp, {choices: cur.values}));
-  const newVals = companyValues(newV.data);
-  Object.keys(newVals).forEach(id => {
-    const c = findComp(newV.data, id);
-    if (cur.values[id] != null && c && c.min != null && c.max != null && cur.values[id] >= c.min && cur.values[id] <= c.max) newVals[id] = cur.values[id];
+  const T = state.terms, cur = T.periods[T.periods.length - 1], to = {type: cur.type, versionNo: +$('#m_ver').value};
+  const k = carryMove(verOf(cur).data, verOf(to).data, cur.values, cur.type);
+  return {a: dayQuote(cur, cur.values), b: dayQuote(to, k.values), newVals: k.values, cur: cur};
+}
+/* Each vacancy of a move, in the server's order: a date not after its latest period's start, already on the version
+   (or a newer one), else it changes with its carried values. */
+function moveRows(all, no, date) {
+  return pcVacancies(all).map(v => {
+    const p = v.latest, r = pcRow(v, no);
+    if (!(date > p.from)) return Object.assign(r, dateSkip(p));
+    if (p.versionNo >= no) return Object.assign(r, {outcome: 'SKIP', skipReason: 'ALREADY_ON_VERSION', skipText: p.versionNo === no ? 'Already on ' + vlabel(p.type) + ' version ' + no + '.' : 'On version ' + p.versionNo + ', newer than ' + no + '.'});
+    const k = carryMove(verOf(p).data, verOf(r.to).data, p.values, p.type);
+    return Object.assign(r, {newVals: k.values, valueChanges: k.changes, warnings: k.changes.filter(lowersPay).map(lowersPayText)});
   });
-  const b = calc(newV.data, cur.type, Object.assign({}, inp, {choices: newVals}));
-  const all = $$('input[name=m_scope]').find(x => x.checked).value === 'all';
-  return {a: a, b: b, workers: all ? 85 : 8, all: all, newVals: newVals, newV: newV, cur: cur};
+}
+/* The preview (PayChangePreviewResponse): step 2d's impact counts for the changing vacancies, the money per day, the counts,
+   the rows (the changing ones first, then the skipped ones, each by vacancy code) and the notes. It never blocks Save. */
+function pcPreview(kind, scope, date, rows, target) {
+  const byCode = (a, b) => (a.vacancyCode < b.vacancyCode ? -1 : 1), cos = {};
+  const ch = rows.filter(r => r.outcome === 'CHANGE').sort(byCode), sk = rows.filter(r => r.outcome === 'SKIP').sort(byCode);
+  ch.forEach(r => { const c = cos[r.companyName] || (cos[r.companyName] = {companyName: r.companyName, vacancies: 0, workers: 0}); c.vacancies++; c.workers += r.workers; });
+  const top = Object.keys(cos).map(k => cos[k]).sort((a, b) => b.workers - a.workers || (a.companyName < b.companyName ? -1 : 1));
+  let bill = 0, wages = 0;
+  ch.forEach(r => { if (!r.workers) return; const a = dayQuote(r.v.latest, r.v.latest.values), b = dayQuote(r.to, r.newVals); bill += (b.grand - a.grand) * r.workers; wages += (b.wagesAmt - a.wagesAmt) * r.workers; });
+  // The changed components the per-day quote can't show (paid per overtime hour, week-off day, festival day …), each once.
+  const perEvent = [];
+  ch.forEach(r => r.valueChanges.forEach(x => { const c = findComp(verOf(x.after == null ? r.v.latest : r.to).data, x.componentId), e = c && eventOf(c), s = e && e !== 'EVERY_SHIFT' && e !== 'NIGHT_SHIFT' ? x.name + ' (per ' + EVENTS[e].unit + ')' : null; if (s && perEvent.indexOf(s) < 0) perEvent.push(s); }));
+  return {kind: kind, scope: scope, effectiveFrom: date, target: target,
+    impact: {countedOn: date, scope: 'The running vacancies whose pay terms this change moves or whose lock it breaks', vacancies: ch.length, workers: sum(ch.map(r => r.workers)), companies: top.length, companiesNotified: true, topCompanies: top.slice(0, 10),
+      notes: ['Counts are the vacancies published and running on or after ' + fmtDate(date) + ' and the workers assigned to them today.']},
+    money: ch.length ? {companyBillChangePerDay: rnd(bill, 2), workerWagesChangePerDay: rnd(wages, 2), vacanciesQuoted: ch.length, vacanciesNotQuoted: 0,
+      notes: ['Per day: each quoted vacancy\'s cost quote on ' + fmtDate(date) + ' with the new terms minus the quote with its current terms, times the workers assigned to it today (a Salary quote is for a month, so it is divided by the quote\'s days in the month). A vacancy with no worker today adds nothing. The company bill includes GST. The workers\' wages count only the pay lines the Pay Structure counts as wages: a change to any other line doesn\'t move them.'].concat(perEvent.length ? ['Not in these figures: ' + perEvent.join(', ') + ', paid per event rather than per day (see each vacancy\'s value changes).'] : [])} :
+      {companyBillChangePerDay: null, workerWagesChangePerDay: null, vacanciesQuoted: 0, vacanciesNotQuoted: 0, notes: ['No vacancy would change, so there is no money to work out.']},
+    toChange: ch.length, skipped: sk.length, workersToNotify: sum(ch.map(r => r.workers)),
+    skippedByReason: SKIP_ORDER.map(k => ({reason: k, count: sk.filter(r => r.skipReason === k).length})).filter(x => x.count), vacancies: ch.concat(sk), notes: PREVIEW_NOTES};
+}
+function payChangeHtml(P) {
+  const I = P.impact, M = P.money, muted = a => a.map(x => '<div class="small muted">' + esc(x) + '</div>').join('');
+  let h = '<div class="minihead">Impact preview · ' + (P.target ? 'move to ' + vlabel(P.target.vacancyType) + ' v' + P.target.versionNo + ' (scope ' + P.scope + ')' : 'lock break') + ' from ' + fmtDate(P.effectiveFrom) + '</div>';
+  h += '<div class="box b-note"><b>Expected impact</b> · Counted for ' + fmtDate(I.countedOn) + '<div class="kv" style="margin-top:6px"><div>Vacancies</div><div>' + I.vacancies + '</div><div>Workers</div><div>' + I.workers + '</div><div>Companies</div><div>' + I.companies + '</div></div><div class="small muted">' + esc(I.scope) + '</div><div>' +
+    (I.companies > 1 ? 'Saving emails the owner of each of these ' + I.companies + ' companies.' : I.companies ? 'Saving emails the owner of this company.' : 'No company is emailed now.') + '</div>' +
+    (I.topCompanies.length ? '<table><thead><tr><th>Company</th><th>Vacancies</th><th>Workers</th></tr></thead><tbody>' + I.topCompanies.map(c => '<tr><td>' + esc(c.companyName) + '</td><td>' + c.vacancies + '</td><td>' + c.workers + '</td></tr>').join('') + '</tbody></table>' : '') + muted(I.notes) + '</div>';
+  h += '<div class="minihead">Money per day <span class="small muted">money</span></div><div class="kv"><div>Companies’ bills change by (GST included)</div><div>' + signedMoney(M.companyBillChangePerDay) + '</div><div>Workers’ wages change by (the lines that count as wages, not in-hand pay)</div><div>' + signedMoney(M.workerWagesChangePerDay) + '</div><div>Worked out for</div><div>' + M.vacanciesQuoted + ' vacancies' + (M.vacanciesNotQuoted ? ', ' + M.vacanciesNotQuoted + ' left out' : '') + '</div></div>' + muted(M.notes);
+  h += '<div class="minihead">Vacancies <span class="small muted">vacancies[]</span></div><div class="small">' + P.toChange + ' to change · ' + P.skipped + ' skipped · ' + P.workersToNotify + ' workers to tell' + P.skippedByReason.map(x => ' · ' + SKIP_LABEL[x.reason] + ': ' + x.count).join('') + '</div>' +
+    '<table id="m_pcrows"><thead><tr><th>Vacancy</th><th>Company</th><th>Workers</th><th>Version</th><th>Outcome</th></tr></thead><tbody>' + P.vacancies.map(pcRowHtml).join('') + '</tbody></table>';
+  return h + '<div class="minihead">Notes <span class="small muted">notes[]</span></div>' + muted(P.notes);
+}
+const pcRowHtml = r => '<tr><td>' + r.vacancyCode + '</td><td>' + esc(r.companyName) + '</td><td>' + r.workers + '</td><td>v' + r.fromVersionNo + ' → v' + r.toVersionNo + '</td><td>' +
+  (r.outcome === 'CHANGE' ? '<span class="badge b-green">Changes</span>' : '<span class="badge b-grey">Skipped</span> ' + esc(r.skipText)) +
+  r.valueChanges.map(c => '<div class="small">' + esc(c.name) + ': ' + (c.before == null ? 'none' : fmtv(c.before)) + ' → ' + (c.after == null ? 'none' : fmtv(c.after)) + ' ' + esc(c.unitLabel) + ' <span class="muted">(' + VCR_LABEL[c.reason] + ')</span></div>').join('') +
+  r.blocks.concat(r.warnings).map((w, i) => '<div class="box ' + (i < r.blocks.length ? 'b-err' : 'b-warn') + '">' + esc(w) + '</div>').join('') + '</td></tr>';
+/* Saving answers PayChangeResultView (changeId, the counts and notes[]); step 2d's change notices then email the owners. */
+function pcSave(kind, scope, date, reason, rows, target, detail) {
+  const ch = rows.filter(r => r.outcome === 'CHANGE'), id = nid('pc'), workers = sum(ch.map(r => r.workers)), by = 'Super Admin (you)';
+  ch.forEach(r => {
+    const p = {from: date, type: r.to.type, versionNo: r.to.versionNo, kind: kind, detail: detail, reason: reason, by: by, values: r.newVals, changeId: id};
+    if (r.v.screen) state.terms.periods.push(p); else { r.v.hist.push(r.v.latest); r.v.latest = p; }
+  });
+  state.payChanges.push({id: id, kind: kind, scope: scope, type: rows[0].to.type, versionNo: target ? target.versionNo : null, from: date, reason: reason, by: by, changed: ch, skipped: rows.filter(r => r.outcome === 'SKIP'), workers: workers, status: 'SAVED'});
+  return {changeId: id, changed: ch.length, skipped: rows.length - ch.length, workersToNotify: workers, notes: [date > plusDays(TODAY, 3) ? 'Company owners are emailed about the change and reminded 3 days before ' + fmtDate(date) + '.' : 'Company owners are emailed about the change. It starts within 3 days, so no reminder follows.',
+    'Workers aren\'t messaged yet: ' + workers + (workers === 1 ? ' worker is' : ' workers are') + ' recorded to tell.']};
 }
 function openBreak() {
-  const T = state.terms, cur = T.periods[T.periods.length - 1];
-  const ver = st(cur.type).versions.find(v => v.no === cur.versionNo);
-  const opts = Object.keys(cur.values).map(id => findComp(ver.data, id)).filter(c => c && c.kind !== 'Festival Pay').map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
+  const T = state.terms, cur = T.periods[T.periods.length - 1], ver = verOf(cur);
+  const opts = Object.keys(cur.values).map(id => findComp(ver.data, id)).filter(c => c && pcBreakable(c)).map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
+  if (!opts) {
+    openModal('<h3>Break a lock ' + NEW2E + '</h3><div class="box b-warn">No value of this vacancy can be broken: its version fixes every value (<code>breakable</code> is false on each).</div><div class="foot"><button class="btn" data-act="mclose">Close</button></div>');
+    return;
+  }
   const minDate = cur.from >= TOMORROW ? plusDays(cur.from, 1) : TOMORROW;
   const defDate = plusDays(TODAY, 7) > minDate ? plusDays(TODAY, 7) : minDate;
-  openModal('<h3>Break a lock ' + LATER('Phase 2') + '</h3><p class="desc">Changes one locked company value from a future date. The reason is mandatory, the change is audited, and <b>all 8 workers on this vacancy are notified</b> (§6.4).</p>' +
-    '<div class="fieldgrid"><div><label class="f">Value</label><select id="m_comp">' + opts + '</select></div><div><label class="f">New value</label><input type="number" step="any" id="m_val"></div><div><label class="f">From date</label><input type="date" id="m_date" min="' + minDate + '" value="' + defDate + '"></div></div>' +
-    '<div class="small muted" id="m_hint"></div><label class="f">Reason (required)</label><textarea id="m_reason"></textarea><div id="m_err"></div>' +
-    '<div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn danger" data-act="mbreaksave">Break lock and notify workers</button></div>');
+  openModal('<h3>Break a lock ' + NEW2E + '</h3><p class="desc">Sets company values of this one vacancy on its own version, inside the version’s company limits, from a date: tomorrow or later and after its latest period starts. Only the values whose <code>breakable</code> is true are offered: never a fixed value or Festival Pay. The API takes 1 to 20 values in one break (<code>values[]</code>: componentId, value, and startsAfterHours for Overtime Pay); this mockup sets one. Company owners are emailed; the vacancy’s workers are recorded, not messaged yet.</p>' +
+    '<div class="fieldgrid"><div><label class="f">Value</label><select id="m_comp">' + opts + '</select></div><div><label class="f">New value</label><input type="number" step="any" id="m_val"></div><div><label class="f">From (the first day of the new values)</label><input type="date" id="m_date" min="' + minDate + '" value="' + defDate + '"></div></div>' +
+    '<div class="small muted" id="m_hint"></div><label class="f">Reason (needed to save, not to preview; never emailed)</label><textarea id="m_reason"></textarea><div id="m_impact"></div><div id="m_err"></div>' +
+    '<div class="foot"><button class="btn" data-act="mclose">Cancel</button><button class="btn" data-act="mbreakpreview">Preview impact</button><button class="btn danger" data-act="mbreaksave">Break the lock</button></div>');
   const hint = () => {
     const c = findComp(ver.data, $('#m_comp').value), u = unitOf(c);
-    $('#m_hint').textContent = 'Now: ' + fmtu(cur.values[c.id], u) + (c.min != null && c.max != null ? ' · must stay inside this version’s limits: ' + fmtu(c.min, u) + ' – ' + fmtu(c.max, u) : '');
+    $('#m_hint').textContent = 'Now: ' + fmtu(cur.values[c.id], u) + ' · company limits: ' + fmtu(c.min, u) + ' – ' + fmtu(c.max, u);
     $('#m_val').value = cur.values[c.id];
   };
   $('#m_comp').addEventListener('change', hint);
   hint();
+}
+/* The move's answer, in the server's order: the 400s; the reason and the date (save only, reported together; the
+   preview checks only the date); the version's start; then each vacancy (a preview lists the skips; a save of one
+   vacancy is refused with its skip). */
+function moveAnswer(saving) {
+  const T = state.terms, cur = T.periods[T.periods.length - 1], no = +$('#m_ver').value, date = $('#m_date').value, reason = $('#m_reason').value.trim();
+  const all = $$('input[name=m_scope]').find(x => x.checked).value === 'all', to = verOf({type: cur.type, versionNo: no});
+  $('#m_err').innerHTML = ''; $('#m_impact').innerHTML = '';
+  if (!date) { $('#m_err').innerHTML = badRequestHtml([{field: 'effectiveFrom', message: 'must not be null'}]); return null; }
+  const first = saving ? saveChecks(reason, date) : date > TODAY ? [] : [fromTomorrowText()];
+  if (first.length) return pcErr(first);
+  if (to.from > date) return pcErr([vlabel(cur.type) + ' version ' + no + ' starts on ' + fmtDate(to.from) + ': pick that date or later.']);
+  const rows = moveRows(all, no, date), scope = all ? 'TYPE' : 'VACANCY', target = {vacancyType: cur.type, versionNo: no, versionEffectiveFrom: to.from};
+  if (!saving) return pcPreview('MOVE', scope, date, rows, target);
+  if (rows.some(r => r.outcome === 'CHANGE')) return pcSave('MOVE', scope, date, reason, rows, target, all ? 'every running ' + vlabel(cur.type) + ' vacancy' : '');
+  if (!all) return pcErr([rows[0].skipText]);
+  // "Nothing to move": the message, and one line per skip reason (the reasons this example can reach).
+  const d = fmtDate(date), per = {ALREADY_ON_VERSION: 'already on version ' + no + ' or a newer one', DATE_NOT_AFTER_CURRENT: 'with pay terms starting on or after ' + d, CHANGE_ALREADY_SCHEDULED: 'with a change already saved from ' + d + ' or later'};
+  const lines = SKIP_ORDER.map(k => [k, rows.filter(r => r.skipReason === k).length]).filter(x => x[1]).map(x => x[1] + (x[1] === 1 ? ' vacancy ' : ' vacancies ') + per[x[0]] + '.');
+  $('#m_err').innerHTML = '<div class="box b-err">' + esc('Nothing to move: none of the ' + rows.length + ' running ' + vlabel(cur.type) + ' vacancies can move to version ' + no + ' from ' + d + '.') + '<ul style="margin:4px 0 0 18px;padding:0">' + lines.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>';
+  return null;
+}
+/* The lock break's answer, in the server's order: the 400s; the reason and the date (save only); the date not after the
+   latest period's start (a preview lists it as a skip, a save is refused); the value; then the preview or the save. */
+function breakAnswer(saving) {
+  const v = pcVacancies(false)[0], p = v.latest, c = findComp(verOf(p).data, $('#m_comp').value);
+  const raw = $('#m_val').value, val = +raw, date = $('#m_date').value, reason = $('#m_reason').value.trim(), bad = [];
+  $('#m_err').innerHTML = ''; $('#m_impact').innerHTML = '';
+  if (!date) bad.push({field: 'effectiveFrom', message: 'must not be null'});
+  if (raw === '' || isNaN(val)) bad.push({field: 'values[0].value', message: 'must not be null'});
+  else if (val < 0) bad.push({field: 'values[0].value', message: 'must be greater than or equal to 0'});
+  if (bad.length) { $('#m_err').innerHTML = badRequestHtml(bad); return null; }
+  const first = saving ? saveChecks(reason, date) : date > TODAY ? [] : [fromTomorrowText()];
+  if (first.length) return pcErr(first);
+  if (!(date > p.from)) return saving ? pcErr([dateSkip(p).skipText]) : pcPreview('LOCK_BREAK', 'VACANCY', date, [Object.assign(pcRow(v, p.versionNo), dateSkip(p))], null);
+  const u = unitOf(c);
+  const prob = !pcEditable(c) ? (val === c.value ? null : c.name + ' is fixed at ' + fmtu(c.value, u) + '.') : val < c.min || val > c.max ? c.name + ' must be between ' + fmtu(c.min, u) + ' and ' + fmtu(c.max, u) + '. To go outside them, activate a new Pay Structure version and move the vacancy.' : null;
+  if (prob || val === p.values[c.id]) return pcErr([prob || 'That is the current value.']);
+  const values = clone(p.values), ch = {componentId: c.id, name: c.name, unitLabel: unitLabelOf(c, p.type), before: p.values[c.id], after: val, reason: 'BROKEN'};
+  values[c.id] = val;
+  const row = Object.assign(pcRow(v, p.versionNo), {newVals: values, valueChanges: [ch], warnings: lowersPay(ch) ? [lowersPayText(ch)] : []});
+  return saving ? pcSave('LOCK_BREAK', 'VACANCY', date, reason, [row], null, c.name + ' ' + fmtv(ch.before) + ' → ' + fmtv(val)) : pcPreview('LOCK_BREAK', 'VACANCY', date, [row], null);
+}
+/* GET …/vacancies/pay-terms/changes/{changeId} (Super Admin): the change as saved, and its cancel before the date. */
+function openPayChange(id) {
+  const c = state.payChanges.find(x => x.id === id), open = c.status === 'SAVED' && c.from > TODAY;
+  const vc = r => r.valueChanges.map(x => ' · ' + esc(x.name) + ' ' + (x.before == null ? 'none' : fmtv(x.before)) + ' → ' + (x.after == null ? 'none' : fmtv(x.after))).join('');
+  openModal('<h3>Pay terms change ' + NEW2E + '</h3><div class="kv"><div>What</div><div>' + (c.kind === 'MOVE' ? 'Move to ' + vlabel(c.type) + ' v' + c.versionNo + ' (scope ' + c.scope + ')' : 'Lock break (scope VACANCY)') + '</div><div>From</div><div>' + fmtDate(c.from) + '</div><div>Reason</div><div>' + esc(c.reason) + '</div><div>By</div><div>' + esc(c.by) + '</div><div>Vacancies</div><div>' + c.changed.length + ' changed, ' + c.skipped.length + ' skipped, ' + c.workers + ' workers to tell</div><div>Status</div><div>' +
+    (c.status === 'SAVED' ? '<span class="badge b-green">Saved</span>' : '<span class="badge b-grey">Cancelled</span> ' + fmtDate(c.cancelledAt) + ' by ' + esc(c.cancelledBy) + ': ' + esc(c.cancelReason)) + '</div></div>' +
+    '<div class="minihead">Changed <span class="small muted">details.changed[]</span></div>' + c.changed.map(r => '<div class="small">' + r.vacancyCode + ': v' + r.fromVersionNo + ' → v' + r.toVersionNo + ', ' + r.workers + ' workers' + vc(r) + '</div>').join('') +
+    (c.skipped.length ? '<div class="minihead">Skipped <span class="small muted">details.skipped[]</span></div>' + c.skipped.map(r => '<div class="small">' + r.vacancyCode + ': ' + esc(r.skipText) + '</div>').join('') : '') +
+    (open ? '<label class="f">Why cancel it? (required)</label><textarea id="m_reason"></textarea><p class="small muted">Its periods are deleted (they were never used: the date is still ahead) and the change stays, Cancelled. The companies told about it are emailed that it is withdrawn.</p>' : c.status === 'SAVED' ? '<p class="small muted">It has started, so it can’t be cancelled: make a new change instead.</p>' : '') +
+    '<div id="m_err"></div><div class="foot"><button class="btn" data-act="mclose">Close</button>' + (open ? '<button class="btn danger" data-act="mchangecancel" data-id="' + c.id + '">Cancel this change</button>' : '') + '</div>');
 }
 
 /* =====================================================================================
    SCREEN: Payslip
    ===================================================================================== */
 /* GET /payroll/reports/payslip?workerId=&month=yyyy-MM (payroll.view_reports), as this mockup answers it. month is the
-   PAYROLL month: the payable credits (OPEN, EARNINGS_CLOSED, PENDING_WALLET_CREDIT) paid in it, across every company.
+   PAYROLL month: the payable credits (PENDING and RELEASED, step 1i) paid in it, across every company.
    Every month figure is its own exact sum rounded up to the paisa (3 decimals half-up, then up to 2 decimals);
    lineItems keep 6 decimals. The browser never adds lines up. */
 const roundUpPaisa = x => Math.ceil(rnd(x, 3) * 100 - 1e-7) / 100;
@@ -2224,7 +2445,9 @@ function payslipData() {
     deductions: [{payslipName: 'Food', reason: 'Company canteen, ₹50 a day (recurring)', amount: roundUpPaisa(ded)}],
     totalGross: roundUpPaisa(gross), totalWorkerStatutory: roundUpPaisa(wst), totalCompanyStatutory: roundUpPaisa(cst), totalDeductions: roundUpPaisa(ded),
     totalToFunds: roundUpPaisa(fund), totalNet: roundUpPaisa(gross - wst - fund - ded),
-    lineItems: credits.map(x => ({creditDate: x.date, payrollMonth: '2026-11', company: x.company, creditType: x.type, status: 'OPEN', grossAmount: x.r.total,
+    // Step 1i: Daily credits are released at once, so nothing of this month is Pending.
+    totalPendingNet: 0, totalReleasedNet: roundUpPaisa(gross - wst - fund - ded),
+    lineItems: credits.map(x => ({creditDate: x.date, payrollMonth: '2026-11', company: x.company, creditType: x.type, status: 'RELEASED', grossAmount: x.r.total,
       netAmount: x.r.total - (x.r.workerStat || 0) - (x.r.fundTotal || 0) - x.deduction}))};
 }
 function renderSlip() {
@@ -2248,7 +2471,10 @@ function renderSlip() {
   p.workerStatutory.forEach(s => { h += '<tr><td>' + esc(s.name) + '</td><td class="money">' + money(-s.amount) + '</td></tr>'; });
   h += '<tr><td>Total deductions <span class="small muted">totalDeductions</span></td><td class="money">' + money(-p.totalDeductions) + '</td></tr><tr><td>Total worker statutory <span class="small muted">totalWorkerStatutory</span></td><td class="money">' + money(-p.totalWorkerStatutory) + '</td></tr>';
   if (p.totalToFunds) h += '<tr><td>Into the Bonus and EL funds <span class="small muted">totalToFunds</span></td><td class="money">' + money(-p.totalToFunds) + '</td></tr>';
-  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + money(p.totalNet) + '</td></tr></tbody></table>';
+  h += '<tr class="total"><td>Net to wallet <span class="small muted">totalNet</span></td><td class="money" id="slip_net">' + money(p.totalNet) + '</td></tr>';
+  h += '<tr><td class="small">of which Pending <span class="small muted">totalPendingNet (Salary pay waiting for its month\'s release)</span></td><td class="money" id="slip_pending">' + money(p.totalPendingNet) + '</td></tr>' +
+    '<tr><td class="small">of which Released <span class="small muted">totalReleasedNet</span></td><td class="money" id="slip_released">' + money(p.totalReleasedNet) + '</td></tr></tbody></table>';
+  h += '<div class="small muted">Step 1i: each of the two is its own month figure rounded up to the paisa, so together they can differ from <code>totalNet</code> by a paisa. Show them as sent. Released moves no money yet: the wallet comes later.</div>';
   h += '<div class="minihead">Paid by the company, for information</div><table><tbody>' + p.companyStatutory.map(s => '<tr><td>' + esc(s.name) + (s.categoryCode === 'GRATUITY' ? '<div class="formula">Gratuity (वफ़ादारी बोनस): accrued for the worker, paid only on exit after eligibility (§3.4, §11)</div>' : '') + '</td><td class="money">' + money(s.amount) + '</td></tr>').join('') +
     '<tr class="total"><td>Total <span class="small muted">totalCompanyStatutory</span></td><td class="money">' + money(p.totalCompanyStatutory) + '</td></tr></tbody></table><div class="small muted"><code>companyStatutory</code> is billed to the company and never taken from the worker. The admin payslip shows this block for information (decided 24 Dec): it never changes the worker’s totals.</div>';
   h += '<div class="small muted" style="margin-top:6px">Bonus and EL: a Daily worker gets them with each credit (“advance bonus” and EL, Payroll Settings → Bonus/EL payout); a line goes to a fund only when that setting says “Into the fund”.</div>';
@@ -2259,20 +2485,22 @@ function renderSlip() {
   return h;
 }
 
-/* "What changed in v3.4": opened from the dark bar and from the nav. */
+/* "What changed in v3.5": opened from the dark bar and from the nav. */
 function openWhatsNew() {
   const items = [
+    ['Step 2e (27 Dec)', '<span class="badge b-blue">New in step 2e</span> On Vacancy pay terms: “Move to a newer version…” (this vacancy, or every running vacancy of its type) and “Break a lock…” (company values of this vacancy, inside its version’s limits), from tomorrow or later. Each has a preview that never blocks Save (the impact box, the money per day, each vacancy’s outcome and the notes); Save needs a reason; a saved change opens from its period (“View change”) and can be cancelled before its date, with a reason. The periods show To and Status, and the values their company limits and whether a lock break can set them. The Activate message now ends “Use Move to a newer version on a vacancy\'s pay terms to move them.”'],
     ['Badges', 'Every screen says whether it is built: <span class="badge b-green">Live on Azure dev</span> (call the API) or <span class="badge b-amber">Coming later (step)</span> (designed only: build no button for it). Under each live title: the permission and the API calls.'],
-    ['Codes and words', 'The server’s codes everywhere: <code>PIECE_RATE</code>, the 26 setting keys, ON/OFF, WARN/BLOCK, WITH_EACH_CREDIT/INTO_FUND, EVERYONE/WAGE_LIMIT, MONTH/HALF_YEAR, rounding UP/NEAREST/NONE. Errors, warnings and the messages the API sends are the server’s, word for word; the other toasts are suggested UI text. Names ignore capital letters and spaces.'],
+    ['Codes and words', 'The server’s codes everywhere: <code>PIECE_RATE</code>, the 27 setting keys, ON/OFF, WARN/BLOCK, WITH_EACH_CREDIT/INTO_FUND, EVERYONE/WAGE_LIMIT, MONTH/HALF_YEAR, rounding UP/NEAREST/NONE. Errors, warnings and the messages the API sends are the server’s, word for word; the other toasts are suggested UI text. Names ignore capital letters and spaces.'],
     ['Pay Structures', 'A draft’s “New in draft” and “Changed in draft” badges come from the API’s <code>draftChange</code> (NEW, CHANGED); Delete for a component added in the draft; Try it asks for the days in the month and shows the facts and the Payroll Settings behind its sample.'],
     ['Statutory Components', 'A change is a full snapshot of the category (its rules and every row) from a date; wage ceiling and rounding per row; several scheduled changes per category, each cancelled by its id; the late government notice; the preview lists the changes and a sample month (worker deduction and company cost, before → after). Counts of affected companies and workers come in Phase 2.'],
     ['Deduction Types', 'Edit; “Needs approval” has no default, and “No” needs a Super Admin; the server’s messages.'],
-    ['Payroll Settings', 'The 26 settings with their real keys, labels, units and limits; several scheduled changes per setting, each cancelled by its id; History; the server’s checks and preview text.'],
+    ['Payroll Settings', 'The 27 settings with their real keys, labels, units and limits (Billing day came with step 1h-4); several scheduled changes per setting, each cancelled by its id; History; the server’s checks, preview text and warnings (yellow, never blocking).'],
     ['Vacancy form', 'Company, address and designation; the payout per type, read-only (from the type rules); shift times and lunch instead of “shift hours”; week-off days for every type; the trial in days (Salary) or paid hours; the overtime switch only when the Pay Structure offers overtime (<code>overtimeOffered</code>); no Festival Pay field: its default is used until the festival calendar (decided 23 Dec); the cost box is the API’s quote (fee and GST in the total, blocks, warnings, paid-per-event notes); Publish follows the server’s checks.'],
-    ['Vacancy pay terms', 'Read-only: the Published periods, the saved quote, and an example backfilled by V73 that starts on the vacancy’s first day (V80). Move and lock breaks come in Phase 2.'],
+    ['Vacancy pay terms', 'The Published periods, the saved quote, and an example backfilled by V73 that starts on the vacancy’s first day (V80). Move and Break a lock came with step 2e (first row).'],
     ['Payslip', 'An admin screen per payroll month: the API’s month figures (each rounded up to the paisa), one “Net to wallet” line, the company’s statutory for information and the credits list. Rupee rounding comes in Phase 2.'],
-    ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.']];
-  openModal('<h3>What changed in v3.4 (23 Dec 2026)</h3><p class="desc">v3.3 showed the design. v3.4 shows what is built up to step 1h-3, so the frontend can copy it.</p><table id="m_whatsnew"><tbody>' +
+    ['New companion mockup', '<a href="payroll-operations-mockup.html">Attendance and payroll operations</a>: approvals, the attendance day, credits, Retry now, month close and reports.'],
+    ['Step 1i (24 Dec)', 'Billing day is now a whole number from 2 to 7 (was 2 to 28), and its usedFor says that day also releases last month’s Salary pay and that a month can be fully closed from it. The payslip’s credits have the new statuses (<code>PENDING</code>, <code>RELEASED</code>) and two new totals, <code>totalPendingNet</code> and <code>totalReleasedNet</code>. Releasing a month (month close) is in the companion mockup.']];
+  openModal('<h3>What changed in v3.5 (27 Dec 2026)</h3><p class="desc">v3.5 adds step 2e (Flyway V89; on Azure dev since 27 Dec 2026, revision 0000089), marked <span class="badge b-blue">New in step 2e</span>: the first row. The other rows are what v3.4 changed (23–24 Dec 2026): v3.3 showed the design, v3.4 shows what is built, so the frontend can copy it: up to step 1h-3 on 23 Dec, step 1h-4 (the Billing day setting and the settings warnings) on 24 Dec, and step 1i (Billing day 2 to 7, the payslip’s Pending and Released) the same day.</p><table id="m_whatsnew"><tbody>' +
     items.map(x => '<tr><td style="white-space:nowrap;vertical-align:top"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>').join('') + '</tbody></table><div class="foot"><button class="btn primary" data-act="mclose">Close</button></div>');
 }
 
@@ -2349,7 +2577,7 @@ const ACTIONS = {
     dv.state = 'ACTIVE'; dv.from = date; dv.by = 'Super Admin (you)'; dv.note = $('#m_note').value || dv.note;
     clearBadges(dv.data); s.viewNo = dv.no;
     closeModal(); render();
-    toast(vlabel(t) + ' v' + dv.no + ' activated from ' + fmtDate(date) + '. Running vacancies keep their version.'); // the API's message; moving a vacancy is Phase 2
+    toast(vlabel(t) + ' v' + dv.no + ' activated from ' + fmtDate(date) + '. Running vacancies keep their version. Use Move to a newer version on a vacancy\'s pay terms to move them.'); // the API's message, word for word
   },
   msavecomp: d => {
     const t = state.type, dv = draftV(t), data = dv.data, sec = d.sec;
@@ -2539,14 +2767,17 @@ const ACTIONS = {
     const ps = settingProblems(s, v, date, '', false);
     $('#m_err').innerHTML = ps.length ? problemsHtml(ps) : '';
     $('#m_impact').innerHTML = ps.length ? '' : '<div class="box b-note">' + esc(settingPreviewText(s, v, date)) + '</div>';
+    $('#m_setwarn').innerHTML = ps.length ? '' : warnBoxes(settingWarnings(s, v, date)); // the preview's warnings[]: nothing when empty
   },
   msetsave: d => {
     const s = settingObj(d.key), date = $('#m_date').value, reason = $('#m_reason').value.trim(), v = readSetValue(s);
     const ps = settingProblems(s, v, date, reason, true);
     if (ps.length) { $('#m_err').innerHTML = problemsHtml(ps); return; }
+    const warnings = settingWarnings(s, v, date); // they never block: the change is saved anyway
     const row = {id: nid('ps'), seq: seq++, value: v, from: date, reason: reason, status: 'ACTIVE', by: 'Super Admin (you)'};
     s.upcoming.push(row); s.upcoming.sort((a, b) => (a.from < b.from ? -1 : 1)); s.history.push(row);
     closeModal(); render(); toast(s.label + ' changes to ' + fmtSetting(s, v) + ' from ' + fmtDate(date) + '. Until then the current value stays.');
+    if (warnings.length && $('#set_warn')) $('#set_warn').innerHTML = warnBoxes(warnings); // on the page too, not only in the toast
   },
   publish: () => {
     const v = readVac(), out = msgs => { state.vacMsg = msgs; $('#v_msg').innerHTML = msgs; };
@@ -2575,43 +2806,38 @@ const ACTIONS = {
   },
   move: () => openMove(),
   breaklock: () => openBreak(),
+  termschange: d => openPayChange(d.id),
   termsdemo: d => { state.termsDemo = d.v; render(); },
   whatsnew: (d, n, ev) => { if (ev) ev.preventDefault(); openWhatsNew(); },
   termsquote: d => openTermsQuote(+d.i),
   gotops: () => { closeModal(); state.screen = 'ps'; state.type = state.terms.periods[state.terms.periods.length - 1].type; st().viewNo = (draftV() || activeV()).no; render(); window.scrollTo(0, 0); },
-  mmovepreview: () => {
-    const r = moveImpact(), dW = r.b.wallet - r.a.wallet, dC = r.b.company - r.a.company;
-    const sign = x => (x > 0.004 ? '+' : '') + money(x);
-    $('#m_impact').innerHTML = '<div class="box b-note"><b>Impact preview</b> (one ₹1,000 day, same attendance)<br>Worker in hand: ' + money(r.a.wallet) + ' → ' + money(r.b.wallet) + ' (' + sign(dW) + ')<br>Company payroll cost: ' + money(r.a.company) + ' → ' + money(r.b.company) + ' (' + sign(dC) + ')' +
-      '<br>Per month (22 days × ' + r.workers + ' workers): worker ' + sign(dW * 22 * r.workers) + ' · company ' + sign(dC * 22 * r.workers) +
-      '<br><span class="small">Company values are kept where they are still inside the new limits; otherwise the new default is used. Workers are notified.</span></div>';
-  },
+  mmovepreview: () => { const P = moveAnswer(false); if (P) $('#m_impact').innerHTML = payChangeHtml(P); },
   mmovesave: () => {
-    const date = $('#m_date').value, reason = $('#m_reason').value.trim();
-    const T = state.terms, cur = T.periods[T.periods.length - 1];
-    const newV = st(cur.type).versions.find(v => v.no === +$('#m_ver').value);
-    if (!reason) return errBox('Reason is required.');
-    if (!date || date <= TODAY) return errBox('Pick a future date. Moves are never back-dated.');
-    if (date < newV.from) return errBox('The new version starts on ' + fmtDate(newV.from) + '; pick that date or later.');
-    if (date <= cur.from) return errBox('Pick a date after the current period starts.');
-    const r = moveImpact();
-    T.periods.push({from: date, type: cur.type, versionNo: newV.no, kind: 'MOVE', detail: r.all ? 'all running ' + vlabel(cur.type) + ' vacancies' : '', reason: reason, by: 'Super Admin (you)', values: r.newVals});
-    closeModal(); render(); toast('Moved to ' + vlabel(cur.type) + ' v' + newV.no + ' from ' + fmtDate(date) + '. ' + r.workers + ' workers will be notified.');
+    const res = moveAnswer(true);
+    if (!res) return;
+    const c = state.payChanges[state.payChanges.length - 1];
+    closeModal(); render(); toast('Moved ' + res.changed + (res.changed === 1 ? ' vacancy' : ' vacancies') + ' to ' + vlabel(c.type) + ' v' + c.versionNo + ' from ' + fmtDate(c.from) + (res.skipped ? ' (' + res.skipped + ' skipped)' : '') + '. ' + res.notes.join(' '));
   },
+  mbreakpreview: () => { const P = breakAnswer(false); if (P) $('#m_impact').innerHTML = payChangeHtml(P); },
   mbreaksave: () => {
-    const T = state.terms, cur = T.periods[T.periods.length - 1];
-    const ver = st(cur.type).versions.find(v => v.no === cur.versionNo);
-    const id = $('#m_comp').value, val = +$('#m_val').value, date = $('#m_date').value, reason = $('#m_reason').value.trim();
-    const c = findComp(ver.data, id);
-    if (!reason) return errBox('Reason is required.');
-    if (!date || date <= TODAY) return errBox('Pick a future date. Lock breaks are never back-dated.');
-    if (date <= cur.from) return errBox('Pick a date after the current period starts.');
-    if ($('#m_val').value === '' || isNaN(val) || val < 0) return errBox('Enter a valid value.');
-    if (c && c.min != null && c.max != null && (val < c.min || val > c.max)) return errBox('The value must stay inside this version’s limits (' + fmtu(c.min, unitOf(c)) + ' – ' + fmtu(c.max, unitOf(c)) + '). To go outside them, activate a new version and move the vacancy.');
-    if (val === cur.values[id]) return errBox('That is the current value.');
-    const values = clone(cur.values); values[id] = val;
-    T.periods.push({from: date, type: cur.type, versionNo: cur.versionNo, kind: 'LOCK_BREAK', detail: c.name + ' ' + fmtv(cur.values[id]) + ' → ' + fmtv(val), reason: reason, by: 'Super Admin (you)', values: values});
-    closeModal(); render(); toast('Lock broken for ' + c.name + ' from ' + fmtDate(date) + '. Audited; all 8 workers will be notified.');
+    const res = breakAnswer(true);
+    if (!res) return;
+    const c = state.payChanges[state.payChanges.length - 1];
+    closeModal(); render(); toast('Lock broken for ' + c.changed[0].valueChanges[0].name + ' from ' + fmtDate(c.from) + '. ' + res.notes.join(' '));
+  },
+  // Cancel a saved change before its date (POST …/changes/{changeId}/cancel), in the server's order. The API answers
+  // with the change and no message, so the toast is suggested UI text.
+  mchangecancel: d => {
+    const c = state.payChanges.find(x => x.id === d.id), reason = $('#m_reason').value.trim();
+    if (!reason) return pcErr([REASON_REQUIRED]);
+    if (c.status === 'CANCELLED') return pcErr(['This change is already cancelled.']);
+    if (!(c.from > TODAY)) return pcErr(['This change started on ' + fmtDate(c.from) + ', so it can\'t be cancelled: make a new change instead.']);
+    const later = pcVacancies(true).filter(v => c.changed.some(r => r.vacancyCode === v.code) && v.latest.from > c.from).map(v => v.code).sort();
+    if (later.length) return pcErr(['A later change is saved for ' + later.join(', ') + ': cancel it first.']);
+    state.terms.periods = state.terms.periods.filter(p => p.changeId !== c.id);
+    state.typeDemo.forEach(v => { if (v.latest.changeId === c.id) v.latest = v.hist.pop(); });
+    Object.assign(c, {status: 'CANCELLED', cancelledAt: TODAY, cancelledBy: 'Super Admin (you)', cancelReason: reason});
+    closeModal(); render(); toast('Pay terms change cancelled. It never took effect; the companies told about it are emailed that it is withdrawn.');
   }
 };
 
@@ -2664,6 +2890,8 @@ $$('#nav a[data-screen]').forEach(a => a.addEventListener('click', () => {
 /* Screenshot helper for reviews: "?shot=<name>" opens one dialog after the page renders. */
 const shotPS = () => { state.screen = 'ps'; state.type = 'DAILY'; st('DAILY').viewNo = draftV('DAILY').no; render(); return draftV('DAILY').data; };
 const fire = (sel, ev) => { const el = $(sel); if (el) el.dispatchEvent(new Event(ev || 'change', {bubbles: true})); };
+/* The pay terms shots activate the Daily draft directly (no checks), so that Move has a newer version to offer. */
+const shotTerms = () => { const dv = draftV('DAILY'); if (dv) { dv.state = 'ACTIVE'; dv.from = TOMORROW; } state.screen = 'terms'; state.termsDemo = 'new'; render(); };
 const SHOTS = {
   'add-allowance': () => { shotPS(); openComp('breakup', null); },
   'edit-balance': () => { const d = shotPS(); openComp('breakup', d.breakup.find(isBal).id); },
@@ -2683,7 +2911,9 @@ const SHOTS = {
   'terms-quote': () => { state.screen = 'terms'; render(); openTermsQuote(0); },
   'vac-blocked': () => { state.screen = 'vac'; state.vacType = 'DAILY'; render(); $('#v_rate').value = '150'; $('#v_ot_after').value = '4'; updateVac(); },
   'law-400': () => { state.screen = 'stat'; state.statTab = 'EPF'; render(); openLawChange(); ACTIONS.mlawaddrow({mode: 'law'}); $('.nr_name').value = 'Employer EPF (extra)'; $('.nr_rate').value = '1'; ACTIONS.mlawsave(); },
-  'vac-400': () => { state.screen = 'vac'; state.vacType = 'SALARY'; render(); $('#v_rate').value = '0'; $('#v_shifts').value = '40'; updateVac(); }
+  'vac-400': () => { state.screen = 'vac'; state.vacType = 'SALARY'; render(); $('#v_rate').value = '0'; $('#v_shifts').value = '40'; updateVac(); },
+  'terms-move-preview': () => { shotTerms(); openMove(); $$('input[name=m_scope]')[1].checked = true; ACTIONS.mmovepreview(); },
+  'terms-change': () => { shotTerms(); openMove(); $$('input[name=m_scope]')[1].checked = true; $('#m_reason').value = 'Example'; ACTIONS.mmovesave(); openPayChange(state.payChanges[state.payChanges.length - 1].id); }
 };
 
 /* ---------- self-test: open this file with ?selftest ---------- */
@@ -2855,7 +3085,37 @@ function selftest() {
     const a = activeV('DAILY');
     return a.no === 2 && a.from === TOMORROW && !draftV('DAILY') && inForce('DAILY', TODAY).no === 1 && inForce('DAILY', TOMORROW).no === 2 ? true : 'version state wrong';
   });
-  flow('Flow: move the demo vacancy to Daily v2 (impact: worker −₹1.875/day from the HRA ESIC tick; values follow the component, not the name)', () => {
+  flow('Flow (v3.5): move every running Daily vacancy (scope TYPE): a date that is not after today gets the server’s date rule; the preview from 06-Jan-2027 changes 3 vacancies (13 workers, 2 companies, company bill +₹124.64 a day) and skips VAC0000045 (a change already saved); Save needs a reason, then shows the Scheduled period with “View change”', () => {
+    state.screen = 'terms'; render();
+    ACTIONS.move(); $$('input[name=m_scope]')[1].checked = true;
+    $('#m_date').value = TODAY; ACTIONS.mmovepreview();
+    const dateRule = errText() === 'Pick a date from tomorrow (24-Dec-2026) or later: a pay terms change never starts today or earlier.';
+    $('#m_date').value = plusDays(TODAY, 14);
+    const P = moveAnswer(false);
+    ACTIONS.mmovepreview();
+    const prev = $('#m_impact').textContent, skips = P.vacancies.filter(r => r.outcome === 'SKIP').map(r => r.vacancyCode + ' ' + r.skipText).join(' | ');
+    ACTIONS.mmovesave();
+    const needReason = modalOpen() && errText() === 'Enter a reason: it is saved with the change.';
+    $('#m_reason').value = 'Self-test type move'; ACTIONS.mmovesave();
+    if (modalOpen()) return 'blocked: ' + errText();
+    const t = $('#main').textContent, moved = state.typeDemo.filter(v => v.latest.kind === 'MOVE' && v.latest.versionNo === 2).map(v => v.code).join();
+    const ok = dateRule && P.toChange === 3 && P.impact.workers === 13 && P.impact.companies === 2 && /\+₹124\.64/.test(prev) && /Change already saved: 1/.test(prev) && /Saving emails the owner of each of these 2 companies\./.test(prev) &&
+      skips === 'VAC0000045 A change from 20-Jan-2027 is already saved: pick a later date, or cancel that change first.' && needReason && moved === 'VAC0000043,VAC0000044' &&
+      /01-Dec-202605-Jan-2027In forceDaily v1/.test(t) && /06-Jan-2027—ScheduledDaily v2Moved: every running Daily vacancy View change/.test(t) && /Workers aren't messaged yet: 13 workers are recorded to tell\./.test($('#toast').textContent);
+    return ok ? true : JSON.stringify({dateRule: dateRule, toChange: P && P.toChange, skips: skips, needReason: needReason, moved: moved, toast: $('#toast').textContent, prev: prev.slice(0, 300)});
+  });
+  flow('Flow (v3.5): cancel the TYPE move before its date (“View change”): a reason is needed; then its periods are gone and VAC0000043 and VAC0000044 are back on their published terms', () => {
+    const tm = state.payChanges[0];
+    ACTIONS.termschange({id: tm.id});
+    const view = $('#modal').textContent;
+    ACTIONS.mchangecancel({id: tm.id});
+    const needReason = modalOpen() && errText() === 'Enter a reason: it is saved with the change.';
+    $('#m_reason').value = 'Self-test'; ACTIONS.mchangecancel({id: tm.id});
+    const back = state.terms.periods.length === 1 && state.typeDemo.every(v => v.latest.kind !== 'MOVE');
+    return /3 changed, 1 skipped, 13 workers to tell/.test(view) && needReason && !modalOpen() && tm.status === 'CANCELLED' && back && $('#toast').textContent === 'Pay terms change cancelled. It never took effect; the companies told about it are emailed that it is withdrawn.' ? true :
+      JSON.stringify({needReason: needReason, status: tm.status, back: back, toast: $('#toast').textContent, view: view.slice(0, 200)});
+  });
+  flow('Flow: move the demo vacancy to Daily v2 (impact: worker −₹1.875/day from the HRA ESIC tick, so the company bill +₹76.70 a day for its 8 workers; values follow the component, not the name)', () => {
     state.screen = 'terms'; render();
     ACTIONS.move(); $('#m_reason').value = 'Self-test move';
     const r2 = moveImpact();
@@ -2865,19 +3125,30 @@ function selftest() {
     if (modalOpen()) return 'blocked: ' + errText();
     const last = state.terms.periods[state.terms.periods.length - 1];
     const bonusId = findKind(activeV('DAILY').data, 'Statutory Bonus').id;
-    return /Impact preview/.test(prev) && Math.abs((r2.b.wallet - r2.a.wallet) + 1.875) < 1e-6 && last.versionNo === 2 && last.from === plusDays(TODAY, 14) && last.values[bonusId] === 8.33 ? true : 'diff=' + (r2.b.wallet - r2.a.wallet) + ' period=' + JSON.stringify(last.from);
+    const told = /reminded 3 days before 06-Jan-2027\. Workers aren't messaged yet: 8 workers are recorded to tell\./.test($('#toast').textContent);
+    return /Impact preview/.test(prev) && /\+₹76\.70/.test(prev) && /Saving emails the owner of this company\./.test(prev) && told && Math.abs((r2.b.wallet - r2.a.wallet) + 1.875) < 1e-6 && last.versionNo === 2 && last.from === plusDays(TODAY, 14) && last.values[bonusId] === 8.33 && !!last.changeId ? true :
+      'diff=' + (r2.b.wallet - r2.a.wallet) + ' period=' + JSON.stringify(last.from) + ' told=' + told + ' prev=' + prev.slice(0, 300);
   });
-  flow('Flow: break a lock; a value outside the version limits is refused', () => {
+  flow('Flow: break a lock; a value outside the version limits is refused with the server’s text', () => {
     const T = state.terms, cur = T.periods[T.periods.length - 1];
     const otId = findKind(st(cur.type).versions.find(v => v.no === cur.versionNo).data, 'Overtime Pay').id;
     ACTIONS.breaklock(); setv('#m_comp', otId);
     $('#m_val').value = '5'; $('#m_reason').value = 'Self-test';
     ACTIONS.mbreaksave();
-    const refused = modalOpen() && /limits/.test(errText());
+    const refused = modalOpen() && /must be between 1× and 3×\. To go outside them, activate a new Pay Structure version and move the vacancy\./.test(errText());
     $('#m_val').value = '2.5'; ACTIONS.mbreaksave();
     if (modalOpen()) return 'blocked: ' + errText();
     const last = state.terms.periods[state.terms.periods.length - 1];
     return refused && last.values[otId] === 2.5 && last.from > plusDays(TODAY, 14) ? true : 'refused=' + refused;
+  });
+  flow('Flow (v3.5): the move of VAC0000042 can’t be cancelled while its later lock break is saved; cancelling the lock break, then the move, leaves the Published period', () => {
+    const pc = state.payChanges, mv = pc[1], br = pc[2];
+    const cancel = c => { ACTIONS.termschange({id: c.id}); $('#m_reason').value = 'Self-test'; ACTIONS.mchangecancel({id: c.id}); };
+    cancel(mv);
+    const waits = modalOpen() && errText() === 'A later change is saved for VAC0000042: cancel it first.';
+    closeModal(); cancel(br); cancel(mv);
+    const T = state.terms.periods;
+    return waits && !modalOpen() && T.length === 1 && T[0].kind === 'PUBLISH' && mv.status === 'CANCELLED' && br.status === 'CANCELLED' ? true : JSON.stringify({waits: waits, periods: T.length, mv: mv.status, br: br.status});
   });
   flow('Flow: Balance of Pay Rate is a built-in (Hourly draft): it can’t be switched off, it is never offered as a method, its dialog has no method or value; rename it to Special Allowance (v1 keeps “Conveyance Allowance”)', () => {
     state.screen = 'ps'; state.type = 'HOURLY'; render();
@@ -3445,32 +3716,45 @@ function selftest() {
     });
     return bad.length ? 'screens: ' + bad.join(', ') : true;
   });
-  flow('Flow (v3.4): designed but not built parts say “Coming later (step)”: Payroll Settings (1h-4, Phase 2), Statutory (Phase 2), vacancy form (company portal, festival calendar, worker app), pay terms (Phase 2), payslip (worker app, Phase 2)', () => {
-    const want = {set: ['1h-4', 'Phase 2'], stat: ['Phase 2'], vac: ['company portal', 'festival calendar', 'worker app'], terms: ['Phase 2'], slip: ['worker app', 'Phase 2']}, miss = [];
+  flow('Flow (v3.5): designed but not built parts say “Coming later (step)”: Payroll Settings (Phase 2), Statutory (Phase 2), vacancy form (company portal, festival calendar, worker app), payslip (worker app, Phase 2); the pay terms screen has none since step 2e and marks its new parts “New in step 2e”', () => {
+    const want = {set: ['Phase 2'], stat: ['Phase 2'], vac: ['company portal', 'festival calendar', 'worker app'], slip: ['worker app', 'Phase 2']}, miss = [];
     Object.keys(want).forEach(s => {
       state.screen = s; state.vacType = 'DAILY'; render();
       const got = $$('#main .badge.b-amber').map(b => b.textContent).join(' | ');
       want[s].forEach(w => { if (got.indexOf('Coming later (') < 0 || got.indexOf(w) < 0) miss.push(s + ': ' + w); });
     });
+    state.screen = 'terms'; render();
+    if ($$('#main .badge').some(b => b.textContent.indexOf('Coming later (') === 0) || !$$('#main .badge.b-blue').some(b => b.textContent === 'New in step 2e')) miss.push('terms: a Coming later badge, or no step 2e badge');
     return miss.length ? miss.join('; ') : true;
   });
-  flow('Flow (v3.4): the dark bar and the nav say v3.4; the nav links the companion mockup (payroll-operations-mockup.html); “What changed in v3.4” opens from the bar and from the nav', () => {
+  flow('Flow (v3.5): the dark bar and the nav say v3.5; the nav links the companion mockup (payroll-operations-mockup.html); “What changed in v3.5” opens from the bar and from the nav', () => {
     const link = $('#nav a[href="payroll-operations-mockup.html"]');
-    const version = /Mockup v3\.4 \(23 Dec 2026: matches what is built up to step 1h-3\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.4/.test($('#nav .brand').textContent);
+    const version = /Mockup v3\.5 \(27 Dec 2026: matches what is built up to step 1i; v3\.5 adds step 2e’s pay terms changes\)/.test($('.banner').textContent) && /Payroll setup mockup v3\.5/.test($('#nav .brand').textContent);
     $('.banner [data-act="whatsnew"]').click();
-    const fromBar = modalOpen() && /What changed in v3\.4/.test($('#modal').textContent) && $$('#m_whatsnew tr').length === 10;
+    const fromBar = modalOpen() && /What changed in v3\.5/.test($('#modal').textContent) && $$('#m_whatsnew tr').length === 12;
     closeModal();
     $('#nav [data-act="whatsnew"]').click();
     const fromNav = modalOpen() && !!$('#m_whatsnew');
     closeModal();
     return link && version && fromBar && fromNav ? true : JSON.stringify({link: !!link, version: version, fromBar: fromBar, fromNav: fromNav});
   });
-  flow('Flow (v3.4): Payroll Settings lists the 26 settings of the API, in its order, each row showing its key', () => {
-    const keys = 'MONTH_DAYS NORMAL_WORKING_DAY_HOURS NIGHT_SHIFT_WINDOW STATUTORY_MIN_BONUS_PERCENT BONUS_BASE_CEILING STATUTORY_MIN_OVERTIME_MULTIPLIER STATUTORY_MIN_EL_DAYS_SALARY SALARY_MIN_WAGE_CHECK_DAYS MAX_TOTAL_DEDUCTION_PERCENT MIN_WAGE_WALL PIECE_RATE_MIN_WAGE_TOP_UP CANCELLATION_WINDOWS CANCELLATION_PIECE_RATE_DAY_WAGE BONUS_EL_PAYOUT_OTHER BONUS_EL_PAYOUT_SALARY GROSS_PAY_CAP_ENFORCEMENT GRACE_PERIOD_DEFAULT_MINUTES GRACE_PERIOD_MIN_MINUTES GRACE_PERIOD_MAX_MINUTES EARLIEST_CHECK_IN_HOURS FORGOTTEN_CHECKOUT_CUTOFF_HOURS AUTO_EXIT_ABSENCE_DAYS AUTO_REFILL_MIN_DAYS_REMAINING TRIAL_MAX_DAYS_SALARY TRIAL_MAX_HOURS_OTHER GST_PERCENT'.split(' ');
+  flow('Flow (v3.4): Payroll Settings lists the 27 settings of the API, in its order, each row showing its key; the cut-off lowered to 1 h from 10-Jan-2027 still schedules, with the server’s overtime warning about the published VAC0000042 on the preview and on the page', () => {
+    const keys = 'MONTH_DAYS NORMAL_WORKING_DAY_HOURS NIGHT_SHIFT_WINDOW STATUTORY_MIN_BONUS_PERCENT BONUS_BASE_CEILING STATUTORY_MIN_OVERTIME_MULTIPLIER STATUTORY_MIN_EL_DAYS_SALARY SALARY_MIN_WAGE_CHECK_DAYS MAX_TOTAL_DEDUCTION_PERCENT MIN_WAGE_WALL PIECE_RATE_MIN_WAGE_TOP_UP CANCELLATION_WINDOWS CANCELLATION_PIECE_RATE_DAY_WAGE BONUS_EL_PAYOUT_OTHER BONUS_EL_PAYOUT_SALARY GROSS_PAY_CAP_ENFORCEMENT GRACE_PERIOD_DEFAULT_MINUTES GRACE_PERIOD_MIN_MINUTES GRACE_PERIOD_MAX_MINUTES EARLIEST_CHECK_IN_HOURS FORGOTTEN_CHECKOUT_CUTOFF_HOURS AUTO_EXIT_ABSENCE_DAYS AUTO_REFILL_MIN_DAYS_REMAINING TRIAL_MAX_DAYS_SALARY TRIAL_MAX_HOURS_OTHER GST_PERCENT BILLING_DAY'.split(' ');
     state.screen = 'set'; render();
     const rows = $$('#main tr[data-key]').map(tr => tr.dataset.key).filter((k, i, a) => a.indexOf(k) === i);
     const shown = $$('#main tr[data-key] code').map(c => c.textContent);
-    return keys.length === 26 && state.settings.map(s => s.key).join() === keys.join() && rows.length === 26 && keys.every(k => rows.indexOf(k) >= 0 && shown.indexOf(k) >= 0) ? true : rows.join(',');
+    const listed = keys.length === 27 && state.settings.map(s => s.key).join() === keys.join() && rows.length === 27 && keys.every(k => rows.indexOf(k) >= 0 && shown.indexOf(k) >= 0);
+    // The overtime warning (OvertimeReachWarnings, step 1h-4): never blocks; the same text on the preview and, after Schedule, on the page.
+    const note = $('#set_otnote').textContent.indexOf('A lower Forgotten check-out cut-off or a higher Earliest check-in (more hours before the shift start) can leave') === 0;
+    const cut = settingObj('FORGOTTEN_CHECKOUT_CUTOFF_HOURS'), had = cut.upcoming.length;
+    openSetChange(cut.key); $('#m_val').value = '1'; $('#m_date').value = '2027-01-10'; ACTIONS.msetpreview({key: cut.key});
+    const pv = $('#m_setwarn').textContent;
+    $('#m_reason').value = 'Self-test'; ACTIONS.msetsave({key: cut.key});
+    const saved = !modalOpen() && cut.upcoming.length === had + 1, page = $('#set_warn').textContent;
+    cut.upcoming.filter(u => u.from === '2027-01-10').forEach(u => ACTIONS.setcancel({key: cut.key, id: u.id}));
+    const want = 'From the 10-Jan-2027 shift, no overtime could be recorded on 1 published vacancy that allows it: a check-out would be taken only until before the overtime starts. VAC0000042 (starts after 1 h; check-out taken until 1 h after the shift end). ' +
+      'This vacancy is already published, so its “starts after” hours are locked. Publishing checks overtime against the settings in force on the day of publishing, so a vacancy published before this change takes effect isn\'t checked against it.';
+    return listed && note && pv === want && page === want && saved && cut.upcoming.length === had ? true : JSON.stringify({rows: rows.join(','), note: note, pv: pv, page: page, saved: saved});
   });
   flow('Flow (v3.4): Try it shows what is behind its sample (the date read, the earning, the minimum-wage floor) and the Payroll Settings it assumed, plus the fee', () => {
     state.screen = 'ps'; state.type = 'DAILY'; st('DAILY').viewNo = activeV('DAILY').no; render();
@@ -3488,12 +3772,12 @@ function selftest() {
     ACTIONS.compdel({sec: 'breakup', id: wash.id}); ACTIONS.mconfirm();
     return btns.indexOf(wash.id) >= 0 && !btns.some(inActive) && !dd.breakup.some(c => c.name === 'Washing Allowance') && $('#toast').textContent === 'Deleted Washing Allowance from the draft.' ? true : JSON.stringify({btns: btns.length, toast: $('#toast').textContent});
   });
-  flow('Flow (v3.4): activating the Daily draft shows the API’s message word for word (no “Move” hint: moving a vacancy is Phase 2)', () => {
+  flow('Flow (v3.5): activating the Daily draft shows the API’s message word for word (since step 2e it ends with the Move hint)', () => {
     const dv = (dailyDraft(), draftV('DAILY'));
     openActivate(); $('#m_date').value = '2027-01-01';
     ACTIONS.mactivate();
     const t = $('#toast').textContent;
-    return !modalOpen() && dv.state === 'ACTIVE' && t === 'Daily v' + dv.no + ' activated from 01-Jan-2027. Running vacancies keep their version.' ? true : (modalOpen() ? 'blocked: ' + $('#modal').textContent.slice(0, 300) : t);
+    return !modalOpen() && dv.state === 'ACTIVE' && t === 'Daily v' + dv.no + ' activated from 01-Jan-2027. Running vacancies keep their version. Use Move to a newer version on a vacancy\'s pay terms to move them.' ? true : (modalOpen() ? 'blocked: ' + $('#modal').textContent.slice(0, 300) : t);
   });
   flow('Flow (v3.4): Deduction Types: Edit saves a new payslip name with the server’s message; Make inactive and Make active show the server’s messages', () => {
     state.screen = 'ded'; render();
@@ -3506,7 +3790,7 @@ function selftest() {
     const on = $('#toast').textContent === 'Food is Active again.';
     return saved && off && on && food.status === 'Active' ? true : JSON.stringify({saved: saved, off: off, on: on, toast: $('#toast').textContent});
   });
-  flow('Flow (v3.4): Vacancy pay terms: a Published period by an admin with its saved quote (View); the V73 backfill example shows System and “Backfilled at migration: no quote”; Move and lock breaks are Coming later (Phase 2)', () => {
+  flow('Flow (v3.5): Vacancy pay terms: a Published period by an admin with its To, its Status and its saved quote (View); the values show their company limits; Move and Break a lock carry “New in step 2e”; the V73 backfill example shows System and “Backfilled at migration: no quote”', () => {
     state.termsDemo = 'new'; state.screen = 'terms'; render();
     const t1 = $('#main').textContent;
     ACTIONS.termsquote({i: '0'});
@@ -3515,8 +3799,8 @@ function selftest() {
     ACTIONS.termsdemo({v: 'old'});
     const t2 = $('#main').textContent;
     ACTIONS.termsdemo({v: 'new'});
-    return /Published/.test(t1) && /Demo Admin/.test(t1) && /Move and lock breaks Coming later \(Phase 2\)/.test(t1) && q && /Backfilled at migration: no quote/.test(t2) && /System/.test(t2) && !/Move and lock breaks/.test(t2) &&
-      /01-Jun-2026Daily v1/.test(t2) && /published 15-Jun-2026/.test(t2) && /V80 moved its start/.test(t2) && /here on its start date, 01-Jun-2026/.test(t2) && !/V80 moved its start/.test(t1) ? true : t2.slice(0, 400);
+    return /Published/.test(t1) && /Demo Admin/.test(t1) && /01-Dec-2026—In forceDaily v1/.test(t1) && /Fixed at 8\.33%/.test(t1) && /1× – 3× · starts after 0–4 h/.test(t1) && /Change the pay terms New in step 2e/.test(t1) && q && /Backfilled at migration: no quote/.test(t2) && /System/.test(t2) && !/Change the pay terms/.test(t2) &&
+      /01-Jun-2026—In forceDaily v1/.test(t2) && /published 15-Jun-2026/.test(t2) && /V80 moved its start/.test(t2) && /here on its start date, 01-Jun-2026/.test(t2) && !/V80 moved its start/.test(t1) ? true : t2.slice(0, 400);
   });
   flow('Flow (v3.4): the vacancy form has no Festival Pay field (decided 23 Dec): payValues leave it out, the cost still shows its default (₹933.35 per festival day), and its note says Coming later (Phase 2: festival calendar)', () => {
     state.screen = 'vac'; state.vacType = 'DAILY'; render();
@@ -3532,6 +3816,20 @@ function selftest() {
     const t = $('#main').textContent, card = $('#slip_card').textContent;
     return /ATW pay slip · Payroll month November 2026/.test(t) && $('#slip_net').textContent === '₹22,212.88' && /\(26 lineItems\)/.test(t) && !/Days at each company/.test(card) &&
       !/Net paid to wallet|Net before rounding/.test(card) && /Rupee rounding at month end Coming later \(Phase 2\)/.test(t) ? true : t.slice(0, 400);
+  });
+  flow('Flow (step 1i): the payslip shows “of which Pending” (₹0.00: Daily pay is released at once) and “of which Released” (₹22,212.88), and every credit says RELEASED', () => {
+    state.screen = 'slip'; render();
+    const p = payslipData();
+    return $('#slip_pending').textContent === '₹0.00' && $('#slip_released').textContent === '₹22,212.88' && p.lineItems.every(x => x.status === 'RELEASED') ? true :
+      $('#slip_pending').textContent + ' / ' + $('#slip_released').textContent;
+  });
+  flow('Flow (step 1i): Billing day takes a whole number from 2 to 7 (8 is refused in the server’s words) and its usedFor names the Salary release and Close fully', () => {
+    const s = settingObj('BILLING_DAY');
+    const used = 'On this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month\'s Salary pay if nobody did. A month can be fully closed from its billing day.';
+    state.screen = 'set'; render();
+    const row = $('#main tr[data-key="BILLING_DAY"]').textContent;
+    const p8 = valueProblems(s, 8).join(' '), p7 = valueProblems(s, 7).join(' '), p1 = valueProblems(s, 1).join(' ');
+    return s.usedFor === used && row.indexOf(used) >= 0 && p8 === 'Billing day must be between 2 and 7 of the month.' && p7 === '' && p1 === p8 ? true : JSON.stringify({p8: p8, p7: p7, p1: p1, used: s.usedFor});
   });
   flow('Flow (v3.4): two changes can be scheduled for one category (the second starts from the first); cancelling the earlier one warns about the later one in the server’s words', () => {
     state.screen = 'stat'; state.statTab = 'EPF'; render();
@@ -3637,14 +3935,14 @@ function selftest() {
     ACTIONS.setcancel({key: 'GRACE_PERIOD_MAX_MINUTES', id: max.upcoming[0].id}); ACTIONS.setcancel({key: 'GRACE_PERIOD_DEFAULT_MINUTES', id: def.upcoming[0].id});
     return a && b && warned && !gst.upcoming.length && g1 && g2 && refused && !def.upcoming.length && !max.upcoming.length ? true : JSON.stringify({a: a, b: b, warned: warned, g1: g1, g2: g2, refused: refused, toast: $('#toast').textContent});
   });
-  flow('Flow (verify 24 Dec): the Activate dialog names no move tool (moving is Coming later, Phase 2) and explains items[].status, canActivate and the 9 sample runs; the Pay Structures dev note lists Discard; the pay terms note lists componentId', () => {
+  flow('Flow (verify 24 Dec): the Activate dialog names no move tool but points to “Move to a newer version…” on Vacancy pay terms (step 2e), and explains items[].status, canActivate and the 9 sample runs; the Pay Structures dev note lists Discard; the pay terms note lists componentId', () => {
     dailyDraft(); openActivate();
     const t = $('#modal').textContent;
     closeModal();
     const dn = $('#main .devnote').textContent;
     state.termsDemo = 'new'; state.screen = 'terms'; render();
     const tn = $('#main').textContent;
-    return !/move tool|9 sample pay rates/.test(t) && /Moving one to a newer version is Coming later \(Phase 2\)/.test(t) && /\(OK, WARN or BLOCK\)/.test(t) && /canActivate/.test(t) && /9 runs: the sample minimum wage \(₹283 a day\) × 1, 1\.5 and 3/.test(t) &&
+    return !/move tool|9 sample pay rates/.test(t) && /Running vacancies keep their version until a Super Admin moves them: Vacancy pay terms → “Move to a newer version…” New in step 2e/.test(t) && /\(OK, WARN or BLOCK\)/.test(t) && /canActivate/.test(t) && /9 runs: the sample minimum wage \(₹283 a day\) × 1, 1\.5 and 3/.test(t) &&
       dn.indexOf('DELETE …/{id}/draft?expectedRevision=') >= 0 && /activation check\): Super Admin only/.test(dn) &&
       /values\[\]: componentId, name, value, unitLabel, and startsAfterHours on Overtime Pay only\. They come in no set order\./.test(tn) ? true : JSON.stringify({t: t.slice(0, 300), dn: dn.slice(0, 300)});
   });

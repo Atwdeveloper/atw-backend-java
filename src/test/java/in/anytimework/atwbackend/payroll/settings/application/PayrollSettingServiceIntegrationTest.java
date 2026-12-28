@@ -3,6 +3,11 @@ package in.anytimework.atwbackend.payroll.settings.application;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollRateNotConfiguredException;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
+import in.anytimework.atwbackend.payroll.changenotice.application.ChangeImpactView;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeSavedEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.PayrollChangeWithdrawnEvent;
+import in.anytimework.atwbackend.payroll.changenotice.application.SettingImpactScope;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.settings.domain.NumberRule;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
@@ -18,6 +23,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -42,11 +49,13 @@ import static org.assertj.core.api.Assertions.tuple;
  * scheduling and cancelling with every rule and text, the preview's worked examples, and the lookups other modules
  * read. (The old-engine statutory adapter and its two settings were deleted in step 1f; V78 added the earliest
  * check-in and the forgotten check-out cut-off in step 1h-2.) {@code @Transactional}: every test rolls back, so the
- * migrated rows are all each test sees.
+ * migrated rows are all each test sees. That also holds for the change-notice events of step 2d: they are recorded
+ * here ({@code @RecordApplicationEvents}), but no save commits, so no company is ever emailed.
  */
 @SpringBootTest
 @ActiveProfiles("test")
 @Transactional
+@RecordApplicationEvents
 class PayrollSettingServiceIntegrationTest {
 
     private static final String REASON = "Integration test";
@@ -63,6 +72,8 @@ class PayrollSettingServiceIntegrationTest {
     private JsonMapper json;
     @Autowired
     private Clock clock;
+    @Autowired
+    private ApplicationEvents events;
 
     private LocalDate today() {
         return LocalDate.now(clock);
@@ -107,13 +118,16 @@ class PayrollSettingServiceIntegrationTest {
         List<PayrollSettingView> list = service.list(null);
 
         assertThat(list).extracting(PayrollSettingView::key).containsExactly(PayrollSettingKey.values());
-        assertThat(list).hasSize(26).allSatisfy(v -> {
+        assertThat(list).hasSize(27).allSatisfy(v -> {
             assertThat(v.current()).as(v.key() + " has a value today").isNotNull();
             assertThat(v.current().effectiveFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
             assertThat(v.upcoming()).isEmpty();
         });
         Map<PayrollSettingKey, PayrollSettingView> views = byKey(list);
         assertThat(views.get(PayrollSettingKey.NORMAL_WORKING_DAY_HOURS).current().displayValue()).isEqualTo("8 hours");
+        assertThat(views.get(PayrollSettingKey.BILLING_DAY).current()) // V81, step 1h-4
+                .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
+                .containsExactly("5 of the month", "Starting value (plan §18 AJ-20)");
         assertThat(views.get(PayrollSettingKey.SALARY_MIN_WAGE_CHECK_DAYS).current())
                 .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
                 .containsExactly("26 days", "Copied from the old payroll rates (V70)");
@@ -381,8 +395,7 @@ class PayrollSettingServiceIntegrationTest {
         assertThat(month.displayAfter()).isEqualTo("Fixed: 26 days");
         assertThat(month.text()).startsWith("Impact preview (example): Calendar (28–31) → Fixed: 26 days. Applies from "
                 + PayText.date(first) + " for all companies").contains("₹18,709.68 now → ₹18,461.54")
-                .endsWith("₹18,461.54. Payroll pays calendar days until the Fixed month-end adjustment arrives "
-                        + "(Phase 2).");
+                .endsWith("₹18,461.54. " + PayrollSettingService.FIXED_MONTH_DAYS_NOTE);
         assertThat(windows.text()).contains("₹2,500.00 now → ₹3,000.00");
         assertThat(piece.text()).contains("₹1,200.00 now → ₹1,400.00");
         assertThat(rows.count()).isEqualTo(before);
@@ -397,7 +410,7 @@ class PayrollSettingServiceIntegrationTest {
                 change(PayrollSettingKey.MONTH_DAYS, "{\"mode\":\"CALENDAR\"}", first.plusMonths(1), null));
 
         assertThat(month.text()).contains("Fixed: 26 days → Calendar (28–31)").contains("₹18,461.54 now → ₹18,709.68")
-                .doesNotContain("Phase 2");
+                .doesNotContain(PayrollSettingService.FIXED_MONTH_DAYS_NOTE).doesNotContain("month-end adjustment");
     }
 
     @Test
@@ -406,6 +419,81 @@ class PayrollSettingServiceIntegrationTest {
                 .isInstanceOf(BusinessRuleException.class).hasMessage("Pick a future date.");
         assertThat(service.preview(change(PayrollSettingKey.GST_PERCENT, "20", today().plusDays(1), null)).text())
                 .startsWith("Impact preview (example): 18% → 20%.");
+    }
+
+    /**
+     * The preview also says which running vacancies the change reaches and whether their companies are emailed when it
+     * is saved (step 2d): GST reaches every running vacancy; the Salary trial limit is used only for new vacancies, so
+     * it reaches none and emails nobody. Settings have no money block and no credits already made.
+     */
+    @Test
+    void preview_saysWhichRunningVacanciesTheChangeReaches_andWhetherTheirCompaniesAreEmailed() {
+        LocalDate from = today().plusDays(3);
+
+        ChangeImpactView gst = service.preview(change(PayrollSettingKey.GST_PERCENT, "20", from, null)).impact();
+        ChangeImpactView trial = service.preview(change(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "3", from, null))
+                .impact();
+
+        assertThat(gst.countedOn()).isEqualTo(from);
+        assertThat(gst.scope()).isEqualTo("Every running vacancy");
+        assertThat(gst.companiesNotified()).isTrue();
+        assertThat(gst.companies()).isLessThanOrEqualTo(gst.vacancies());
+        assertThat(gst.topCompanies()).hasSizeLessThanOrEqualTo(10);
+        assertThat(gst.notes()).containsExactly("Counts are the vacancies published and running on or after "
+                + PayText.date(from) + " and the workers assigned to them today.", SettingImpactScope.ALL.caveat());
+        assertThat(gst.statutoryMoney()).isNull();
+        assertThat(gst.minimumWageMoney()).isNull();
+        assertThat(gst.alreadyCredited()).isNull();
+
+        assertThat(trial.countedOn()).isEqualTo(from);
+        assertThat(trial.scope()).isEqualTo(SettingImpactScope.NONE.text());
+        assertThat(trial.vacancies()).isZero();
+        assertThat(trial.workers()).isZero();
+        assertThat(trial.companies()).isZero();
+        assertThat(trial.topCompanies()).isEmpty();
+        assertThat(trial.companiesNotified()).isFalse();
+        assertThat(trial.notes()).containsExactly(SettingImpactScope.NONE.caveat());
+    }
+
+    // ============================================================================================== change notices
+
+    /**
+     * Scheduling a change of a setting that reaches running vacancies publishes {@link PayrollChangeSavedEvent} naming
+     * the saved row, so their companies are emailed once it commits (step 2d); cancelling it publishes
+     * {@link PayrollChangeWithdrawnEvent} naming the same row. A preview and a refused change publish nothing.
+     */
+    @Test
+    void scheduleAndCancel_ofASettingThatReachesRunningVacancies_publishTheChangeNoticeEvents() {
+        LocalDate from = today().plusDays(3);
+        service.preview(change(PayrollSettingKey.GST_PERCENT, "20", from, null));
+        refused(change(PayrollSettingKey.GST_PERCENT, "20", today(), REASON));
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("a preview and a refused change").isEmpty();
+
+        UUID id = schedule(PayrollSettingKey.GST_PERCENT, "20", from).setting().upcoming().get(0).id();
+
+        assertThat(events.stream(PayrollChangeSavedEvent.class))
+                .containsExactly(new PayrollChangeSavedEvent(ChangeSourceKind.PAYROLL_SETTING, id));
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).isEmpty();
+
+        service.cancel(id);
+
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class))
+                .containsExactly(new PayrollChangeWithdrawnEvent(ChangeSourceKind.PAYROLL_SETTING, id));
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).as("nothing more").hasSize(1);
+    }
+
+    /**
+     * A setting used only for new Pay Structures, new vacancies or internal checks reaches no running vacancy:
+     * scheduling and cancelling a change of it publish nothing, so no company is emailed.
+     */
+    @Test
+    void scheduleAndCancel_ofASettingThatReachesNoRunningVacancy_publishNothing() {
+        UUID id = schedule(PayrollSettingKey.TRIAL_MAX_DAYS_SALARY, "3", today().plusDays(3)).setting().upcoming()
+                .get(0).id();
+        service.cancel(id);
+
+        assertThat(events.stream(PayrollChangeSavedEvent.class)).isEmpty();
+        assertThat(events.stream(PayrollChangeWithdrawnEvent.class)).isEmpty();
     }
 
     // ============================================================================================== lookups

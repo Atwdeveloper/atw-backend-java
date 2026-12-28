@@ -29,6 +29,10 @@ import java.util.UUID;
  *       who works both on one day pays it on the first credit only.</li>
  * </ul>
  *
+ * <p>A correction credit takes and refunds no deductions (plan §18 AS, Q13): it only asks how far the walls reach on the
+ * corrected day ({@link #maxAllowedOn}, {@link #wallTextOn}), with the same arithmetic as {@link #take}, to warn staff
+ * when the deductions the original took no longer fit.</p>
+ *
  * <p>Runs inside the caller's transaction: if the credit fails, the claims roll back with it.</p>
  */
 @Component
@@ -64,14 +68,38 @@ class CreditDeductions {
             return Applied.NONE;
         }
         BigDecimal requested = deductions.stream().map(DeductionAmount::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        Walls walls = wallsOn(date);
+        BigDecimal applied = requested.min(walls.maxAllowed(wages, minimumWageFloor));
+        return new Applied(deductions, requested, applied, walls.text());
+    }
+
+    /**
+     * The most the walls in force on {@code date} let a day's deductions take, with exactly {@link #take}'s formula:
+     * at most {@code MAX_TOTAL_DEDUCTION_PERCENT} of the wages and, while {@code MIN_WAGE_WALL} is On, never below the
+     * minimum wage; never below zero. A correction (plan §18 AS, Q13) takes and refunds no deductions, so it uses this
+     * to tell staff when the corrected day no longer leaves room for the deductions its original took
+     * ({@code DEDUCTION_OVER_WALL}).
+     *
+     * @param wages            the day's wages the walls are measured on (what goes to the wallet before deductions)
+     * @param minimumWageFloor the day's minimum wage (the engine's floor)
+     */
+    BigDecimal maxAllowedOn(LocalDate date, BigDecimal wages, BigDecimal minimumWageFloor) {
+        return wallsOn(date).maxAllowed(wages, minimumWageFloor);
+    }
+
+    /**
+     * The walls in force on {@code date} in words, as {@link #take} names them: {@code minimum-wage/50%-of-wages wall},
+     * or {@code 50%-of-wages wall} while the minimum-wage wall is Off.
+     */
+    String wallTextOn(LocalDate date) {
+        return wallsOn(date).text();
+    }
+
+    /** The two walls' settings in force on {@code date}. */
+    private Walls wallsOn(LocalDate date) {
         BigDecimal maxPercent = settings.getNumber(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT, date);
         boolean minimumWageWallOn = "ON".equals(settings.getChoice(PayrollSettingKey.MIN_WAGE_WALL, date));
-        BigDecimal byPercent = percentOf(wages, maxPercent);
-        BigDecimal maxAllowed = minimumWageWallOn
-                ? wages.subtract(minimumWageFloor).max(BigDecimal.ZERO).min(byPercent)
-                : byPercent;
-        BigDecimal applied = requested.min(maxAllowed.max(BigDecimal.ZERO));
-        return new Applied(deductions, requested, applied, wallText(maxPercent, minimumWageWallOn));
+        return new Walls(maxPercent, minimumWageWallOn);
     }
 
     /** Saves the credit's deduction lines (the one-time deductions were claimed by {@link #take}). */
@@ -100,14 +128,30 @@ class CreditDeductions {
         }
     }
 
-    private static BigDecimal percentOf(BigDecimal base, BigDecimal percent) {
-        return base.multiply(percent).divide(HUNDRED, PayCalculator.MONEY_SCALE, RoundingMode.HALF_UP);
-    }
+    /**
+     * The walls in force on one date: the ONE place their arithmetic lives, shared by {@link #take},
+     * {@link #maxAllowedOn} and {@link #wallTextOn}.
+     *
+     * @param maxPercent        {@code MAX_TOTAL_DEDUCTION_PERCENT}
+     * @param minimumWageWallOn whether {@code MIN_WAGE_WALL} is On
+     */
+    private record Walls(BigDecimal maxPercent, boolean minimumWageWallOn) {
 
-    /** {@code minimum-wage/50%-of-wages wall}, or {@code 50%-of-wages wall} while the minimum-wage wall is Off. */
-    private static String wallText(BigDecimal maxPercent, boolean minimumWageWallOn) {
-        String percent = maxPercent.stripTrailingZeros().toPlainString() + "%-of-wages wall";
-        return minimumWageWallOn ? "minimum-wage/" + percent : percent;
+        /** The most deductions may take from these wages: the percent wall, and the minimum-wage wall when On. */
+        BigDecimal maxAllowed(BigDecimal wages, BigDecimal minimumWageFloor) {
+            BigDecimal byPercent = wages.multiply(maxPercent)
+                    .divide(HUNDRED, PayCalculator.MONEY_SCALE, RoundingMode.HALF_UP);
+            BigDecimal maxAllowed = minimumWageWallOn
+                    ? wages.subtract(minimumWageFloor).max(BigDecimal.ZERO).min(byPercent)
+                    : byPercent;
+            return maxAllowed.max(BigDecimal.ZERO);
+        }
+
+        /** {@code minimum-wage/50%-of-wages wall}, or {@code 50%-of-wages wall} while the minimum-wage wall is Off. */
+        String text() {
+            String percent = maxPercent.stripTrailingZeros().toPlainString() + "%-of-wages wall";
+            return minimumWageWallOn ? "minimum-wage/" + percent : percent;
+        }
     }
 
     /**

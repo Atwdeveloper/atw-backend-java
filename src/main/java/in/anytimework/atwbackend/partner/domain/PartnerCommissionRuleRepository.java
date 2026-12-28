@@ -19,7 +19,7 @@ public interface PartnerCommissionRuleRepository extends JpaRepository<PartnerCo
     /** Same as {@link #existsByNameIgnoreCase}, ignoring the rule being renamed itself. */
     boolean existsByNameIgnoreCaseAndIdNot(String name, UUID id);
 
-    /** The single default rule, if one has been chosen yet - at most one row can match (see V81's partial unique index). */
+    /** The single default rule, if one has been chosen yet - at most one row can match (see V91's partial unique index). */
     Optional<PartnerCommissionRule> findByDefaultRuleTrue();
 
     /**

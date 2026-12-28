@@ -1,15 +1,15 @@
--- V81__partner_commission_rule.sql
+-- V91__partner_commission_rule.sql
 -- New "partner" module, slice 1 of 5: the commission-rule catalog.
 --
 -- A partner (spec section 12, "agent") onboards companies and workers and earns a share of ATW's service
 -- fee on both sides. A commission rule is a NAMED PLAN holding those two shares. Exactly one rule is the
 -- DEFAULT: every newly registered partner is bound to the default rule (no default -> no registration,
 -- spec 12.7). Partners themselves, and which rule each partner is on from which date, arrive in the next
--- slice (V82: partner + partner_rule_assignment); nothing in this migration depends on them.
+-- slice (V92: partner + partner_rule_assignment); nothing in this migration depends on them.
 --
 -- IMMUTABLE commercial terms: company_share_percent / worker_share_percent / monthly_cap_per_company have
 -- no setter on the Java entity. A change of terms is always a NEW rule (then made default and/or applied
--- to partners from a future date in V82), never an UPDATE of an existing one - so a rule row doubles as
+-- to partners from a future date in V92), never an UPDATE of an existing one - so a rule row doubles as
 -- its own snapshot and a past commission can always be re-explained from the rule it was computed with.
 -- Only name/description (labels) and status/is_default (lifecycle) ever change. No seed row: the business
 -- numbers are entered by a Super Admin through the API, never hard-coded here.
@@ -56,7 +56,7 @@ CREATE UNIQUE INDEX uq_partner_commission_rule_default ON partner_commission_rul
 -- Permission catalog (identity module owns admin_permission). Granted to no role here - a Super Admin
 -- bypasses permission checks and assigns it to roles through the RBAC screens. Commission-rule WRITES are
 -- Super-Admin-only (@authz.isSuperAdmin(), no permission code at all); partner.view covers reading rules
--- now and reading partners from V82 on. The remaining partner.* permissions arrive with their slices.
+-- now and reading partners from V92 on. The remaining partner.* permissions arrive with their slices.
 -- ================================================================================================
 INSERT INTO admin_permission (id, code, module, action, label) VALUES
     (gen_random_uuid(), 'partner.view', 'partner', 'view', 'View partners and partner commission rules');

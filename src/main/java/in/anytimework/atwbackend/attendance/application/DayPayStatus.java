@@ -53,15 +53,20 @@ record DayPayStatus(WaitingReason waiting, boolean creditable, boolean paidDayOf
      * <ol>
      *   <li>a pending current decision about the day itself ({@link ApprovalSubject#holdsDay()}) waits
      *       {@code APPROVAL_PENDING};</li>
-     *   <li>a {@code WEEK_OFF} row waits {@code APPROVAL_PENDING} while any current decision is pending; otherwise it is
-     *       settled, a paid day off for Salary and nothing for every other type (plan §18 AP-3);</li>
+     *   <li>a {@code WEEK_OFF} row waits {@code APPROVAL_PENDING} while any current decision other than a correction
+     *       request is pending; otherwise it is settled, a paid day off for Salary and nothing for every other type
+     *       (plan §18 AP-3);</li>
      *   <li>any other row that isn't {@code PRESENT} (an absence, a paid leave day) waits {@code APPROVAL_PENDING} while
-     *       anything is pending; otherwise it is settled and pays nothing (the EL fund pays leave in Phase 2);</li>
+     *       anything but a correction request is pending; otherwise it is settled and pays nothing (the EL fund pays
+     *       leave in Phase 2);</li>
      *   <li>no check-out waits {@code CHECKOUT_MISSING};</li>
      *   <li>Piece Rate units not yet decided (approved or rejected, AN-4) wait {@code UNITS_PENDING};</li>
      *   <li>otherwise the day is creditable, with the state of its extra-pay decisions.</li>
      * </ol>
      * A pending {@code OVERTIME} or {@code WEEK_OFF_WORK} decision never holds the day: it holds only its own extra pay.
+     * A pending {@code CORRECTION} is treated as nothing at all (payroll redesign step 2a-2, plan §18 AS-57): the day
+     * it corrects is credited the same with or without it, so it never stops the walk, the settled mark or a Salary paid
+     * day off ({@link AttendanceApprovals#anyPending} leaves it out; it never holds the day).
      *
      * @param row       the attendance row, read under its lock wherever a credit follows
      * @param current   the row's current decisions (one per subject at most), read under the same lock

@@ -48,7 +48,10 @@ public class StatutoryCategoryVersion extends BaseEntity {
     @Column(name = "apply_fifty_percent_rule", nullable = false, updatable = false)
     private boolean applyFiftyPercentRule;
 
-    /** A late government notice: a back-dated version (Super Admin, reason mandatory). Arrears come in Phase 2. */
+    /**
+     * A late government notice: a back-dated version (Super Admin, reason mandatory). When it only changes rates,
+     * payroll posts arrears for credits already made (step 2a-3); anything else is settled by hand.
+     */
     @Column(name = "late_notice", nullable = false, updatable = false)
     private boolean lateNotice;
 

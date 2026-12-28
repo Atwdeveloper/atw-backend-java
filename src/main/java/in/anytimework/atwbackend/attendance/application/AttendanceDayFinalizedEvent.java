@@ -29,7 +29,8 @@ import java.util.UUID;
  *                             fixed clock would otherwise store the same text twice
  * @param attendanceId         the day's attendance row (the only fact the routine trusts, with the assignment)
  * @param vacancyApplicationId the assignment the day belongs to
- * @param attendanceDate       the day's date: for logs and for reading the outbox, never for crediting
+ * @param attendanceDate       the day's date: for logs, for reading the outbox, and to pick the month whose Fixed
+ *                             month-end adjustment a late credit re-checks (step 2b); never for crediting
  */
 public record AttendanceDayFinalizedEvent(UUID eventId, UUID attendanceId, UUID vacancyApplicationId,
                                           LocalDate attendanceDate) {

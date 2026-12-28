@@ -61,9 +61,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>One worker on two assignments (two companies) in the same month, both swept at once, never pays more Employee
  *       PF than the monthly ceiling allows: the worker's month running total is locked while each credit reads and
  *       adds to it (spec Example 5, plan §9.5).</li>
- *   <li>A company's full month close racing the credit of a day of that month (step 1h-3, plan §18 AP-2, AP-7): the
- *       close holds the month's lock exclusively and every credit holds it shared, so the credit is either closed with
- *       the month or counted in the next month that isn't fully closed, never left OPEN in a fully closed month.</li>
+ *   <li>A company's month release, or its full close, racing the Salary credit of a day of that month (steps 1h-3 and
+ *       1i, plan §18 AP-2, AP-7, AR-3): the release or close holds the month's lock exclusively and every credit holds
+ *       it shared, so a credit is either released with the month, or starts RELEASED in it, or (once the month is fully
+ *       closed) counts PENDING in the next month that isn't: never left PENDING in a released month.</li>
+ *   <li>The release at the worker's exit racing the Salary credit of a day it covers (step 1i, AJ-21): both hold the
+ *       assignment's lock, and the credit reads the exit marker under it, so the credit is either released by the exit
+ *       or starts RELEASED: never left PENDING after the exit.</li>
  * </ul>
  *
  * <p>Like {@link PayrollCreditSweepIntegrationTest}, the data comes from {@link CreditTestFixture} (October 2026), the
@@ -85,6 +89,8 @@ class PayrollCreditConcurrencyIntegrationTest {
     private static final LocalDate OCT_4 = LocalDate.of(2026, 10, 4);
     private static final LocalDate NOV_1 = LocalDate.of(2026, 11, 1);
     private static final YearMonth OCTOBER = YearMonth.of(2026, 10);
+    /** A monthly salary well above the test minimum wage: 20,000 / 31 = 645.16 a day. */
+    private static final BigDecimal MONTHLY_SALARY = new BigDecimal("20000.00");
     /** A check-out two hours after the 18:00 shift end: 120 overtime minutes. */
     private static final LocalTime EIGHT_PM = LocalTime.of(20, 0);
 
@@ -251,28 +257,70 @@ class PayrollCreditConcurrencyIntegrationTest {
     }
 
     /**
-     * Step 1h-3 (plan §18 AP-2, AP-7; the month lock of AJ-17): a company's full close of October racing the credit of
-     * one of its October days, October's earnings being closed already. The close takes the month's lock exclusively
-     * and each credit takes it shared, so the two never overlap. Either the credit commits first - it starts
-     * EARNINGS_CLOSED with October's close, and the full close then moves it with the month's other credit - or the
-     * close commits first and the credit, finding October fully closed, counts in November, OPEN. Either way no OPEN or
-     * EARNINGS_CLOSED credit is left in the fully closed month. Three rounds, each with a company of its own (a month
-     * closes only once), so both orders are likely to be met; whichever happened is checked in full.
+     * Step 1i (plan §18 AR-3, AR-4; the month lock of AJ-17): a company's release of October ("Release last month", its
+     * earnings close) racing the credit of one of its October days on a Salary assignment, 1 Oct being PENDING already.
+     * The release takes the month's lock exclusively and each credit takes it shared, so the two never overlap. Either
+     * the credit commits first - PENDING - and the release's one UPDATE, run once it has the lock, releases it with 1
+     * Oct; or the release commits first and the credit, finding October released, starts RELEASED in it. Either way
+     * both credits end RELEASED with their month and nothing is left PENDING in released October. Three rounds, each
+     * with a company of its own (a month is released once), so both orders are likely to be met.
      */
     @Test
-    void aFullCloseRacingTheCreditOfADayOfItsMonthLeavesNoOpenCreditInTheClosedMonth() throws Exception {
+    void aMonthsReleaseRacingTheCreditOfADayOfItsMonthLeavesNoPendingCreditInTheReleasedMonth() throws Exception {
         for (int round = 1; round <= 3; round++) {
             String at = "round " + round;
             Company company = fx.newCompany();
-            Assignment a = fx.assign(fx.newWorker(), company, VacancyType.DAILY, new BigDecimal("1000.00"), OCT_1,
-                    OCT_31, false, null, null, false);
+            Assignment a = fx.assign(fx.newWorker(), company, VacancyType.SALARY, MONTHLY_SALARY, OCT_1, OCT_31,
+                    false, null, null, false);
             UUID oct1 = fx.present(a, OCT_1, SHIFT_START, SHIFT_END, null);
             assertThat(ingestion.ingestDay(fx.workedDay(a, OCT_1, oct1, SHIFT_START, SHIFT_END))).as(at)
                     .isEqualTo(1);
-            UUID closeId = monthCloses.closeEarnings(company.id(), OCTOBER).id();
+            assertThat(creditOn(a, OCT_1).status()).as(at).isEqualTo("PENDING");
             UUID oct2 = fx.present(a, OCT_2, SHIFT_START, SHIFT_END, null);
             PayrollIngestionRequest lateDay = fx.workedDay(a, OCT_2, oct2, SHIFT_START, SHIFT_END);
-            Supplier<Object> fullClose = () -> monthCloses.closeFully(company.id(), OCTOBER);
+            Supplier<Object> release = () -> monthCloses.closeEarnings(company.id(), OCTOBER, null);
+            Supplier<Object> credit = () -> ingestion.ingestDay(lateDay);
+
+            List<Attempt<Object>> attempts = race(release, credit);
+
+            assertThat(attempts).as(at)
+                    .allSatisfy(attempt -> assertThat(attempt.failure()).as("no thread failed").isNull());
+            PayrollMonthCloseView released = (PayrollMonthCloseView) attempts.get(0).result();
+            assertThat(released.state()).as(at).isEqualTo(PayrollMonthCloseState.EARNINGS_CLOSED);
+            assertThat(attempts.get(1).result()).as("%s: the late day's credit", at).isEqualTo(1);
+            assertThat(released.creditsReleased()).as("%s: 1 Oct, and 2 Oct if it committed first", at)
+                    .isBetween(1, 2);
+            assertThat(fx.credits(a.applicationId())).as(at).hasSize(2).allSatisfy(c -> {
+                assertThat(c.payrollMonth()).as("%s: a released month still takes credits", at).isEqualTo(OCT_1);
+                assertThat(c.status()).as(at).isEqualTo("RELEASED");
+                assertThat(c.releaseKind()).as(at).isEqualTo("MONTH_RELEASE");
+            });
+            assertThat(pendingIn(company.id(), OCT_1)).as("%s: PENDING credits left in released October", at)
+                    .isZero();
+        }
+    }
+
+    /**
+     * Step 1h-3 (plan §18 AP-2, AP-7; the month lock of AJ-17) with the money states of step 1i: a company's full close
+     * of October racing the Salary credit of one of its October days, October being released already. Either the credit
+     * commits first - in October, RELEASED with it (released month), and the full close changes nothing - or the close
+     * commits first and the credit, finding October fully closed, counts in November, PENDING until November's release.
+     * Either way nothing is PENDING in fully closed October. Three rounds, each with a company of its own.
+     */
+    @Test
+    void aFullCloseRacingTheCreditOfADayOfItsMonthLeavesNoPendingCreditInTheClosedMonth() throws Exception {
+        for (int round = 1; round <= 3; round++) {
+            String at = "round " + round;
+            Company company = fx.newCompany();
+            Assignment a = fx.assign(fx.newWorker(), company, VacancyType.SALARY, MONTHLY_SALARY, OCT_1, OCT_31,
+                    false, null, null, false);
+            UUID oct1 = fx.present(a, OCT_1, SHIFT_START, SHIFT_END, null);
+            assertThat(ingestion.ingestDay(fx.workedDay(a, OCT_1, oct1, SHIFT_START, SHIFT_END))).as(at)
+                    .isEqualTo(1);
+            UUID closeId = monthCloses.closeEarnings(company.id(), OCTOBER, null).id();
+            UUID oct2 = fx.present(a, OCT_2, SHIFT_START, SHIFT_END, null);
+            PayrollIngestionRequest lateDay = fx.workedDay(a, OCT_2, oct2, SHIFT_START, SHIFT_END);
+            Supplier<Object> fullClose = () -> monthCloses.closeFully(company.id(), OCTOBER, null);
             Supplier<Object> credit = () -> ingestion.ingestDay(lateDay);
 
             List<Attempt<Object>> attempts = race(fullClose, credit);
@@ -285,23 +333,60 @@ class PayrollCreditConcurrencyIntegrationTest {
             assertThat(attempts.get(1).result()).as("%s: the late day's credit", at).isEqualTo(1);
 
             CreditRow first = creditOn(a, OCT_1);
-            assertThat(first.status()).as(at).isEqualTo("PENDING_WALLET_CREDIT");
-            assertThat(closeIdOf(first.id())).as(at).isEqualTo(closeId);
+            assertThat(first.status()).as("%s: released with October", at).isEqualTo("RELEASED");
+            assertThat(first.releaseKind()).as(at).isEqualTo("MONTH_RELEASE");
             CreditRow late = creditOn(a, OCT_2);
             if (late.payrollMonth().equals(OCT_1)) {
-                // The credit committed first: the full close found it and closed it with the month.
-                assertThat(late.status()).as(at).isEqualTo("PENDING_WALLET_CREDIT");
-                assertThat(closeIdOf(late.id())).as(at).isEqualTo(closeId);
-                assertThat(closed.creditsAdvanced()).as("%s: 1 and 2 Oct closed", at).isEqualTo(2);
+                // The credit committed first: October was released, so it started RELEASED with it.
+                assertThat(late.status()).as(at).isEqualTo("RELEASED");
+                assertThat(late.releaseKind()).as(at).isEqualTo("MONTH_RELEASE");
             } else {
                 // The close committed first: the credit counts in the next month that isn't fully closed.
                 assertThat(late.payrollMonth()).as(at).isEqualTo(NOV_1);
-                assertThat(late.status()).as(at).isEqualTo("OPEN");
-                assertThat(closeIdOf(late.id())).as(at).isNull();
-                assertThat(closed.creditsAdvanced()).as("%s: only 1 Oct closed", at).isEqualTo(1);
+                assertThat(late.status()).as("%s: November isn't released", at).isEqualTo("PENDING");
+                assertThat(late.releaseKind()).as(at).isNull();
             }
-            assertThat(stillOpenIn(company.id(), OCT_1))
-                    .as("%s: OPEN or EARNINGS_CLOSED credits left in fully closed October", at).isZero();
+            assertThat(pendingIn(company.id(), OCT_1)).as("%s: PENDING credits left in fully closed October", at)
+                    .isZero();
+        }
+    }
+
+    /**
+     * Step 1i (plan §18 AJ-21): the release at the worker's exit racing the credit of a day it covers, on a Salary
+     * assignment with 1 Oct PENDING already. Both take the assignment's lock first, and the credit reads the exit marker
+     * under it, so the two never miss each other: either the credit commits first - PENDING - and the exit releases it
+     * with 1 Oct, or the exit commits first and the credit, finding the marker, starts RELEASED. Either way both credits
+     * end RELEASED at the exit, and the marker says the assignment ended. Three rounds, each with an assignment of its
+     * own.
+     */
+    @Test
+    void anExitReleaseRacingTheCreditOfADayItCoversLeavesNothingPending() throws Exception {
+        for (int round = 1; round <= 3; round++) {
+            String at = "round " + round;
+            Assignment a = fx.assign(fx.newWorker(), fx.company(), VacancyType.SALARY, MONTHLY_SALARY, OCT_1, OCT_31,
+                    false, null, null, false);
+            UUID oct1 = fx.present(a, OCT_1, SHIFT_START, SHIFT_END, null);
+            assertThat(ingestion.ingestDay(fx.workedDay(a, OCT_1, oct1, SHIFT_START, SHIFT_END))).as(at)
+                    .isEqualTo(1);
+            UUID oct2 = fx.present(a, OCT_2, SHIFT_START, SHIFT_END, null);
+            PayrollIngestionRequest lateDay = fx.workedDay(a, OCT_2, oct2, SHIFT_START, SHIFT_END);
+            Supplier<Object> exit = () -> ingestion.releaseAtExit(a.applicationId(), null);
+            Supplier<Object> credit = () -> ingestion.ingestDay(lateDay);
+
+            List<Attempt<Object>> attempts = race(exit, credit);
+
+            assertThat(attempts).as(at)
+                    .allSatisfy(attempt -> assertThat(attempt.failure()).as("no thread failed").isNull());
+            assertThat((Integer) attempts.get(0).result()).as("%s: 1 Oct, and 2 Oct if it committed first", at)
+                    .isBetween(1, 2);
+            assertThat(attempts.get(1).result()).as("%s: the late day's credit", at).isEqualTo(1);
+            assertThat(fx.credits(a.applicationId())).as(at).hasSize(2).allSatisfy(c -> {
+                assertThat(c.status()).as(at).isEqualTo("RELEASED");
+                assertThat(c.releaseKind()).as(at).isEqualTo("EXIT");
+                assertThat(c.payrollMonth()).as("%s: released where it is paid", at).isEqualTo(OCT_1);
+            });
+            assertThat(fx.exitMarker(a.applicationId())).as(at)
+                    .contains(new CreditTestFixture.ExitMarker("ENDED", null));
         }
     }
 
@@ -371,17 +456,10 @@ class PayrollCreditConcurrencyIntegrationTest {
         return found.get(0);
     }
 
-    /** The month close a credit is part of ({@code payroll_month_close_id}); {@code null} while it is OPEN. */
-    private UUID closeIdOf(UUID creditId) {
-        return jdbc.queryForObject("SELECT payroll_month_close_id FROM payroll_credit WHERE id = ?", UUID.class,
-                creditId);
-    }
-
-    /** How many of the company's credits paid in {@code payrollMonth} are still OPEN or EARNINGS_CLOSED. */
-    private int stillOpenIn(UUID companyId, LocalDate payrollMonth) {
+    /** How many of the company's credits paid in {@code payrollMonth} are still PENDING. */
+    private int pendingIn(UUID companyId, LocalDate payrollMonth) {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM payroll_credit WHERE company_id = ? "
-                + "AND payroll_month = ? AND status IN ('OPEN', 'EARNINGS_CLOSED')", Integer.class, companyId,
-                payrollMonth);
+                + "AND payroll_month = ? AND status = 'PENDING'", Integer.class, companyId, payrollMonth);
         return count == null ? 0 : count;
     }
 }

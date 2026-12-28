@@ -1,5 +1,5 @@
 -- =============================================================================
--- V82 - Partner module, slice 2: the partner core.
+-- V92 - Partner module, slice 2: the partner core.
 --
 -- A partner is one individual person (never a firm) who onboards companies and workers and earns a
 -- commission from ATW's service fee (spec section 12). This slice stores who the partner is and where
@@ -9,7 +9,7 @@
 --   3. partner_kyc              - Aadhaar + PAN, encrypted, one person = one partner forever
 --   4. partner_bank_detail      - where commission payouts will go, encrypted account number
 --   5. partner_status_history   - append-only audit trail of status changes (like company_status_history)
---   6. partner_rule_assignment  - which commission rule (V81) applies from which date
+--   6. partner_rule_assignment  - which commission rule (V91) applies from which date
 --
 -- A partner is never deleted (there is no deleted_at): money will be attached to partners from Phase 2,
 -- so REJECTED and TERMINATED are the end states instead.
@@ -200,7 +200,7 @@ CREATE INDEX idx_partner_rule_assignment_rule ON partner_rule_assignment (commis
 -- -----------------------------------------------------------------------------
 -- 7. Permissions (granted to no role - Super Admin bypasses every check; roles are built in the admin UI)
 -- -----------------------------------------------------------------------------
--- partner.view came with V81. Changing a partner's commission rule stays Super-Admin-only (no code here).
+-- partner.view came with V91. Changing a partner's commission rule stays Super-Admin-only (no code here).
 INSERT INTO admin_permission (id, code, module, action, label) VALUES
     (gen_random_uuid(), 'partner.create', 'partner', 'create', 'Create partners'),
     (gen_random_uuid(), 'partner.edit', 'partner', 'edit', 'Edit partner profile, addresses, KYC and bank details'),

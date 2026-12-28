@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
@@ -24,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,9 +38,11 @@ import java.util.stream.Collectors;
  * events (plan §18 AP-4, AP-8). A day is credited when it becomes final, by the day-final event's listener
  * ({@link AttendanceDayFinalizedListener}); this walk goes over each assignment's employed days again through the same
  * routine ({@link AttendanceDayCreditor}). It credits what the events left behind (a day whose event failed, a Salary
- * week-off with no row, which no event announces), reports the days still waiting, releases or forfeits the held trial
- * credits, and settles the assignments whose payroll is finished. An admin runs it on demand today; step 1h-4's nightly
- * job will run it too.
+ * week-off with no row, which no event announces), checks each Salary month's month-end adjustment at the month's last
+ * employed day (step 2b), reports the days still waiting, releases the Pending pay of a Salary worker who has left,
+ * releases or forfeits the held trial credits, and settles the assignments whose payroll is finished. The nightly job
+ * runs it every night ({@code AttendanceJobs#runNightly}, step 1h-4); an admin may also run it on demand ("retry
+ * now").
  *
  * <p><b>Why it lives in attendance, not payroll.</b> Vacancy and attendance call payroll, never the other way round
  * (Spring Modulith's {@code ModularityTests} fail on a cycle). This module may read both the vacancy module (through
@@ -55,6 +59,15 @@ import java.util.stream.Collectors;
  *   <li><b>Employed window</b> ({@link AttendanceDayCreditor#contextFor}): from day 1 (plan §18 AO-Q4) to the vacancy's
  *       end date, or earlier to the leaving day of an ended assignment; a day-1 no-show has no employed day at all
  *       (plan §18 AI-4).</li>
+ *   <li><b>Release at exit</b> (payroll redesign step 1i, plan §18 AJ-21): a Salary worker who has left has their
+ *       Pending pay released before anything else is done, by {@link PayrollCreditIngestionService#releaseAtExit}:
+ *       every day of an ended assignment, or, on one still running, the days up to the vacancy's end date once that
+ *       date is before today (an extension makes the later days Pending again until the new end date passes). The
+ *       exit listener ({@link ReleasePayAtExitListener}) does the same for an ended assignment; this is the catch-up
+ *       when its event failed, and the only release for a vacancy that simply reached its end date. Payroll records
+ *       the exit, so the held credits released next and the days credited by this walk start Released too. A failure
+ *       here fails the assignment's walk like a day's failure, so an assignment is never settled before its pay is
+ *       released.</li>
  *   <li><b>Days walked.</b> From the day after the assignment's settled mark (plan §18 AP-5; day 1 while it has none)
  *       to the last shift that has ended or the end of the window, whichever comes first: today may still be going on,
  *       and a shift crossing midnight still takes yesterday's check-in until its end today (the close-out's boundary,
@@ -86,6 +99,15 @@ import java.util.stream.Collectors;
  *     final days after it are still credited, and the first waiting day is reported ({@link Waiting}). A day credited
  *     while its overtime or week-off work still waits for a decision counts as waiting too: that extra is credited once
  *     it is decided.</li>
+ *   <li><b>The month-end adjustment</b> (payroll redesign step 2b, plan §18 AU-8, R7a): on a Salary assignment, right
+ *       after each pass walks a month's last employed day (the month's end, or the last employed day when that comes
+ *       first), the month's Fixed-mode month-end adjustment is checked ({@link SalaryMonthPoster}; payroll posts only
+ *       the difference from what it already posted, and nothing in Calendar mode). It runs even while that day or an
+ *       earlier one still waits, so the line is normally in place before the month is released; a waiting day decided
+ *       later is checked again when the walk passes the month's end once more (the mark stays before it) or by its own
+ *       event. The check runs before the day can count as settled: when it fails, the walk fails like a failing day and
+ *       the mark stays before the month's last employed day, so the month can never be skipped, even when a later day
+ *       of the same walk fails too, and the next walk checks again.</li>
  *   <li><b>The settled mark</b> moves forward over the unbroken run of settled days the walk began with (credited in
  *       full, or paying nothing) and stops before the first day that isn't, so the next walk starts there. It is moved
  *       also when a day fails, before the failure goes on. A manual entry on or before the mark moves it back
@@ -108,12 +130,14 @@ import java.util.stream.Collectors;
  * it once it is final, and the check before settling finds it.</p>
  *
  * <p><b>Transactions.</b> This class writes nothing in a transaction of its own: each day is credited in its own READ
- * COMMITTED transaction by {@link AttendanceDayCreditor}, payroll's release and forfeit and the settled flag are
- * written by the modules that own them, and each move of the mark is one statement in its own transaction. Its own
- * transactions only read: each page of days and their decisions in one read-only REPEATABLE READ snapshot, finished
- * before any day of the page is credited (payroll refuses to pick a payroll month inside an older snapshot, plan §18
- * AP-2). So run it outside any transaction. A failing day keeps the days before it, and calling the walk again is
- * always safe: payroll never credits a day twice.</p>
+ * COMMITTED transaction by {@link AttendanceDayCreditor}, each month-end adjustment is checked in its own by
+ * {@link SalaryMonthPoster}, payroll's releases (at exit, and of the held trial credits) and forfeit and the settled
+ * flag are written by the modules that own them, and each move of the mark is one statement in its own transaction.
+ * Its own transactions only read: each page of days and their decisions in one read-only REPEATABLE READ snapshot,
+ * finished before any day of the page is credited (payroll refuses to pick a payroll month inside an older snapshot,
+ * plan §18 AP-2). So run it outside any transaction. A failing day keeps the days before it (and the months checked
+ * before it), and calling the walk again is always safe: payroll never credits a day twice, and never posts a month's
+ * adjustment twice.</p>
  */
 @Service
 public class PayrollCreditSweepService {
@@ -133,6 +157,8 @@ public class PayrollCreditSweepService {
     private final VacancyAssignmentEndingService assignmentEnding;
     private final PayrollCreditIngestionService payroll;
     private final AttendanceDayCreditor creditor;
+    /** Checks a Salary month's month-end adjustment at its last employed day (payroll redesign step 2b, R7a). */
+    private final SalaryMonthPoster salaryMonthPoster;
     private final AttendancePayProgressRepository payProgress;
     private final Clock clock;
     /**
@@ -145,7 +171,8 @@ public class PayrollCreditSweepService {
     PayrollCreditSweepService(AttendanceRepository attendances, AttendanceApprovals approvals,
                               AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
                               VacancyAssignmentEndingService assignmentEnding, PayrollCreditIngestionService payroll,
-                              AttendanceDayCreditor creditor, AttendancePayProgressRepository payProgress, Clock clock,
+                              AttendanceDayCreditor creditor, SalaryMonthPoster salaryMonthPoster,
+                              AttendancePayProgressRepository payProgress, Clock clock,
                               PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -154,6 +181,7 @@ public class PayrollCreditSweepService {
         this.assignmentEnding = assignmentEnding;
         this.payroll = payroll;
         this.creditor = creditor;
+        this.salaryMonthPoster = salaryMonthPoster;
         this.payProgress = payProgress;
         this.clock = clock;
         this.snapshotRead = new TransactionTemplate(transactionManager);
@@ -163,8 +191,8 @@ public class PayrollCreditSweepService {
 
     /**
      * One full run: the attendance close-out first ({@link AttendanceService#closeOutMissedDays}), then
-     * {@link #sweepOne} for every accepted assignment whose payroll isn't settled. Callable on demand (no scheduled
-     * trigger exists yet).
+     * {@link #sweepOne} for every accepted assignment whose payroll isn't settled. Run every night by the nightly job
+     * (step 1h-4) and on demand ("retry now").
      *
      * <p>An assignment that fails is reported in {@link PayrollSweepResult#problems} and the run goes on with the
      * others. A business failure (for example a missing Payroll Setting or minimum wage) keeps its own message, which
@@ -218,13 +246,16 @@ public class PayrollCreditSweepService {
     }
 
     /**
-     * Walks one assignment (see the class Javadoc for the rules): credits what its events left behind up to the last
-     * ended shift, reports its first day still waiting, moves its settled mark, releases or forfeits its held trial
-     * credits, and settles it when it is finished. Public so integration tests can walk just their own assignment.
+     * Walks one assignment (see the class Javadoc for the rules): releases a departed Salary worker's Pending pay,
+     * credits what its events left behind up to the last ended shift, checks a Salary month's month-end adjustment at
+     * the month's last employed day, reports its first day still waiting, moves its settled mark, releases or forfeits
+     * its held trial credits, and settles it when it is finished. Public so integration tests can walk just their own
+     * assignment.
      *
      * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException when the application doesn't exist
-     * @throws BusinessRuleException when it was never accepted, or payroll can't credit a day as set up (the days
-     *                               before that day stay credited, and the mark is moved over the settled ones first)
+     * @throws BusinessRuleException when it was never accepted, payroll can't credit a day as set up, or payroll
+     *                               refuses a month's month-end adjustment (its safety check); the days before that day
+     *                               stay credited, and the mark is moved over the settled ones first
      */
     public SweepOutcome sweepOne(UUID vacancyApplicationId) {
         return sweep(vacancyApplicationId, new Progress());
@@ -236,6 +267,7 @@ public class PayrollCreditSweepService {
             throw new BusinessRuleException("This application was never accepted, so it has no payroll to sweep.");
         }
         AssignmentPayContext ctx = creditor.contextFor(assignment);
+        releasePayIfLeft(assignment, ctx);
         LocalDate start = ctx.firstEmployedDay();
         LocalDate employedEnd = ctx.lastEmployedDay();
         // A shift is walked once it has ended, like the close-out: one crossing midnight still takes yesterday's
@@ -281,10 +313,35 @@ public class PayrollCreditSweepService {
     }
 
     /**
+     * Releases the Pending pay of a Salary worker who has left (payroll redesign step 1i, plan §18 AJ-21; see the class
+     * Javadoc): every day of an ended assignment, or the days up to the vacancy's end date once that date is before
+     * today on one still running. Daily, Hourly and Piece Rate pay is released when it is credited, so nothing happens
+     * for those. Payroll's call is safe to repeat (an exit it has already recorded changes nothing); a failure goes on
+     * to the caller like a day's failure, so the assignment isn't settled without its release.
+     */
+    private void releasePayIfLeft(VacancyAssignmentSummary assignment, AssignmentPayContext ctx) {
+        if (!ctx.salary()) {
+            return;
+        }
+        if (ctx.ended()) {
+            payroll.releaseAtExit(assignment.vacancyApplicationId(), null);
+            return;
+        }
+        LocalDate vacancyEndDate = assignment.vacancyEndDate();
+        if (vacancyEndDate != null && vacancyEndDate.isBefore(LocalDate.now(clock))) {
+            payroll.releaseAtExit(assignment.vacancyApplicationId(), vacancyEndDate);
+        }
+    }
+
+    /**
      * One pass over {@code from..to}, {@value #PAGE_DAYS} days at a time: each page is read from one snapshot, then
-     * each of its days is classified ({@link #walkDay}). The pass carries on past the days still waiting and returns
-     * the first one. However it ends - a failing day included, before the failure goes on - it leaves the settled mark
-     * at the end of its unbroken run of settled days ({@link #moveMark}).
+     * each of its days is classified ({@link #walkDay}). Right after a Salary month's last employed day (the month's
+     * end, or the last employed day when that comes first) the month's month-end adjustment is checked
+     * ({@link SalaryMonthPoster#post}, with the pass's trigger; payroll redesign step 2b, R7a), whether or not that day
+     * or an earlier one still waits, and before the day can join the run of settled days. The pass carries on past the
+     * days still waiting and returns the first one. However it ends - a failing day or month check included, before the
+     * failure goes on - it leaves the settled mark at the end of its unbroken run of settled days ({@link #moveMark}),
+     * so a failed month check leaves it before the month's last employed day, and the next walk checks again.
      *
      * @return the pass's first day that isn't settled, with what it waits for; {@code null} when every day is settled
      */
@@ -308,6 +365,12 @@ public class PayrollCreditSweepService {
                     // open (it may yet become an absence that ends the assignment before the week-off: auto-exit, AI-4).
                     WaitingReason paidDayOffWaitsFor = beforeDayOne ? WaitingReason.FIRST_DAY_PENDING : openWorkingDay;
                     DayCredit day = walkDay(pass, ctx, date, page, paidDayOffWaitsFor, progress);
+                    if (endsSalaryMonth(ctx, date)) {
+                        // The month check (R7a), before this day can extend the settled run: a failure leaves the
+                        // mark before the month's last employed day, so neither it nor a later day's failure skips
+                        // the month.
+                        salaryMonthPoster.post(ctx, YearMonth.from(date), pass.monthCheck());
+                    }
                     if (openWorkingDay == null && day.holdsTheDay() && !ctx.weekOff(date)) {
                         openWorkingDay = day.waiting();
                     }
@@ -387,6 +450,15 @@ public class PayrollCreditSweepService {
     }
 
     /**
+     * Whether walked {@code date} is the last employed day of its month on a Salary assignment (payroll redesign step
+     * 2b, R7a): the month's end, or the last employed day when that comes first (a leaving day, the vacancy's end
+     * date). A walked date is always an employed day, so it is then the last day of its month's window.
+     */
+    private static boolean endsSalaryMonth(AssignmentPayContext ctx, LocalDate date) {
+        return ctx.salary() && (date.getDayOfMonth() == date.lengthOfMonth() || date.equals(ctx.lastEmployedDay()));
+    }
+
+    /**
      * Leaves the settled mark at the end of a pass's unbroken run of settled days ({@code settledThrough}; {@code null}
      * when the pass's first day isn't settled). The walk began the day after the mark, so it only moves the mark
      * forward ({@code advance} never moves it back). The check began on day 1, so it only moves the mark back
@@ -436,18 +508,33 @@ public class PayrollCreditSweepService {
         return assignmentEnding.markPayrollSettled(vacancyApplicationId, walkedThroughVacancyEndDate);
     }
 
-    /** The two passes over an assignment's days (see the class Javadoc). */
+    /**
+     * The two passes over an assignment's days (see the class Javadoc), each with the trigger its month-end adjustment
+     * checks are saved with.
+     */
     private enum Pass {
         /**
          * From the day after the settled mark (day 1 while there is none): its days count, and it moves the mark
          * forward.
          */
-        WALK,
+        WALK(MonthEndAdjustmentTrigger.WALK),
         /**
          * From day 1, before settling an assignment whose walk began after the mark: only its credits count, and it
-         * moves the mark back to the day before the first day it finds not settled.
+         * moves the mark back to the day before the first day it finds not settled. It checks every month of the window
+         * once more.
          */
-        CHECK
+        CHECK(MonthEndAdjustmentTrigger.CHECK);
+
+        private final MonthEndAdjustmentTrigger monthCheck;
+
+        Pass(MonthEndAdjustmentTrigger monthCheck) {
+            this.monthCheck = monthCheck;
+        }
+
+        /** The trigger of a month-end adjustment check made in this pass. */
+        MonthEndAdjustmentTrigger monthCheck() {
+            return monthCheck;
+        }
     }
 
     /** One page of walked days: their rows by date and their current decisions by attendance id. */

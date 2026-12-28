@@ -22,10 +22,12 @@ public record StatutoryVersionRequest(
         @Schema(description = "The date the change starts. A future date (from tomorrow, IST), unless lateNotice.",
                 example = "2027-04-01")
         @NotNull LocalDate effectiveFrom,
-        @Schema(description = "A late government notice: lets the date be today or in the past. Arrears for credits "
-                + "already made come in Phase 2. Default false.", example = "false", nullable = true)
+        @Schema(description = "A late government notice: lets the date be today or in the past. When it only changes "
+                + "rates, payroll posts arrears for credits already made right after the save; any other change to "
+                + "them is settled by hand. Default false.", example = "false", nullable = true)
         Boolean lateNotice,
-        @Schema(description = "Why the law changed (e.g. the notification number). Always required.",
+        @Schema(description = "Why the law changed (e.g. the notification number). Always required. Also shown to the "
+                + "owners of the affected companies in the change notice email.",
                 example = "EPFO notification 12/2027: EDLI rate revised")
         @NotBlank @Size(max = 500) String reason,
         @Schema(description = "false = the whole category is inactive from this date (nothing in it is charged).",

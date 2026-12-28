@@ -484,7 +484,7 @@ final class VacancyPayQuoter {
 
     /** Whether overtime starting {@code hours} after the shift end can be recorded before the window closes. */
     private static boolean reachable(int hours, Duration window) {
-        return Duration.ofHours(hours).compareTo(window) < 0;
+        return PayrollIngestionRequest.Shift.overtimeReachable(hours, window);
     }
 
     /**
@@ -504,9 +504,7 @@ final class VacancyPayQuoter {
 
     /** A window shorter than the cut-off, in whole minutes: {@code 3 h}, {@code 1 h 30 min}, {@code 45 min}. */
     private static String windowText(Duration window) {
-        long hours = window.toHours();
-        int minutes = window.toMinutesPart();
-        return hours == 0 ? minutes + " min" : minutes == 0 ? hours + " h" : hours + " h " + minutes + " min";
+        return PayrollIngestionRequest.Shift.windowText(window);
     }
 
     /** The pay rate plus the Benefits paid on top: every line except Extra Pay and the Extra Pay parts. */

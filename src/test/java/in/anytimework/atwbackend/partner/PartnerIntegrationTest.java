@@ -75,8 +75,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Slice 2 against the real local Postgres (Flyway-migrated, so V82 itself is exercised). Proves what a Mockito
- * test cannot: Aadhaar/PAN/account numbers really are ciphertext on disk, V82's unique indexes and CHECK
+ * Slice 2 against the real local Postgres (Flyway-migrated, so V92 itself is exercised). Proves what a Mockito
+ * test cannot: Aadhaar/PAN/account numbers really are ciphertext on disk, V92's unique indexes and CHECK
  * constraints really reject bad rows even when the service is bypassed, and the effective-dated rule queries
  * (preview, apply, timeline) really agree with each other.
  *
