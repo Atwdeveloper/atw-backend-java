@@ -75,6 +75,28 @@ class CompanyLookupServiceImplTest {
         assertThat(service.isActive(companyId)).isFalse();
     }
 
+    // ---- isPendingVerification (partner onboarding gate) ----
+
+    @Test
+    void isPendingVerification_trueOnlyForANewCompany_falseOnceItMovedOn_orIsMissing() {
+        UUID fresh = UUID.randomUUID();
+        when(companies.findById(fresh)).thenReturn(Optional.of(
+                new Company("CMP0000003", "Acme", UUID.randomUUID(), null, null, null, null)));
+        assertThat(service.isPendingVerification(fresh)).isTrue();
+
+        for (CompanyStatus status : List.of(CompanyStatus.ACTIVE, CompanyStatus.REJECTED)) {
+            UUID id = UUID.randomUUID();
+            Company company = new Company("CMP0000004", "Acme", UUID.randomUUID(), null, null, null, null);
+            company.changeStatus(status, "r");
+            when(companies.findById(id)).thenReturn(Optional.of(company));
+            assertThat(service.isPendingVerification(id)).as(status.name()).isFalse();
+        }
+
+        UUID missing = UUID.randomUUID();
+        when(companies.findById(missing)).thenReturn(Optional.empty());
+        assertThat(service.isPendingVerification(missing)).isFalse();
+    }
+
     // ---- addressBelongsToCompany ----
 
     @Test

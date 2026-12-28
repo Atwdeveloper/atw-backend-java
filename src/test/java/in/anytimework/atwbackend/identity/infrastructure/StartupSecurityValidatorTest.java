@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.identity.infrastructure;
 import in.anytimework.atwbackend.identity.application.AdminBootstrapProperties;
 import in.anytimework.atwbackend.identity.application.AdminSecurityProperties;
 import in.anytimework.atwbackend.shared.security.CompanyPiiEncryptionProperties;
+import in.anytimework.atwbackend.shared.security.PartnerPiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.PiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.WorkerPiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.jwt.JwtProperties;
@@ -34,6 +35,8 @@ class StartupSecurityValidatorTest {
             new WorkerPiiEncryptionProperties(Base64.getEncoder().encodeToString(new byte[32]));
     private static final CompanyPiiEncryptionProperties VALID_COMPANY_PII =
             new CompanyPiiEncryptionProperties(Base64.getEncoder().encodeToString(new byte[32]));
+    private static final PartnerPiiEncryptionProperties VALID_PARTNER_PII =
+            new PartnerPiiEncryptionProperties(Base64.getEncoder().encodeToString(new byte[32]));
 
     private final Environment environment = mock(Environment.class);
     private final AdminBootstrapProperties bootstrapProperties =
@@ -50,9 +53,16 @@ class StartupSecurityValidatorTest {
 
     private StartupSecurityValidator validator(PiiEncryptionProperties pii, WorkerPiiEncryptionProperties workerPii,
                                                CompanyPiiEncryptionProperties companyPii, AdminSecurityProperties admin) {
+        return validator(pii, workerPii, companyPii, VALID_PARTNER_PII, admin);
+    }
+
+    private StartupSecurityValidator validator(PiiEncryptionProperties pii, WorkerPiiEncryptionProperties workerPii,
+                                               CompanyPiiEncryptionProperties companyPii,
+                                               PartnerPiiEncryptionProperties partnerPii, AdminSecurityProperties admin) {
         when(environment.acceptsProfiles(any(Profiles.class))).thenReturn(false);
         JwtProperties jwt = new JwtProperties(VALID_JWT_SECRET, Duration.ofMinutes(15), Duration.ofDays(7), "atw-backend");
-        return new StartupSecurityValidator(environment, jwt, bootstrapProperties, pii, workerPii, companyPii, admin);
+        return new StartupSecurityValidator(environment, jwt, bootstrapProperties, pii, workerPii, companyPii,
+                partnerPii, admin);
     }
 
     /** Simulates the "dev" profile being active - and only "dev", not local/test too. */
@@ -62,7 +72,7 @@ class StartupSecurityValidatorTest {
                 .thenAnswer(invocation -> ((Profiles) invocation.getArgument(0)).matches("dev"::equals));
         JwtProperties jwt = new JwtProperties(VALID_JWT_SECRET, Duration.ofMinutes(15), Duration.ofDays(7), "atw-backend");
         return new StartupSecurityValidator(devEnvironment, jwt, bootstrapProperties, pii, VALID_WORKER_PII,
-                VALID_COMPANY_PII, admin);
+                VALID_COMPANY_PII, VALID_PARTNER_PII, admin);
     }
 
     private static AdminSecurityProperties adminSecurity(boolean otpInResponse) {
@@ -191,6 +201,41 @@ class StartupSecurityValidatorTest {
         StartupSecurityValidator v = validator(new PiiEncryptionProperties(VALID_PII_KEY), VALID_WORKER_PII,
                 new CompanyPiiEncryptionProperties(VALID_PII_KEY), adminSecurity(false));
         assertThatCode(() -> v.run(null)).doesNotThrowAnyException();
+    }
+
+    // ---- partner PII key (added alongside the partner module - PartnerPiiEncryptionProperties) ----
+
+    @Test
+    void missingPartnerPiiKey_throws() {
+        StartupSecurityValidator v = validator(new PiiEncryptionProperties(VALID_PII_KEY), VALID_WORKER_PII,
+                VALID_COMPANY_PII, new PartnerPiiEncryptionProperties(null), adminSecurity(false));
+        assertThatThrownBy(() -> v.run(null)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PARTNER_PII_ENCRYPTION_KEY");
+    }
+
+    @Test
+    void partnerPiiKeyWrongByteLength_throws() {
+        String tooShort = Base64.getEncoder().encodeToString(new byte[16]);
+        StartupSecurityValidator v = validator(new PiiEncryptionProperties(VALID_PII_KEY), VALID_WORKER_PII,
+                VALID_COMPANY_PII, new PartnerPiiEncryptionProperties(tooShort), adminSecurity(false));
+        assertThatThrownBy(() -> v.run(null)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("32 bytes");
+    }
+
+    @Test
+    void partnerPiiKeyEqualsKnownLocalLiteral_throws() {
+        StartupSecurityValidator v = validator(new PiiEncryptionProperties(VALID_PII_KEY), VALID_WORKER_PII,
+                VALID_COMPANY_PII, new PartnerPiiEncryptionProperties("aWoBH6NgeC9evzcq/+oIf5wx494zMCL/vUjyVSADY5g="),
+                adminSecurity(false));
+        assertThatThrownBy(() -> v.run(null)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("publicly-committed local-dev value");
+    }
+
+    @Test
+    void partnerPiiKeyNotValidBase64_throws() {
+        StartupSecurityValidator v = validator(new PiiEncryptionProperties(VALID_PII_KEY), VALID_WORKER_PII,
+                VALID_COMPANY_PII, new PartnerPiiEncryptionProperties("not-valid-base64!!"), adminSecurity(false));
+        assertThatThrownBy(() -> v.run(null)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test

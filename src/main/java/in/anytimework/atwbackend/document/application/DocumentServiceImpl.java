@@ -18,7 +18,9 @@ import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+// S4-PARKED import java.util.Collection;
 import java.util.HexFormat;
+// S4-PARKED import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -82,6 +84,16 @@ class DocumentServiceImpl implements DocumentService {
         byte[] data = fileStorage.download(document.getStorageKey());
         return new DocumentContent(document.getOriginalFilename(), document.getContentType(), data);
     }
+
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED @Override
+    // S4-PARKED @Transactional(readOnly = true)
+    // S4-PARKED public List<DocumentDto> findMetadata(Collection<UUID> documentIds) {
+    // S4-PARKED     if (documentIds == null || documentIds.isEmpty()) {
+    // S4-PARKED         return List.of();
+    // S4-PARKED     }
+    // S4-PARKED     return repository.findAllById(documentIds).stream().map(this::toDto).toList();
+    // S4-PARKED }
 
     @Override
     @Transactional(readOnly = true)

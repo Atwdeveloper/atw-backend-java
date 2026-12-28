@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.identity.infrastructure;
 import in.anytimework.atwbackend.identity.application.AdminBootstrapProperties;
 import in.anytimework.atwbackend.identity.application.AdminSecurityProperties;
 import in.anytimework.atwbackend.shared.security.CompanyPiiEncryptionProperties;
+import in.anytimework.atwbackend.shared.security.PartnerPiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.PiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.WorkerPiiEncryptionProperties;
 import in.anytimework.atwbackend.shared.security.jwt.JwtProperties;
@@ -45,6 +46,7 @@ public class StartupSecurityValidator implements ApplicationRunner {
     private static final String KNOWN_LOCAL_ADMIN_PII_ENCRYPTION_KEY = "aMgtn19OYBxgsWujXQpe/YjMiaigx0E7r0DXa3kKrRQ=";
     private static final String KNOWN_LOCAL_WORKER_PII_ENCRYPTION_KEY = "c8ZWWQX6uaMDrKhuKJU8cwyz80sraP4EdBWcKfHZ4WM=";
     private static final String KNOWN_LOCAL_COMPANY_PII_ENCRYPTION_KEY = "Kwb3C/mwniu9+FHglHDYdXObxrzBILTeSIncV96oCsQ=";
+    private static final String KNOWN_LOCAL_PARTNER_PII_ENCRYPTION_KEY = "aWoBH6NgeC9evzcq/+oIf5wx494zMCL/vUjyVSADY5g=";
     private static final int MIN_SECRET_BYTES = 32; // HS256 requires a key >= 256 bits.
     private static final int PII_KEY_BYTES = 32; // AES-256 requires exactly 256 bits.
 
@@ -54,6 +56,7 @@ public class StartupSecurityValidator implements ApplicationRunner {
     private final PiiEncryptionProperties piiEncryptionProperties;
     private final WorkerPiiEncryptionProperties workerPiiEncryptionProperties;
     private final CompanyPiiEncryptionProperties companyPiiEncryptionProperties;
+    private final PartnerPiiEncryptionProperties partnerPiiEncryptionProperties;
     private final AdminSecurityProperties adminSecurityProperties;
 
     public StartupSecurityValidator(Environment environment, JwtProperties jwtProperties,
@@ -61,6 +64,7 @@ public class StartupSecurityValidator implements ApplicationRunner {
                                     PiiEncryptionProperties piiEncryptionProperties,
                                     WorkerPiiEncryptionProperties workerPiiEncryptionProperties,
                                     CompanyPiiEncryptionProperties companyPiiEncryptionProperties,
+                                    PartnerPiiEncryptionProperties partnerPiiEncryptionProperties,
                                     AdminSecurityProperties adminSecurityProperties) {
         this.environment = environment;
         this.jwtProperties = jwtProperties;
@@ -68,6 +72,7 @@ public class StartupSecurityValidator implements ApplicationRunner {
         this.piiEncryptionProperties = piiEncryptionProperties;
         this.workerPiiEncryptionProperties = workerPiiEncryptionProperties;
         this.companyPiiEncryptionProperties = companyPiiEncryptionProperties;
+        this.partnerPiiEncryptionProperties = partnerPiiEncryptionProperties;
         this.adminSecurityProperties = adminSecurityProperties;
     }
 
@@ -129,6 +134,8 @@ public class StartupSecurityValidator implements ApplicationRunner {
                 "WORKER_PII_ENCRYPTION_KEY", KNOWN_LOCAL_WORKER_PII_ENCRYPTION_KEY, "worker KYC/bank data");
         validatePiiEncryptionKey(companyPiiEncryptionProperties.key(), "atw.security.company-pii-encryption.key",
                 "COMPANY_PII_ENCRYPTION_KEY", KNOWN_LOCAL_COMPANY_PII_ENCRYPTION_KEY, "company GST/PAN data");
+        validatePiiEncryptionKey(partnerPiiEncryptionProperties.key(), "atw.security.partner-pii-encryption.key",
+                "PARTNER_PII_ENCRYPTION_KEY", KNOWN_LOCAL_PARTNER_PII_ENCRYPTION_KEY, "partner KYC/bank data");
 
         if (adminSecurityProperties.otpInResponse()) {
             throw new IllegalStateException(

@@ -51,6 +51,13 @@ public interface CompanyLookupService {
     boolean isActive(UUID companyId);
 
     /**
+     * {@code true} only if the company exists and is still PENDING_VERIFICATION (a new company, never approved yet).
+     * The partner module's gate for "a partner can onboard only a NEW company". {@code false} for a non-existent or
+     * soft-deleted id - never throws, same convention as {@link #isActive}, and never exposes {@code CompanyStatus}.
+     */
+    boolean isPendingVerification(UUID companyId);
+
+    /**
      * Pure ownership check: {@code true} only if {@code addressId} is a real, non-deleted address
      * belonging to {@code companyId} - regardless of whether the address's own {@code stateId} happens
      * to be set. Use this, not {@link #addressStateIdIfBelongsToCompany}, whenever all a caller needs

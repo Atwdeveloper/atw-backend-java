@@ -95,6 +95,27 @@ class DocumentServiceImplTest {
         assertThat(content.data()).isEqualTo(bytes);
     }
 
+    // S4-PARKED-NOTE: partner documents (slice 4) are parked - see docs/partner-module-guide.md section 7.
+    // S4-PARKED @Test
+    // S4-PARKED void findMetadata_returnsTheKnownDocumentsInOneQuery_andSkipsTheQueryForNoIds() {
+    // S4-PARKED     UUID id = UUID.randomUUID();
+    // S4-PARKED     Document doc = new Document("partner_document/x/abc.pdf", "pan.pdf", "application/pdf", 3, "sum",
+    // S4-PARKED             "PARTNER_DOCUMENT", null);
+    // S4-PARKED     org.springframework.test.util.ReflectionTestUtils.setField(doc, "id", id);
+    // S4-PARKED     UUID unknown = UUID.randomUUID();
+    // S4-PARKED     when(repository.findAllById(List.of(id, unknown))).thenReturn(List.of(doc));
+    // S4-PARKED
+    // S4-PARKED     List<DocumentDto> found = service.findMetadata(List.of(id, unknown));
+    // S4-PARKED
+    // S4-PARKED     assertThat(found).singleElement().satisfies(dto -> {
+    // S4-PARKED         assertThat(dto.id()).isEqualTo(id);
+    // S4-PARKED         assertThat(dto.originalFilename()).isEqualTo("pan.pdf");
+    // S4-PARKED         assertThat(dto.sizeBytes()).isEqualTo(3);
+    // S4-PARKED     });
+    // S4-PARKED     assertThat(service.findMetadata(List.of())).isEmpty();
+    // S4-PARKED     verify(repository, times(1)).findAllById(any());
+    // S4-PARKED }
+
     @Test
     void download_missingDocumentThrowsNotFound() {
         UUID id = UUID.randomUUID();

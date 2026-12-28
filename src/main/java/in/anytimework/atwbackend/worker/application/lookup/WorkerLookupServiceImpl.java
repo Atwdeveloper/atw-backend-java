@@ -69,6 +69,12 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
     }
 
     @Override
+    public boolean isOnboarding(UUID workerId) {
+        return workers.findById(workerId).map(worker -> worker.getStatus() == WorkerStatus.REGISTERED
+                || worker.getStatus() == WorkerStatus.KYC_PENDING).orElse(false);
+    }
+
+    @Override
     public Optional<WorkerStatutorySummary> statutoryDetail(UUID workerId) {
         return statutoryDetails.findByWorkerId(workerId)
                 .map(d -> new WorkerStatutorySummary(d.getUanNumber(), d.getEsicNumber()));
