@@ -30,6 +30,8 @@ public record PartnerResponse(
         @Schema(description = "Null until bank details are added.", nullable = true) PartnerBankDetailResponse bankDetail,
         @Schema(description = "0-2 addresses, PERMANENT first.") List<PartnerAddressResponse> addresses,
         @Schema(nullable = true) PartnerCurrentRuleResponse currentRule,
+        @Schema(description = "Companies the partner holds today.", example = "3") long currentCompanyLinks,
+        @Schema(description = "Workers the partner holds today.", example = "12") long currentWorkerLinks,
         Instant createdAt,
         Instant updatedAt
 ) {

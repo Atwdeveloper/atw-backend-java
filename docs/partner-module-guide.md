@@ -27,17 +27,18 @@ The module is built in slices (one pull request each):
 
 | Slice | What | Migration | Status |
 |---|---|---|---|
-| S1 | Commission rules | V81 | ✅ done |
-| S2 | Partner profile, addresses, KYC, bank, status, rule assignment | V82 | ✅ done |
-| S2b | Two ways to add a partner: Aadhaar e-KYC (mobile OTP + Aadhaar OTP) or manual | V83 | ✅ done |
-| S3 | Company & worker links (onboard, transfer, end) | V84 | next |
-| S4 | KYC / bank documents | V85 | planned |
-| S5 | Partner login & auth backend (mobile number + SMS OTP, for the future partner portal) | V86 | planned |
+| S1 | Commission rules | V91 | ✅ done |
+| S2 | Partner profile, addresses, KYC, bank, status, rule assignment | V92 | ✅ done |
+| S2b | Two ways to add a partner: Aadhaar e-KYC (mobile OTP + Aadhaar OTP) or manual | V93 | ✅ done |
+| S3 | Company & worker links (onboard, transfer, end) | V94 | ✅ done |
+| S4 | KYC / bank documents | V95 | planned |
+| S5 | Partner login & auth backend (mobile number + SMS OTP, for the future partner portal) | V96 | planned |
 
-> **Why the migrations start at V81:** they were first written as V67/V68, but on 2026-12-24 `develop`
-> received V67–V80 (the payroll redesign). Two files with the same version number make Flyway refuse to
-> start, so the partner migrations were renumbered after develop's last one. Re-check the next free number
-> before every slice.
+> **Why the migrations start at V91:** they were first written as V67/V68, then renumbered to V81–V83 when
+> `develop` received V67–V80 (2026-12-24), and renumbered again to V91–V93 on 2026-12-28 when `develop` reached
+> V90 (Rahul's payroll and change-notice work). Two files with the same version number make Flyway refuse to
+> start, so the partner migrations always go after develop's last one. Re-check the next free number before
+> every slice and right before the pull request.
 
 Commission **money** (ledger, TDS under section 194H, wallet, payouts) is Phase 2: it needs the Billing
 module, because the service fee is only known when a company's monthly bill is produced.
@@ -75,7 +76,7 @@ A **commission rule** is a named plan, e.g. *"Pilot Standard: 10% company + 10% 
 - every **new** partner is bound to the default rule (**no default → no registration**, enforced in S2);
 - moving **existing** partners to another rule happens from a **future date** (S2).
 
-### 3.2 Table `partner_commission_rule` (migration V81)
+### 3.2 Table `partner_commission_rule` (migration V91)
 
 Standard audit columns (`created_at`, `updated_at`, `created_by`, `updated_by`, `version`) omitted.
 
@@ -125,7 +126,7 @@ Example data:
 4. **INACTIVE = retired.** An inactive rule can't be given to more partners (enforced by S2's rule
    assignment, §4.7); partners already on it keep it.
 5. **No delete.** Rules are retired, never removed (same reason as rule 1).
-6. **No hard-coded numbers.** V81 seeds no rule; a Super Admin enters the numbers through the API
+6. **No hard-coded numbers.** V91 seeds no rule; a Super Admin enters the numbers through the API
    (spec 12.3's pilot terms are 10% + 10%).
 
 ### 3.4 Who can do what
@@ -139,7 +140,7 @@ Example data:
 | Set status | `POST /api/v1/admin/partner-commission-rules/{id}/status` | **Super Admin only** |
 
 *Why Super Admin only:* a rule decides how much money every partner on it earns. `@authz.isSuperAdmin()`
-has no permission code, so no role can be given this power by accident. `partner.view` is seeded by V81
+has no permission code, so no role can be given this power by accident. `partner.view` is seeded by V91
 and given to no role — a Super Admin assigns it through the RBAC screens.
 
 ### 3.5 Request flow — "make rule B the default"
@@ -189,7 +190,7 @@ second default. This is proven by `PartnerCommissionRuleIntegrationTest`.
 
 | File | Role |
 |---|---|
-| `db/migration/V81__partner_commission_rule.sql` | table, constraints, indexes, `partner.view` permission |
+| `db/migration/V91__partner_commission_rule.sql` | table, constraints, indexes, `partner.view` permission |
 | `partner/domain/PartnerCommissionRule.java` | entity; no setters for the terms |
 | `partner/domain/PartnerCommissionRuleRepository.java` | name checks, find default, lock-for-update |
 | `partner/application/PartnerCommissionRuleService.java` | all rules of §3.3 |
@@ -206,13 +207,13 @@ Reused, not rebuilt: `BaseEntity` (id, audit, `@Version`), `ActiveStatus`, `ApiR
 | Test | Kind | Proves |
 |---|---|---|
 | `PartnerCommissionRuleServiceTest` (16) | unit, Mockito | every rule in §3.3, incl. "old default flushed before new one" |
-| `PartnerCommissionRuleIntegrationTest` (6) | real PostgreSQL | V81 constraints reject bad rows even when the service is bypassed; default switching works with the real index, also under concurrency |
+| `PartnerCommissionRuleIntegrationTest` (6) | real PostgreSQL | V91 constraints reject bad rows even when the service is bypassed; default switching works with the real index, also under concurrency |
 | `AdminPartnerCommissionRuleAuthorizationIntegrationTest` (4) | real security | reads need `partner.view`; every write needs Super Admin |
 | `ModularityTests` | architecture | no module-boundary violations |
 
 ### 3.9 Try it locally
 
-1. Start the app locally — Flyway applies V81 automatically on startup.
+1. Start the app locally — Flyway applies V91 automatically on startup.
 2. Log in as a Super Admin (Postman **ATW-Auth-Account → Login / Verify OTP**).
 3. **ATW-Partner → Commission Rules → Create**, then **Make Default**.
 
@@ -233,10 +234,10 @@ An admin can now register a partner and manage everything about them except link
 | Status | approve, reject, resubmit, suspend, reinstate, terminate — every step recorded |
 | Commission rule | see the partner's rule timeline, schedule a future change, cancel it, move all partners to a rule from a date |
 
-### 4.2 Tables (migration V82)
+### 4.2 Tables (migration V92)
 
 ```
-partner_commission_rule (V81)
+partner_commission_rule (V91)
         ▲  commission_rule_id  (RESTRICT: a rule that is in use can never be deleted)
         │
 partner_rule_assignment   many ─┐
@@ -301,7 +302,7 @@ partners in Phase 2. Standard audit columns (`created_at`, `updated_at`, `create
 
 | Column | Meaning / rule |
 |---|---|
-| `commission_rule_id` | the V81 rule |
+| `commission_rule_id` | the V91 rule |
 | `effective_from` | DATE the rule starts applying (IST calendar day) |
 | `status` | `ACTIVE`, or `INACTIVE` = cancelled |
 | `reason`, `assigned_by_admin_id` | why and by whom |
@@ -331,7 +332,7 @@ Indexes for the list page and its filters: `idx_partner_status`, `idx_partner_cr
 `idx_partner_status_history_partner_id_created_at`, `idx_partner_rule_assignment_partner_effective`,
 `idx_partner_rule_assignment_rule`.
 
-V82 also seeds six permission codes (see §4.8). Like V81, it grants them to no role.
+V92 also seeds six permission codes (see §4.8). Like V91, it grants them to no role.
 
 ### 4.3 Status lifecycle
 
@@ -546,7 +547,7 @@ same person at the same moment, both pass step 3, but only one INSERT can commit
 
 | File | Role |
 |---|---|
-| `db/migration/V82__partner.sql` | six tables, constraints, indexes, sequence, six permissions |
+| `db/migration/V92__partner.sql` | six tables, constraints, indexes, sequence, six permissions |
 | `partner/domain/Partner*.java` | entities (`Partner`, `PartnerAddress`, `PartnerKyc`, `PartnerBankDetail`, `PartnerStatusHistory`, `PartnerRuleAssignment`), enums, repositories |
 | `partner/application/PartnerService.java` | register, edit, list, export |
 | `partner/application/PartnerStatusService.java` | lifecycle rules (§4.3), bulk, history |
@@ -584,13 +585,13 @@ encryptor, the worker module's `BankVerificationPort`, masterdata's `GeographyLo
 | `PartnerViewAssemblerTest` (7, incl. S2b) | unit | masking with/without `partner.view_sensitive` |
 | `PartnerRequestValidationTest` (17, incl. S2b) | unit, real Hibernate Validator | formats, normalisation, nested address errors |
 | `PartnerIdentityNumberHasherTest` (4) | unit | same input → same hash, normalisation, key matters |
-| `PartnerIntegrationTest` (13) | real PostgreSQL | ciphertext on disk, every V82 constraint, lifecycle + history, preview = apply, filters, export without PII, concurrent registration |
+| `PartnerIntegrationTest` (13) | real PostgreSQL | ciphertext on disk, every V92 constraint, lifecycle + history, preview = apply, filters, export without PII, concurrent registration |
 | `AdminPartnerAuthorizationIntegrationTest` (7, incl. S2b) | real security | every permission boundary in §4.8, masking by permission, Super-Admin-only rule changes |
 | `StartupSecurityValidatorTest`, `GeographyLookupServiceImplTest`, `ModularityTests` | unit / architecture | partner key check; city-in-state; module boundaries |
 
 ### 4.14 Try it locally
 
-1. Start the app — Flyway applies V82 on startup.
+1. Start the app — Flyway applies V92 on startup.
 2. Log in as a Super Admin; make sure a default commission rule exists (§3.9).
 3. **ATW-Partner → Partners → Register Partner** (saves `{{partnerId}}`).
 4. **Partner Profile → Verify KYC**, then **Partners → Change Status** with `ACTIVE`.
@@ -655,7 +656,7 @@ it (e.g. `S/O: Ramesh Patel` — the admin can clean it up), and the address wit
 when UIDAI's state and district names match masterdata exactly (ignoring letter case); otherwise those ids are
 null and the admin picks from the dropdowns.
 
-### 5.3 Tables (migration V83)
+### 5.3 Tables (migration V93)
 
 **`partner`** — four new columns, one relaxed:
 
@@ -788,7 +789,7 @@ on all five and a creator gets through.
 
 | File | Role |
 |---|---|
-| `db/migration/V83__partner_ekyc_intake.sql` | new columns, two staging tables, CHECKs |
+| `db/migration/V93__partner_ekyc_intake.sql` | new columns, two staging tables, CHECKs |
 | `partner/domain/PartnerMobileOtp.java`, `PartnerAadhaarVerification.java` (+ repositories) | staging entities with their own state rules (`markVerified`, `markFailed`, `markConsumed` wipes PII) |
 | `partner/domain/PartnerGender.java`, `PartnerOtpPurpose.java`, `PartnerAadhaarVerificationStatus.java` | enums |
 | `partner/domain/Partner.java`, `PartnerKyc.java` | new fields; "mark removed on edit" rules |
@@ -809,7 +810,7 @@ Reused, not rebuilt: `AadhaarKycPort` (stub locally, Sandbox when configured), `
 | Test | Kind | Proves |
 |---|---|---|
 | `PartnerIntakeServiceTest` (37) | unit (real BCrypt) | every step's order of checks, attempts, expiry, idempotent verify, retry on concurrent verify, consent, hash-only rate-limit keys, provider purpose, FAILED rules (3rd OTP, under 18, no DOB, long name), gender mapping, registration from server-side values, 60-minute window incl. the boundary, lock order, proofs untouched on refusal |
-| `PartnerIntakeIntegrationTest` (12) | real PostgreSQL + stub provider | the whole flow; BCrypt hash and Aadhaar ciphertext on disk; wipe after use and after 3 failures; single use; **two racing registrations → exactly one partner**; refused registration keeps the proofs; 60-minute expiry; attempts saved although the call fails; duplicates refused before sending; several partners without email; e-KYC mark removed on name edit; V83's CHECKs |
+| `PartnerIntakeIntegrationTest` (12) | real PostgreSQL + stub provider | the whole flow; BCrypt hash and Aadhaar ciphertext on disk; wipe after use and after 3 failures; single use; **two racing registrations → exactly one partner**; refused registration keeps the proofs; 60-minute expiry; attempts saved although the call fails; duplicates refused before sending; several partners without email; e-KYC mark removed on name edit; V93's CHECKs |
 | `PartnerServiceTest` (+9) | unit | 18+ boundary (17y364d refused, 18 today accepted), no email query without email, e-KYC registration marks, edit rules (marks removed / kept) |
 | `PartnerKycServiceTest` (+2), `PartnerViewAssemblerTest` (+2), `PartnerRequestValidationTest` (+9) | unit | e-KYC mark vs Aadhaar/PAN edits; new view fields; new request rules |
 | `AdminPartnerAuthorizationIntegrationTest` (+1) | real security | the five endpoints need `partner.create` |
@@ -817,7 +818,7 @@ Reused, not rebuilt: `AadhaarKycPort` (stub locally, Sandbox when configured), `
 
 ### 5.12 Try it locally
 
-1. Start the app (Flyway applies V83). Locally the SMS is **not sent**: the code appears in the app log as
+1. Start the app (Flyway applies V93). Locally the SMS is **not sent**: the code appears in the app log as
    `[DEV SMS] to='98…' Your Anytime Work verification code is 123456 …`. The stub Aadhaar provider accepts
    only OTP **123456** and always returns "Stub Verified Worker", born 1995-01-01.
 2. **ATW-Partner → Add Partner via Aadhaar e-KYC**: run the five requests in order (they save
@@ -839,3 +840,279 @@ Reused, not rebuilt: `AadhaarKycPort` (stub locally, Sandbox when configured), `
   of the shared component — availability over strictness). The attempt limits in the database still apply.
 - **The 60-minute window and the attempt limits are constants** in `PartnerIntakeService`. Move them to
   configuration only if the business wants to tune them per environment.
+
+---
+
+## 6. Slice 3 — Company & worker links
+
+### 6.1 What this slice adds
+
+A **link** answers one question: *on a given day, which partner holds this company (or this worker)?* Commission
+(Phase 2) will be paid to whoever holds the company or worker on the day the money is earned, so this slice
+records that history precisely, day by day.
+
+| Action | API | What happens |
+|---|---|---|
+| Onboard | `POST /partners/{partnerId}/company-links` (or `worker-links`) | The partner brought a **new** company/worker to ATW. One ONBOARDING row, from today. |
+| Transfer | `POST /partner-company-links/{linkId}/transfer` | The old row is closed today; a new TRANSFER row for the other partner starts today. |
+| End | `POST /partner-company-links/{linkId}/end` | The row is closed today; nobody holds it any more, so ATW keeps the share. |
+| Transfer all / End all | `POST /partners/{partnerId}/transfer-all-links` / `end-all-links` | The same, for every current link of one partner (before terminating them). |
+| Read | partner's links (paged, `current=true/false`), and a company's / worker's full history | For the partner, company and worker detail pages. |
+
+Also in this slice:
+
+- partner detail and partner list now show `currentCompanyLinks` / `currentWorkerLinks`;
+- a partner can no longer be TERMINATED while they hold links;
+- the Excel export accepts at most 500 `ids`;
+- the status history accepts `sort=createdAt` only.
+
+All 12 endpoints are listed with full request and response examples in `docs/partner-module-api-reference.md`
+(group F) and in the Postman folder **F. Company & Worker Links**.
+
+### 6.2 The words
+
+| Word | Meaning |
+|---|---|
+| **Subject** | The company or the worker a link is about. |
+| **Current link** | A row with no `effective_to`. A subject has at most one current link. |
+| **`effective_from`** | First day the partner holds the subject (India date). |
+| **`effective_to`** | **Exclusive** end: the partner held it *up to the day before*. A link transferred on 15 Jan has `effective_to = 15 Jan`, and the next link has `effective_from = 15 Jan`, so no day is counted twice. |
+| **ONBOARDING** | The very first link of a subject. There is exactly one in its whole life, even after it ended. |
+| **TRANSFER** | A link that took over from another; `previous_link_id` points at the one it replaced, so you can walk the chain back to the onboarding. |
+| **TRANSFERRED / ENDED** | How a closed link closed (`end_type`). |
+
+### 6.3 Tables (migration V94)
+
+Two tables with the same shape: `partner_company_link` (subject column `company_id`) and `partner_worker_link`
+(`worker_id`). Two tables instead of one with a "type" column means each one has a **real foreign key** to its own
+subject table and its own unique indexes.
+
+```
+partner (V92) 1 ──< partner_company_link >── 1 company       (both FKs ON DELETE RESTRICT)
+partner (V92) 1 ──< partner_worker_link  >── 1 worker
+partner_company_link.previous_link_id ──> partner_company_link.id   (the chain)
+```
+
+| Column | Meaning |
+|---|---|
+| `partner_id`, `company_id` / `worker_id` | Who holds what. RESTRICT: a partner or subject that has links cannot be deleted - the history must survive. |
+| `origin` | ONBOARDING or TRANSFER. |
+| `previous_link_id` | Set exactly when `origin` = TRANSFER (CHECK). |
+| `effective_from`, `effective_to` | The period (see 6.2). CHECK: `effective_to >= effective_from`. |
+| `note` | Onboarding note, or the transfer reason on a TRANSFER row. |
+| `end_type`, `end_reason`, `ended_at`, `ended_by_admin_id` | How, why, when and by whom it closed. CHECK: all four are empty on a current row and all four are filled on a closed row - a row can never be "half closed". |
+| `linked_by_admin_id` | Who created it. |
+| audit columns + `version` | As on every table. |
+
+Indexes, and the rule each one enforces or speeds up:
+
+| Index | Why |
+|---|---|
+| `uq_*_current (subject) WHERE effective_to IS NULL` | **At most one current link per subject**, enforced by PostgreSQL even if two admins click at once. |
+| `uq_*_onboarding (subject) WHERE origin = 'ONBOARDING'` | **Onboarded once in its life.** |
+| `uq_*_previous (previous_link_id)` | A link can be taken over only once (the chain never forks). |
+| `idx_*_partner_current (partner_id) WHERE effective_to IS NULL` | Fast "current links of a partner" (counts, list, terminate guard, bulk). |
+| `idx_*_partner_from (partner_id, effective_from DESC)` | The partner's paged list, newest first. |
+| `idx_*_company` / `idx_*_worker` | A subject's history. |
+
+V94 also seeds the permission `partner.manage_links` (granted to no role, like the other partner permissions).
+
+### 6.4 The rules in plain language
+
+1. **Only an ACTIVE partner can onboard.** Pending, suspended, rejected or terminated partners get 422.
+2. **Only a new subject can be onboarded.**
+   - A company must still be PENDING_VERIFICATION.
+   - A worker must still be REGISTERED or KYC_PENDING.
+   - Anything already approved or active earns no partner commission: the partner did not bring it.
+3. **Once in its life.** A second onboarding of the same company or worker is 409. The message names the partner
+   and the date, even when the first link has ended.
+4. **A partner cannot onboard themselves as a worker.** The rule matches when either is true:
+   - the worker's mobile equals the partner's (only the last 10 digits are compared, so `+91 98765 43210` matches `9876543210`);
+   - both have an email and the emails match, ignoring case.
+5. **Transfer only to a different, ACTIVE partner.** The old link closes today and the new one starts today, in
+   **one transaction** (either both happen or neither).
+6. **End** works whatever the holder's status (also for a SUSPENDED partner).
+7. **Nothing is ever deleted or edited back.** Mistakes are corrected with another transfer or an end, and the
+   history keeps showing what happened.
+8. **Terminate needs zero current links.**
+   - The message tells the admin how many company and worker links are still open.
+   - They use transfer-all or end-all first.
+   - Suspending is still allowed with open links: a suspended partner keeps them.
+
+### 6.5 How the code is organised (and why it has a base class)
+
+Company links and worker links follow identical rules except for onboarding. So the shared part is written
+**once**:
+
+| Layer | Shared (generic) | Company | Worker |
+|---|---|---|---|
+| Entity | `PartnerLink` (`@MappedSuperclass`: all common columns + `close(...)`) | `PartnerCompanyLink` | `PartnerWorkerLink` |
+| Repository | `PartnerLinkRepository<T>` (`@NoRepositoryBean`; queries use `#{#entityName}` so one query serves both tables) | `PartnerCompanyLinkRepository` | `PartnerWorkerLinkRepository` |
+| Service | `PartnerLinkService<T>` (list, transfer, end, view building) | `PartnerCompanyLinkService` (onboard + company lookup) | `PartnerWorkerLinkService` (onboard + worker lookup + self-referral) |
+
+This is the **template method** pattern:
+
+- the base class runs the steps that are the same for both kinds;
+- it asks the subclass only for what differs: which lookup gives the subject's code and name (`subjectRefs`), how
+  to build the successor row (`successorOf`), and the "not found" message.
+
+`@MappedSuperclass` means "these columns are inherited by each entity's own table". There is no shared table and
+no JPA inheritance query.
+
+**Talking to other modules.** The partner module never touches `company` or `worker` classes directly. It asks the
+lookup services those modules publish:
+
+- `CompanyLookupService`: `exists`, `isPendingVerification`, `getExisting`;
+- `WorkerLookupService`: `exists`, `isOnboarding`, `contactDetail`, `getAll`.
+
+`isPendingVerification` and `isOnboarding` are new in this slice. They are add-only methods, so existing callers
+are unaffected. They exist because Spring Modulith (`ModularityTests`) forbids the partner module from reading
+`worker.domain.WorkerStatus` itself.
+
+### 6.6 Request flow — "transfer a company link"
+
+```
+POST /api/v1/admin/partner-company-links/{linkId}/transfer   { "toPartnerId": "...", "reason": "Ravi moved to Pune" }
+ │
+ ├─ Spring Security: valid admin JWT? → @PreAuthorize("@authz.has('partner.manage_links')")  (403 if not)
+ ├─ @Valid TransferPartnerLinkRequest: toPartnerId not null, reason not blank and ≤ 500        (400 if not)
+ ▼
+AdminPartnerLinkController.transferCompanyLink   (thin: unpack the request, map the view to a response)
+ ▼
+PartnerCompanyLinkService.transfer  ── @Transactional (inherited from PartnerLinkService)
+ ├─ links.findByIdForUpdate(linkId)         SELECT ... FOR UPDATE   → 404 / 422 "already ended"
+ ├─ same partner?                                                     → 422
+ ├─ PartnerChecks.lock(toPartnerId)         SELECT ... FOR UPDATE   → 404 / 422 not ACTIVE
+ ├─ old.close(today, TRANSFERRED, reason, admin, now) → saveAndFlush  UPDATE partner_company_link
+ ├─ saveAndFlush(PartnerCompanyLink.transferOf(old, ...))            INSERT partner_company_link
+ └─ toViews(...)  one batch call each: partners, companies (CompanyLookupService.getExisting), admin names
+ ▼
+200 { success: true, data: PartnerLinkResponse (the NEW link) }
+```
+
+The old row is flushed (`saveAndFlush`) **before** the new one is inserted. Otherwise PostgreSQL would briefly see
+two current rows for the same company and the `uq_*_current` index would reject the insert.
+
+### 6.7 Two admins at the same moment
+
+| Race | What stops it |
+|---|---|
+| Two admins onboard the same new company for two partners | Both pass the "already onboarded?" check, but `uq_*_onboarding` lets only the first INSERT through. The second gets 409. The insert is flushed inside the method so the error is a clean 409, not a failure at commit. |
+| Two admins transfer (or end) the same link | `findByIdForUpdate` locks the row: the second waits, then sees the link is no longer current and gets 422 "This link has already ended." |
+| Someone onboards for a partner while another admin suspends them | Onboarding locks the partner row first, so the two steps run one after the other. |
+| Terminate while another admin onboards for the same partner | Both lock the partner row, so they run one after the other: either the terminate sees the new link (422), or the onboarding sees a TERMINATED partner (422). |
+
+`PartnerLinkIntegrationTest` runs the first two races with two real threads against PostgreSQL and checks that
+exactly one wins.
+
+### 6.8 Transfer-all and end-all
+
+`PartnerLinkBulkService` is deliberately **not** one big transaction:
+
+1. Up-front checks; nothing is written yet:
+   - the partner exists;
+   - for transfer: the target is a different, ACTIVE partner.
+2. Read the ids of the partner's current company links, then worker links.
+3. For each link: run the normal transfer/end logic in **its own small transaction** (`TransactionTemplate` with
+   `REQUIRES_NEW`, the same pattern as "apply rule to all partners").
+4. A failure (for example, the link was ended by someone else a second ago) is added to `failures` with the link id.
+   The loop carries on, and the links already done stay done.
+
+Why: a partner can hold hundreds of links. One giant transaction would hold hundreds of row locks for a long
+time, and a single problem would undo everything. Small transactions keep locks short, and the result tells the
+admin exactly what is left. Running it again is safe: the second run finds no current links and returns zeros.
+
+### 6.9 Link counts on the partner screens
+
+| Screen | How the count is loaded | Queries |
+|---|---|---|
+| Partner detail (`GET /partners/{id}`) | `PartnerViewAssembler` runs `countByPartnerIdAndEffectiveToIsNull` on both tables | 2 small queries, served by the partial index |
+| Partner list (`GET /partners`) | `PartnerService.list` runs **one grouped COUNT per table for the whole page** (`countCurrentByPartnerIds`) and fills each row from a map (0 when missing) | 2 per page, never one per row (no N+1) |
+
+### 6.10 Who can do what
+
+| Permission | Allows |
+|---|---|
+| `partner.view` | The two list endpoints and the two history endpoints |
+| `partner.manage_links` (new, V94) | Onboard, transfer, end, transfer-all, end-all |
+
+They are separate on purpose. An operations person who moves links around does not automatically get to edit
+partner profiles or change statuses, and the reverse is also true.
+
+### 6.11 Errors you can get (new in S3)
+
+| When | HTTP | Message |
+|---|---|---|
+| Partner not ACTIVE when onboarding | 422 | Only an ACTIVE partner can onboard companies and workers (this partner is X). |
+| Company already approved | 422 | Only a new company (still PENDING_VERIFICATION) can be onboarded by a partner - ... |
+| Worker already active | 422 | Only a new worker (still REGISTERED or KYC_PENDING) can be onboarded by a partner - ... |
+| Worker is the partner | 422 | A partner cannot onboard themselves: this worker has the partner's own mobile number or email. |
+| Onboarded before | 409 | This company was already onboarded by partner PRT0000001 on 2026-12-28. A company can be onboarded only once. |
+| Link already closed | 422 | This link has already ended. |
+| Transfer to the holder | 422 | This link already belongs to that partner - choose a different partner. |
+| Transfer target not ACTIVE | 422 | Links can only be transferred to an ACTIVE partner (this partner is X). |
+| Transfer-all to the same partner | 422 | Choose a different partner to transfer the links to. |
+| Terminate with open links | 422 | Transfer or end this partner's N current company link(s) and M worker link(s) before terminating. |
+| Unknown link | 404 | Partner company link not found / Partner worker link not found |
+| More than 500 export ids | 400 | Request validation failed (`fieldErrors` on `ids`) |
+| History `sort` other than `createdAt` | 400 | Cannot sort by 'x'. Allowed fields: createdAt |
+
+### 6.12 Files
+
+| File | Purpose |
+|---|---|
+| `db/migration/V94__partner_links.sql` | two tables, CHECKs, partial unique indexes, `partner.manage_links` |
+| `partner/domain/PartnerLink.java` | shared columns + `close(...)` (refuses to close twice) |
+| `partner/domain/PartnerCompanyLink.java`, `PartnerWorkerLink.java` | the two entities; factories `onboarding(...)` and `transferOf(...)` |
+| `partner/domain/PartnerLinkOrigin.java`, `PartnerLinkEndType.java` | the two enums |
+| `partner/domain/PartnerLinkRepository.java` | generic queries (lock, lists, counts) for both tables |
+| `partner/domain/PartnerCompanyLinkRepository.java`, `PartnerWorkerLinkRepository.java` | onboarding lookup + subject history |
+| `partner/domain/PartnerLinkCount.java` | projection for the grouped COUNT |
+| `partner/application/PartnerLinkService.java` | shared list / transfer / end / view building |
+| `partner/application/PartnerCompanyLinkService.java`, `PartnerWorkerLinkService.java` | onboarding rules per kind |
+| `partner/application/PartnerLinkBulkService.java` | transfer-all / end-all, one transaction per link |
+| `partner/application/PartnerLinkView.java`, `PartnerLinkBulkResult.java`, `PartnerLinkKind.java` | service results |
+| `partner/api/admin/AdminPartnerLinkController.java` | the 12 endpoints |
+| `partner/api/admin/dto/OnboardPartnerCompanyRequest.java`, `OnboardPartnerWorkerRequest.java`, `TransferPartnerLinkRequest.java`, `EndPartnerLinkRequest.java` | request bodies |
+| `partner/api/admin/dto/PartnerLinkResponse.java`, `PartnerLinkBulkResultResponse.java` | responses |
+| Changed: `PartnerStatusService` (terminate guard, history sort), `PartnerViewAssembler` + `PartnerService` (counts), `PartnerView`, `PartnerSummaryView`, `PartnerResponse`, `PartnerSummaryResponse`, `PartnerExportRequest` (`@Size(max = 500)`), `AdminPartnerController` (`@Valid` on export) | |
+| Changed (other modules, add-only): `CompanyLookupService(Impl).isPendingVerification`, `WorkerLookupService(Impl).isOnboarding` | |
+
+### 6.13 Tests
+
+| Test | Kind | Proves |
+|---|---|---|
+| `PartnerCompanyLinkServiceTest` (10) | unit (Mockito) | onboarding rules, transfer order (close then insert), every refusal, end, list filter and sort, a deleted company still listed |
+| `PartnerWorkerLinkServiceTest` (10) | unit | worker gate, self-referral by mobile (any format) and email (any case), 409 |
+| `PartnerLinkBulkServiceTest` (3) | unit | one transaction per link, failures collected without stopping, up-front refusals |
+| `PartnerStatusServiceTest` (+4) | unit | terminate guard (single and bulk), history sort |
+| `PartnerViewAssemblerTest` (+1), `PartnerServiceTest` (+2) | unit | counts on detail and list; list uses one grouped query per page and none for an empty page |
+| `PartnerRequestValidationTest` (+3) | unit (real validator) | link request rules, export cap |
+| `CompanyLookupServiceImplTest` (+1), `WorkerLookupServiceImplTest` (+7) | unit | the two new lookup methods for every status |
+| `PartnerLinkIntegrationTest` (7) | real PostgreSQL | chain A→B→C, counts, worker gate, V94 constraints with the service bypassed, two races, terminate guard + end-all, transfer-all |
+| `AdminPartnerAuthorizationIntegrationTest` (+2) | real security proxies | `view` reads but cannot change; `manage_links` changes but cannot read |
+| `ModularityTests` | Spring Modulith | the partner module still uses only the published lookup APIs |
+
+### 6.14 Try it locally
+
+1. Start the app (Flyway applies V94). Give your staff role `partner.manage_links` (a Super Admin already has
+   everything).
+2. You need:
+   - an ACTIVE partner;
+   - a company still PENDING_VERIFICATION (for example, one just registered);
+   - a worker still REGISTERED.
+3. Postman folder **F**: set `{{companyId}}`, `{{workerId}}`, then F1 and F6. For transfers, approve a second
+   partner and set `{{toPartnerId}}`.
+4. Try to terminate the first partner (B6): 422 with the counts. Run F11 or F12, then terminate again.
+
+### 6.15 Known limits and decisions to revisit
+
+- **Commission money is not calculated yet.** The links give Phase 2 everything it needs: who held which subject
+  on which day.
+- **All changes take effect today.** Back-dating or future-dating a transfer was deliberately left out: the money
+  for a day that already started must not move. If the business ever needs it, it is a new, approved feature.
+- **Ending is final for onboarding.** An ended company can never be onboarded again by anyone (the ONBOARDING row
+  stays). An admin can still hand it to a partner later only if a "re-assign an ended link" action is approved -
+  not built.
+- **What happens to links when a company or worker is deleted or blacklisted** was decided earlier: the link stays
+  (history). A deleted subject shows in lists with its id only.

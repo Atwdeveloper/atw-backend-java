@@ -7,6 +7,8 @@ import in.anytimework.atwbackend.partner.domain.PartnerAddressType;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetailRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerCommissionRule;
 import in.anytimework.atwbackend.partner.domain.PartnerCommissionRuleRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerLinkCount;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
@@ -15,6 +17,7 @@ import in.anytimework.atwbackend.partner.domain.PartnerRuleAssignmentRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerStatus;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistory;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistoryRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ConflictException;
@@ -39,9 +42,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Partner registration, profile edits, the admin list and the Excel export. Status changes, KYC, bank
@@ -85,6 +90,8 @@ public class PartnerService {
     private final PartnerStatusHistoryRepository statusHistory;
     private final PartnerRuleAssignmentRepository ruleAssignments;
     private final PartnerCommissionRuleRepository rules;
+    private final PartnerCompanyLinkRepository companyLinks;
+    private final PartnerWorkerLinkRepository workerLinks;
     private final PartnerAddressService addressService;
     private final PartnerIdentityNumberHasher identityHasher;
     private final PartnerViewAssembler views;
@@ -94,6 +101,7 @@ public class PartnerService {
     PartnerService(PartnerRepository partners, PartnerAddressRepository addresses, PartnerKycRepository kycs,
                    PartnerBankDetailRepository bankDetails, PartnerStatusHistoryRepository statusHistory,
                    PartnerRuleAssignmentRepository ruleAssignments, PartnerCommissionRuleRepository rules,
+                   PartnerCompanyLinkRepository companyLinks, PartnerWorkerLinkRepository workerLinks,
                    PartnerAddressService addressService, PartnerIdentityNumberHasher identityHasher,
                    PartnerViewAssembler views, CurrentAdmin currentAdmin, Clock clock) {
         this.partners = partners;
@@ -103,6 +111,8 @@ public class PartnerService {
         this.statusHistory = statusHistory;
         this.ruleAssignments = ruleAssignments;
         this.rules = rules;
+        this.companyLinks = companyLinks;
+        this.workerLinks = workerLinks;
         this.addressService = addressService;
         this.identityHasher = identityHasher;
         this.views = views;
@@ -115,9 +125,13 @@ public class PartnerService {
         SortValidation.assertSortable(pageable, ALLOWED_SORT);
         Page<Partner> page = partners.findAll(Specifications.allOf(buildPredicates(criteria)), pageable);
         // One extra query for the whole page (never one per row) to fill the "KYC verified" column.
-        Set<UUID> kycVerified = inChunks(page.getContent().stream().map(Partner::getId).toList(),
-                kycs::findVerifiedPartnerIds);
-        return PageResponse.from(page.map(partner -> toSummaryView(partner, kycVerified.contains(partner.getId()))));
+        List<UUID> pageIds = page.getContent().stream().map(Partner::getId).toList();
+        Set<UUID> kycVerified = inChunks(pageIds, kycs::findVerifiedPartnerIds);
+        // Two grouped queries for the whole page (a page holds at most 500 rows) fill the link-count columns.
+        Map<UUID, Long> companyCounts = pageIds.isEmpty() ? Map.of() : linkCounts(companyLinks.countCurrentByPartnerIds(pageIds));
+        Map<UUID, Long> workerCounts = pageIds.isEmpty() ? Map.of() : linkCounts(workerLinks.countCurrentByPartnerIds(pageIds));
+        return PageResponse.from(page.map(partner -> toSummaryView(partner, kycVerified.contains(partner.getId()),
+                companyCounts.getOrDefault(partner.getId(), 0L), workerCounts.getOrDefault(partner.getId(), 0L))));
     }
 
     @Transactional(readOnly = true)
@@ -339,9 +353,14 @@ public class PartnerService {
         return result;
     }
 
-    private static PartnerSummaryView toSummaryView(Partner partner, boolean kycVerified) {
+    private static PartnerSummaryView toSummaryView(Partner partner, boolean kycVerified, long companyLinkCount,
+                                                    long workerLinkCount) {
         return new PartnerSummaryView(partner.getId(), partner.getPartnerCode(), partner.getFullName(),
                 partner.getMobileNumber(), partner.getEmail(), partner.getWorkExperienceYears(), partner.getStatus(),
-                kycVerified, partner.getCreatedAt());
+                kycVerified, companyLinkCount, workerLinkCount, partner.getCreatedAt());
+    }
+
+    private static Map<UUID, Long> linkCounts(List<PartnerLinkCount> rows) {
+        return rows.stream().collect(Collectors.toMap(PartnerLinkCount::getPartnerId, PartnerLinkCount::getLinkCount));
     }
 }

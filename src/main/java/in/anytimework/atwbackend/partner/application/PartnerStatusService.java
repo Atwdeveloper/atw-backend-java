@@ -2,12 +2,14 @@ package in.anytimework.atwbackend.partner.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.partner.domain.Partner;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerStatus;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistory;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistoryRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.BulkActionResult;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -15,6 +17,7 @@ import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
+import in.anytimework.atwbackend.shared.persistence.SortValidation;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -48,8 +51,8 @@ import static in.anytimework.atwbackend.partner.domain.PartnerStatus.TERMINATED;
  *       is a 400.</li>
  *   <li>REJECTED, SUSPENDED and TERMINATED need a reason.</li>
  *   <li>Approval (PENDING_APPROVAL to ACTIVE) needs verified KYC - otherwise 422.</li>
- *   <li>TERMINATED is final. From slice 3 it will also require that the partner holds no current
- *       company/worker links.</li>
+ *   <li>TERMINATED is final, and needs the partner to hold no current company or worker links (transfer or end
+ *       them first - slice 3). The partner row lock also blocks a new link being given at the same moment.</li>
  * </ul>
  *
  * <p>The partner row is locked first ({@link PartnerChecks#lock}), so a status change and a KYC edit on the
@@ -67,20 +70,28 @@ public class PartnerStatusService {
 
     private static final Set<PartnerStatus> REASON_REQUIRED_STATUSES = EnumSet.of(REJECTED, SUSPENDED, TERMINATED);
 
+    /** The history is always newest first; only {@code createdAt} may be given as sort. */
+    private static final Set<String> HISTORY_ALLOWED_SORT = Set.of("createdAt");
+
     private final PartnerRepository partners;
     private final PartnerKycRepository kycs;
     private final PartnerStatusHistoryRepository statusHistory;
+    private final PartnerCompanyLinkRepository companyLinks;
+    private final PartnerWorkerLinkRepository workerLinks;
     private final PartnerViewAssembler views;
     private final CurrentAdmin currentAdmin;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
 
     PartnerStatusService(PartnerRepository partners, PartnerKycRepository kycs,
-                         PartnerStatusHistoryRepository statusHistory, PartnerViewAssembler views,
+                         PartnerStatusHistoryRepository statusHistory, PartnerCompanyLinkRepository companyLinks,
+                         PartnerWorkerLinkRepository workerLinks, PartnerViewAssembler views,
                          CurrentAdmin currentAdmin, AdminActorLookupService adminActorLookup, Clock clock) {
         this.partners = partners;
         this.kycs = kycs;
         this.statusHistory = statusHistory;
+        this.companyLinks = companyLinks;
+        this.workerLinks = workerLinks;
         this.views = views;
         this.currentAdmin = currentAdmin;
         this.adminActorLookup = adminActorLookup;
@@ -121,6 +132,7 @@ public class PartnerStatusService {
     /** Every status change of this partner, newest first. */
     @Transactional(readOnly = true)
     public PageResponse<PartnerStatusHistoryView> listStatusHistory(UUID id, Pageable pageable) {
+        SortValidation.assertSortable(pageable, HISTORY_ALLOWED_SORT);
         PartnerChecks.requireExists(partners, id);
         Page<PartnerStatusHistory> page = statusHistory.findByPartnerIdOrderByCreatedAtDesc(id, pageable);
         Set<UUID> adminIds = page.getContent().stream()
@@ -147,11 +159,25 @@ public class PartnerStatusService {
         if (oldStatus == PENDING_APPROVAL && newStatus == ACTIVE && !isKycVerified(id)) {
             throw new BusinessRuleException("The partner's KYC must be verified before the partner can be approved.");
         }
+        if (newStatus == TERMINATED) {
+            requireNoCurrentLinks(id);
+        }
         partner.changeStatus(newStatus, cleanReason, clock.instant());
         partners.save(partner);
         statusHistory.save(new PartnerStatusHistory(id, oldStatus, newStatus, cleanReason,
                 currentAdmin.id().orElse(null), currentAdmin.email().orElse(null)));
         return partner;
+    }
+
+    /** Terminating needs every company and worker link transferred or ended first. */
+    private void requireNoCurrentLinks(UUID partnerId) {
+        long companies = companyLinks.countByPartnerIdAndEffectiveToIsNull(partnerId);
+        long workers = workerLinks.countByPartnerIdAndEffectiveToIsNull(partnerId);
+        if (companies + workers > 0) {
+            throw new BusinessRuleException("Transfer or end this partner's " + companies + " current company link"
+                    + (companies == 1 ? "" : "s") + " and " + workers + " worker link" + (workers == 1 ? "" : "s")
+                    + " before terminating.");
+        }
     }
 
     private boolean isKycVerified(UUID partnerId) {

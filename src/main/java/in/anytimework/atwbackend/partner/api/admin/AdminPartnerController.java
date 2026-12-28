@@ -179,7 +179,7 @@ public class AdminPartnerController {
     @GetMapping("/{id}/status-history")
     @PreAuthorize("@authz.has('partner.view')")
     @Operation(summary = "A partner's status history", description = "Permission: `partner.view`. Every status "
-            + "change, newest first, with who made it and why.")
+            + "change, newest first, with who made it and why. `sort` accepts only `createdAt` (else 400).")
     public ApiResponse<PageResponse<PartnerStatusHistoryResponse>> statusHistory(@PathVariable UUID id, Pageable pageable) {
         return ApiResponse.ok(PartnerResponses.mapPage(statusService.listStatusHistory(id, pageable),
                 AdminPartnerController::toHistoryResponse));
@@ -193,9 +193,9 @@ public class AdminPartnerController {
 
             **Returns a raw `.xlsx` download, not JSON.** Columns: Partner Code, Full Name, Mobile Number, Email, \
             Work Experience (Years), Status, KYC Verified, Bank Verified, Created At. Aadhaar, PAN and bank account \
-            numbers are deliberately never exported. Give `ids` for an exact set, otherwise the other fields filter \
-            exactly like List Partners; `{}` exports everyone.""")
-    public ResponseEntity<byte[]> export(@RequestBody PartnerExportRequest request) {
+            numbers are deliberately never exported. Give `ids` for an exact set (at most 500, else 400), otherwise \
+            the other fields filter exactly like List Partners; `{}` exports everyone.""")
+    public ResponseEntity<byte[]> export(@Valid @RequestBody PartnerExportRequest request) {
         PartnerSearchCriteria criteria = new PartnerSearchCriteria(request.status(), request.search(),
                 request.kycVerified(), request.createdFrom(), request.createdTo(), request.stateId(), request.cityId());
         return ResponseEntity.ok()
@@ -206,7 +206,8 @@ public class AdminPartnerController {
 
     private static PartnerSummaryResponse toSummaryResponse(PartnerSummaryView view) {
         return new PartnerSummaryResponse(view.id(), view.partnerCode(), view.fullName(), view.mobileNumber(),
-                view.email(), view.workExperienceYears(), view.status(), view.kycVerified(), view.createdAt());
+                view.email(), view.workExperienceYears(), view.status(), view.kycVerified(), view.currentCompanyLinks(),
+                view.currentWorkerLinks(), view.createdAt());
     }
 
     private static PartnerStatusHistoryResponse toHistoryResponse(PartnerStatusHistoryView view) {

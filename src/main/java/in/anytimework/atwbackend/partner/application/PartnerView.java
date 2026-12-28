@@ -18,6 +18,8 @@ import java.util.UUID;
  * @param email            null when not given
  * @param bankDetail       null until the admin adds bank details
  * @param currentRule      the commission rule in effect today (never null for a partner registered through the API)
+ * @param currentCompanyLinks how many companies the partner holds today
+ * @param currentWorkerLinks  how many workers the partner holds today
  */
 public record PartnerView(
         UUID id,
@@ -38,6 +40,8 @@ public record PartnerView(
         PartnerBankDetailView bankDetail,
         List<PartnerAddressView> addresses,
         PartnerCurrentRuleView currentRule,
+        long currentCompanyLinks,
+        long currentWorkerLinks,
         Instant createdAt,
         Instant updatedAt
 ) {

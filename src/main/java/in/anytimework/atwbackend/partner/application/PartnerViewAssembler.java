@@ -8,9 +8,11 @@ import in.anytimework.atwbackend.partner.domain.PartnerBankDetail;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetailRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerCommissionRule;
 import in.anytimework.atwbackend.partner.domain.PartnerCommissionRuleRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRuleAssignmentRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.shared.kernel.ActiveStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import in.anytimework.atwbackend.shared.kernel.ActorRefs;
@@ -35,8 +37,8 @@ import java.util.UUID;
  * mechanism as {@code CompanyService.toView}). Several services return partner data, so keeping this in one
  * component means a new endpoint cannot forget to mask.
  *
- * <p>Single-record paths only: {@link #toView} runs about six small queries, which is fine for one detail
- * page but must never be called per row of a list.</p>
+ * <p>Single-record paths only: {@link #toView} runs about eight small queries (two are the link counts, served
+ * by partial indexes), which is fine for one detail page but must never be called per row of a list.</p>
  */
 @Component
 class PartnerViewAssembler {
@@ -48,19 +50,24 @@ class PartnerViewAssembler {
     private final PartnerAddressRepository addresses;
     private final PartnerRuleAssignmentRepository ruleAssignments;
     private final PartnerCommissionRuleRepository rules;
+    private final PartnerCompanyLinkRepository companyLinks;
+    private final PartnerWorkerLinkRepository workerLinks;
     private final PermissionChecker permissionChecker;
     private final AdminActorLookupService adminActorLookup;
     private final Clock clock;
 
     PartnerViewAssembler(PartnerKycRepository kycs, PartnerBankDetailRepository bankDetails,
                          PartnerAddressRepository addresses, PartnerRuleAssignmentRepository ruleAssignments,
-                         PartnerCommissionRuleRepository rules, PermissionChecker permissionChecker,
+                         PartnerCommissionRuleRepository rules, PartnerCompanyLinkRepository companyLinks,
+                         PartnerWorkerLinkRepository workerLinks, PermissionChecker permissionChecker,
                          AdminActorLookupService adminActorLookup, Clock clock) {
         this.kycs = kycs;
         this.bankDetails = bankDetails;
         this.addresses = addresses;
         this.ruleAssignments = ruleAssignments;
         this.rules = rules;
+        this.companyLinks = companyLinks;
+        this.workerLinks = workerLinks;
         this.permissionChecker = permissionChecker;
         this.adminActorLookup = adminActorLookup;
         this.clock = clock;
@@ -81,7 +88,10 @@ class PartnerViewAssembler {
                 partner.getWorkExperienceYears(), partner.getStatus(), partner.getStatusReason(), partner.getApprovedAt(),
                 kyc == null ? null : toKycView(kyc, unmasked, adminNames),
                 bankDetail == null ? null : toBankView(bankDetail, unmasked, adminNames),
-                addressViews, currentRule(partner.getId()), partner.getCreatedAt(), partner.getUpdatedAt());
+                addressViews, currentRule(partner.getId()),
+                companyLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId()),
+                workerLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId()),
+                partner.getCreatedAt(), partner.getUpdatedAt());
     }
 
     PartnerKycView toKycView(PartnerKyc kyc) {

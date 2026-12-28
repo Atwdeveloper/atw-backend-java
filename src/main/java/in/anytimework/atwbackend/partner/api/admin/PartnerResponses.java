@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.partner.api.admin.dto.PartnerAddressResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerBankDetailResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerCurrentRuleResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerKycResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerLinkBulkResultResponse;
+import in.anytimework.atwbackend.partner.api.admin.dto.PartnerLinkResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerResponse;
 import in.anytimework.atwbackend.partner.api.admin.dto.PartnerRuleAssignmentResponse;
 import in.anytimework.atwbackend.partner.application.PartnerAddressInput;
@@ -12,6 +14,9 @@ import in.anytimework.atwbackend.partner.application.PartnerAddressView;
 import in.anytimework.atwbackend.partner.application.PartnerBankDetailView;
 import in.anytimework.atwbackend.partner.application.PartnerCurrentRuleView;
 import in.anytimework.atwbackend.partner.application.PartnerKycView;
+import in.anytimework.atwbackend.partner.application.PartnerLinkBulkResult;
+import in.anytimework.atwbackend.partner.application.PartnerLinkKind;
+import in.anytimework.atwbackend.partner.application.PartnerLinkView;
 import in.anytimework.atwbackend.partner.application.PartnerRuleAssignmentView;
 import in.anytimework.atwbackend.partner.application.PartnerView;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -36,7 +41,7 @@ final class PartnerResponses {
                 view.bankDetail() == null ? null : toResponse(view.bankDetail()),
                 view.addresses().stream().map(PartnerResponses::toResponse).toList(),
                 view.currentRule() == null ? null : toResponse(view.currentRule()),
-                view.createdAt(), view.updatedAt());
+                view.currentCompanyLinks(), view.currentWorkerLinks(), view.createdAt(), view.updatedAt());
     }
 
     static PartnerKycResponse toResponse(PartnerKycView view) {
@@ -71,6 +76,24 @@ final class PartnerResponses {
     private static PartnerCurrentRuleResponse toResponse(PartnerCurrentRuleView view) {
         return new PartnerCurrentRuleResponse(view.assignmentId(), view.commissionRuleId(), view.commissionRuleName(),
                 view.effectiveFrom());
+    }
+
+    static PartnerLinkResponse toResponse(PartnerLinkView view) {
+        PartnerLinkView.SubjectRef subject = view.subject();
+        boolean company = view.kind() == PartnerLinkKind.COMPANY;
+        return new PartnerLinkResponse(view.id(),
+                new PartnerLinkResponse.PartnerRef(view.partner().id(), view.partner().partnerCode(),
+                        view.partner().fullName()),
+                company ? new PartnerLinkResponse.CompanyRef(subject.id(), subject.code(), subject.name()) : null,
+                company ? null : new PartnerLinkResponse.WorkerRef(subject.id(), subject.code(), subject.name()),
+                view.origin(), view.previousLinkId(), view.effectiveFrom(), view.effectiveTo(), view.current(),
+                view.note(), view.endType(), view.endReason(), view.linkedBy(), view.linkedAt(), view.endedBy(),
+                view.endedAt());
+    }
+
+    static PartnerLinkBulkResultResponse toResponse(PartnerLinkBulkResult result) {
+        return new PartnerLinkBulkResultResponse(result.partnerId(), result.toPartnerId(), result.companyLinks(),
+                result.workerLinks(), result.succeeded(), result.failures());
     }
 
     /** {@code PageResponse} is a plain transport record with no {@code map(...)} - same helper as the S1 controller. */

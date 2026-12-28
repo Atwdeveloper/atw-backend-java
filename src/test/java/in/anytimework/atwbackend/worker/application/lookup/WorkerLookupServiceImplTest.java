@@ -256,6 +256,28 @@ class WorkerLookupServiceImplTest {
         return address;
     }
 
+    // ---- isOnboarding (partner onboarding gate) ----
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(WorkerStatus.class)
+    void isOnboarding_trueOnlyWhileRegisteredOrKycPending(WorkerStatus status) {
+        UUID workerId = UUID.randomUUID();
+        Worker worker = newWorker("Asha", null, "Verma");
+        worker.changeStatus(status, null);
+        when(workers.findById(workerId)).thenReturn(Optional.of(worker));
+
+        assertThat(service.isOnboarding(workerId))
+                .isEqualTo(status == WorkerStatus.REGISTERED || status == WorkerStatus.KYC_PENDING);
+    }
+
+    @Test
+    void isOnboarding_false_whenWorkerDoesNotExist() {
+        UUID workerId = UUID.randomUUID();
+        when(workers.findById(workerId)).thenReturn(Optional.empty());
+
+        assertThat(service.isOnboarding(workerId)).isFalse();
+    }
+
     private boolean isActiveFor(WorkerStatus status) {
         UUID workerId = UUID.randomUUID();
         Worker worker = newWorker("Asha", null, "Verma");

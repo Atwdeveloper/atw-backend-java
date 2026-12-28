@@ -11,6 +11,8 @@ import in.anytimework.atwbackend.partner.domain.PartnerGender;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRuleAssignment;
 import in.anytimework.atwbackend.partner.domain.PartnerRuleAssignmentRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerStatus;
@@ -67,6 +69,8 @@ class PartnerServiceTest {
     private final PartnerStatusHistoryRepository statusHistory = mock(PartnerStatusHistoryRepository.class);
     private final PartnerRuleAssignmentRepository ruleAssignments = mock(PartnerRuleAssignmentRepository.class);
     private final PartnerCommissionRuleRepository rules = mock(PartnerCommissionRuleRepository.class);
+    private final PartnerCompanyLinkRepository companyLinks = mock(PartnerCompanyLinkRepository.class);
+    private final PartnerWorkerLinkRepository workerLinks = mock(PartnerWorkerLinkRepository.class);
     private final PartnerAddressService addressService = mock(PartnerAddressService.class);
     private final PartnerIdentityNumberHasher hasher = mock(PartnerIdentityNumberHasher.class);
     private final PartnerViewAssembler views = mock(PartnerViewAssembler.class);
@@ -76,7 +80,7 @@ class PartnerServiceTest {
 
     private PartnerService service() {
         return new PartnerService(partners, addresses, kycs, bankDetails, statusHistory, ruleAssignments, rules,
-                addressService, hasher, views, currentAdmin, CLOCK);
+                companyLinks, workerLinks, addressService, hasher, views, currentAdmin, CLOCK);
     }
 
     @BeforeEach
@@ -427,5 +431,52 @@ class PartnerServiceTest {
 
         assertThat(page.content()).extracting(PartnerSummaryView::kycVerified).containsExactly(true, false);
         verify(kycs, times(1)).findVerifiedPartnerIds(any());
+    }
+
+    @Test
+    void list_fillsTheLinkCounts_withOneGroupedQueryPerKindForThePage_andZeroForPartnersWithoutLinks() {
+        Partner busy = PartnerTestData.partner("PRT0000001", "A", "9000000001", "a@example.com", null);
+        Partner idle = PartnerTestData.partner("PRT0000002", "B", "9000000002", "b@example.com", null);
+        ReflectionTestUtils.setField(busy, "id", UUID.randomUUID());
+        ReflectionTestUtils.setField(idle, "id", UUID.randomUUID());
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        when(partners.findAll((org.springframework.data.jpa.domain.Specification<Partner>) null, pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(busy, idle), pageable, 2));
+        when(kycs.findVerifiedPartnerIds(any())).thenReturn(List.of());
+        when(companyLinks.countCurrentByPartnerIds(any())).thenReturn(List.of(linkCount(busy.getId(), 3)));
+        when(workerLinks.countCurrentByPartnerIds(any())).thenReturn(List.of(linkCount(busy.getId(), 7)));
+
+        var page = service().list(new PartnerSearchCriteria(null, null, null, null, null, null, null), pageable);
+
+        assertThat(page.content()).extracting(PartnerSummaryView::currentCompanyLinks).containsExactly(3L, 0L);
+        assertThat(page.content()).extracting(PartnerSummaryView::currentWorkerLinks).containsExactly(7L, 0L);
+        verify(companyLinks, times(1)).countCurrentByPartnerIds(any());
+        verify(workerLinks, times(1)).countCurrentByPartnerIds(any());
+    }
+
+    @Test
+    void list_ofAnEmptyPage_skipsTheCountQueries() {
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        when(partners.findAll((org.springframework.data.jpa.domain.Specification<Partner>) null, pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(), pageable, 0));
+
+        service().list(new PartnerSearchCriteria(null, null, null, null, null, null, null), pageable);
+
+        verify(companyLinks, never()).countCurrentByPartnerIds(any());
+        verify(workerLinks, never()).countCurrentByPartnerIds(any());
+    }
+
+    private static in.anytimework.atwbackend.partner.domain.PartnerLinkCount linkCount(UUID partnerId, long count) {
+        return new in.anytimework.atwbackend.partner.domain.PartnerLinkCount() {
+            @Override
+            public UUID getPartnerId() {
+                return partnerId;
+            }
+
+            @Override
+            public long getLinkCount() {
+                return count;
+            }
+        };
     }
 }

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ATW Backend — Partner",
-    "description": "# ATW Backend - Partner\n\nAdmin APIs of the **partner** module (spec section 12, \"agent\"): individuals who onboard companies and workers and\nearn a share of ATW's service fee. Implemented: slices S1 (commission rules), S2 (partner core) and S2b (two ways to\nadd a partner) - **31 requests**. Every request's description explains what it does, why, its fields and rules,\nwhat happens inside (controller → service → repository → table), what is stored and its errors. Saved examples show\nthe real response shapes.\n\nFull documents: `docs/partner-module-api-reference.md` (same content as a readable file),\n`docs/partner-module-handover.md` (architecture, rules, decisions, pending work), `docs/partner-module-guide.md`.\n\n## Run it\n\n1. Environment **ATW Backend - Local**; set `baseUrl` to your port (local runs of this branch use\n   `http://localhost:8090`).\n2. Collection **ATW Backend — Auth & Account** → *Login (step 1 - password)* and *Verify OTP (step 2 - 2FA)* as a Super Admin - fills `{{accessToken}}` (valid 15 minutes; use\n   Refresh). A freshly bootstrapped admin must change its password first (403 `MUST_CHANGE_PASSWORD`).\n3. **A3 Create Commission Rule**, then **A5 Make Rule Default** (registration fails with 422 until a default exists).\n4. Fill `{{stateId}}` / `{{cityId}}` (Masterdata: `GET /api/v1/masterdata/states`,\n   `GET /api/v1/masterdata/states/{stateId}/cities`), then add a partner:\n   - manual: **B4 Register Partner**;\n   - Aadhaar e-KYC: **C1 → C5** in order. Locally the SMS is not sent - copy the code from the app log line\n     `[DEV SMS] ...`; the stub Aadhaar provider accepts only OTP `123456`.\n   Aadhaar and PAN are unique across all partners **forever** - use new numbers for every test partner.\n5. **D4 Verify KYC** → **B6 Change Partner Status** `ACTIVE`.\n\n## Variables this collection sets\n\n`partnerCommissionRuleId` (A3), `partnerId` (B4, C5), `partnerMobileOtpId` (C1), `partnerAadhaarVerificationId`\n(C3), `partnerRuleAssignmentId` (E2). It reads `baseUrl`, `accessToken`, `stateId`, `cityId`.\n\n## Access\n\n| Permission (seeded by V81/V82, granted to no role) | Allows |\n|---|---|\n| `partner.view` | every read, incl. A7 Preview |\n| `partner.create` | B4 and all five C requests |\n| `partner.edit` | B5, D2, D3, D5 |\n| `partner.verify` | D4, D6 |\n| `partner.manage_status` | B6, B7 |\n| `partner.view_sensitive` | unmasked Aadhaar / PAN / account numbers in reads |\n| `partner.export` | B9 |\n| **Super Admin only** | A3-A6, A8, E2, E3 |\n\n## Conventions\n\n**Base URL.** `{{baseUrl}}` - locally `http://localhost:8090` on this machine (the team default in\n`ATW-Local.postman_environment.json` is `http://localhost:8080`). Swagger UI: `{{baseUrl}}/swagger-ui.html`\n(tags `Partner - ...`); OpenAPI JSON: `{{baseUrl}}/v3/api-docs`.\n\n**Authentication.** Every partner endpoint needs an admin access token: `Authorization: Bearer <accessToken>`.\nGet it with `POST /api/v1/admin/auth/login` then `POST /api/v1/admin/auth/verify-otp` (Postman collection\n\"ATW Backend — Auth & Account\", file `postman/ATW-Auth-Account.postman_collection.json`). The access token lives 15 minutes by default (`JWT_ACCESS_TTL`); renew it with\n`POST /api/v1/admin/auth/refresh`.\n\n**Authorization.** `@PreAuthorize(\"@authz.has('partner.x')\")` - the caller must hold that permission code, or\nbe a Super Admin (passes every check). `@authz.isSuperAdmin()` - only a Super Admin; no permission code is enough.\n\n**Response envelope.**\n\n```json\n{ \"success\": true, \"data\": { } }\n{ \"success\": false, \"error\": { \"code\": \"VALIDATION_ERROR\", \"message\": \"...\", \"fieldErrors\": [ { \"field\": \"...\", \"message\": \"...\" } ], \"timestamp\": \"...\", \"traceId\": \"...\" } }\n```\n\n- **Fields whose value is null are left out of the JSON** (`spring.jackson.default-property-inclusion=non_null`).\n  A missing field means \"null / not set\". Booleans are always present (`false` is not null).\n- `traceId` echoes the request's `X-Correlation-Id` (generated when not sent) - quote it when reporting a problem.\n- `fieldErrors` is present only for Bean Validation failures; nested fields look like `permanentAddress.pincode`.\n\n**Pagination** (list endpoints): `page` (0-based, default 0), `size` (default 100, capped at 500), `sort`\n(`property,asc|desc`, only the allow-listed properties). `data` is a `PageResponse`:\n`{ content[], page, size, totalElements, totalPages, first, last }`.\n\n**Dates and times.** A `date` is `yyyy-MM-dd`. A timestamp (`...At`, `payoutHoldUntil`) is ISO-8601 UTC, e.g.\n`2026-12-23T11:52:30.474679Z`. \"Today\", \"tomorrow\" and \"18 years old\" use the **India date** (application clock\n`Asia/Kolkata`).\n\n**Error codes**\n\n| HTTP | `code` | Meaning |\n|---|---|---|\n| 400 | `VALIDATION_ERROR` | A field/parameter breaks a rule, an unknown `sort`, a refused status move, a date not in the future, unknown state/city |\n| 400 | `MALFORMED_REQUEST` | Body missing or not JSON, an unknown enum value or a bad date inside the body |\n| 401 | `UNAUTHENTICATED` | No token, or an invalid/expired token |\n| 401 | `SESSION_REVOKED` | The admin is no longer ACTIVE, or their password was reset/changed after the token was issued (security version no longer matches) |\n| 403 | `ACCESS_DENIED` | Missing permission, or not a Super Admin for a Super-Admin-only endpoint |\n| 403 | `MUST_CHANGE_PASSWORD` | The admin must change their password first |\n| 404 | `RESOURCE_NOT_FOUND` | Unknown partner / rule / assignment / address |\n| 404 | `NOT_FOUND` | No such endpoint (typo in the URL) |\n| 409 | `CONFLICT` | Duplicate (mobile, email, Aadhaar, PAN, rule name, same-date rule change), bank name mismatch, or a concurrent change |\n| 415 | `UNSUPPORTED_MEDIA_TYPE` | Body sent without `Content-Type: application/json` |\n| 422 | `BUSINESS_RULE_VIOLATION` | A business rule refuses it (TERMINATED partner, approve without KYC, no default rule, under 18, rate limit, ...) |\n| 500 | `INTERNAL_ERROR` | Unexpected; details only in the server log |\n\n**Masking.** `aadhaarNumber`, `panNumber` and `accountNumber` come back with only the last 4 characters visible\n(`********0123`, `******234F`, `*******5678`) unless the caller holds `partner.view_sensitive` (a Super Admin\nalways sees them in full). `ifscCode` is never masked. The examples here show the masked form.\n\n**Enums**\n\n| Enum | Values |\n|---|---|\n| `PartnerStatus` | `PENDING_APPROVAL`, `ACTIVE`, `SUSPENDED`, `REJECTED`, `TERMINATED` |\n| `PartnerGender` | `MALE`, `FEMALE`, `OTHER` |\n| `PartnerAddressType` | `PERMANENT`, `CURRENT` |\n| `PartnerBankVerificationMethod` | `PENNY_DROP`, `PASSBOOK` |\n| `ActiveStatus` (commission rule) | `ACTIVE`, `INACTIVE` |\n| `PartnerRuleAssignmentState` (computed) | `CURRENT`, `UPCOMING`, `PAST`, `CANCELLED` |\n| `ActorType` (in `ActorRef`) | `ADMIN`, `SYSTEM`, `COMPANY` |\n",
+    "description": "# ATW Backend - Partner\n\nAdmin APIs of the **partner** module (spec section 12, \"agent\"): individuals who onboard companies and workers and\nearn a share of ATW's service fee. Implemented: slices S1 (commission rules), S2 (partner core) and S2b (two ways to\nadd a partner) and S3 (company & worker links) - **43 requests**. Every request's description explains what it does, why, its fields and rules,\nwhat happens inside (controller → service → repository → table), what is stored and its errors. Saved examples show\nthe real response shapes.\n\nFull documents: `docs/partner-module-api-reference.md` (same content as a readable file),\n`docs/partner-module-handover.md` (architecture, rules, decisions, pending work), `docs/partner-module-guide.md`.\n\n## Run it\n\n1. Environment **ATW Backend - Local**; set `baseUrl` to your port (local runs of this branch use\n   `http://localhost:8090`).\n2. Collection **ATW Backend — Auth & Account** → *Login (step 1 - password)* and *Verify OTP (step 2 - 2FA)* as a Super Admin - fills `{{accessToken}}` (valid 15 minutes; use\n   Refresh). A freshly bootstrapped admin must change its password first (403 `MUST_CHANGE_PASSWORD`).\n3. **A3 Create Commission Rule**, then **A5 Make Rule Default** (registration fails with 422 until a default exists).\n4. Fill `{{stateId}}` / `{{cityId}}` (Masterdata: `GET /api/v1/masterdata/states`,\n   `GET /api/v1/masterdata/states/{stateId}/cities`), then add a partner:\n   - manual: **B4 Register Partner**;\n   - Aadhaar e-KYC: **C1 → C5** in order. Locally the SMS is not sent - copy the code from the app log line\n     `[DEV SMS] ...`; the stub Aadhaar provider accepts only OTP `123456`.\n   Aadhaar and PAN are unique across all partners **forever** - use new numbers for every test partner.\n5. **D4 Verify KYC** → **B6 Change Partner Status** `ACTIVE`.\n6. Links (F-group): set `{{companyId}}` to a company still PENDING_VERIFICATION and `{{workerId}}` to a worker still\n   REGISTERED/KYC_PENDING, then **F1** / **F6**. For transfers add a second ACTIVE partner and put its id in\n   `{{toPartnerId}}`.\n\n## Variables this collection sets\n\n`partnerCommissionRuleId` (A3), `partnerId` (B4, C5), `partnerMobileOtpId` (C1), `partnerAadhaarVerificationId`\n(C3), `partnerRuleAssignmentId` (E2), `partnerCompanyLinkId` (F1, F3), `partnerWorkerLinkId` (F6, F8). It reads\n`baseUrl`, `accessToken`, `stateId`, `cityId`, `companyId`, `workerId`, `toPartnerId`.\n\n## Access\n\n| Permission (seeded by V91/V92/V94, granted to no role) | Allows |\n|---|---|\n| `partner.view` | every read, incl. A7 Preview |\n| `partner.create` | B4 and all five C requests |\n| `partner.edit` | B5, D2, D3, D5 |\n| `partner.verify` | D4, D6 |\n| `partner.manage_status` | B6, B7 |\n| `partner.view_sensitive` | unmasked Aadhaar / PAN / account numbers in reads |\n| `partner.export` | B9 |\n| `partner.manage_links` | F1, F3, F4, F6, F8, F9, F11, F12 |\n| **Super Admin only** | A3-A6, A8, E2, E3 |\n\n## Conventions\n\n**Base URL.** `{{baseUrl}}` - locally `http://localhost:8090` on this machine (the team default in\n`ATW-Local.postman_environment.json` is `http://localhost:8080`). Swagger UI: `{{baseUrl}}/swagger-ui.html`\n(tags `Partner - ...`); OpenAPI JSON: `{{baseUrl}}/v3/api-docs`.\n\n**Authentication.** Every partner endpoint needs an admin access token: `Authorization: Bearer <accessToken>`.\nGet it with `POST /api/v1/admin/auth/login` then `POST /api/v1/admin/auth/verify-otp` (Postman collection\n\"ATW Backend — Auth & Account\", file `postman/ATW-Auth-Account.postman_collection.json`). The access token lives 15 minutes by default (`JWT_ACCESS_TTL`); renew it with\n`POST /api/v1/admin/auth/refresh`.\n\n**Authorization.** `@PreAuthorize(\"@authz.has('partner.x')\")` - the caller must hold that permission code, or\nbe a Super Admin (passes every check). `@authz.isSuperAdmin()` - only a Super Admin; no permission code is enough.\n\n**Response envelope.**\n\n```json\n{ \"success\": true, \"data\": { } }\n{ \"success\": false, \"error\": { \"code\": \"VALIDATION_ERROR\", \"message\": \"...\", \"fieldErrors\": [ { \"field\": \"...\", \"message\": \"...\" } ], \"timestamp\": \"...\", \"traceId\": \"...\" } }\n```\n\n- **Fields whose value is null are left out of the JSON** (`spring.jackson.default-property-inclusion=non_null`).\n  A missing field means \"null / not set\". Booleans are always present (`false` is not null).\n- `traceId` echoes the request's `X-Correlation-Id` (generated when not sent) - quote it when reporting a problem.\n- `fieldErrors` is present only for Bean Validation failures; nested fields look like `permanentAddress.pincode`.\n\n**Pagination** (list endpoints): `page` (0-based, default 0), `size` (default 100, capped at 500), `sort`\n(`property,asc|desc`, only the allow-listed properties). `data` is a `PageResponse`:\n`{ content[], page, size, totalElements, totalPages, first, last }`.\n\n**Dates and times.** A `date` is `yyyy-MM-dd`. A timestamp (`...At`, `payoutHoldUntil`) is ISO-8601 UTC, e.g.\n`2026-12-23T11:52:30.474679Z`. \"Today\", \"tomorrow\" and \"18 years old\" use the **India date** (application clock\n`Asia/Kolkata`).\n\n**Error codes**\n\n| HTTP | `code` | Meaning |\n|---|---|---|\n| 400 | `VALIDATION_ERROR` | A field/parameter breaks a rule, an unknown `sort`, a refused status move, a date not in the future, unknown state/city |\n| 400 | `MALFORMED_REQUEST` | Body missing or not JSON, an unknown enum value or a bad date inside the body |\n| 401 | `UNAUTHENTICATED` | No token, or an invalid/expired token |\n| 401 | `SESSION_REVOKED` | The admin is no longer ACTIVE, or their password was reset/changed after the token was issued (security version no longer matches) |\n| 403 | `ACCESS_DENIED` | Missing permission, or not a Super Admin for a Super-Admin-only endpoint |\n| 403 | `MUST_CHANGE_PASSWORD` | The admin must change their password first |\n| 404 | `RESOURCE_NOT_FOUND` | Unknown partner / rule / assignment / address |\n| 404 | `NOT_FOUND` | No such endpoint (typo in the URL) |\n| 409 | `CONFLICT` | Duplicate (mobile, email, Aadhaar, PAN, rule name, same-date rule change), bank name mismatch, or a concurrent change |\n| 415 | `UNSUPPORTED_MEDIA_TYPE` | Body sent without `Content-Type: application/json` |\n| 422 | `BUSINESS_RULE_VIOLATION` | A business rule refuses it (TERMINATED partner, approve without KYC, no default rule, under 18, rate limit, ...) |\n| 500 | `INTERNAL_ERROR` | Unexpected; details only in the server log |\n\n**Masking.** `aadhaarNumber`, `panNumber` and `accountNumber` come back with only the last 4 characters visible\n(`********0123`, `******234F`, `*******5678`) unless the caller holds `partner.view_sensitive` (a Super Admin\nalways sees them in full). `ifscCode` is never masked. The examples here show the masked form.\n\n**Enums**\n\n| Enum | Values |\n|---|---|\n| `PartnerStatus` | `PENDING_APPROVAL`, `ACTIVE`, `SUSPENDED`, `REJECTED`, `TERMINATED` |\n| `PartnerGender` | `MALE`, `FEMALE`, `OTHER` |\n| `PartnerAddressType` | `PERMANENT`, `CURRENT` |\n| `PartnerBankVerificationMethod` | `PENNY_DROP`, `PASSBOOK` |\n| `ActiveStatus` (commission rule) | `ACTIVE`, `INACTIVE` |\n| `PartnerRuleAssignmentState` (computed) | `CURRENT`, `UPCOMING`, `PAST`, `CANCELLED` |\n| `ActorType` (in `ActorRef`) | `ADMIN`, `SYSTEM`, `COMPANY` |\n",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -200,7 +200,7 @@
                 "partner-commission-rules"
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | **Super Admin only** (`@authz.isSuperAdmin()`; no `partner.*` permission is enough) |\n| Code path | `AdminPartnerCommissionRuleController.create` → `PartnerCommissionRuleService.create` |\n| Transaction | One transaction |\n\n**What it does.** Creates a new named commission plan. It starts **ACTIVE** and **not** the default.\n\n**Why it is needed.** A rule decides how much a partner earns: a percentage of ATW's service fee on the companies they hold and on the workers they sourced, optionally capped per company per month. Without at least one rule made default, no partner can be registered. The percentages and the cap can **never be edited** afterwards - a change of terms is always a new rule, so any commission computed with a rule stays explainable.\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `name` | string | yes | Max 100. Trimmed. Unique ignoring letter case. | `Gold 12/8` |\n| `description` | string | no | Max 500. Blank becomes null. | `Example premium plan with a monthly cap.` |\n| `companySharePercent` | number (decimal) | yes | 0.00-100.00, at most 3 integer digits and 2 decimals. | `12.00` |\n| `workerSharePercent` | number (decimal) | yes | 0.00-100.00, at most 2 decimals. `companySharePercent + workerSharePercent` must be ≤ 100. | `8.00` |\n| `monthlyCapPerCompany` | number (decimal) | no | Rupees per company per month. ≥ 0.01, at most 10 integer digits and 2 decimals. Omit or null = no cap. | `25000.00` |\n\n**How it works inside**\n\n1. Bean Validation checks each field (400 with `fieldErrors`).\n2. The service checks the two shares together: sum > 100 → 400.\n3. `existsByNameIgnoreCase(name)` → 409 if the name is taken in any letter case.\n4. A new `PartnerCommissionRule` is built (status ACTIVE, `defaultRule=false`) and saved.\n5. Database backstops (V81): CHECKs on each share, on the total, on the cap, and the unique index on `lower(name)`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_commission_rule` | INSERT one row |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Shares add up to more than 100 | 400 | `VALIDATION_ERROR` | companySharePercent + workerSharePercent must not exceed 100 (got 110.00). |\n| Name already used (any letter case) | 409 | `CONFLICT` | A commission rule named 'Gold 12/8' already exists. |\n| Caller is not a Super Admin | 403 | `ACCESS_DENIED` | You do not have permission to perform this action |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerCommissionRuleId}}` from the response.",
+            "description": "| Item | Value |\n|---|---|\n| Permission | **Super Admin only** (`@authz.isSuperAdmin()`; no `partner.*` permission is enough) |\n| Code path | `AdminPartnerCommissionRuleController.create` → `PartnerCommissionRuleService.create` |\n| Transaction | One transaction |\n\n**What it does.** Creates a new named commission plan. It starts **ACTIVE** and **not** the default.\n\n**Why it is needed.** A rule decides how much a partner earns: a percentage of ATW's service fee on the companies they hold and on the workers they sourced, optionally capped per company per month. Without at least one rule made default, no partner can be registered. The percentages and the cap can **never be edited** afterwards - a change of terms is always a new rule, so any commission computed with a rule stays explainable.\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `name` | string | yes | Max 100. Trimmed. Unique ignoring letter case. | `Gold 12/8` |\n| `description` | string | no | Max 500. Blank becomes null. | `Example premium plan with a monthly cap.` |\n| `companySharePercent` | number (decimal) | yes | 0.00-100.00, at most 3 integer digits and 2 decimals. | `12.00` |\n| `workerSharePercent` | number (decimal) | yes | 0.00-100.00, at most 2 decimals. `companySharePercent + workerSharePercent` must be ≤ 100. | `8.00` |\n| `monthlyCapPerCompany` | number (decimal) | no | Rupees per company per month. ≥ 0.01, at most 10 integer digits and 2 decimals. Omit or null = no cap. | `25000.00` |\n\n**How it works inside**\n\n1. Bean Validation checks each field (400 with `fieldErrors`).\n2. The service checks the two shares together: sum > 100 → 400.\n3. `existsByNameIgnoreCase(name)` → 409 if the name is taken in any letter case.\n4. A new `PartnerCommissionRule` is built (status ACTIVE, `defaultRule=false`) and saved.\n5. Database backstops (V91): CHECKs on each share, on the total, on the cap, and the unique index on `lower(name)`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_commission_rule` | INSERT one row |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Shares add up to more than 100 | 400 | `VALIDATION_ERROR` | companySharePercent + workerSharePercent must not exceed 100 (got 110.00). |\n| Name already used (any letter case) | 409 | `CONFLICT` | A commission rule named 'Gold 12/8' already exists. |\n| Caller is not a Super Admin | 403 | `ACCESS_DENIED` | You do not have permission to perform this action |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerCommissionRuleId}}` from the response.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Gold 12/8\",\n  \"description\": \"Example premium plan with a monthly cap.\",\n  \"companySharePercent\": 12.00,\n  \"workerSharePercent\": 8.00,\n  \"monthlyCapPerCompany\": 25000.00\n}",
@@ -792,7 +792,7 @@
                 }
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerController.list` → `PartnerService.list` |\n| Transaction | Read-only |\n\n**What it does.** Returns partner summaries, page by page, with filters. No KYC or bank data.\n\n**Why it is needed.** The partner list screen: search, filter by status/KYC/date/place, sort.\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `status` | enum `PartnerStatus` (repeatable) | no | Rows matching ANY given status. | `ACTIVE` |\n| `search` | string | no | Case-insensitive \"contains\" on name, partner code, mobile number or email. | `ravi` |\n| `kycVerified` | boolean | no | `true` = KYC verified only, `false` = not verified only. | `true` |\n| `createdFrom` | date `yyyy-MM-dd` | no | Registered on or after this day (IST, from midnight). | `2026-12-01` |\n| `createdTo` | date `yyyy-MM-dd` | no | Registered on or before this day (IST, the whole day). | `2026-12-31` |\n| `stateId` | UUID (repeatable) | no | Partners with an address (either type) in ANY of these states. | `f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe` |\n| `cityId` | UUID (repeatable) | no | Partners with an address (either type) in ANY of these cities. | `3aff6082-3fdb-4fe6-839c-d07187e32118` |\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n| `sort` | string | no | Default `createdAt,desc`. Allowed: `fullName`, `partnerCode`, `status`, `workExperienceYears`, `createdAt`. | `createdAt,desc` |\n\n**How it works inside**\n\n1. The controller builds a `PartnerSearchCriteria` from the filters (all optional, combined with AND).\n2. `SortValidation` checks the sort property (400).\n3. `PartnerSpecifications` builds one condition per filter: status IN, LIKE on 4 columns, a subquery on `partner_kyc.verified_at` for `kycVerified`, an IST day range on `created_at`, subqueries on `partner_address` for state/city.\n4. `PartnerRepository.findAll(spec, pageable)` - one paged query.\n5. ONE extra query for the whole page (`PartnerKycRepository.findVerifiedPartnerIds`) fills `kycVerified` - never one query per row.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT (paged) |\n| `partner_kyc` | SELECT verified partner ids (and subquery for `kycVerified`) |\n| `partner_address` | subquery, only when `stateId`/`cityId` is given |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PageResponse` of `PartnerSummaryResponse`.\n- A partner without email has no `email` field.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `sort` uses a property that is not allowed | 400 | `VALIDATION_ERROR` | Cannot sort by 'x'. Allowed fields: createdAt, fullName, partnerCode, status, workExperienceYears |\n| A filter value has the wrong type (bad date, unknown status, not a UUID) | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'createdFrom' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerController.list` → `PartnerService.list` |\n| Transaction | Read-only |\n\n**What it does.** Returns partner summaries, page by page, with filters. No KYC or bank data.\n\n**Why it is needed.** The partner list screen: search, filter by status/KYC/date/place, sort.\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `status` | enum `PartnerStatus` (repeatable) | no | Rows matching ANY given status. | `ACTIVE` |\n| `search` | string | no | Case-insensitive \"contains\" on name, partner code, mobile number or email. | `ravi` |\n| `kycVerified` | boolean | no | `true` = KYC verified only, `false` = not verified only. | `true` |\n| `createdFrom` | date `yyyy-MM-dd` | no | Registered on or after this day (IST, from midnight). | `2026-12-01` |\n| `createdTo` | date `yyyy-MM-dd` | no | Registered on or before this day (IST, the whole day). | `2026-12-31` |\n| `stateId` | UUID (repeatable) | no | Partners with an address (either type) in ANY of these states. | `f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe` |\n| `cityId` | UUID (repeatable) | no | Partners with an address (either type) in ANY of these cities. | `3aff6082-3fdb-4fe6-839c-d07187e32118` |\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n| `sort` | string | no | Default `createdAt,desc`. Allowed: `fullName`, `partnerCode`, `status`, `workExperienceYears`, `createdAt`. | `createdAt,desc` |\n\n**How it works inside**\n\n1. The controller builds a `PartnerSearchCriteria` from the filters (all optional, combined with AND).\n2. `SortValidation` checks the sort property (400).\n3. `PartnerSpecifications` builds one condition per filter: status IN, LIKE on 4 columns, a subquery on `partner_kyc.verified_at` for `kycVerified`, an IST day range on `created_at`, subqueries on `partner_address` for state/city.\n4. `PartnerRepository.findAll(spec, pageable)` - one paged query.\n5. ONE extra query for the whole page (`PartnerKycRepository.findVerifiedPartnerIds`) fills `kycVerified` - never one query per row.\n6. Two grouped COUNT queries for the whole page (`countCurrentByPartnerIds`, one per link table) fill `currentCompanyLinks` / `currentWorkerLinks`; a partner without links gets 0. Skipped for an empty page.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT (paged) |\n| `partner_kyc` | SELECT verified partner ids (and subquery for `kycVerified`) |\n| `partner_address` | subquery, only when `stateId`/`cityId` is given |\n| `partner_company_link`, `partner_worker_link` | one grouped COUNT each for the page (partial index) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PageResponse` of `PartnerSummaryResponse`.\n- A partner without email has no `email` field.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `sort` uses a property that is not allowed | 400 | `VALIDATION_ERROR` | Cannot sort by 'x'. Allowed fields: createdAt, fullName, partnerCode, status, workExperienceYears |\n| A filter value has the wrong type (bad date, unknown status, not a UUID) | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'createdFrom' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
           },
           "response": [
             {
@@ -840,7 +840,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n        \"partnerCode\": \"PRT0000001\",\n        \"fullName\": \"Ravi Kumar Patel\",\n        \"mobileNumber\": \"9876543210\",\n        \"email\": \"ravi.patel@example.com\",\n        \"workExperienceYears\": 5,\n        \"status\": \"ACTIVE\",\n        \"kycVerified\": true,\n        \"createdAt\": \"2026-12-23T11:52:30.474679Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n        \"partnerCode\": \"PRT0000001\",\n        \"fullName\": \"Ravi Kumar Patel\",\n        \"mobileNumber\": \"9876543210\",\n        \"email\": \"ravi.patel@example.com\",\n        \"workExperienceYears\": 5,\n        \"status\": \"ACTIVE\",\n        \"kycVerified\": true,\n        \"currentCompanyLinks\": 1,\n        \"currentWorkerLinks\": 1,\n        \"createdAt\": \"2026-12-23T11:52:30.474679Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
             }
           ],
           "event": [
@@ -941,7 +941,7 @@
                 "{{partnerId}}"
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` (+ `partner.view_sensitive` to see full numbers) |\n| Code path | `AdminPartnerController.get` → `PartnerService.get` → `PartnerViewAssembler.toView` |\n| Transaction | Read-only |\n\n**What it does.** Returns the full partner profile: personal data, KYC, bank account, addresses and today's commission rule.\n\n**Why it is needed.** The partner detail page.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**How it works inside**\n\n1. `PartnerChecks.find` → 404 if the id is unknown.\n2. `PartnerViewAssembler.toView` (about six small queries - single record only): checks `partner.view_sensitive` once; loads KYC, bank detail, addresses (PERMANENT first) and the current rule (latest ACTIVE assignment with `effective_from` ≤ today) with its name; resolves verifier admin names in one batch call.\n3. Aadhaar, PAN and account number are masked here (last 4 visible) unless the caller holds `partner.view_sensitive`. A Super Admin passes that check.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT |\n| `partner_kyc`, `partner_bank_detail`, `partner_address` | SELECT |\n| `partner_rule_assignment`, `partner_commission_rule` | SELECT current rule + name |\n| `admin_user` (identity) | names via `AdminActorLookupService` |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerResponse` (field list in *Shared response objects*).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `id` is not a UUID | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'id' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` (+ `partner.view_sensitive` to see full numbers) |\n| Code path | `AdminPartnerController.get` → `PartnerService.get` → `PartnerViewAssembler.toView` |\n| Transaction | Read-only |\n\n**What it does.** Returns the full partner profile: personal data, KYC, bank account, addresses and today's commission rule.\n\n**Why it is needed.** The partner detail page.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**How it works inside**\n\n1. `PartnerChecks.find` → 404 if the id is unknown.\n2. `PartnerViewAssembler.toView` (about eight small queries - single record only): checks `partner.view_sensitive` once; loads KYC, bank detail, addresses (PERMANENT first) and the current rule (latest ACTIVE assignment with `effective_from` ≤ today) with its name; counts the current company and worker links; resolves verifier admin names in one batch call.\n3. Aadhaar, PAN and account number are masked here (last 4 visible) unless the caller holds `partner.view_sensitive`. A Super Admin passes that check.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT |\n| `partner_kyc`, `partner_bank_detail`, `partner_address` | SELECT |\n| `partner_rule_assignment`, `partner_commission_rule` | SELECT current rule + name |\n| `partner_company_link`, `partner_worker_link` | COUNT current links (partial index) |\n| `admin_user` (identity) | names via `AdminActorLookupService` |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerResponse` (field list in *Shared response objects*).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `id` is not a UUID | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'id' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
           },
           "response": [
             {
@@ -972,7 +972,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.852051Z\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"currentCompanyLinks\": 1,\n    \"currentWorkerLinks\": 1,\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.852051Z\"\n  }\n}"
             }
           ],
           "event": [
@@ -1064,7 +1064,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"PENDING_APPROVAL\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": false,\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.474679Z\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"PENDING_APPROVAL\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": false,\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"currentCompanyLinks\": 0,\n    \"currentWorkerLinks\": 0,\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.474679Z\"\n  }\n}"
             },
             {
               "name": "400 - field validation",
@@ -1291,7 +1291,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 6,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-28T06:05:40.000Z\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 6,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"currentCompanyLinks\": 1,\n    \"currentWorkerLinks\": 1,\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-28T06:05:40.000Z\"\n  }\n}"
             }
           ],
           "event": [
@@ -1332,7 +1332,7 @@
                 "status"
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_status` |\n| Code path | `AdminPartnerController.updateStatus` → `PartnerStatusService.updateStatus` |\n| Transaction | One transaction; partner row locked |\n\n**What it does.** Moves a partner to an explicit target status (approve, reject, resubmit, suspend, reinstate, terminate).\n\n**Why it is needed.** The approval lifecycle. Every change is recorded in the status history in the same transaction.\n\n**Allowed moves** (anything else, including \"already in that status\", is 400):\n\n| From | To | `reason` | Extra rule |\n|---|---|---|---|\n| PENDING_APPROVAL | ACTIVE (approve) | optional | KYC must be verified (D4), else 422 |\n| PENDING_APPROVAL | REJECTED | **required** | - |\n| REJECTED | PENDING_APPROVAL (resubmit) | optional | - |\n| ACTIVE | SUSPENDED | **required** | - |\n| SUSPENDED | ACTIVE (reinstate) | optional | `approvedAt` keeps the first approval time |\n| ACTIVE or SUSPENDED | TERMINATED | **required** | final - the partner becomes read-only |\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `status` | enum `PartnerStatus` | yes | The target status. | `ACTIVE` |\n| `reason` | string | see table | Max 500. Required for REJECTED, SUSPENDED, TERMINATED. Blank counts as missing. | `Documents could not be verified` |\n\n**How it works inside**\n\n1. Lock the partner (404).\n2. Same status → 400; move not in the allowed table → 400; reason missing where required → 400.\n3. PENDING_APPROVAL → ACTIVE needs `partner_kyc.verified_at` set → else 422.\n4. `Partner.changeStatus`: sets `status`, sets `status_reason` to this request's reason (or null), and stamps `approved_at` the first time the partner becomes ACTIVE (never changed afterwards).\n5. INSERT `partner_status_history` (from, to, reason, admin id, admin email snapshot).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | UPDATE `status`, `status_reason` (+ `approved_at` on first approval) |\n| `partner_status_history` | INSERT one row |\n| `partner_kyc` | SELECT (approval only) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Already in that status | 400 | `VALIDATION_ERROR` | Partner is already ACTIVE. |\n| Move not allowed (e.g. from TERMINATED) | 400 | `VALIDATION_ERROR` | Cannot move a partner from TERMINATED to ACTIVE. |\n| Reason missing for REJECTED / SUSPENDED / TERMINATED | 400 | `VALIDATION_ERROR` | A reason is required when setting status to SUSPENDED. |\n| Approve while KYC is not verified | 422 | `BUSINESS_RULE_VIOLATION` | The partner's KYC must be verified before the partner can be approved. |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_status` |\n| Code path | `AdminPartnerController.updateStatus` → `PartnerStatusService.updateStatus` |\n| Transaction | One transaction; partner row locked |\n\n**What it does.** Moves a partner to an explicit target status (approve, reject, resubmit, suspend, reinstate, terminate).\n\n**Why it is needed.** The approval lifecycle. Every change is recorded in the status history in the same transaction.\n\n**Allowed moves** (anything else, including \"already in that status\", is 400):\n\n| From | To | `reason` | Extra rule |\n|---|---|---|---|\n| PENDING_APPROVAL | ACTIVE (approve) | optional | KYC must be verified (D4), else 422 |\n| PENDING_APPROVAL | REJECTED | **required** | - |\n| REJECTED | PENDING_APPROVAL (resubmit) | optional | - |\n| ACTIVE | SUSPENDED | **required** | - |\n| SUSPENDED | ACTIVE (reinstate) | optional | `approvedAt` keeps the first approval time |\n| ACTIVE or SUSPENDED | TERMINATED | **required** | final - the partner becomes read-only |\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `status` | enum `PartnerStatus` | yes | The target status. | `ACTIVE` |\n| `reason` | string | see table | Max 500. Required for REJECTED, SUSPENDED, TERMINATED. Blank counts as missing. | `Documents could not be verified` |\n\n**How it works inside**\n\n1. Lock the partner (404).\n2. Same status → 400; move not in the allowed table → 400; reason missing where required → 400.\n3. PENDING_APPROVAL → ACTIVE needs `partner_kyc.verified_at` set → else 422.\n4. → TERMINATED needs **no current company or worker link** → else 422 (transfer or end them first: F3/F4, F8/F9, or all at once with F11/F12).\n5. `Partner.changeStatus`: sets `status`, sets `status_reason` to this request's reason (or null), and stamps `approved_at` the first time the partner becomes ACTIVE (never changed afterwards).\n6. INSERT `partner_status_history` (from, to, reason, admin id, admin email snapshot).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | UPDATE `status`, `status_reason` (+ `approved_at` on first approval) |\n| `partner_status_history` | INSERT one row |\n| `partner_kyc` | SELECT (approval only) |\n| `partner_company_link`, `partner_worker_link` | COUNT current links (termination only) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Already in that status | 400 | `VALIDATION_ERROR` | Partner is already ACTIVE. |\n| Move not allowed (e.g. from TERMINATED) | 400 | `VALIDATION_ERROR` | Cannot move a partner from TERMINATED to ACTIVE. |\n| Reason missing for REJECTED / SUSPENDED / TERMINATED | 400 | `VALIDATION_ERROR` | A reason is required when setting status to SUSPENDED. |\n| Approve while KYC is not verified | 422 | `BUSINESS_RULE_VIOLATION` | The partner's KYC must be verified before the partner can be approved. |\n| Terminate while the partner still holds links | 422 | `BUSINESS_RULE_VIOLATION` | Transfer or end this partner's 2 current company links and 1 worker link before terminating. |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": \"ACTIVE\"\n}",
@@ -1387,7 +1387,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.852051Z\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"partnerCode\": \"PRT0000001\",\n    \"fullName\": \"Ravi Kumar Patel\",\n    \"dateOfBirth\": \"1990-05-15\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Ramesh Patel\",\n    \"mobileNumber\": \"9876543210\",\n    \"mobileVerified\": false,\n    \"email\": \"ravi.patel@example.com\",\n    \"workExperienceYears\": 5,\n    \"status\": \"ACTIVE\",\n    \"approvedAt\": \"2026-12-23T11:52:30.818525Z\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********0123\",\n      \"panNumber\": \"******234F\",\n      \"verified\": true,\n      \"verifiedAt\": \"2026-12-23T11:52:30.774308Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"aadhaarVerifiedByEkyc\": false\n    },\n    \"bankDetail\": {\n      \"accountHolderName\": \"RAVI KUMAR PATEL\",\n      \"bankName\": \"State Bank of India\",\n      \"accountNumber\": \"*******5678\",\n      \"ifscCode\": \"SBIN0001234\",\n      \"verified\": true,\n      \"verificationMethod\": \"PENNY_DROP\",\n      \"verificationRef\": \"stub-82966df4-fca8-4c4f-971f-2f2b2e418331\",\n      \"verifiedAt\": \"2026-12-23T11:52:31.125615Z\",\n      \"verifiedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"payoutHoldUntil\": \"2026-12-24T11:52:31.062906Z\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"7e55c93e-5352-4b06-87b3-f762bf6e9f43\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"Flat 12, Shanti Apartments\",\n        \"line2\": \"Near City Mall, Ring Road\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380015\"\n      },\n      {\n        \"id\": \"3a21dbe5-3ba1-4095-aa12-ad615558a226\",\n        \"addressType\": \"CURRENT\",\n        \"line1\": \"Flat 4, Sunrise Towers\",\n        \"stateId\": \"f8012b4f-8e0f-41f8-9ff5-2ced69bad1fe\",\n        \"cityId\": \"3aff6082-3fdb-4fe6-839c-d07187e32118\",\n        \"pincode\": \"380009\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"192c847d-43f9-41d6-ae97-9c3d700a0de3\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-23\"\n    },\n    \"currentCompanyLinks\": 1,\n    \"currentWorkerLinks\": 1,\n    \"createdAt\": \"2026-12-23T11:52:30.474679Z\",\n    \"updatedAt\": \"2026-12-23T11:52:30.852051Z\"\n  }\n}"
             },
             {
               "name": "422 - approve without verified KYC",
@@ -1472,7 +1472,7 @@
                 "bulk-status"
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_status` |\n| Code path | `AdminPartnerController.bulkUpdateStatus` → `PartnerStatusService.bulkUpdateStatus` |\n| Transaction | One transaction for the whole batch |\n\n**What it does.** Applies B6's exact rules to up to 500 partners, each on its own. Partial success is normal.\n\n**Why it is needed.** Mass actions from the list page (e.g. suspend several partners).\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `ids` | array of UUID | yes | 1-500 ids (duplicates collapse). | `[\"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\"]` |\n| `status` | enum `PartnerStatus` | yes | Target status. | `SUSPENDED` |\n| `reason` | string | see B6 | Max 500. Required for REJECTED, SUSPENDED, TERMINATED. | `Complaint under review` |\n\n**How it works inside**\n\n1. Ids are processed in **sorted order**, so two overlapping bulk requests lock shared partners in the same order and wait instead of deadlocking.\n2. For each id: the same checks as B6. An unknown id → failure \"Not found\"; a refused move → failure with the same message B6 would give.\n3. One shared transaction is safe because every failure is a Java check thrown before anything is written for that id.\n4. Note: a missing reason for REJECTED/SUSPENDED/TERMINATED is **not** a 400 here - every id fails with \"A reason is required...\" in `failures`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | lock + UPDATE each succeeding row |\n| `partner_status_history` | INSERT per success |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `BulkActionResult`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_status` |\n| Code path | `AdminPartnerController.bulkUpdateStatus` → `PartnerStatusService.bulkUpdateStatus` |\n| Transaction | One transaction for the whole batch |\n\n**What it does.** Applies B6's exact rules to up to 500 partners, each on its own. Partial success is normal.\n\n**Why it is needed.** Mass actions from the list page (e.g. suspend several partners).\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `ids` | array of UUID | yes | 1-500 ids (duplicates collapse). | `[\"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\"]` |\n| `status` | enum `PartnerStatus` | yes | Target status. | `SUSPENDED` |\n| `reason` | string | see B6 | Max 500. Required for REJECTED, SUSPENDED, TERMINATED. | `Complaint under review` |\n\n**How it works inside**\n\n1. Ids are processed in **sorted order**, so two overlapping bulk requests lock shared partners in the same order and wait instead of deadlocking.\n2. For each id: the same checks as B6. An unknown id → failure \"Not found\"; a refused move → failure with the same message B6 would give.\n3. One shared transaction is safe because every failure is a Java check thrown before anything is written for that id.\n4. TERMINATED: a partner who still holds links fails with B6's \"Transfer or end this partner's ...\" message; the others are terminated.\n5. Note: a missing reason for REJECTED/SUSPENDED/TERMINATED is **not** a 400 here - every id fails with \"A reason is required...\" in `failures`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | lock + UPDATE each succeeding row |\n| `partner_status_history` | INSERT per success |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `BulkActionResult`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"ids\": [\n    \"{{partnerId}}\"\n  ],\n  \"status\": \"SUSPENDED\",\n  \"reason\": \"Complaint under review\"\n}",
@@ -1572,7 +1572,7 @@
                 }
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerController.statusHistory` → `PartnerStatusService.listStatusHistory` |\n| Transaction | Read-only |\n\n**What it does.** Every status change of one partner, newest first, with who made it and why.\n\n**Why it is needed.** Audit trail (who approved / suspended / terminated, and the reason).\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n\n**How it works inside**\n\n1. `requireExists` → 404.\n2. `findByPartnerIdOrderByCreatedAtDesc(id, pageable)`.\n3. Admin names resolved in one batch (`AdminActorLookupService.findNames`); an empty admin id shows as `System`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_status_history` | SELECT (paged) |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- The registration row has no `fromStatus`; its `reason` is `Registered manually` or `Registered through Aadhaar e-KYC`.\n- The order is fixed (newest first). Do not send `sort`: it is not allow-listed on this endpoint.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerController.statusHistory` → `PartnerStatusService.listStatusHistory` |\n| Transaction | Read-only |\n\n**What it does.** Every status change of one partner, newest first, with who made it and why.\n\n**Why it is needed.** Audit trail (who approved / suspended / terminated, and the reason).\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `id` | UUID | The partner's id. |\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n| `sort` | string | no | Only `createdAt` is allowed (`createdAt,asc` for oldest first). Default and recommended: leave it out (newest first). | `createdAt,desc` |\n\n**How it works inside**\n\n1. `SortValidation.assertSortable(pageable, {createdAt})` → 400 for any other property.\n2. `requireExists` → 404.\n3. `findByPartnerIdOrderByCreatedAtDesc(id, pageable)`.\n4. Admin names resolved in one batch (`AdminActorLookupService.findNames`); an empty admin id shows as `System`.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_status_history` | SELECT (paged) |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- The registration row has no `fromStatus`; its `reason` is `Registered manually` or `Registered through Aadhaar e-KYC`.\n- Without `sort` the order is newest first.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `sort` uses a property other than `createdAt` | 400 | `VALIDATION_ERROR` | Cannot sort by 'toStatus'. Allowed fields: createdAt |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
           },
           "response": [
             {
@@ -1654,7 +1654,7 @@
                 "export"
               ]
             },
-            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.export` |\n| Code path | `AdminPartnerController.export` → `PartnerService.exportToExcel` |\n| Transaction | Read-only |\n\n**What it does.** Downloads an `.xlsx` file (`partners.xlsx`) - **not JSON**.\n\n**Why it is needed.** Offline reporting. Aadhaar, PAN and account numbers are **never** exported, whatever the caller's permissions (an Excel file gets emailed and copied around).\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `ids` | array of UUID | no | Exact set to export. When non-empty, all filters below are ignored; unknown ids are skipped. |  |\n| `status` | array of `PartnerStatus` | no | Same meaning as B1. | `[\"ACTIVE\"]` |\n| `search` | string | no | Same as B1. |  |\n| `kycVerified` | boolean | no | Same as B1. | `true` |\n| `createdFrom` | date | no | Same as B1 (IST day). | `2026-12-01` |\n| `createdTo` | date | no | Same as B1 (IST day). | `2026-12-31` |\n| `stateId` | array of UUID | no | Same as B1. |  |\n| `cityId` | array of UUID | no | Same as B1. |  |\n\nSend `{}` to export everyone. A body is required (an empty body is 400 `MALFORMED_REQUEST`).\n\n**How it works inside**\n\n1. `ids` given → `findAllById(ids)`, sorted newest first; otherwise the B1 filters with sort `createdAt DESC` (no paging).\n2. KYC-verified and bank-verified flags are fetched with `IN (...)` lookups in chunks of 1,000 ids.\n3. `ExcelWriter.write(\"Partners\", headers, rows)` builds the workbook.\n4. Columns: Partner Code, Full Name, Mobile Number, Email, Work Experience (Years), Status, KYC Verified (Yes/No), Bank Verified (Yes/No), Created At (ISO-8601 UTC text).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT all matching |\n| `partner_kyc`, `partner_bank_detail` | SELECT verified ids |\n| `partner_address` | subquery when filtering by state/city |\n\n- Response headers: `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment; filename=\"partners.xlsx\"`. In Postman use **Send and Download**.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.export` |\n| Code path | `AdminPartnerController.export` → `PartnerService.exportToExcel` |\n| Transaction | Read-only |\n\n**What it does.** Downloads an `.xlsx` file (`partners.xlsx`) - **not JSON**.\n\n**Why it is needed.** Offline reporting. Aadhaar, PAN and account numbers are **never** exported, whatever the caller's permissions (an Excel file gets emailed and copied around).\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `ids` | array of UUID | no | Exact set to export, **at most 500** (else 400). When non-empty, all filters below are ignored; unknown ids are skipped. |  |\n| `status` | array of `PartnerStatus` | no | Same meaning as B1. | `[\"ACTIVE\"]` |\n| `search` | string | no | Same as B1. |  |\n| `kycVerified` | boolean | no | Same as B1. | `true` |\n| `createdFrom` | date | no | Same as B1 (IST day). | `2026-12-01` |\n| `createdTo` | date | no | Same as B1 (IST day). | `2026-12-31` |\n| `stateId` | array of UUID | no | Same as B1. |  |\n| `cityId` | array of UUID | no | Same as B1. |  |\n\nSend `{}` to export everyone. A body is required (an empty body is 400 `MALFORMED_REQUEST`).\n\n**How it works inside**\n\n1. `ids` given → `findAllById(ids)`, sorted newest first; otherwise the B1 filters with sort `createdAt DESC` (no paging).\n2. KYC-verified and bank-verified flags are fetched with `IN (...)` lookups in chunks of 1,000 ids.\n3. `ExcelWriter.write(\"Partners\", headers, rows)` builds the workbook.\n4. Columns: Partner Code, Full Name, Mobile Number, Email, Work Experience (Years), Status, KYC Verified (Yes/No), Bank Verified (Yes/No), Created At (ISO-8601 UTC text).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT all matching |\n| `partner_kyc`, `partner_bank_detail` | SELECT verified ids |\n| `partner_address` | subquery when filtering by state/city |\n\n- Response headers: `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment; filename=\"partners.xlsx\"`. In Postman use **Send and Download**.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| More than 500 `ids` | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors` on `ids`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": [\n    \"ACTIVE\"\n  ],\n  \"kycVerified\": true\n}",
@@ -2207,7 +2207,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"bcee7f42-c0b5-47e5-b5fc-3455ad40d6a6\",\n    \"partnerCode\": \"PRT0000002\",\n    \"fullName\": \"Stub Verified Worker\",\n    \"dateOfBirth\": \"1995-01-01\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Stub Father Name\",\n    \"mobileNumber\": \"9123409876\",\n    \"mobileVerified\": true,\n    \"mobileVerifiedAt\": \"2026-12-24T11:25:04.220375Z\",\n    \"email\": \"stub.partner@example.com\",\n    \"workExperienceYears\": 3,\n    \"status\": \"PENDING_APPROVAL\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********1234\",\n      \"panNumber\": \"******468W\",\n      \"verified\": false,\n      \"aadhaarVerifiedByEkyc\": true,\n      \"aadhaarEkycVerifiedAt\": \"2026-12-24T11:25:04.387658Z\",\n      \"aadhaarEkycReference\": \"stub-0d90926d-19ad-437b-b3ab-4a6616ebcd4a\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"080ddc47-eb46-467d-a6b2-67191c626778\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"123 Stub Street\",\n        \"stateId\": \"a557341c-2da7-4006-af8e-9b3a8e32a5f4\",\n        \"cityId\": \"9553ba67-7c12-4ad9-9b0c-93c408c75fbe\",\n        \"pincode\": \"110001\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"6ef9bc70-a0a0-40c1-8145-5c20fded6d30\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-24\"\n    },\n    \"createdAt\": \"2026-12-24T11:25:04.487473Z\",\n    \"updatedAt\": \"2026-12-24T11:25:04.487473Z\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"bcee7f42-c0b5-47e5-b5fc-3455ad40d6a6\",\n    \"partnerCode\": \"PRT0000002\",\n    \"fullName\": \"Stub Verified Worker\",\n    \"dateOfBirth\": \"1995-01-01\",\n    \"gender\": \"MALE\",\n    \"fatherName\": \"Stub Father Name\",\n    \"mobileNumber\": \"9123409876\",\n    \"mobileVerified\": true,\n    \"mobileVerifiedAt\": \"2026-12-24T11:25:04.220375Z\",\n    \"email\": \"stub.partner@example.com\",\n    \"workExperienceYears\": 3,\n    \"status\": \"PENDING_APPROVAL\",\n    \"kyc\": {\n      \"aadhaarNumber\": \"********1234\",\n      \"panNumber\": \"******468W\",\n      \"verified\": false,\n      \"aadhaarVerifiedByEkyc\": true,\n      \"aadhaarEkycVerifiedAt\": \"2026-12-24T11:25:04.387658Z\",\n      \"aadhaarEkycReference\": \"stub-0d90926d-19ad-437b-b3ab-4a6616ebcd4a\"\n    },\n    \"addresses\": [\n      {\n        \"id\": \"080ddc47-eb46-467d-a6b2-67191c626778\",\n        \"addressType\": \"PERMANENT\",\n        \"line1\": \"123 Stub Street\",\n        \"stateId\": \"a557341c-2da7-4006-af8e-9b3a8e32a5f4\",\n        \"cityId\": \"9553ba67-7c12-4ad9-9b0c-93c408c75fbe\",\n        \"pincode\": \"110001\"\n      }\n    ],\n    \"currentRule\": {\n      \"assignmentId\": \"6ef9bc70-a0a0-40c1-8145-5c20fded6d30\",\n      \"commissionRuleId\": \"c827a5c8-1916-4dc2-af4b-530ad06c3893\",\n      \"commissionRuleName\": \"Pilot Standard\",\n      \"effectiveFrom\": \"2026-12-24\"\n    },\n    \"currentCompanyLinks\": 0,\n    \"currentWorkerLinks\": 0,\n    \"createdAt\": \"2026-12-24T11:25:04.487473Z\",\n    \"updatedAt\": \"2026-12-24T11:25:04.487473Z\"\n  }\n}"
             },
             {
               "name": "422 - proof older than 60 minutes",
@@ -3065,6 +3065,1214 @@
                 }
               ],
               "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"1385b33a-b182-4f9a-acff-b7ac53429a55\",\n    \"commissionRuleId\": \"051cb2f4-8991-4fb6-8cf2-f026210b55a9\",\n    \"commissionRuleName\": \"Gold 12/8\",\n    \"effectiveFrom\": \"2027-01-01\",\n    \"state\": \"CANCELLED\",\n    \"reason\": \"Top performer upgrade\",\n    \"assignedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"assignedAt\": \"2026-12-28T06:20:11.251330Z\",\n    \"cancelledAt\": \"2026-12-28T06:25:40.391009Z\",\n    \"cancelledBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"cancelReason\": \"Scheduled by mistake\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "F. Company & Worker Links",
+      "description": "Base path `/api/v1/admin/partners/{partnerId}/..., /api/v1/admin/partner-company-links, /api/v1/admin/partner-worker-links`.\n\nWhich partner holds which company and which worker, from which date. A company or worker is onboarded once in its life (only while it is new); a link can later be transferred to another ACTIVE partner or ended. Rows are never deleted - together they are the history. Reading needs `partner.view`; every change needs `partner.manage_links`. Every change takes effect today (IST).",
+      "item": [
+        {
+          "name": "F1. Onboard a Company",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/company-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "company-links"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.onboardCompany` → `PartnerCompanyLinkService.onboard` |\n| Transaction | One transaction; partner row locked |\n\n**What it does.** Records that this partner brought the company to ATW, from today (IST). Creates an ONBOARDING link.\n\n**Why it is needed.** Commission (a later slice) is paid to whoever holds the company on a given day. A company can be onboarded **once in its life**, only while it is new, so a partner cannot claim one that ATW already has.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `companyId` | UUID | yes | A company that is still PENDING_VERIFICATION and was never onboarded. | `8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d` |\n| `note` | string | no | Max 500. Trimmed; blank becomes null. | `Met at the Surat trade fair` |\n\nIn Postman set `{{companyId}}` to a company that is still new (see the rules above).\n\n**How it works inside**\n\n1. Lock the partner (404) - not ACTIVE → 422.\n2. The company must exist (`CompanyLookupService.exists`) → else 404.\n3. The company must still be PENDING_VERIFICATION (`CompanyLookupService.isPendingVerification`) → else 422.\n4. An ONBOARDING row already exists for this company (even a closed one) → 409, naming the partner and date.\n5. INSERT `partner_company_link` (`origin` ONBOARDING, `effective_from` today, `linked_by_admin_id`) and flush, so a concurrent duplicate fails here (unique index) instead of at commit.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT ... FOR UPDATE |\n| `partner_company_link` | SELECT onboarding row; INSERT one row |\n| `company` | read through `CompanyLookupService` (other module) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerLinkResponse`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| Unknown `companyId` | 404 | `RESOURCE_NOT_FOUND` | Company not found |\n| The partner is not ACTIVE | 422 | `BUSINESS_RULE_VIOLATION` | Only an ACTIVE partner can onboard companies and workers (this partner is PENDING_APPROVAL). |\n| The company is no longer PENDING_VERIFICATION | 422 | `BUSINESS_RULE_VIOLATION` | Only a new company (still PENDING_VERIFICATION) can be onboarded by a partner - companies that are already approved earn no partner commission. |\n| The company was onboarded before (by anyone) | 409 | `CONFLICT` | This company was already onboarded by partner PRT0000001 on 2026-12-28. A company can be onboarded only once. |\n| Two admins onboarded it at the same moment (database unique index) | 409 | `CONFLICT` | This conflicts with an existing record (e.g. a duplicate email, username, or name) |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerCompanyLinkId}}` from the response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"note\": \"Met at the Surat trade fair\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/company-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "company-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"note\": \"Met at the Surat trade fair\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n    \"partner\": {\n      \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n      \"partnerCode\": \"PRT0000001\",\n      \"fullName\": \"Ravi Kumar Patel\"\n    },\n    \"company\": {\n      \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n      \"companyCode\": \"CMP0000012\",\n      \"name\": \"Shree Textiles Pvt Ltd\"\n    },\n    \"origin\": \"ONBOARDING\",\n    \"effectiveFrom\": \"2026-12-28\",\n    \"current\": true,\n    \"note\": \"Met at the Surat trade fair\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2026-12-28T07:05:12.402118Z\"\n  }\n}"
+            },
+            {
+              "name": "409 - company already onboarded",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/company-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "company-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"note\": \"Met at the Surat trade fair\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"This company was already onboarded by partner PRT0000001 on 2026-12-28. A company can be onboarded only once.\",\n    \"timestamp\": \"2026-12-28T06:30:12.345Z\",\n    \"traceId\": \"7d3c2b1a-9e8f-4a6b-8c5d-1e2f3a4b5c6d\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('partnerCompanyLinkId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F2. List a Partner's Company Links",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/company-links?current=true&sort=effectiveFrom,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "company-links"
+              ],
+              "query": [
+                {
+                  "key": "current",
+                  "value": "true"
+                },
+                {
+                  "key": "sort",
+                  "value": "effectiveFrom,desc"
+                }
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerLinkController.listCompanyLinks` → `PartnerCompanyLinkService.listForPartner` |\n| Transaction | Read-only |\n\n**What it does.** The companies this partner holds now and/or held before, newest first.\n\n**Why it is needed.** The partner detail page's \"Companys\" tab.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `current` | boolean | no | `true` = only current links, `false` = only closed ones, absent = all. | `true` |\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n| `sort` | string | no | Default `effectiveFrom,desc`. Allowed: `effectiveFrom`, `effectiveTo`, `createdAt`. | `effectiveFrom,desc` |\n\n**How it works inside**\n\n1. `SortValidation` checks the sort property (400).\n2. `requireExists(partnerId)` → 404.\n3. One paged query, chosen by `current`: `findByPartnerId`, `...AndEffectiveToIsNull` or `...AndEffectiveToIsNotNull`.\n4. Partners, subjects (company/worker lookup) and admin names are fetched with **one batch call each** for the whole page.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link` | SELECT (paged; partial index for `current=true`) |\n| `partner` | SELECT names |\n| `company` | names via `CompanyLookupService` |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PageResponse` of `PartnerLinkResponse`.\n- If a company was deleted later, its link still shows with only `id` in `company`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `sort` uses a property that is not allowed | 400 | `VALIDATION_ERROR` | Cannot sort by 'x'. Allowed fields: createdAt, effectiveFrom, effectiveTo |\n| `current` is not `true`/`false` | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'current' |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/company-links?current=true&sort=effectiveFrom,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "company-links"
+                  ],
+                  "query": [
+                    {
+                      "key": "current",
+                      "value": "true"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "effectiveFrom,desc"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n        \"partner\": {\n          \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n          \"partnerCode\": \"PRT0000001\",\n          \"fullName\": \"Ravi Kumar Patel\"\n        },\n        \"company\": {\n          \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n          \"companyCode\": \"CMP0000012\",\n          \"name\": \"Shree Textiles Pvt Ltd\"\n        },\n        \"origin\": \"ONBOARDING\",\n        \"effectiveFrom\": \"2026-12-28\",\n        \"current\": true,\n        \"note\": \"Met at the Surat trade fair\",\n        \"linkedBy\": {\n          \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n          \"name\": \"Platform Super Admin\",\n          \"userType\": \"ADMIN\"\n        },\n        \"linkedAt\": \"2026-12-28T07:05:12.402118Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F3. Transfer a Company Link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-company-links/{{partnerCompanyLinkId}}/transfer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-company-links",
+                "{{partnerCompanyLinkId}}",
+                "transfer"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.transferCompanyLink` → `PartnerCompanyLinkService.transfer` |\n| Transaction | One transaction; link row and target partner locked |\n\n**What it does.** Hands the company over to another partner from today. Returns the **new** link.\n\n**Why it is needed.** A partner leaves, moves city, or the business reassigns. The old row is closed, never edited or deleted, so the history shows exactly who held it on which day.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `linkId` | UUID | The link's id (from F1/F2/F5, or F6/F7/F10 for a worker link). |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `toPartnerId` | UUID | yes | An ACTIVE partner, not the current holder. | `5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f` |\n| `reason` | string | yes | Not blank, max 500. Stored as the old link's `endReason` and the new link's `note`. | `Ravi moved to Pune` |\n\nIn Postman set `{{toPartnerId}}` to a second ACTIVE partner. The response's id is saved into `{{partnerCompanyLinkId}}`, so the next transfer/end acts on the new link.\n\n**How it works inside**\n\n1. Lock the link row (`SELECT ... FOR UPDATE`) → 404 if unknown; not current → 422 (so two admins transferring the same link at once: the second waits for the first, then gets this 422).\n2. `toPartnerId` = the current holder → 422.\n3. Lock the target partner → 404; not ACTIVE → 422.\n4. Close the old link: `effective_to` = today (IST), `end_type` TRANSFERRED, `end_reason`, `ended_by_admin_id`, `ended_at`; flush.\n5. INSERT the new link: `origin` TRANSFER, `previous_link_id` = old link, `effective_from` = today, `note` = reason. Both writes are one transaction: either both happen or neither.\n6. `effective_to` is **exclusive**: the old partner earns up to yesterday, the new one from today.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link` | SELECT ... FOR UPDATE; UPDATE the old row; INSERT the new row |\n| `partner` | SELECT ... FOR UPDATE (target) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is the NEW `PartnerLinkResponse` (`origin` TRANSFER, `previousLinkId` = the old link).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown link id | 404 | `RESOURCE_NOT_FOUND` | Partner company link not found |\n| The link has already ended (transferred or ended) | 422 | `BUSINESS_RULE_VIOLATION` | This link has already ended. |\n| `toPartnerId` already holds this link | 422 | `BUSINESS_RULE_VIOLATION` | This link already belongs to that partner - choose a different partner. |\n| Unknown `toPartnerId` | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `toPartnerId` is not ACTIVE | 422 | `BUSINESS_RULE_VIOLATION` | Links can only be transferred to an ACTIVE partner (this partner is SUSPENDED). |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerCompanyLinkId}}` from the response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Ravi moved to Pune\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-company-links/{{partnerCompanyLinkId}}/transfer",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-company-links",
+                    "{{partnerCompanyLinkId}}",
+                    "transfer"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Ravi moved to Pune\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"9f8e7d6c-5b4a-4392-8170-fedcba987654\",\n    \"partner\": {\n      \"id\": \"5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f\",\n      \"partnerCode\": \"PRT0000003\",\n      \"fullName\": \"Meena Shah\"\n    },\n    \"company\": {\n      \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n      \"companyCode\": \"CMP0000012\",\n      \"name\": \"Shree Textiles Pvt Ltd\"\n    },\n    \"origin\": \"TRANSFER\",\n    \"previousLinkId\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n    \"effectiveFrom\": \"2027-01-15\",\n    \"current\": true,\n    \"note\": \"Ravi moved to Pune\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2027-01-15T05:31:40.131954Z\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('partnerCompanyLinkId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F4. End a Company Link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-company-links/{{partnerCompanyLinkId}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-company-links",
+                "{{partnerCompanyLinkId}}",
+                "end"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.endCompanyLink` → `PartnerCompanyLinkService.end` |\n| Transaction | One transaction; link row locked |\n\n**What it does.** Closes the link today with nobody taking over.\n\n**Why it is needed.** A partner leaves and nobody takes over: from today ATW keeps the share. Works whatever the partner's status (also for a SUSPENDED partner).\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `linkId` | UUID | The link's id (from F1/F2/F5, or F6/F7/F10 for a worker link). |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `reason` | string | yes | Not blank, max 500. Stored as `endReason`. | `Partner left ATW` |\n\n**How it works inside**\n\n1. Lock the link row → 404 if unknown; not current → 422.\n2. Close it: `effective_to` = today (IST), `end_type` ENDED, `end_reason`, `ended_by_admin_id`, `ended_at`.\n3. From today nobody holds the subject and ATW keeps the share. The subject can never be onboarded again (its ONBOARDING row stays).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link` | SELECT ... FOR UPDATE; UPDATE the row |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is the closed `PartnerLinkResponse`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown link id | 404 | `RESOURCE_NOT_FOUND` | Partner company link not found |\n| The link has already ended (transferred or ended) | 422 | `BUSINESS_RULE_VIOLATION` | This link has already ended. |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-company-links/{{partnerCompanyLinkId}}/end",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-company-links",
+                    "{{partnerCompanyLinkId}}",
+                    "end"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n    \"partner\": {\n      \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n      \"partnerCode\": \"PRT0000001\",\n      \"fullName\": \"Ravi Kumar Patel\"\n    },\n    \"company\": {\n      \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n      \"companyCode\": \"CMP0000012\",\n      \"name\": \"Shree Textiles Pvt Ltd\"\n    },\n    \"origin\": \"ONBOARDING\",\n    \"effectiveFrom\": \"2026-12-28\",\n    \"effectiveTo\": \"2027-02-01\",\n    \"current\": false,\n    \"note\": \"Met at the Surat trade fair\",\n    \"endType\": \"ENDED\",\n    \"endReason\": \"Partner left ATW\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2026-12-28T07:05:12.402118Z\",\n    \"endedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"endedAt\": \"2027-02-01T09:12:03.550411Z\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F5. A Company's Partner History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-company-links?companyId={{companyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-company-links"
+              ],
+              "query": [
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}"
+                }
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerLinkController.companyHistory` → `PartnerCompanyLinkService.history` |\n| Transaction | Read-only |\n\n**What it does.** Every link of one company, newest first: who onboarded it, every transfer, and how it ended.\n\n**Why it is needed.** The company detail page (\"Partner\" section) and support questions like \"who held this company in March?\".\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `companyId` | UUID | yes | The company's id. | `8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d` |\n\n**How it works inside**\n\n1. `findByCompanyIdOrderByEffectiveFromDescCreatedAtDesc` - not paged (a company has a handful of rows).\n2. Names resolved with one batch call each.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link` | SELECT |\n| `partner` | SELECT names |\n| `company` | names via `CompanyLookupService` |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a plain array of `PartnerLinkResponse` (empty if the company was never onboarded; an unknown `companyId` also gives an empty array).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `companyId` missing | 400 | `VALIDATION_ERROR` | Missing parameter 'companyId' |\n| `companyId` is not a UUID | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'companyId' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-company-links?companyId={{companyId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-company-links"
+                  ],
+                  "query": [
+                    {
+                      "key": "companyId",
+                      "value": "{{companyId}}"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"9f8e7d6c-5b4a-4392-8170-fedcba987654\",\n      \"partner\": {\n        \"id\": \"5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f\",\n        \"partnerCode\": \"PRT0000003\",\n        \"fullName\": \"Meena Shah\"\n      },\n      \"company\": {\n        \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n        \"companyCode\": \"CMP0000012\",\n        \"name\": \"Shree Textiles Pvt Ltd\"\n      },\n      \"origin\": \"TRANSFER\",\n      \"previousLinkId\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n      \"effectiveFrom\": \"2027-01-15\",\n      \"current\": true,\n      \"note\": \"Ravi moved to Pune\",\n      \"linkedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"linkedAt\": \"2027-01-15T05:31:40.131954Z\"\n    },\n    {\n      \"id\": \"4a1b2c3d-5e6f-4789-8abc-def012345678\",\n      \"partner\": {\n        \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n        \"partnerCode\": \"PRT0000001\",\n        \"fullName\": \"Ravi Kumar Patel\"\n      },\n      \"company\": {\n        \"id\": \"8d4c1f6e-2b7a-4c39-a1d5-6e7f8a9b0c1d\",\n        \"companyCode\": \"CMP0000012\",\n        \"name\": \"Shree Textiles Pvt Ltd\"\n      },\n      \"origin\": \"ONBOARDING\",\n      \"effectiveFrom\": \"2026-12-28\",\n      \"effectiveTo\": \"2027-01-15\",\n      \"current\": false,\n      \"note\": \"Met at the Surat trade fair\",\n      \"endType\": \"TRANSFERRED\",\n      \"endReason\": \"Ravi moved to Pune\",\n      \"linkedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"linkedAt\": \"2026-12-28T07:05:12.402118Z\",\n      \"endedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"endedAt\": \"2027-01-15T05:31:40.118207Z\"\n    }\n  ]\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F6. Onboard a Worker",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/worker-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "worker-links"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.onboardWorker` → `PartnerWorkerLinkService.onboard` |\n| Transaction | One transaction; partner row locked |\n\n**What it does.** Records that this partner brought the worker to ATW, from today (IST). Creates an ONBOARDING link.\n\n**Why it is needed.** Commission (a later slice) is paid to whoever holds the worker on a given day. A worker can be onboarded **once in its life**, only while it is new, so a partner cannot claim one that ATW already has.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `workerId` | UUID | yes | A worker that is still REGISTERED or KYC_PENDING, was never onboarded, and is not the partner. | `e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a` |\n| `note` | string | no | Max 500. Trimmed; blank becomes null. | `Referred at the Naroda labour camp` |\n\nIn Postman set `{{workerId}}` to a worker that is still new (see the rules above).\n\n**How it works inside**\n\n1. Lock the partner (404) - not ACTIVE → 422.\n2. The worker must exist (`WorkerLookupService.exists`) → else 404.\n3. The worker must still be REGISTERED or KYC_PENDING (`WorkerLookupService.isOnboarding`) → else 422.\n4. Self-referral check (`WorkerLookupService.contactDetail`): the worker's mobile equals the partner's (compared on the last 10 digits), or both have an email and they match ignoring case → 422.\n5. An ONBOARDING row already exists for this worker (even a closed one) → 409, naming the partner and date.\n6. INSERT `partner_worker_link` (`origin` ONBOARDING, `effective_from` today, `linked_by_admin_id`) and flush, so a concurrent duplicate fails here (unique index) instead of at commit.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner` | SELECT ... FOR UPDATE |\n| `partner_worker_link` | SELECT onboarding row; INSERT one row |\n| `worker` | read through `WorkerLookupService` (other module) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerLinkResponse`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| Unknown `workerId` | 404 | `RESOURCE_NOT_FOUND` | Worker not found |\n| The partner is not ACTIVE | 422 | `BUSINESS_RULE_VIOLATION` | Only an ACTIVE partner can onboard companies and workers (this partner is PENDING_APPROVAL). |\n| The worker is no longer new | 422 | `BUSINESS_RULE_VIOLATION` | Only a new worker (still REGISTERED or KYC_PENDING) can be onboarded by a partner - workers who are already active earn no partner commission. |\n| The worker is the partner (same mobile, or same email) | 422 | `BUSINESS_RULE_VIOLATION` | A partner cannot onboard themselves: this worker has the partner's own mobile number or email. |\n| The worker was onboarded before (by anyone) | 409 | `CONFLICT` | This worker was already onboarded by partner PRT0000001 on 2026-12-28. A worker can be onboarded only once. |\n| Two admins onboarded it at the same moment (database unique index) | 409 | `CONFLICT` | This conflicts with an existing record (e.g. a duplicate email, username, or name) |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerWorkerLinkId}}` from the response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"note\": \"Referred at the Naroda labour camp\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/worker-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "worker-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"note\": \"Referred at the Naroda labour camp\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n    \"partner\": {\n      \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n      \"partnerCode\": \"PRT0000001\",\n      \"fullName\": \"Ravi Kumar Patel\"\n    },\n    \"worker\": {\n      \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n      \"workerCode\": \"WRK0000045\",\n      \"fullName\": \"Suresh Yadav\"\n    },\n    \"origin\": \"ONBOARDING\",\n    \"effectiveFrom\": \"2026-12-28\",\n    \"current\": true,\n    \"note\": \"Referred at the Naroda labour camp\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2026-12-28T07:09:44.871302Z\"\n  }\n}"
+            },
+            {
+              "name": "409 - worker already onboarded",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/worker-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "worker-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"workerId\": \"{{workerId}}\",\n  \"note\": \"Referred at the Naroda labour camp\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"This worker was already onboarded by partner PRT0000001 on 2026-12-28. A worker can be onboarded only once.\",\n    \"timestamp\": \"2026-12-28T06:30:12.345Z\",\n    \"traceId\": \"7d3c2b1a-9e8f-4a6b-8c5d-1e2f3a4b5c6d\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('partnerWorkerLinkId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F7. List a Partner's Worker Links",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/worker-links?current=true&sort=effectiveFrom,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "worker-links"
+              ],
+              "query": [
+                {
+                  "key": "current",
+                  "value": "true"
+                },
+                {
+                  "key": "sort",
+                  "value": "effectiveFrom,desc"
+                }
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerLinkController.listWorkerLinks` → `PartnerWorkerLinkService.listForPartner` |\n| Transaction | Read-only |\n\n**What it does.** The workers this partner holds now and/or held before, newest first.\n\n**Why it is needed.** The partner detail page's \"Workers\" tab.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `current` | boolean | no | `true` = only current links, `false` = only closed ones, absent = all. | `true` |\n| `page` | integer | no | 0-based page number. Default `0`. | `0` |\n| `size` | integer | no | Rows per page. Default `100`; values above `500` are capped at 500. | `20` |\n| `sort` | string | no | Default `effectiveFrom,desc`. Allowed: `effectiveFrom`, `effectiveTo`, `createdAt`. | `effectiveFrom,desc` |\n\n**How it works inside**\n\n1. `SortValidation` checks the sort property (400).\n2. `requireExists(partnerId)` → 404.\n3. One paged query, chosen by `current`: `findByPartnerId`, `...AndEffectiveToIsNull` or `...AndEffectiveToIsNotNull`.\n4. Partners, subjects (company/worker lookup) and admin names are fetched with **one batch call each** for the whole page.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_worker_link` | SELECT (paged; partial index for `current=true`) |\n| `partner` | SELECT names |\n| `worker` | names via `WorkerLookupService` |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PageResponse` of `PartnerLinkResponse`.\n- If a worker was deleted later, its link still shows with only `id` in `worker`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `sort` uses a property that is not allowed | 400 | `VALIDATION_ERROR` | Cannot sort by 'x'. Allowed fields: createdAt, effectiveFrom, effectiveTo |\n| `current` is not `true`/`false` | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'current' |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/worker-links?current=true&sort=effectiveFrom,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "worker-links"
+                  ],
+                  "query": [
+                    {
+                      "key": "current",
+                      "value": "true"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "effectiveFrom,desc"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n        \"partner\": {\n          \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n          \"partnerCode\": \"PRT0000001\",\n          \"fullName\": \"Ravi Kumar Patel\"\n        },\n        \"worker\": {\n          \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n          \"workerCode\": \"WRK0000045\",\n          \"fullName\": \"Suresh Yadav\"\n        },\n        \"origin\": \"ONBOARDING\",\n        \"effectiveFrom\": \"2026-12-28\",\n        \"current\": true,\n        \"note\": \"Referred at the Naroda labour camp\",\n        \"linkedBy\": {\n          \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n          \"name\": \"Platform Super Admin\",\n          \"userType\": \"ADMIN\"\n        },\n        \"linkedAt\": \"2026-12-28T07:09:44.871302Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F8. Transfer a Worker Link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links/{{partnerWorkerLinkId}}/transfer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-worker-links",
+                "{{partnerWorkerLinkId}}",
+                "transfer"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.transferWorkerLink` → `PartnerWorkerLinkService.transfer` |\n| Transaction | One transaction; link row and target partner locked |\n\n**What it does.** Hands the worker over to another partner from today. Returns the **new** link.\n\n**Why it is needed.** A partner leaves, moves city, or the business reassigns. The old row is closed, never edited or deleted, so the history shows exactly who held it on which day.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `linkId` | UUID | The link's id (from F1/F2/F5, or F6/F7/F10 for a worker link). |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `toPartnerId` | UUID | yes | An ACTIVE partner, not the current holder. | `5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f` |\n| `reason` | string | yes | Not blank, max 500. Stored as the old link's `endReason` and the new link's `note`. | `Ravi moved to Pune` |\n\nIn Postman set `{{toPartnerId}}` to a second ACTIVE partner. The response's id is saved into `{{partnerWorkerLinkId}}`, so the next transfer/end acts on the new link.\n\n**How it works inside**\n\n1. Lock the link row (`SELECT ... FOR UPDATE`) → 404 if unknown; not current → 422 (so two admins transferring the same link at once: the second waits for the first, then gets this 422).\n2. `toPartnerId` = the current holder → 422.\n3. Lock the target partner → 404; not ACTIVE → 422.\n4. Close the old link: `effective_to` = today (IST), `end_type` TRANSFERRED, `end_reason`, `ended_by_admin_id`, `ended_at`; flush.\n5. INSERT the new link: `origin` TRANSFER, `previous_link_id` = old link, `effective_from` = today, `note` = reason. Both writes are one transaction: either both happen or neither.\n6. `effective_to` is **exclusive**: the old partner earns up to yesterday, the new one from today.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_worker_link` | SELECT ... FOR UPDATE; UPDATE the old row; INSERT the new row |\n| `partner` | SELECT ... FOR UPDATE (target) |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is the NEW `PartnerLinkResponse` (`origin` TRANSFER, `previousLinkId` = the old link).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown link id | 404 | `RESOURCE_NOT_FOUND` | Partner worker link not found |\n| The link has already ended (transferred or ended) | 422 | `BUSINESS_RULE_VIOLATION` | This link has already ended. |\n| `toPartnerId` already holds this link | 422 | `BUSINESS_RULE_VIOLATION` | This link already belongs to that partner - choose a different partner. |\n| Unknown `toPartnerId` | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `toPartnerId` is not ACTIVE | 422 | `BUSINESS_RULE_VIOLATION` | Links can only be transferred to an ACTIVE partner (this partner is SUSPENDED). |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.\n\nPostman: saves `{{partnerWorkerLinkId}}` from the response.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Ravi moved to Pune\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links/{{partnerWorkerLinkId}}/transfer",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-worker-links",
+                    "{{partnerWorkerLinkId}}",
+                    "transfer"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Ravi moved to Pune\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a\",\n    \"partner\": {\n      \"id\": \"5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f\",\n      \"partnerCode\": \"PRT0000003\",\n      \"fullName\": \"Meena Shah\"\n    },\n    \"worker\": {\n      \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n      \"workerCode\": \"WRK0000045\",\n      \"fullName\": \"Suresh Yadav\"\n    },\n    \"origin\": \"TRANSFER\",\n    \"previousLinkId\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n    \"effectiveFrom\": \"2027-01-15\",\n    \"current\": true,\n    \"note\": \"Ravi moved to Pune\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2027-01-15T05:33:02.004417Z\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "const res = pm.response.json();",
+                  "if (res.success && res.data) {",
+                  "  pm.environment.set('partnerWorkerLinkId', res.data.id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F9. End a Worker Link",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links/{{partnerWorkerLinkId}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-worker-links",
+                "{{partnerWorkerLinkId}}",
+                "end"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.endWorkerLink` → `PartnerWorkerLinkService.end` |\n| Transaction | One transaction; link row locked |\n\n**What it does.** Closes the link today with nobody taking over.\n\n**Why it is needed.** A partner leaves and nobody takes over: from today ATW keeps the share. Works whatever the partner's status (also for a SUSPENDED partner).\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `linkId` | UUID | The link's id (from F1/F2/F5, or F6/F7/F10 for a worker link). |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `reason` | string | yes | Not blank, max 500. Stored as `endReason`. | `Partner left ATW` |\n\n**How it works inside**\n\n1. Lock the link row → 404 if unknown; not current → 422.\n2. Close it: `effective_to` = today (IST), `end_type` ENDED, `end_reason`, `ended_by_admin_id`, `ended_at`.\n3. From today nobody holds the subject and ATW keeps the share. The subject can never be onboarded again (its ONBOARDING row stays).\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_worker_link` | SELECT ... FOR UPDATE; UPDATE the row |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is the closed `PartnerLinkResponse`.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown link id | 404 | `RESOURCE_NOT_FOUND` | Partner worker link not found |\n| The link has already ended (transferred or ended) | 422 | `BUSINESS_RULE_VIOLATION` | This link has already ended. |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links/{{partnerWorkerLinkId}}/end",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-worker-links",
+                    "{{partnerWorkerLinkId}}",
+                    "end"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n    \"partner\": {\n      \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n      \"partnerCode\": \"PRT0000001\",\n      \"fullName\": \"Ravi Kumar Patel\"\n    },\n    \"worker\": {\n      \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n      \"workerCode\": \"WRK0000045\",\n      \"fullName\": \"Suresh Yadav\"\n    },\n    \"origin\": \"ONBOARDING\",\n    \"effectiveFrom\": \"2026-12-28\",\n    \"current\": false,\n    \"note\": \"Referred at the Naroda labour camp\",\n    \"effectiveTo\": \"2027-02-01\",\n    \"endType\": \"ENDED\",\n    \"endReason\": \"Partner left ATW\",\n    \"linkedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"linkedAt\": \"2026-12-28T07:09:44.871302Z\",\n    \"endedBy\": {\n      \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n      \"name\": \"Platform Super Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"endedAt\": \"2027-02-01T09:12:03.601882Z\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F10. A Worker's Partner History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links?workerId={{workerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partner-worker-links"
+              ],
+              "query": [
+                {
+                  "key": "workerId",
+                  "value": "{{workerId}}"
+                }
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.view` |\n| Code path | `AdminPartnerLinkController.workerHistory` → `PartnerWorkerLinkService.history` |\n| Transaction | Read-only |\n\n**What it does.** Every link of one worker, newest first: who onboarded it, every transfer, and how it ended.\n\n**Why it is needed.** The worker detail page (\"Partner\" section) and support questions like \"who held this worker in March?\".\n\n**Query parameters**\n\n| Name | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `workerId` | UUID | yes | The worker's id. | `e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a` |\n\n**How it works inside**\n\n1. `findByWorkerIdOrderByEffectiveFromDescCreatedAtDesc` - not paged (a worker has a handful of rows).\n2. Names resolved with one batch call each.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_worker_link` | SELECT |\n| `partner` | SELECT names |\n| `worker` | names via `WorkerLookupService` |\n| `admin_user` | names via the identity lookup |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a plain array of `PartnerLinkResponse` (empty if the worker was never onboarded; an unknown `workerId` also gives an empty array).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| `workerId` missing | 400 | `VALIDATION_ERROR` | Missing parameter 'workerId' |\n| `workerId` is not a UUID | 400 | `VALIDATION_ERROR` | Invalid value for parameter 'workerId' |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partner-worker-links?workerId={{workerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partner-worker-links"
+                  ],
+                  "query": [
+                    {
+                      "key": "workerId",
+                      "value": "{{workerId}}"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a\",\n      \"partner\": {\n        \"id\": \"5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f\",\n        \"partnerCode\": \"PRT0000003\",\n        \"fullName\": \"Meena Shah\"\n      },\n      \"worker\": {\n        \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n        \"workerCode\": \"WRK0000045\",\n        \"fullName\": \"Suresh Yadav\"\n      },\n      \"origin\": \"TRANSFER\",\n      \"previousLinkId\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n      \"effectiveFrom\": \"2027-01-15\",\n      \"current\": true,\n      \"note\": \"Ravi moved to Pune\",\n      \"linkedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"linkedAt\": \"2027-01-15T05:33:02.004417Z\"\n    },\n    {\n      \"id\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n      \"partner\": {\n        \"id\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n        \"partnerCode\": \"PRT0000001\",\n        \"fullName\": \"Ravi Kumar Patel\"\n      },\n      \"worker\": {\n        \"id\": \"e2f3a4b5-c6d7-48e9-8f0a-1b2c3d4e5f6a\",\n        \"workerCode\": \"WRK0000045\",\n        \"fullName\": \"Suresh Yadav\"\n      },\n      \"origin\": \"ONBOARDING\",\n      \"effectiveFrom\": \"2026-12-28\",\n      \"effectiveTo\": \"2027-01-15\",\n      \"current\": false,\n      \"note\": \"Referred at the Naroda labour camp\",\n      \"endType\": \"TRANSFERRED\",\n      \"endReason\": \"Ravi moved to Pune\",\n      \"linkedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"linkedAt\": \"2026-12-28T07:09:44.871302Z\",\n      \"endedBy\": {\n        \"id\": \"ff92bba5-9855-4e3b-ba20-1af50b2ad922\",\n        \"name\": \"Platform Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"endedAt\": \"2027-01-15T05:33:01.990215Z\"\n    }\n  ]\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F11. Transfer All of a Partner's Links",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/transfer-all-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "transfer-all-links"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.transferAll` → `PartnerLinkBulkService.transferAll` |\n| Transaction | One short transaction per link |\n\n**What it does.** Moves every current company and worker link of the partner to `toPartnerId`, from today.\n\n**Why it is needed.** The usual step before terminating a partner who has a successor (terminating is refused while links are open).\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `toPartnerId` | UUID | yes | An ACTIVE partner, not the current holder. | `5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f` |\n| `reason` | string | yes | Not blank, max 500. Stored as the old link's `endReason` and the new link's `note`. | `Ravi moved to Pune` |\n\n**How it works inside**\n\n1. Up-front checks (nothing written yet): the partner exists → else 404.\n2. `toPartnerId` = the same partner → 422; unknown → 404; not ACTIVE → 422.\n3. Read the ids of the partner's current company links, then worker links (ordered by id).\n4. Each link is handled in **its own small transaction** (`TransactionTemplate`, REQUIRES_NEW) with exactly F3/F8 (or F4/F9) logic - a failure is recorded and the loop goes on; it never undoes the links already done.\n5. A link changed by someone else at the same moment is reported as \"another change to this link was saved at the same moment - run again to include it.\"\n6. Safe to run again: a second run finds no current links and returns zeros.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link`, `partner_worker_link` | SELECT current ids; per link: lock, UPDATE old row, INSERT new row |\n| `partner` | SELECT; lock the target per link |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerLinkBulkResultResponse`. Each failure's `id` is the link id.\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `toPartnerId` is the same partner | 422 | `BUSINESS_RULE_VIOLATION` | Choose a different partner to transfer the links to. |\n| Unknown `toPartnerId` | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n| `toPartnerId` is not ACTIVE | 422 | `BUSINESS_RULE_VIOLATION` | Links can only be transferred to an ACTIVE partner (this partner is SUSPENDED). |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Region handover\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/transfer-all-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "transfer-all-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"toPartnerId\": \"{{toPartnerId}}\",\n  \"reason\": \"Region handover\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"partnerId\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"toPartnerId\": \"5b0e1c2d-7f3a-4e8b-9c1d-2a3b4c5d6e7f\",\n    \"companyLinks\": 2,\n    \"workerLinks\": 1,\n    \"succeeded\": 2,\n    \"failures\": [\n      {\n        \"id\": \"6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f\",\n        \"reason\": \"Worker link: This link has already ended.\"\n      }\n    ]\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "F12. End All of a Partner's Links",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/end-all-links",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "partners",
+                "{{partnerId}}",
+                "end-all-links"
+              ]
+            },
+            "description": "| Item | Value |\n|---|---|\n| Permission | `partner.manage_links` |\n| Code path | `AdminPartnerLinkController.endAll` → `PartnerLinkBulkService.endAll` |\n| Transaction | One short transaction per link |\n\n**What it does.** Ends every current company and worker link of the partner today.\n\n**Why it is needed.** The step before terminating a partner who has no successor: from today ATW keeps those shares.\n\n**Path parameters**\n\n| Name | Type | Meaning |\n|---|---|---|\n| `partnerId` | UUID | The partner's id. |\n\n**Request body (JSON)**\n\n| Field | Type | Required | Rules | Example |\n|---|---|---|---|---|\n| `reason` | string | yes | Not blank, max 500. Stored as `endReason`. | `Partner left ATW` |\n\n**How it works inside**\n\n1. Up-front checks (nothing written yet): the partner exists → else 404.\n2. Read the ids of the partner's current company links, then worker links (ordered by id).\n3. Each link is handled in **its own small transaction** (`TransactionTemplate`, REQUIRES_NEW) with exactly F3/F8 (or F4/F9) logic - a failure is recorded and the loop goes on; it never undoes the links already done.\n4. A link changed by someone else at the same moment is reported as \"another change to this link was saved at the same moment - run again to include it.\"\n5. Safe to run again: a second run finds no current links and returns zeros.\n\n**Database**\n\n| Table | What happens |\n|---|---|\n| `partner_company_link`, `partner_worker_link` | SELECT current ids; per link: lock + UPDATE |\n\n**Response (200)** - see the saved example *200 - OK*.\n\n- `data` is a `PartnerLinkBulkResultResponse` (no `toPartnerId`).\n\n**Errors**\n\n| When | HTTP | Code | Message |\n|---|---|---|---|\n| A field breaks its rule (see the table above) | 400 | `VALIDATION_ERROR` | Request validation failed (+ `fieldErrors`) |\n| Body missing, not JSON, or an unknown enum value / bad date format | 400 | `MALFORMED_REQUEST` | Request body is missing or malformed |\n| Unknown partner id | 404 | `RESOURCE_NOT_FOUND` | Partner not found |\n\nPlus the common errors of every endpoint: 401 `UNAUTHENTICATED` / `SESSION_REVOKED`, 403 `ACCESS_DENIED` / `MUST_CHANGE_PASSWORD`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/partners/{{partnerId}}/end-all-links",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "partners",
+                    "{{partnerId}}",
+                    "end-all-links"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Partner left ATW\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"partnerId\": \"f2dc42b1-1a03-4d3a-8a75-1ded90380aea\",\n    \"companyLinks\": 1,\n    \"workerLinks\": 1,\n    \"succeeded\": 2,\n    \"failures\": []\n  }\n}"
             }
           ],
           "event": [

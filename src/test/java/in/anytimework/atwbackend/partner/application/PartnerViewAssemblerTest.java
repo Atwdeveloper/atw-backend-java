@@ -2,6 +2,8 @@ package in.anytimework.atwbackend.partner.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.partner.domain.Partner;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerAddressRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetail;
 import in.anytimework.atwbackend.partner.domain.PartnerBankDetailRepository;
@@ -47,14 +49,16 @@ class PartnerViewAssemblerTest {
     private final PartnerAddressRepository addresses = mock(PartnerAddressRepository.class);
     private final PartnerRuleAssignmentRepository ruleAssignments = mock(PartnerRuleAssignmentRepository.class);
     private final PartnerCommissionRuleRepository rules = mock(PartnerCommissionRuleRepository.class);
+    private final PartnerCompanyLinkRepository companyLinks = mock(PartnerCompanyLinkRepository.class);
+    private final PartnerWorkerLinkRepository workerLinks = mock(PartnerWorkerLinkRepository.class);
     private final PermissionChecker permissionChecker = mock(PermissionChecker.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
 
     private Partner partner;
 
     private PartnerViewAssembler assembler() {
-        return new PartnerViewAssembler(kycs, bankDetails, addresses, ruleAssignments, rules, permissionChecker,
-                adminActorLookup, CLOCK);
+        return new PartnerViewAssembler(kycs, bankDetails, addresses, ruleAssignments, rules, companyLinks, workerLinks,
+                permissionChecker, adminActorLookup, CLOCK);
     }
 
     @BeforeEach
@@ -166,5 +170,16 @@ class PartnerViewAssemblerTest {
         assertThat(view.mobileVerifiedAt()).isNull();
         assertThat(view.kyc().aadhaarVerifiedByEkyc()).isFalse();
         assertThat(view.kyc().aadhaarEkycReference()).isNull();
+    }
+
+    @Test
+    void theDetailView_carriesTheCurrentLinkCounts() {
+        when(companyLinks.countByPartnerIdAndEffectiveToIsNull(PARTNER_ID)).thenReturn(3L);
+        when(workerLinks.countByPartnerIdAndEffectiveToIsNull(PARTNER_ID)).thenReturn(12L);
+
+        PartnerView view = assembler().toView(partner);
+
+        assertThat(view.currentCompanyLinks()).isEqualTo(3);
+        assertThat(view.currentWorkerLinks()).isEqualTo(12);
     }
 }

@@ -502,7 +502,7 @@ class PartnerIntakeServiceTest {
     private static PartnerView aPartnerView() {
         return new PartnerView(PARTNER_ID, "PRT0000001", "Ravi Patel", LocalDate.of(1990, 5, 15), PartnerGender.MALE,
                 "Ramesh Patel", MOBILE, true, NOW, "ravi@example.com", 4, PartnerStatus.PENDING_APPROVAL, null, null,
-                null, null, List.of(), null, NOW, NOW);
+                null, null, List.of(), null, 0, 0, NOW, NOW);
     }
 
     @Test

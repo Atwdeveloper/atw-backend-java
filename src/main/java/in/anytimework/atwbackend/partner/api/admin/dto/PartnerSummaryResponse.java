@@ -16,6 +16,8 @@ public record PartnerSummaryResponse(
         @Schema(example = "5", nullable = true) Integer workExperienceYears,
         @Schema(example = "PENDING_APPROVAL") PartnerStatus status,
         @Schema(example = "false") boolean kycVerified,
+        @Schema(description = "Companies the partner holds today.", example = "3") long currentCompanyLinks,
+        @Schema(description = "Workers the partner holds today.", example = "12") long currentWorkerLinks,
         Instant createdAt
 ) {
 }

@@ -15,6 +15,8 @@ public record PartnerSummaryView(
         Integer workExperienceYears,
         PartnerStatus status,
         boolean kycVerified,
+        long currentCompanyLinks,
+        long currentWorkerLinks,
         Instant createdAt
 ) {
 }

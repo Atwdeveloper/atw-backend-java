@@ -1,8 +1,14 @@
 # Partner Module - Developer Handover
 
-> **Status on 2026-12-28:** slices **S1, S2 and S2b are built and tested, but not committed** (branch `feature-amee`).
-> Nothing about partners is in `develop` yet. Read section 16 before opening a pull request: the migration numbers
-> must change first.
+> **Status on 2026-12-28:** slices **S1, S2, S2b and S3 are built and tested** on branch `feature-amee`.
+>
+> - S1–S2b are in a **local commit** (`94805da`).
+> - `develop` (up to V90) is merged in locally in merge commit `96e8f01`, and the partner migrations are renumbered
+>   to **V91–V94**.
+> - S3 is **not committed yet**: it waits for the user's OK.
+> - **Nothing is pushed**, and nothing about partners is in `develop` yet.
+>
+> Read section 16 before opening a pull request.
 
 This document explains the whole Partner module as it exists in the code today: what it is for, how it is built,
 which tables it uses, the rules it enforces, the decisions behind it, and what is left. It documents only what is
@@ -66,21 +72,21 @@ is Phase 2.
 
 | Slice | Content | Migration (today) | State |
 |---|---|---|---|
-| **S1** | Commission rules: create, rename, make default, activate/deactivate, list | `V81__partner_commission_rule.sql` | Built, tested, uncommitted |
-| **S2** | Partner core: manual registration, list/filters/export, profile, addresses, KYC, bank, status lifecycle, rule timeline, apply rule to all | `V82__partner.sql` | Built, tested, uncommitted |
-| **S2b** | Second way to add a partner: mobile SMS code + Aadhaar e-KYC, name and date of birth locked to UIDAI's data | `V83__partner_ekyc_intake.sql` | Built, tested, uncommitted |
-| S3 | Links: which partner holds which company, which partner sourced which worker | (planned V84, will be renumbered) | **Plan written, not approved, not started** |
+| **S1** | Commission rules: create, rename, make default, activate/deactivate, list | `V91__partner_commission_rule.sql` | Built, tested, committed locally |
+| **S2** | Partner core: manual registration, list/filters/export, profile, addresses, KYC, bank, status lifecycle, rule timeline, apply rule to all | `V92__partner.sql` | Built, tested, committed locally |
+| **S2b** | Second way to add a partner: mobile SMS code + Aadhaar e-KYC, name and date of birth locked to UIDAI's data | `V93__partner_ekyc_intake.sql` | Built, tested, committed locally |
+| **S3** | Links: which partner holds which company and which worker, from which date (onboard, transfer, end, transfer-all, end-all); link counts on the partner; terminate guard | `V94__partner_links.sql` | Built, tested (approved 2026-12-28) |
 | S4+ | Commission calculation, statements, payouts | - | Not started (Phase 2) |
 | S5 | Partner portal login (mobile + SMS OTP) and portal APIs | - | Not started |
 
-**31 admin endpoints** exist, in 5 controllers. There are no partner-portal endpoints yet: a partner cannot log in.
+**43 admin endpoints** exist, in 6 controllers. There are no partner-portal endpoints yet: a partner cannot log in.
 
 ---
 
 ## 3. Where the code lives
 
-Root package: `in.anytimework.atwbackend.partner` (about 6,100 lines in 108 files: 42 in `api`, 41 in
-`application`, 25 in `domain`). There is no `infrastructure` package: the module has no external adapter of its
+Root package: `in.anytimework.atwbackend.partner` (about 7,000 lines in 131 files: 49 in `api`, 48 in
+`application`, 34 in `domain`). There is no `infrastructure` package: the module has no external adapter of its
 own. It uses other modules' ports (section 4.5).
 
 ```
@@ -91,8 +97,9 @@ partner/
 │   ├── AdminPartnerIntakeController           /api/v1/admin/partners/intake              (5 endpoints)
 │   ├── AdminPartnerProfileController          /api/v1/admin/partners/{partnerId}/...     (6 endpoints)
 │   ├── AdminPartnerRuleAssignmentController   /api/v1/admin/partners/{partnerId}/commission-rules (3)
+│   ├── AdminPartnerLinkController             company & worker links (S3)                 (12 endpoints)
 │   ├── PartnerResponses                       View → Response mapping helpers (package-private)
-│   └── dto/                                   35 request/response records + PartnerFieldRules (shared regexes)
+│   └── dto/                                   41 request/response records + PartnerFieldRules (shared regexes)
 ├── application/                        Business logic
 │   ├── PartnerService                  register, edit, list, export
 │   ├── PartnerIntakeService            the e-KYC wizard (SMS code, Aadhaar OTP, register)
@@ -102,6 +109,9 @@ partner/
 │   ├── PartnerAddressService           PERMANENT / CURRENT addresses
 │   ├── PartnerCommissionRuleService    the rule catalog
 │   ├── PartnerRuleAssignmentService    rule timeline per partner, preview + apply to all
+│   ├── PartnerLinkService (abstract)   shared list / transfer / end for both link kinds (S3)
+│   ├── PartnerCompanyLinkService, PartnerWorkerLinkService   onboarding rules per kind
+│   ├── PartnerLinkBulkService          transfer-all / end-all, one transaction per link
 │   ├── PartnerFilterOptionsService     states/cities for the list filters
 │   ├── PartnerViewAssembler            builds the full partner view; the ONLY place masking happens
 │   ├── PartnerChecks                   shared find / lock / "not TERMINATED" / 18+ helpers
@@ -111,9 +121,10 @@ partner/
     ├── Partner, PartnerKyc, PartnerBankDetail, PartnerAddress, PartnerStatusHistory
     ├── PartnerCommissionRule, PartnerRuleAssignment
     ├── PartnerMobileOtp, PartnerAadhaarVerification          (e-KYC staging, S2b)
-    ├── 9 repositories, PartnerRuleCount (projection)
+    ├── PartnerLink (@MappedSuperclass), PartnerCompanyLink, PartnerWorkerLink   (S3)
+    ├── 11 repositories + generic PartnerLinkRepository<T>, PartnerRuleCount and PartnerLinkCount (projections)
     └── enums: PartnerStatus, PartnerGender, PartnerAddressType, PartnerBankVerificationMethod,
-               PartnerOtpPurpose, PartnerAadhaarVerificationStatus
+               PartnerOtpPurpose, PartnerAadhaarVerificationStatus, PartnerLinkOrigin, PartnerLinkEndType
 ```
 
 Partner-specific security helpers live in `shared/security` (next to the worker and company equivalents):
@@ -139,7 +150,7 @@ Partner-specific security helpers live in `shared/security` (next to the worker 
                                                 │
   domain      Entity + Repository   (Spring Data JPA; entities change state only through their own methods)
                                                 │
-                                        PostgreSQL (Flyway V81-V83)
+                                        PostgreSQL (Flyway V91-V94)
 ```
 
 **Rule of thumb:** controllers contain no business logic. Services decide. Entities protect their own state. The
@@ -190,10 +201,12 @@ POST /api/v1/admin/partners  { fullName, dateOfBirth, ..., aadhaarNumber, panNum
 | `AdminPartnerIntakeController` | `PartnerIntakeService` → `PartnerService.register` | `partner_mobile_otp`, `partner_aadhaar_verification` + everything registration writes |
 | `AdminPartnerProfileController` | `PartnerAddressService`, `PartnerKycService`, `PartnerBankDetailService` | `partner_address`, `partner_kyc`, `partner_bank_detail` |
 | `AdminPartnerRuleAssignmentController` | `PartnerRuleAssignmentService` | `partner_rule_assignment` |
+| `AdminPartnerLinkController` | `PartnerCompanyLinkService`, `PartnerWorkerLinkService`, `PartnerLinkBulkService` | `partner_company_link`, `partner_worker_link` |
 
 `PartnerViewAssembler` (used by `PartnerService`, `PartnerStatusService`, `PartnerKycService`,
 `PartnerBankDetailService`) only **reads** `partner_kyc`, `partner_bank_detail`, `partner_address`,
-`partner_rule_assignment`, `partner_commission_rule`.
+`partner_rule_assignment`, `partner_commission_rule`, and counts the current rows of the two link tables.
+`PartnerStatusService` also counts current links (terminate guard) and `PartnerService.list` counts them per page.
 
 ### 4.5 What the module uses from other modules
 
@@ -206,10 +219,16 @@ interfaces. `ModularityTests` (Spring Modulith) checks this on every test run.
 | `AadhaarKycPort` (`sendOtp`, `verifyOtp`), `AadhaarVerifiedDetails` | kyc | Aadhaar e-KYC (stub locally, Sandbox when configured) |
 | `NotificationService.sendSms` | notification | The intake SMS code |
 | `BankVerificationPort`, `BankVerificationResult` | worker | Penny-drop bank check (the port is owned by the worker module today) |
-| `AdminActorLookupService` | identity | Admin names for "verified by", "changed by", "assigned by" |
+| `AdminActorLookupService` | identity | Admin names for "verified by", "changed by", "assigned by", "linked by", "ended by" |
+| `CompanyLookupService` (`exists`, `isPendingVerification`, `getExisting`) | company | S3: may this company be onboarded? Its code and name in link responses |
+| `WorkerLookupService` (`exists`, `isOnboarding`, `contactDetail`, `getAll`) | worker | S3: may this worker be onboarded? Self-referral check; code and name in link responses |
 | `CurrentAdmin` | shared (`shared.security.jwt`) | Who is calling (id, email) |
 | `PermissionChecker` (`@authz`), `RateLimiter`, `HttpRequests`, `PiiMasking`, `PiiEncryptor` | shared | Permissions, rate limits, client IP, masking, encryption |
 | `ApiResponse`, `PageResponse`, `BulkActionResult`, exceptions, `BaseEntity`, `Specifications`, `SortValidation`, `DistinctColumnValues`, `ExcelWriter`, `ActorRef`, `Address`, `ActiveStatus` | shared | Common building blocks, reused rather than duplicated |
+
+`isPendingVerification` and `isOnboarding` were added for S3 (add-only; existing callers unchanged). The partner
+module may not read `worker.domain.WorkerStatus` itself: the worker module publishes only its `application` and
+`application.lookup` packages, and `ModularityTests` fails otherwise.
 
 Nothing outside `partner` depends on `partner` yet.
 
@@ -235,13 +254,14 @@ for an admin holding exactly the code `x`. `@authz.isSuperAdmin()` is true **onl
 
 | Permission code | Seeded by | Gives access to |
 |---|---|---|
-| `partner.view` | V81 | Every read: rules list/detail/preview, partner list/detail/filters/history, addresses, rule timeline |
-| `partner.create` | V82 | Manual registration + all 5 e-KYC intake endpoints |
-| `partner.edit` | V82 | Edit profile, set address, correct KYC numbers, set bank account |
-| `partner.verify` | V82 | Verify KYC, verify bank account |
-| `partner.manage_status` | V82 | Change status, bulk change status |
-| `partner.view_sensitive` | V82 | Full (unmasked) Aadhaar, PAN and account numbers in responses |
-| `partner.export` | V82 | Excel export |
+| `partner.view` | V91 | Every read: rules list/detail/preview, partner list/detail/filters/history, addresses, rule timeline, links and link histories |
+| `partner.create` | V92 | Manual registration + all 5 e-KYC intake endpoints |
+| `partner.edit` | V92 | Edit profile, set address, correct KYC numbers, set bank account |
+| `partner.verify` | V92 | Verify KYC, verify bank account |
+| `partner.manage_status` | V92 | Change status, bulk change status |
+| `partner.view_sensitive` | V92 | Full (unmasked) Aadhaar, PAN and account numbers in responses |
+| `partner.export` | V92 | Excel export |
+| `partner.manage_links` | V94 | Onboard, transfer and end company/worker links; transfer-all and end-all |
 | **Super Admin only** | - | Create / rename / make default / activate-deactivate a rule; apply a rule to all partners; schedule or cancel a partner's rule change |
 
 - The migrations **only create** the permission codes. They are granted to **no role**. A Super Admin can use
@@ -264,7 +284,7 @@ for an admin holding exactly the code `x`. `@authz.isSuperAdmin()` is true **onl
 
 ## 6. Database
 
-### 6.1 The nine tables
+### 6.1 The eleven tables
 
 ```
                       partner_commission_rule (S1)
@@ -278,17 +298,21 @@ for an admin holding exactly the code `x`. `@authz.isSuperAdmin()` is true **onl
         │    ◄──CASCADE── partner_address        (1 : 0..2, one per type) ──RESTRICT──► state, city (masterdata)
         │    ◄──CASCADE── partner_status_history (1 : many)
         │
-        └─── consumed_by_partner_id (CASCADE) ── partner_mobile_otp, partner_aadhaar_verification (S2b staging)
+        ├─── consumed_by_partner_id (CASCADE) ── partner_mobile_otp, partner_aadhaar_verification (S2b staging)
+        │
+        └──RESTRICT── partner_company_link ──RESTRICT──► company   (S3; previous_link_id → own table, RESTRICT)
+          RESTRICT── partner_worker_link  ──RESTRICT──► worker
 
  *_by_admin_id columns → admin_user (ON DELETE SET NULL; the email is also snapshotted in status history)
 ```
 
 Every table has a UUID primary key, `created_at`, `updated_at`, `created_by`, `updated_by` (auditing from
-`BaseEntity`) and `version` (optimistic locking). Rows are never deleted by the API.
+`BaseEntity`) and `version` (optimistic locking). Rows are never deleted by the API. The link tables use RESTRICT
+(not CASCADE): a partner, company or worker that has link history cannot be deleted from the database.
 
 ### 6.2 Table by table
 
-**`partner_commission_rule`** (V81). The plan catalog.
+**`partner_commission_rule`** (V91). The plan catalog.
 
 | Column | Type | Rule |
 |---|---|---|
@@ -299,18 +323,18 @@ Every table has a UUID primary key, `created_at`, `updated_at`, `created_by`, `u
 | `is_default` | BOOLEAN | Partial unique index `uq_partner_commission_rule_default` (only one TRUE); a default must be ACTIVE (CHECK) |
 | `status` | VARCHAR(20) | ACTIVE / INACTIVE |
 
-**`partner`** (V82 + V83). One row per person.
+**`partner`** (V92 + V93). One row per person.
 
 | Column | Type | Rule |
 |---|---|---|
 | `partner_code` | VARCHAR(20) | Unique; `PRT` + 7 digits from sequence `partner_code_seq` |
 | `full_name` | VARCHAR(150) | Required |
-| `date_of_birth` | DATE | Required (V83) |
-| `gender` | VARCHAR(10) | MALE / FEMALE / OTHER (V83) |
-| `father_name` | VARCHAR(150) | Optional (V83) |
+| `date_of_birth` | DATE | Required (V93) |
+| `gender` | VARCHAR(10) | MALE / FEMALE / OTHER (V93) |
+| `father_name` | VARCHAR(150) | Optional (V93) |
 | `mobile_number` | VARCHAR(20) | Unique among non-TERMINATED partners (`uq_partner_mobile_number_live`) |
-| `mobile_verified_at` | TIMESTAMPTZ | Set by the e-KYC way; cleared when the mobile changes (V83) |
-| `email` | VARCHAR(320) | Optional since V83; must be lowercase (CHECK); unique among non-TERMINATED (`uq_partner_email_live`) |
+| `mobile_verified_at` | TIMESTAMPTZ | Set by the e-KYC way; cleared when the mobile changes (V93) |
+| `email` | VARCHAR(320) | Optional since V93; must be lowercase (CHECK); unique among non-TERMINATED (`uq_partner_email_live`) |
 | `work_experience_years` | INT | 0-70, optional |
 | `status` | VARCHAR(30) | PENDING_APPROVAL / ACTIVE / SUSPENDED / REJECTED / TERMINATED |
 | `status_reason` | VARCHAR(500) | Reason of the latest change |
@@ -318,49 +342,60 @@ Every table has a UUID primary key, `created_at`, `updated_at`, `created_by`, `u
 
 Indexes: `idx_partner_status`, `idx_partner_created_at`, plus the two partial unique indexes.
 
-**`partner_kyc`** (V82 + V83). Exactly one per partner (created at registration).
+**`partner_kyc`** (V92 + V93). Exactly one per partner (created at registration).
 - `aadhaar_number`, `pan_number`: **ciphertext** (AES-256-GCM), VARCHAR(255).
 - `aadhaar_number_hash`, `pan_number_hash`: HMAC-SHA256 hex (64). **Unique across all partners**, TERMINATED
   included.
 - `verified_at`, `verified_by_admin_id`: the admin's KYC check.
-- `aadhaar_ekyc_verified_at`, `aadhaar_ekyc_reference`: the e-KYC mark (V83). CHECK: both set or both null.
+- `aadhaar_ekyc_verified_at`, `aadhaar_ekyc_reference`: the e-KYC mark (V93). CHECK: both set or both null.
 - Unique on `partner_id`.
 
-**`partner_bank_detail`** (V82). 0 or 1 per partner.
+**`partner_bank_detail`** (V92). 0 or 1 per partner.
 - `account_holder_name`, `bank_name` (150), `account_number` (**ciphertext**), `ifsc_code` (15).
 - `verification_method` (PENNY_DROP / PASSBOOK), `verification_ref`, `verified_at`, `verified_by_admin_id`.
   CHECK: method set exactly when `verified_at` is set.
 - `payout_hold_until` NOT NULL: set to now + 24 h on every real change.
 
-**`partner_address`** (V82). 0-2 per partner.
+**`partner_address`** (V92). 0-2 per partner.
 - `address_type` PERMANENT / CURRENT; UNIQUE (`partner_id`, `address_type`).
 - `line1` (required), `line2`, `state_id`, `city_id` (required, FK to masterdata, ON DELETE RESTRICT), `pincode`.
 - `latitude`, `longitude`, `formatted_address` exist (shared `Address` shape) but no API sets them yet.
 
-**`partner_status_history`** (V82). Append-only audit of status changes.
+**`partner_status_history`** (V92). Append-only audit of status changes.
 - `from_status` (NULL for the registration row), `to_status`, `reason`, `changed_by_admin_id`,
   `changed_by_admin_email` (snapshot, survives admin deletion).
 - Index (`partner_id`, `created_at` DESC).
 
-**`partner_rule_assignment`** (V82). The rule timeline.
+**`partner_rule_assignment`** (V92). The rule timeline.
 - `commission_rule_id` (FK RESTRICT: a used rule can never be deleted), `effective_from` DATE, `status`
   ACTIVE / INACTIVE, `reason`, `assigned_by_admin_id`, `cancelled_at`, `cancelled_by_admin_id`, `cancel_reason`.
 - CHECK: INACTIVE exactly when `cancelled_at` is set.
 - `uq_partner_rule_assignment_active_date`: one ACTIVE change per partner per date.
 - Indexes (`partner_id`, `effective_from` DESC) and on `commission_rule_id`.
 
-**`partner_mobile_otp`** (V83). Staging for the SMS code.
+**`partner_mobile_otp`** (V93). Staging for the SMS code.
 - `purpose` (only INTAKE today), `mobile_number`, `code_hash` (BCrypt, never the code), `expires_at`, `attempts`,
   `verified_at`, `consumed_at`, `consumed_by_partner_id`.
 - CHECKs: attempts ≥ 0; consumed only if verified; consumed time and partner set together.
 
-**`partner_aadhaar_verification`** (V83). Staging for the e-KYC check.
+**`partner_aadhaar_verification`** (V93). Staging for the e-KYC check.
 - `aadhaar_number` (ciphertext, **nullable**: wiped on failure or use), `aadhaar_number_hash`,
   `provider_reference_id`, `status` OTP_SENT / VERIFIED / FAILED, `expires_at`, `attempts`, `consent_given_at`
   NOT NULL, `consent_ip`, `verified_at`, `verified_full_name`, `verified_date_of_birth`, `consumed_at`,
   `consumed_by_partner_id`.
 - CHECKs: VERIFIED exactly when `verified_at` is set; consumed only if VERIFIED; consumed time and partner set
   together.
+
+**`partner_company_link`** and **`partner_worker_link`** (V94). Who holds which company / worker, from when.
+Same columns in both (subject column `company_id` or `worker_id`):
+- `partner_id`, subject id (both FK RESTRICT), `origin` ONBOARDING / TRANSFER, `previous_link_id` (self FK
+  RESTRICT), `effective_from` DATE NOT NULL, `effective_to` DATE (**exclusive**), `note` (500), `end_type`
+  TRANSFERRED / ENDED, `end_reason` (500), `ended_at`, `linked_by_admin_id`, `ended_by_admin_id` (SET NULL).
+- CHECKs: `previous_link_id` set exactly for TRANSFER; `effective_to >= effective_from`; the four closing columns
+  all empty (current) or all set (closed).
+- Partial unique indexes: one **current** link per subject (`WHERE effective_to IS NULL`); one **ONBOARDING** row per
+  subject ever; a link can be taken over once (`previous_link_id`).
+- Indexes: (`partner_id`) for current links, (`partner_id`, `effective_from` DESC), and the subject column.
 
 ### 6.3 Why some choices were made
 
@@ -372,6 +407,9 @@ Indexes: `idx_partner_status`, `idx_partner_created_at`, plus the two partial un
 | Aadhaar/PAN unique forever | One real person = one partner, even after termination |
 | Hash columns next to ciphertext | AES-GCM output is random each time, so a duplicate cannot be found by comparing ciphertexts. The HMAC hash makes the unique index possible without storing the number in clear |
 | Separate address table | Same pattern as workers; two typed addresses per partner; filterable by state/city |
+| Two link tables instead of one with a "type" column | Each gets a real foreign key to its own subject table and its own unique indexes |
+| Close + insert instead of updating `partner_id` | The history of who held what on which day is the input for commission; it must never be rewritten |
+| `effective_to` exclusive | A transfer on day D gives the old link `effective_to = D` and the new one `effective_from = D`: no day counted twice, no gap |
 | Staging tables for OTP / e-KYC | A proof can be created, verified and consumed exactly once, and survives between requests without server memory (stateless instances) |
 
 ---
@@ -429,6 +467,7 @@ Every rule below is enforced in code. The **source** column says who decided it.
 | Approval needs verified KYC (checked only on PENDING_APPROVAL → ACTIVE) | Design |
 | `approved_at` = first approval, never changes | Design |
 | TERMINATED is final: every write endpoint for that partner returns 422 | Design |
+| TERMINATED needs zero current company and worker links (transfer or end them first; bulk status reports it per partner) | User, approved S3 plan 2026-12-28 |
 | Every change writes a history row in the same transaction | Design |
 
 ### 7.4 KYC, bank and addresses
@@ -452,6 +491,21 @@ Every rule below is enforced in code. The **source** column says who decided it.
 | Only an UPCOMING change can be cancelled; cancelled rows are kept | Design |
 | "Apply to partners" covers everyone except TERMINATED; skips partners with a different change on that date; safe to re-run | User, 2026-12-23 |
 | New partners = make default; existing partners = apply to partners (two separate actions) | Design |
+
+### 7.6 Company and worker links (S3)
+
+| Rule | Source |
+|---|---|
+| Only an ACTIVE partner can onboard | S3 plan, approved 2026-12-28 |
+| Only a new subject: company still PENDING_VERIFICATION; worker still REGISTERED or KYC_PENDING | S3 plan, approved |
+| A subject is onboarded once in its life (even after its link ended) | S3 plan, approved |
+| A partner cannot onboard themselves as a worker: same mobile (last 10 digits), or same email when both have one | User, 2026-12-26 |
+| Transfer only to a different ACTIVE partner; close + new row in one transaction; returns the new link | S3 plan, approved |
+| End works whatever the holder's status | S3 plan, approved |
+| Every change takes effect today (India date); no back-dating | S3 plan, approved |
+| The link stays when a company/worker is later deleted or blacklisted | User, 2026-12-26 |
+| Transfer-all / end-all: one transaction per link, failures reported, safe to re-run | User, 2026-12-28 (extra) |
+| Partner detail and list show current link counts | User, 2026-12-28 (extra) |
 
 ---
 
@@ -490,8 +544,16 @@ then: D4 Verify KYC (PAN check) ─► B6 ACTIVE
 
 ### 8.5 Suspend, reinstate, terminate
 
-B6 (or B7 in bulk) with a reason. TERMINATED cannot be undone, and the partner becomes read-only. The mobile and
-email become free for a new partner, but the Aadhaar and PAN stay blocked.
+B6 (or B7 in bulk) with a reason. Terminating is refused while the partner still holds links: first run **F11
+Transfer All** (to a successor) or **F12 End All**. TERMINATED cannot be undone, and the partner becomes read-only.
+The mobile and email become free for a new partner, but the Aadhaar and PAN stay blocked.
+
+### 8.6 Onboard, transfer, end (S3)
+
+1. The partner is ACTIVE. A new company registers (PENDING_VERIFICATION) or a new worker signs up (REGISTERED).
+2. **F1** (company) or **F6** (worker) records the onboarding from today.
+3. Later: **F3** / **F8** transfer one link to another ACTIVE partner, or **F4** / **F9** end it.
+4. **F5** / **F10** show a company's or worker's whole history; **F2** / **F7** a partner's links.
 
 ---
 
@@ -527,6 +589,11 @@ email become free for a new partner, but the Aadhaar and PAN stay blocked.
 | Same SMS code verified twice at once | `@Version` + up to 5 retries; "already verified" counts as success |
 | Same e-KYC proof used by two registrations | Both proofs locked in a fixed order (SMS first, then Aadhaar) inside the registration transaction |
 | Partial registration | One transaction: partner, KYC, addresses, rule assignment, history and proof consumption all commit together or not at all |
+| Two admins onboard the same company/worker at once | Partial unique index on the ONBOARDING row; the insert is flushed inside the service so the loser gets a clean 409 |
+| Two admins transfer/end the same link at once | `SELECT ... FOR UPDATE` on the link: the second waits, then gets 422 "already ended" |
+| Onboard vs suspend/terminate of the same partner | Both lock the partner row, so they run one after the other |
+| Transfer: old row closed and new row inserted | Old row flushed first, so the "one current link" index never sees two current rows |
+| Transfer-all / end-all over hundreds of links | One short transaction per link (`REQUIRES_NEW`): short locks; a failure affects only that link |
 | Money values | `BigDecimal` / `NUMERIC` only, with explicit scale (`@Digits`) |
 
 ---
@@ -568,32 +635,44 @@ Full details are in the API reference ("Conventions"). The essentials:
 
 ## 13. Tests
 
-**16 test files, 195 test methods** under `src/test/java/.../partner` and `shared/security`:
+**20 test files, 233 test methods (237 test runs)** under `src/test/java/.../partner` and `shared/security`, plus
+the S3 additions in the company and worker lookup tests:
 
 | File | Type | Methods | Covers |
 |---|---|---|---|
-| `PartnerRequestValidationTest` | Unit | 17 | DTO validation and normalisation |
-| `PartnerServiceTest` | Unit (Mockito) | 22 | Register, edit, duplicates, 18+, list, export |
+| `PartnerRequestValidationTest` | Unit | 20 | DTO validation and normalisation; link requests; export `ids` cap |
+| `PartnerServiceTest` | Unit (Mockito) | 24 | Register, edit, duplicates, 18+, list (incl. link counts in one grouped query per page), export |
 | `PartnerIntakeServiceTest` | Unit | 37 | SMS code, Aadhaar OTP, attempts, expiry, consumption, gender/state mapping |
-| `PartnerStatusServiceTest` | Unit | 8 | Transitions, reasons, KYC gate, bulk |
+| `PartnerStatusServiceTest` | Unit | 12 | Transitions, reasons, KYC gate, bulk, terminate guard (single and bulk), history sort |
 | `PartnerKycServiceTest` | Unit | 10 | Number changes, verification reset |
 | `PartnerBankDetailServiceTest` | Unit | 11 | Upsert, hold, passbook, penny drop, name mismatch, concurrent edit |
 | `PartnerAddressServiceTest` | Unit | 5 | Address validation, upsert |
 | `PartnerCommissionRuleServiceTest` | Unit | 16 | Shares, names, default switching, deactivation |
 | `PartnerRuleAssignmentServiceTest` | Unit | 16 | Assign, cancel, states, preview, apply |
-| `PartnerViewAssemblerTest` | Unit | 7 | Masking, current rule, names |
+| `PartnerViewAssemblerTest` | Unit | 8 | Masking, current rule, names, link counts |
+| `PartnerCompanyLinkServiceTest` | Unit | 10 | S3: onboarding rules, transfer (close then insert), end, refusals, list filter/sort, deleted company |
+| `PartnerWorkerLinkServiceTest` | Unit | 6 (10 runs) | S3: worker gate, self-referral by mobile and email, 409 |
+| `PartnerLinkBulkServiceTest` | Unit | 3 | S3: one transaction per link, failures collected, up-front refusals |
 | `PartnerIdentityNumberHasherTest` | Unit | 4 | Normalisation, determinism |
 | `PartnerCommissionRuleIntegrationTest` | Integration (real PostgreSQL) | 6 | Default switching (also concurrent), DB CHECKs and unique indexes, case-insensitive names |
 | `PartnerIntegrationTest` | Integration | 13 | Ciphertext on disk + masking, registration, duplicates (service and DB), concurrent registration, lifecycle, TERMINATED read-only, DB CHECKs, addresses, penny drop + hold, rule timeline, apply = preview, filters, export without identity numbers |
 | `PartnerIntakeIntegrationTest` | Integration | 12 | Whole e-KYC flow + wiping, single-use proofs, racing registrations, retry after a refusal, 60-minute window, wrong-code counting, 3 wrong Aadhaar OTPs, duplicates refused before SMS/provider, partners without email, e-KYC mark removal, DB CHECKs |
-| `AdminPartnerAuthorizationIntegrationTest` | Integration (HTTP) | 7 | 403 per permission, `view_sensitive` unmasking, edit vs verify, Super-Admin-only rule changes, intake needs `partner.create` |
-| `AdminPartnerCommissionRuleAuthorizationIntegrationTest` | Integration (HTTP) | 4 | Super-Admin-only writes |
+| `PartnerLinkIntegrationTest` | Integration | 7 | S3: chain A→B→C, counts, worker gate and self-referral, V94 constraints with the service bypassed, two races (same company onboarded, same link transferred), terminate guard + end-all, transfer-all |
+| `AdminPartnerAuthorizationIntegrationTest` | Integration (security proxies) | 9 | 403 per permission, `view_sensitive` unmasking, edit vs verify, Super-Admin-only rule changes, intake needs `partner.create`, `view` vs `manage_links` on the link endpoints |
+| `AdminPartnerCommissionRuleAuthorizationIntegrationTest` | Integration | 4 | Super-Admin-only writes |
+| `CompanyLookupServiceImplTest` (+1), `WorkerLookupServiceImplTest` (+2, 7 runs) | Unit, other modules | | S3: `isPendingVerification`, `isOnboarding` for every status |
 
 (Parameterized tests run more cases than their method count.)
 
-**Last recorded runs: 2026-12-24.** Full suite: `Tests run: 3090, Failures: 0, Errors: 0, Skipped: 0`. Partner and
-related subset: `Tests run: 237, Failures: 0`. No partner source file has changed since that run (checked by file
-timestamps on 2026-12-28). **The tests were not re-run on 2026-12-28.** Re-run them before the pull request.
+**Last recorded runs: 2026-12-28**, after the develop merge and with S3:
+
+- Full suite: `Tests run: 4301, Failures: 0, Errors: 0, Skipped: 1`. The skip is the existing
+  `PayrollCorrectionIntegrationTest` (not partner).
+- Partner, lookup and `ModularityTests` subset: `Tests run: 283, Failures: 0, Errors: 0`.
+
+One earlier full run had a single failure in `WorkerSatelliteServicesIntegrationTest.notes_createThenList_mostRecentFirst`
+(worker module, two notes saved within the same instant). It passed in the next two runs, so it is a timing flake,
+not a partner problem.
 
 How to run (local test database, see section 14):
 
@@ -608,7 +687,8 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/atw_rahul_test REDIS_PORT
 1. PostgreSQL with database `atw_rahul`; Redis on 6380 (`docker compose up -d redis`; without Redis the app runs
    and rate limits are simply not enforced).
 2. Start: `DB_URL=jdbc:postgresql://localhost:5432/atw_rahul REDIS_PORT=6380 SERVER_PORT=8090 ATW_FACE_AUTH_PROVIDER=stub ./mvnw spring-boot:run`
-   (port 8090 because 8080 is busy on this machine). Flyway applies V81-V83 on start.
+   (port 8090 because 8080 is busy on this machine). Flyway applies develop's V81-V90 and the partner's V91-V94 on
+start.
 3. Swagger: `http://localhost:8090/swagger-ui.html`. Postman: import `ATW-Partner.postman_collection.json` and the
    `ATW-Local` environment, set `baseUrl` to `http://localhost:8090`.
 4. Log in as the local Super Admin (the local profile returns the login OTP as `testOtp`).
@@ -620,9 +700,9 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/atw_rahul_test REDIS_PORT
 
 ## 15. Changes outside the partner module
 
-All are **additions**, and existing callers behave as before (14 files, +157 / −7 lines; the 7 removed lines were
-replaced by updated versions: the Sandbox OTP request now passes the caller's reason, a reworded Javadoc in
-`PiiEncryptionConfig`, and two constructor calls in `StartupSecurityValidatorTest`).
+All are **additions**, and existing callers behave as before (24 files compared with `develop`: 18 from S1–S2b and
+6 from S3; the 7 removed lines were replaced by updated versions: the Sandbox OTP request now passes the caller's
+reason, a reworded Javadoc in `PiiEncryptionConfig`, and two constructor calls in `StartupSecurityValidatorTest`).
 
 | File | Change | Why |
 |---|---|---|
@@ -636,28 +716,33 @@ replaced by updated versions: the Sandbox OTP request now passes the caller's re
 | `masterdata/.../GeographyLookupService` (+Impl), `CityRepository` | + `cityBelongsToState` / `existsByIdAndStateId` | Address validation |
 | `application.properties` | + partner key line (env var, empty default) | Config |
 | `application-local.properties`, `src/test/resources/application-test.properties` | + a dev-only partner key | Local/test runs |
-| 3 existing test classes | + tests for the above | Coverage |
-| `postman/ATW-Local.postman_environment.json` | + 5 partner variables | Postman |
+| `company/application/lookup/CompanyLookupService` (+Impl) | + `isPendingVerification(id)` (S3) | Onboarding gate without reading company internals |
+| `worker/application/lookup/WorkerLookupService` (+Impl) | + `isOnboarding(id)` (S3) | Onboarding gate; the partner module may not read `WorkerStatus` |
+| 5 existing test classes | + tests for the above | Coverage |
+| `postman/ATW-Local.postman_environment.json` | + 8 partner variables (3 of them for S3: `toPartnerId`, `partnerCompanyLinkId`, `partnerWorkerLinkId`) | Postman |
 
 ---
 
 ## 16. Before the pull request
 
-> **High priority.** `develop` now contains Rahul's migrations **V81-V85** (payroll). The partner migrations use
-> the same numbers (V81-V83). Merging as is would break Flyway.
+**Done on 2026-12-28 (user approved: "local commit, then merge"; "partner-only reset"):**
 
-Checklist (the user decided on 2026-12-26 to do the sync later, right before the PR):
+1. S1–S2b committed locally (`94805da`), then `origin/develop` (up to V90) merged in (merge commit `96e8f01`, which
+   also holds the renumbering). There were no conflicts; three files auto-merged: the Postman environment,
+   `application.properties`, `application-test.properties`.
+2. Partner migrations renumbered to the next free numbers, keeping their order: V91 rules, V92 partner, V93 e-KYC
+   intake, V94 links (S3). Every reference in code, tests and docs was updated.
+3. Local databases `atw_rahul` and `atw_rahul_test`: only the partner objects and their three Flyway rows were
+   removed (one transaction each). Flyway then applies V81-V94 in order on the next start.
 
-1. `git pull` `develop` into `feature-amee` and resolve the overlapping files (expected: `application.properties`,
-   `application-local.properties`, `application-test.properties`).
-2. Rename the partner migrations to the next free numbers after `develop`'s highest, keeping their order (rules →
-   partner → e-KYC intake). Update any doc that names them.
-3. Local databases `atw_rahul` and `atw_rahul_test` already recorded V81-V83 as the *partner* scripts. Reset only the
-   partner objects and their Flyway history rows. This needs the user's approval and is never done on a shared DB.
-4. Run the full test suite, including `ModularityTests`.
-5. Ask Rahul to add `PARTNER_PII_ENCRYPTION_KEY` to the Azure dev environment **before** merging.
-6. Regenerate or review the Postman collection and the docs if anything changed.
-7. Commit and push to `feature-amee` only when the user says so, then open a PR `feature-amee` → `develop`.
+**Still to do, in this order:**
+
+1. Right before the PR, `git fetch` again: if `develop` has gained V91 or later, renumber the partner migrations
+   again (never on a database where they are already applied in a shared environment).
+2. Run the full test suite, including `ModularityTests`.
+3. Ask Rahul to add `PARTNER_PII_ENCRYPTION_KEY` to the Azure dev environment **before** merging (the app refuses
+   to start outside local/test without it).
+4. Push `feature-amee` and open a PR `feature-amee` → `develop`, **only when the user says so**.
 
 ---
 
@@ -679,7 +764,10 @@ Checklist (the user decided on 2026-12-26 to do the sync later, right before the
 | 2026-12-24 | e-KYC: no photo (show the name instead); lock name and DOB; admin still checks PAN; email optional | User |
 | 2026-12-24 | Minimum age 18 | Developer |
 | 2026-12-24 | Migrations renumbered once to V81-V83 after a develop collision | User |
-| 2026-12-26 | For S3 (not built): sync develop before the PR; self-referral = mobile or email match; link stays when a company/worker leaves; e-KYC staging cleanup job later | User |
+| 2026-12-26 | For S3: sync develop before the PR; self-referral = mobile or email match; link stays when a company/worker leaves; e-KYC staging cleanup job later | User |
+| 2026-12-28 | S3 plan approved, plus: end-all-links API, link counts on the partner, cap export ids at 500, allow-list the status-history sort | User |
+| 2026-12-28 | Local commit, then merge `develop`; migrations renumbered again to V91-V94; partner-only reset of both local databases | User |
+| 2026-12-28 | `WorkerLookupService.isOnboarding` / `CompanyLookupService.isPendingVerification` added (add-only) so the partner module never reads another module's internals | Developer (required by `ModularityTests`) |
 
 ---
 
@@ -690,11 +778,11 @@ risks, limits and follow-ups.
 
 | # | Severity | Finding | Suggested action |
 |---|---|---|---|
-| 1 | **High** (process) | Partner migrations V81-V83 collide with `develop`'s V81-V85 | Section 16, steps 1-3, before the PR |
+| 1 | ~~High~~ **Resolved 2026-12-28** | Partner migrations collided with `develop` | Renumbered to V91-V94 after merging `develop` (section 16); re-check before the PR |
 | 2 | **High** (deploy) | Azure will not start without `PARTNER_PII_ENCRYPTION_KEY` | Rahul adds it before merge |
 | 3 | Medium | Abandoned e-KYC staging rows (sent but never used) keep the encrypted Aadhaar, and verified rows keep the verified name/DOB, indefinitely | Cleanup job (decided "later") |
-| 4 | Low | `GET /partners/{id}/status-history` passes `sort` to the database without an allow-list (the company module does the same); an unknown property is not turned into a clean 400 | Add `SortValidation` like the other lists |
-| 5 | Low | Export by `ids` has no size limit and `findAllById(ids)` is one `IN (...)` query | Cap `ids` (e.g. 500, like bulk status) or chunk |
+| 4 | ~~Low~~ **Fixed 2026-12-28** | `GET /partners/{id}/status-history` passed `sort` to the database without an allow-list | `SortValidation`: only `createdAt` (else 400) |
+| 5 | ~~Low~~ **Fixed 2026-12-28** | Export by `ids` had no size limit | `@Size(max = 500)` + `@Valid` (else 400) |
 | 6 | Low | A provider timeout during Aadhaar verify counts as one of the 3 attempts | Accept, or skip the count for timeouts |
 | 7 | Low | Rate limits fail open when Redis is down (shared `RateLimiter` design); the database attempt limits still apply | Known, shared behaviour |
 | 8 | Info | After 5 wrong SMS codes even the correct code is refused (send a new one) | By design |
@@ -715,14 +803,14 @@ state/city names.
 
 | Item | State |
 |---|---|
-| S3: partner ↔ company and partner ↔ worker links | Detailed plan presented 2026-12-26, **awaiting approval** (plus two open suggestions: end all links on termination; link counts on the partner) |
-| Develop sync + migration renumbering + partner-only local DB reset | Before the PR (section 16) |
+| S3: partner ↔ company and partner ↔ worker links | **Built and tested 2026-12-28** (with end-all, link counts) |
+| Re-check migration numbers against `develop` | Right before the PR (section 16) |
 | Key Vault key for Azure | Before the merge |
 | Commit / PR | Only when the user asks |
 | e-KYC staging cleanup job | Decided "later" |
 | Commission calculation, statements, payouts (Phase 2) | Not started; rules come from the business, not invented |
 | Partner portal login (mobile + SMS OTP) and portal APIs (S5) | Not started |
-| Findings 4-6 | Small follow-ups, not started |
+| Finding 6 | Small follow-up, left as is (user, 2026-12-28) |
 | Delete `hs_err_pid*.log` / `replay_pid*.log` crash files in the project root | Waiting for the user's OK |
 
 ---
@@ -731,11 +819,12 @@ state/city names.
 
 | You want to... | Do this |
 |---|---|
-| Add a field to the partner | New Flyway migration (never edit V81-V83 once shared) → entity field + method → command/DTO → view → response → tests. Add the field to `PartnerViewAssembler` if it is sensitive (masking) |
+| Add a field to the partner | New Flyway migration (never edit V91-V94 once shared) → entity field + method → command/DTO → view → response → tests. Add the field to `PartnerViewAssembler` if it is sensitive (masking) |
 | Add an endpoint | Controller method with `@PreAuthorize` + `@Valid` DTO → service method with `@Transactional` → use `PartnerChecks.lockEditable` for writes |
 | Use another Aadhaar / bank / SMS provider | Implement the port in its owning module (`kyc` `AadhaarKycPort`, `worker` `BankVerificationPort`, `notification` `SmsSender`) and switch with the provider property. The partner module needs no change |
 | Send partners email | The partner module sends no email today. Email goes through `NotificationService.send(SendEmailCommand)`. The provider is chosen with `atw.mail.provider` (`log`, `smtp`, `azure`). A new mail vendor = a new `EmailSender` implementation in `notification/infrastructure` with `@ConditionalOnProperty(name = "atw.mail.provider", havingValue = "...")`, plus its credentials as environment variables (never in properties files in git) |
 | Read "the partner's rule on date D" (commission later) | Latest `partner_rule_assignment` row with `status = 'ACTIVE'` and `effective_from <= D` (same logic as `PartnerRuleAssignmentRepository.countPartnersByRuleOn` / the current-rule lookup) |
+| Read "who held company X on date D" (commission later) | The `partner_company_link` row with `company_id = X`, `effective_from <= D` and (`effective_to` IS NULL or `effective_to > D`) - at most one row matches |
 | Give staff access | Create a role with the needed `partner.*` codes through the RBAC admin APIs; never grant in a migration without approval |
 
 ---
@@ -756,4 +845,6 @@ state/city names.
 | HMAC hash | A keyed fingerprint of a number: the same number gives the same hash, but the number cannot be recovered from it |
 | `FOR UPDATE` lock | A database row lock held until the transaction ends, so two edits of one partner happen one after the other |
 | `@Version` | A counter on each row; if it changed since you read the row, your save fails (409) instead of overwriting |
+| Link (S3) | "From date D1 (to D2), partner P holds company/worker S" - one row of a subject's history |
+| Onboarding / transfer | The first link of a subject / a link that took over from another (`previous_link_id`) |
 | IST / India date | Asia/Kolkata calendar date used for "today", "tomorrow" and age |

@@ -5,6 +5,8 @@ import in.anytimework.atwbackend.partner.domain.Partner;
 import in.anytimework.atwbackend.partner.domain.PartnerKyc;
 import in.anytimework.atwbackend.partner.domain.PartnerKycRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerCompanyLinkRepository;
+import in.anytimework.atwbackend.partner.domain.PartnerWorkerLinkRepository;
 import in.anytimework.atwbackend.partner.domain.PartnerStatus;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistory;
 import in.anytimework.atwbackend.partner.domain.PartnerStatusHistoryRepository;
@@ -21,6 +23,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,6 +45,8 @@ class PartnerStatusServiceTest {
     private final PartnerRepository partners = mock(PartnerRepository.class);
     private final PartnerKycRepository kycs = mock(PartnerKycRepository.class);
     private final PartnerStatusHistoryRepository statusHistory = mock(PartnerStatusHistoryRepository.class);
+    private final PartnerCompanyLinkRepository companyLinks = mock(PartnerCompanyLinkRepository.class);
+    private final PartnerWorkerLinkRepository workerLinks = mock(PartnerWorkerLinkRepository.class);
     private final PartnerViewAssembler views = mock(PartnerViewAssembler.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
@@ -49,7 +54,8 @@ class PartnerStatusServiceTest {
     private PartnerStatusService service(Clock clock) {
         when(currentAdmin.id()).thenReturn(Optional.empty());
         when(currentAdmin.email()).thenReturn(Optional.empty());
-        return new PartnerStatusService(partners, kycs, statusHistory, views, currentAdmin, adminActorLookup, clock);
+        return new PartnerStatusService(partners, kycs, statusHistory, companyLinks, workerLinks, views, currentAdmin,
+                adminActorLookup, clock);
     }
 
     private PartnerStatusService service() {
@@ -202,5 +208,60 @@ class PartnerStatusServiceTest {
         for (UUID id : sorted) {
             lockOrder.verify(partners).findByIdForUpdate(id);
         }
+    }
+
+    @Test
+    void terminate_whileThePartnerStillHoldsLinks_isRefused_namingBothCounts_andNothingChanges() {
+        Partner partner = partnerIn(PartnerStatus.ACTIVE);
+        when(companyLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId())).thenReturn(1L);
+        when(workerLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId())).thenReturn(3L);
+
+        assertThatThrownBy(() -> service().updateStatus(partner.getId(), PartnerStatus.TERMINATED, "Left ATW"))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("Transfer or end this partner's 1 current company link and 3 worker links before terminating.");
+        assertThat(partner.getStatus()).isEqualTo(PartnerStatus.ACTIVE);
+        verify(statusHistory, never()).save(any());
+    }
+
+    @Test
+    void terminate_afterEveryLinkWasClosed_works_andOtherStatusesNeverCountLinks() {
+        Partner partner = partnerIn(PartnerStatus.ACTIVE);
+        when(companyLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId())).thenReturn(0L);
+        when(workerLinks.countByPartnerIdAndEffectiveToIsNull(partner.getId())).thenReturn(0L);
+
+        service().updateStatus(partner.getId(), PartnerStatus.SUSPENDED, "Audit");
+        verify(companyLinks, never()).countByPartnerIdAndEffectiveToIsNull(any());
+
+        service().updateStatus(partner.getId(), PartnerStatus.TERMINATED, "Left ATW");
+        assertThat(partner.getStatus()).isEqualTo(PartnerStatus.TERMINATED);
+    }
+
+    @Test
+    void bulkTerminate_skipsOnlyThePartnersThatStillHoldLinks() {
+        Partner withLinks = partnerIn(PartnerStatus.ACTIVE);
+        Partner withoutLinks = partnerIn(PartnerStatus.ACTIVE);
+        when(companyLinks.countByPartnerIdAndEffectiveToIsNull(withLinks.getId())).thenReturn(2L);
+
+        BulkActionResult result = service().bulkUpdateStatus(Set.of(withLinks.getId(), withoutLinks.getId()),
+                PartnerStatus.TERMINATED, "Closing the region");
+
+        assertThat(result.successCount()).isEqualTo(1);
+        assertThat(result.failures()).singleElement().satisfies(f -> {
+            assertThat(f.id()).isEqualTo(withLinks.getId());
+            assertThat(f.reason()).isEqualTo(
+                    "Transfer or end this partner's 2 current company links and 0 worker links before terminating.");
+        });
+        assertThat(withoutLinks.getStatus()).isEqualTo(PartnerStatus.TERMINATED);
+        assertThat(withLinks.getStatus()).isEqualTo(PartnerStatus.ACTIVE);
+    }
+
+    @Test
+    void statusHistory_canBeSortedOnlyByCreatedAt() {
+        assertThatThrownBy(() -> service().listStatusHistory(UUID.randomUUID(),
+                org.springframework.data.domain.PageRequest.of(0, 20,
+                        org.springframework.data.domain.Sort.by("toStatus"))))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("Cannot sort by 'toStatus'. Allowed fields: createdAt");
+        verify(partners, never()).existsById(any());
     }
 }

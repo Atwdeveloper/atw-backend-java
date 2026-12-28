@@ -211,4 +211,34 @@ class PartnerRequestValidationTest {
         assertThat(invalidFields(new BulkUpdatePartnerStatusRequest(tooMany,
                 in.anytimework.atwbackend.partner.domain.PartnerStatus.SUSPENDED, "x"))).containsExactly("ids");
     }
+
+    @Test
+    void export_moreThan500Ids_isRejected_butNoIdsMeansUseTheFilters() {
+        Set<UUID> tooMany = java.util.stream.Stream.generate(UUID::randomUUID).limit(501).collect(Collectors.toSet());
+        Set<UUID> max = java.util.stream.Stream.generate(UUID::randomUUID).limit(500).collect(Collectors.toSet());
+
+        assertThat(invalidFields(new PartnerExportRequest(tooMany, null, null, null, null, null, null, null)))
+                .containsExactly("ids");
+        assertThat(invalidFields(new PartnerExportRequest(max, null, null, null, null, null, null, null))).isEmpty();
+        assertThat(invalidFields(new PartnerExportRequest(null, null, null, null, null, null, null, null))).isEmpty();
+    }
+
+    @Test
+    void links_onboardNeedsTheSubject_noteIsOptionalUpTo500() {
+        assertThat(invalidFields(new OnboardPartnerCompanyRequest(UUID.randomUUID(), null))).isEmpty();
+        assertThat(invalidFields(new OnboardPartnerCompanyRequest(null, "x".repeat(501))))
+                .containsExactlyInAnyOrder("companyId", "note");
+        assertThat(invalidFields(new OnboardPartnerWorkerRequest(UUID.randomUUID(), "Referred"))).isEmpty();
+        assertThat(invalidFields(new OnboardPartnerWorkerRequest(null, null))).containsExactly("workerId");
+    }
+
+    @Test
+    void links_transferAndEnd_needAReason() {
+        assertThat(invalidFields(new TransferPartnerLinkRequest(UUID.randomUUID(), "Leaving"))).isEmpty();
+        assertThat(invalidFields(new TransferPartnerLinkRequest(null, "  ")))
+                .containsExactlyInAnyOrder("toPartnerId", "reason");
+        assertThat(invalidFields(new EndPartnerLinkRequest("Left ATW"))).isEmpty();
+        assertThat(invalidFields(new EndPartnerLinkRequest(null))).containsExactly("reason");
+        assertThat(invalidFields(new EndPartnerLinkRequest("x".repeat(501)))).containsExactly("reason");
+    }
 }

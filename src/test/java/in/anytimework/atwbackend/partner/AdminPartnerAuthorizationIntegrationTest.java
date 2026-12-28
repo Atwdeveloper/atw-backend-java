@@ -1,5 +1,10 @@
 package in.anytimework.atwbackend.partner;
 
+import in.anytimework.atwbackend.partner.api.admin.AdminPartnerLinkController;
+import in.anytimework.atwbackend.partner.api.admin.dto.EndPartnerLinkRequest;
+import in.anytimework.atwbackend.partner.api.admin.dto.OnboardPartnerCompanyRequest;
+import in.anytimework.atwbackend.partner.api.admin.dto.OnboardPartnerWorkerRequest;
+import in.anytimework.atwbackend.partner.api.admin.dto.TransferPartnerLinkRequest;
 import in.anytimework.atwbackend.identity.api.role.dto.AdminRoleResponse;
 import in.anytimework.atwbackend.identity.api.role.dto.CreateAdminRoleRequest;
 import in.anytimework.atwbackend.identity.api.staff.dto.AdminStaffResponse;
@@ -80,7 +85,8 @@ class AdminPartnerAuthorizationIntegrationTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String[] ALL_PARTNER_PERMISSIONS = {"partner.view", "partner.create", "partner.edit",
-            "partner.verify", "partner.manage_status", "partner.view_sensitive", "partner.export"};
+            "partner.verify", "partner.manage_status", "partner.view_sensitive", "partner.export",
+            "partner.manage_links"};
 
     @Autowired
     private AdminPartnerController partnerController;
@@ -90,6 +96,8 @@ class AdminPartnerAuthorizationIntegrationTest {
     private AdminPartnerIntakeController intakeController;
     @Autowired
     private AdminPartnerRuleAssignmentController assignmentController;
+    @Autowired
+    private AdminPartnerLinkController linkController;
     @Autowired
     private AdminPartnerCommissionRuleController ruleController;
     @Autowired
@@ -361,6 +369,60 @@ class AdminPartnerAuthorizationIntegrationTest {
             assertThatThrownBy(() -> intakeController.verifyAadhaarOtp(new VerifyPartnerAadhaarOtpRequest(placeholder,
                     "123456"))).isInstanceOf(ValidationException.class);
             assertThatThrownBy(() -> intakeController.register(register)).isInstanceOf(BusinessRuleException.class);
+        });
+    }
+
+    // ---- Slice 3: company and worker links -------------------------------------------------------------
+
+    @Test
+    void links_viewerCanReadThem_butOnlyManageLinksCanChangeThem() {
+        UUID viewer = createStaffWithPermissions("partner.view");
+        UUID placeholder = UUID.randomUUID();
+        PageRequest page = PageRequest.of(0, 20);
+        actingAs(viewer, () -> {
+            assertThatThrownBy(() -> linkController.listCompanyLinks(placeholder, null, page))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            assertThatThrownBy(() -> linkController.listWorkerLinks(placeholder, true, page))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            assertThat(linkController.companyHistory(placeholder).data()).isEmpty();
+            assertThat(linkController.workerHistory(placeholder).data()).isEmpty();
+
+            assertThatThrownBy(() -> linkController.onboardCompany(placeholder,
+                    new OnboardPartnerCompanyRequest(placeholder, null))).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.onboardWorker(placeholder,
+                    new OnboardPartnerWorkerRequest(placeholder, null))).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.transferCompanyLink(placeholder,
+                    new TransferPartnerLinkRequest(placeholder, "x"))).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.transferWorkerLink(placeholder,
+                    new TransferPartnerLinkRequest(placeholder, "x"))).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.endCompanyLink(placeholder, new EndPartnerLinkRequest("x")))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.endWorkerLink(placeholder, new EndPartnerLinkRequest("x")))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.transferAll(placeholder,
+                    new TransferPartnerLinkRequest(placeholder, "x"))).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.endAll(placeholder, new EndPartnerLinkRequest("x")))
+                    .isInstanceOf(AccessDeniedException.class);
+        });
+    }
+
+    @Test
+    void links_manageLinksAloneReachesTheService_butCannotRead() {
+        UUID manager = createStaffWithPermissions("partner.manage_links");
+        UUID placeholder = UUID.randomUUID();
+        actingAs(manager, () -> {
+            // Past @PreAuthorize: the service answers "not found" for the placeholder ids.
+            assertThatThrownBy(() -> linkController.onboardCompany(placeholder,
+                    new OnboardPartnerCompanyRequest(placeholder, null))).isInstanceOf(ResourceNotFoundException.class);
+            assertThatThrownBy(() -> linkController.endWorkerLink(placeholder, new EndPartnerLinkRequest("x")))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            assertThatThrownBy(() -> linkController.endAll(placeholder, new EndPartnerLinkRequest("x")))
+                    .isInstanceOf(ResourceNotFoundException.class);
+
+            assertThatThrownBy(() -> linkController.listCompanyLinks(placeholder, null, PageRequest.of(0, 20)))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(() -> linkController.companyHistory(placeholder))
+                    .isInstanceOf(AccessDeniedException.class);
         });
     }
 }
