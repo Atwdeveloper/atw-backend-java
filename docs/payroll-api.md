@@ -52,7 +52,7 @@ since 29 Dec 2026, revision 0000093). **Step 2c (30 Dec 2026)** rounds each work
 month end (plan rule P): every earnings row to the paisa so the rows add up to the gross, every statutory row by its own
 rule (all "to the paisa" for now), and the net up to the next rupee, shown as its own Round off line; "Close fully"
 freezes those figures and posts one `ROUNDING` credit per worker so the month's credits add up to the net, which ATW
-pays (§3, §5, §6.4, §6.5; `V98`; built and tested 30 Dec 2026). Read the "Changes in step 2c", "Changes in step 2f",
+pays (§3, §5, §6.4, §6.5; `V98`; built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096). Read the "Changes in step 2c", "Changes in step 2f",
 "Changes in the deduction fix",
 "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
@@ -67,7 +67,8 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; step 2d is
   built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087; step 2e, migrations
   `V89` and `V90`, is on Azure dev since 27 Dec 2026, revision 0000089; the deduction fix, migration `V96`, since 29
-  Dec 2026, revision 0000093; step 2f, migration `V97`, since 30 Dec 2026, revision 0000094).
+  Dec 2026, revision 0000093; step 2f, migration `V97`, since 30 Dec 2026, revision 0000094; step 2c, migration
+  `V98`, since 30 Dec 2026, revision 0000096).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -80,7 +81,7 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > ## Changes in step 2c (30 Dec 2026)
 >
 > Month-end rounding, all of plan rule P (plan `docs/payroll-redesign-plan.md` §18 AZ; migration `V98`). **Built and
-> tested 30 Dec 2026.** No endpoint was added, removed or renamed, and no request body changed. Responses only gain
+> tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096.** No endpoint was added, removed or renamed, and no request body changed. Responses only gain
 > fields; the amounts of the month totals change (they are rounded by rule P now).
 >
 > 1. **The figures of a worker's month at a company** (AZ-10): each earnings row (component and destination, or the
