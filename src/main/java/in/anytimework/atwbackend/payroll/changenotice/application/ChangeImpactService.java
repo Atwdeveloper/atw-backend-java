@@ -43,6 +43,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 
 /**
  * Who and what a payroll change touches (payroll redesign step 2d, owner decisions Q1 and Q4 of 26 Dec 2026; step 2e
@@ -96,6 +97,9 @@ public class ChangeImpactService {
     static final String MINIMUM_WAGE_SCOPE = "Running vacancies whose designation is in this skill category, at a"
             + " company address in this state";
     /** The scope of a pay terms change of running vacancies (payroll redesign step 2e). */
+    static final String FESTIVAL_SCOPE = "The company's published vacancies that run on the festival's date and that"
+            + " it covers.";
+
     static final String PAY_CHANGE_SCOPE = "The running vacancies whose pay terms this change moves or whose lock it"
             + " breaks";
 
@@ -265,6 +269,21 @@ public class ChangeImpactService {
             return new AffectedVacancies(date, PAY_CHANGE_SCOPE, List.of());
         }
         return new AffectedVacancies(date, PAY_CHANGE_SCOPE, runningVacancies.findRunning(vacancyIds, date));
+    }
+
+    /**
+     * The running vacancies a company festival covers on its date (step 2f): the company's PUBLISHED vacancies that run
+     * on that date and that {@code covers} accepts (by vacancy id and work site). Its notice goes to that company even
+     * when none is listed.
+     */
+    public AffectedVacancies festival(UUID companyId, LocalDate date, BiPredicate<UUID, UUID> covers) {
+        Objects.requireNonNull(companyId, "companyId");
+        Objects.requireNonNull(date, "date");
+        Objects.requireNonNull(covers, "covers");
+        return new AffectedVacancies(date, FESTIVAL_SCOPE, runningVacancies.findPublishedRunningOfCompany(companyId, date)
+                .stream()
+                .filter(v -> !v.startDate().isAfter(date) && covers.test(v.vacancyId(), v.companyAddressId()))
+                .toList());
     }
 
     // ============================================================================================= previews

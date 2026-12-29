@@ -17,8 +17,8 @@ import in.anytimework.atwbackend.payroll.engine.CreditKind;
  *   <li>{@link #OVERTIME} - approved overtime on a worked day (an Extra Pay credit).</li>
  *   <li>{@link #WEEK_OFF_WORK} - the extra pay for working on a week-off (an Extra Pay credit, on top of the day's own
  *       credit).</li>
- *   <li>{@link #FESTIVAL_WORK} - the extra pay for working on a festival; not produced until the festival calendar
- *       exists (Phase 2).</li>
+ *   <li>{@link #FESTIVAL_WORK} - the extra pay for working on a festival, at the festival's own multiplier
+ *       (step 2f, plan §18 AY-3; an Extra Pay credit, on top of the day's own credit).</li>
  *   <li>{@link #CORRECTION} - the change an approved correction of a credited day makes to one of the day's original
  *       credits (step 2a, plan §18 AS): positive or negative, linked to the credit it corrects and to its
  *       {@link PayrollCorrection} header, made only by {@link PayrollCredit#correction}. It is paid in the original's

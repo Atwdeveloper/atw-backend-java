@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateSummary;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
@@ -15,6 +16,8 @@ import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader
 import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader.PreparedLaw;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayStructureSettingsReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayStructureSettingsReader.EngineSettings;
+import in.anytimework.atwbackend.payroll.paystructure.PayStructureSeedSpecs;
+import in.anytimework.atwbackend.payroll.paystructure.domain.ComponentKind;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
@@ -93,8 +96,9 @@ class CreditRulesLoaderTest {
     private final WorkerLookupService workers = mock(WorkerLookupService.class);
     private final StatutoryEligibilityService eligibility = mock(StatutoryEligibilityService.class);
     private final JsonMapper json = new JsonMapper();
+    private final FestivalLookup festivals = mock(FestivalLookup.class);
     private final CreditRulesLoader loader = new CreditRulesLoader(payRules, engineSettings, settings, workers,
-            eligibility, json);
+            eligibility, json, festivals);
 
     private final StatutoryEligibilityService.Result decided = new StatutoryEligibilityService.Result(Set.of(),
             List.of(new StatutoryEligibilityService.Decision(ESIC, "ESIC", LocalDate.of(2026, 10, 1),
@@ -242,6 +246,70 @@ class CreditRulesLoaderTest {
         assertThat(rules.input(CreditKind.WEEK_OFF_WORK, Map.of()).credit().share())
                 .isEqualByComparingTo(DAY_SHIFT.share(300));
         assertThat(rules.input(CreditKind.OVERTIME, Map.of()).credit().share()).isEqualTo(BigDecimal.ONE);
+    }
+
+    // ---- festivals (step 2f) -------------------------------------------------------------------------------------
+
+    private static final UUID FESTIVAL = id("festival");
+
+    /** A festival worked from {@code checkIn} to 18:00 on {@link #DATE}: its Festival Work is payable. */
+    private static PayrollIngestionRequest.Day festivalWorked(LocalTime checkIn, int minutesInShift) {
+        return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, false, ATTENDANCE,
+                DATE.atTime(checkIn).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), null, null, minutesInShift,
+                false, FESTIVAL, true);
+    }
+
+    private void festivalOnTheDate(UUID festivalId, String multiplier) {
+        when(festivals.festivals(COMPANY, VACANCY, ADDRESS, DATE, DATE)).thenReturn(Map.of(DATE,
+                new FestivalLookup.FestivalDay(festivalId, COMPANY, DATE, "Diwali", new BigDecimal(multiplier))));
+    }
+
+    @Test
+    void aSalaryFestivalsOwnDay_isPaidWhole_andOnlyItsFestivalWorkUsesTheFestivalsMultiplier() {
+        // AY-5: a Salary festival is a paid day off, so a part day still pays the whole day; Festival Work follows the
+        // share and is worked out at the festival's multiplier (AY-3), pinned in that credit's snapshot alone.
+        PayStructureSpec salary = PayStructureSeedSpecs.salary();
+        UUID festivalPay = salary.components().stream()
+                .filter(c -> c.kind() == ComponentKind.FESTIVAL_PAY).findFirst().orElseThrow().componentId();
+        doReturn(Optional.of(new LockedTerms(VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION, 1, salary, List.of(),
+                Map.of()))).when(payRules).lockedTerms(any(), any(), any());
+        festivalOnTheDate(FESTIVAL, "2.5");
+
+        CreditRules rules = loader.load(request(PayStructureType.SALARY, festivalWorked(LocalTime.of(13, 0), 300)));
+
+        assertThat(rules.input(CreditKind.SALARY_DAY, Map.of()).credit().share()).isEqualTo(BigDecimal.ONE);
+        assertThat(rules.input(CreditKind.FESTIVAL_WORK, Map.of()).credit().share())
+                .isEqualByComparingTo(DAY_SHIFT.share(300));
+        assertThat(rules.input(CreditKind.FESTIVAL_WORK, Map.of()).companyValues())
+                .containsEntry(festivalPay, new BigDecimal("2.5"));
+        assertThat(rules.input(CreditKind.SALARY_DAY, Map.of()).companyValues()).doesNotContainKey(festivalPay);
+        assertThat(rules.festival().outsideLimits()).isFalse();
+        assertThat(json.readTree(rules.snapshotJson(CreditKind.FESTIVAL_WORK, Map.of())).path("festival")
+                .path("multiplier").decimalValue()).isEqualByComparingTo("2.5");
+        assertThat(json.readTree(rules.snapshotJson(CreditKind.SALARY_DAY, Map.of())).has("festival")).isFalse();
+    }
+
+    @Test
+    void aFestivalOutsideTheTermsLimits_isMarkedSo() {
+        doReturn(Optional.of(new LockedTerms(VACANCY_PAY_STRUCTURE, PAY_STRUCTURE_VERSION, 1,
+                PayStructureSeedSpecs.daily(), List.of(), Map.of()))).when(payRules).lockedTerms(any(), any(), any());
+        festivalOnTheDate(FESTIVAL, "3.5");
+
+        CreditRules rules = loader.load(request(PayStructureType.DAILY, festivalWorked(LocalTime.of(9, 0), 540)));
+
+        assertThat(rules.festival().outsideLimits()).isTrue();
+    }
+
+    @Test
+    void aDaySentForAFestivalThatChangedSince_isRefused_soItIsSentAgain() {
+        PayrollIngestionRequest request = request(PayStructureType.DAILY, festivalWorked(LocalTime.of(9, 0), 540));
+
+        // Deleted since (no festival on the date), or replaced by another festival.
+        assertThatThrownBy(() -> loader.load(request)).isInstanceOf(BusinessRuleException.class)
+                .hasMessageStartingWith("The festival of 10-Nov-2026 changed after the day was sent");
+        festivalOnTheDate(id("another festival"), "2");
+        assertThatThrownBy(() -> loader.load(request)).isInstanceOf(BusinessRuleException.class)
+                .hasMessageStartingWith("The festival of 10-Nov-2026 changed after the day was sent");
     }
 
     @Test

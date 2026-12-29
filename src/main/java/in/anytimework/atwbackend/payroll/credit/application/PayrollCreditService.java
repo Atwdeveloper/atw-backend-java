@@ -28,6 +28,7 @@ import in.anytimework.atwbackend.payroll.engine.PayCalculator;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
 import in.anytimework.atwbackend.payroll.engine.PayText;
+import in.anytimework.atwbackend.payroll.festival.application.FestivalPayLimits;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -193,6 +194,33 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
      * Any credit on the date, of any type but the month-end adjustment (a month line that credits no day) and in any
      * status (the credited-day lock, plan §18 AJ-16).
      */
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Both extras are worked out by the engine with the day's rules, against an empty month (the running totals only
+     * move statutory lines, never the earnings compared); a festival outside the pay terms' Festival Pay limits pays
+     * nothing (AY-3).</p>
+     */
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public boolean weekOffWorkPaysMoreThanFestival(PayrollIngestionRequest request) {
+        PayrollIngestionRequest.Day day = request.day();
+        if (!day.weekOff() || !day.festival() || !day.weekOffWorkPayable() || !day.festivalWorkPayable()) {
+            throw new IllegalArgumentException("Only a worked festival on a week-off, both extras payable, is compared");
+        }
+        try {
+            CreditRules rules = rulesLoader.load(request);
+            BigDecimal weekOff = calculated(CreditType.WEEK_OFF_WORK, rules, Map.of(), day.date()).totals().total();
+            BigDecimal festival = rules.festival().outsideLimits() ? BigDecimal.ZERO
+                    : calculated(CreditType.FESTIVAL_WORK, rules, Map.of(), day.date()).totals().total();
+            return weekOff.compareTo(festival) > 0;
+        } catch (RuntimeException e) {
+            log.warn("Couldn't compare Week-off Work with Festival Work for assignment {} on {}, so its week-off"
+                    + " decision is asked: {}", request.vacancyApplicationId(), day.date(), e.getMessage());
+            return true;
+        }
+    }
+
     @Override
     @Transactional(readOnly = true)
     public boolean hasCreditOn(UUID vacancyApplicationId, LocalDate date) {
@@ -239,7 +267,13 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         credits.lockAssignment(lockKey(assignmentId));
         Set<CreditType> existing = EnumSet.noneOf(CreditType.class);
         existing.addAll(credits.findCreditTypes(assignmentId, date));
-        List<CreditType> todo = planned.stream().filter(t -> !existing.contains(t)).toList();
+        // A day pays one of Week-off Work and Festival Work, never both (plan §18 AY-8): once one is credited, the other
+        // is never added.
+        boolean extraDone = existing.contains(CreditType.WEEK_OFF_WORK) || existing.contains(CreditType.FESTIVAL_WORK);
+        List<CreditType> todo = planned.stream()
+                .filter(t -> !existing.contains(t))
+                .filter(t -> !(extraDone && dayOffExtra(t)))
+                .collect(Collectors.toCollection(ArrayList::new));
         if (todo.isEmpty()) {
             return 0;
         }
@@ -253,6 +287,17 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         // The month the day's credits are paid in (AJ-17): locked before the rules and the totals (the lock order).
         PayrollMonths.OpenMonth payrollMonth = payrollMonths.lockOpenMonth(request.companyId(), YearMonth.from(date));
         CreditRules rules = rulesLoader.load(request);
+        // The festival's multiplier outside the limits of the day's pay terms (AY-3): no Festival Pay for the day, and
+        // staff are told on the day's own credit. Nothing is clamped.
+        boolean festivalOutside = todo.contains(CreditType.FESTIVAL_WORK) && rules.festival() != null
+                && rules.festival().outsideLimits();
+        if (festivalOutside) {
+            todo.remove(CreditType.FESTIVAL_WORK);
+        }
+        if (todo.isEmpty()) {
+            raiseFestivalOutside(request, rules, List.of());
+            return 0;
+        }
         boolean hold = request.trial().holdCredits();
         YearMonth month = payrollMonth.month();
         RunningTotals.Month totals = hold
@@ -272,16 +317,27 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         List<PayrollCredit> saved = new ArrayList<>();
         boolean anyEpf = false;
         boolean anyEsic = false;
-        for (CreditType type : todo) {
+        // A worked festival on a week-off (AY-8) has both extras planned, but only the higher one is paid: worked out
+        // once, at the first of the two in the plan; the other is then passed over.
+        boolean bothExtras = todo.contains(CreditType.WEEK_OFF_WORK) && todo.contains(CreditType.FESTIVAL_WORK);
+        boolean extraChosen = false;
+        for (CreditType planType : todo) {
             Map<UUID, BigDecimal> already = plus(totals.already(), heldSoFar);
-            PayResult result = PayCalculator.calculate(rules.input(type.engineKind(), already));
-            if (result.error() != null) {
-                throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
-                        + PayText.date(date) + ": " + result.error());
-            }
-            if (result.belowZero()) {
-                throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
-                        + PayText.date(date) + ": a pay line comes out below zero. Check the vacancy's Pay Structure.");
+            CreditType type = planType;
+            PayResult result;
+            if (bothExtras && dayOffExtra(planType)) {
+                if (extraChosen) {
+                    continue;
+                }
+                extraChosen = true;
+                PayResult weekOff = calculated(CreditType.WEEK_OFF_WORK, rules, already, date);
+                PayResult festival = calculated(CreditType.FESTIVAL_WORK, rules, already, date);
+                // The higher of the two extras, Festival Work on a tie.
+                boolean festivalWins = festival.totals().total().compareTo(weekOff.totals().total()) >= 0;
+                type = festivalWins ? CreditType.FESTIVAL_WORK : CreditType.WEEK_OFF_WORK;
+                result = festivalWins ? festival : weekOff;
+            } else {
+                result = calculated(type, rules, already, date);
             }
             if (type.extraPay() && result.totals().total().signum() == 0) {
                 continue;
@@ -317,6 +373,9 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             anyEpf |= savedCategories.contains(EPF);
             anyEsic |= savedCategories.contains(ESIC);
             saved.add(credit);
+        }
+        if (festivalOutside) {
+            raiseFestivalOutside(request, rules, saved);
         }
         if (!saved.isEmpty()) {
             raiseWorkerAnomalies(request, rules, anyEpf, anyEsic);
@@ -501,10 +560,11 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         boolean salary = request.vacancyType() == PayStructureType.SALARY;
         List<CreditType> kinds = new ArrayList<>();
         if (day.kind() == DayKind.ABSENT) {
-            // Refused rather than planned as nothing: reversing a Salary week-off's pay would break AI-3.
-            if (salary && day.weekOff()) {
-                throw new IllegalArgumentException("A Salary week-off is paid whether or not the worker came: send it"
-                        + " as a paid day off, not as an absence");
+            // Refused rather than planned as nothing: reversing a Salary week-off's or festival's pay would break AI-3
+            // (and AY-5).
+            if (salary && day.dayOff()) {
+                throw new IllegalArgumentException("A Salary week-off or festival is paid whether or not the worker"
+                        + " came: send it as a paid day off, not as an absence");
             }
             return kinds;
         }
@@ -517,17 +577,21 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         }
         // A worked day with no minute inside the shift (checked in after the shift ended) earns nothing for its time:
         // its share is 0 (plan §18 AJ-8), so it has no day or week-off credit and only its overtime can still be paid.
-        // Two exceptions: Piece Rate is paid per approved unit, whenever they were made; and a Salary week-off is paid
-        // whole whether or not the worker came (AI-3), so its Salary day stays.
+        // Two exceptions: Piece Rate is paid per approved unit, whenever they were made; and a Salary week-off or
+        // festival is paid whole whether or not the worker came (AI-3, AY-5), so its Salary day stays.
         boolean pieceRate = request.vacancyType() == PayStructureType.PIECE_RATE;
         boolean timePaid = day.anyTimeInShift() || pieceRate;
-        if (timePaid || (salary && day.weekOff())) {
+        if (timePaid || (salary && day.dayOff())) {
             kinds.add(salary ? CreditType.SALARY_DAY : CreditType.DAY);
         }
         // Week-off Work only when it is payable now: while its decision waits, the day is sent again once it is
         // decided; a rejected one pays the hours only (AJ-14, AL-3).
         if (day.weekOff() && timePaid && day.weekOffWorkPayable()) {
             kinds.add(CreditType.WEEK_OFF_WORK);
+        }
+        // Festival Work likewise (step 2f, AY-8); when both are planned, ingestDay pays the higher one only.
+        if (day.festival() && timePaid && day.festivalWorkPayable()) {
+            kinds.add(CreditType.FESTIVAL_WORK);
         }
         if (request.overtimeAllowed() && day.overtimeMinutes() != null && day.overtimeMinutes() > 0) {
             kinds.add(CreditType.OVERTIME);
@@ -623,6 +687,58 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         raiseOnCredit(released.get(0), PayrollAnomalyType.RELEASE_SHORTFALL, "Releasing " + released.size()
                 + " trial credit(s) into " + MONTH_NAME.format(month) + " couldn't take " + components
                 + " off the month's running totals; they stay at zero. Check that month's PF/ESIC figures.");
+    }
+
+    /** Whether {@code type} is one of the two day-off extras, of which a day pays one (AY-8). */
+    static boolean dayOffExtra(CreditType type) {
+        return type == CreditType.WEEK_OFF_WORK || type == CreditType.FESTIVAL_WORK;
+    }
+
+    /** One credit worked out by the engine; an engine error or a line below zero refuses the day. */
+    private static PayResult calculated(CreditType type, CreditRules rules, Map<UUID, BigDecimal> already,
+                                        LocalDate date) {
+        PayResult result = PayCalculator.calculate(rules.input(type.engineKind(), already));
+        if (result.error() != null) {
+            throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
+                    + PayText.date(date) + ": " + result.error());
+        }
+        if (result.belowZero()) {
+            throw new BusinessRuleException("Can't work out the " + label(type) + " credit for "
+                    + PayText.date(date) + ": a pay line comes out below zero. Check the vacancy's Pay Structure.");
+        }
+        return result;
+    }
+
+    /**
+     * FESTIVAL_OUTSIDE_LIMITS (AY-3) on the day's own credit (its day or Salary day credit, saved now or before), once:
+     * the day is sent again on each later event, and the anomaly is not raised again. Logged when the day has no such
+     * credit (it can't happen: Festival Work is planned only with one).
+     */
+    private void raiseFestivalOutside(PayrollIngestionRequest request, CreditRules rules, List<PayrollCredit> saved) {
+        UUID assignmentId = request.vacancyApplicationId();
+        LocalDate date = request.day().date();
+        PayrollCredit base = saved.stream().filter(c -> isDayCredit(c.getCreditType())).findFirst()
+                .or(() -> credits.findDayChain(assignmentId, date).stream()
+                        .filter(c -> !c.isCorrection() && isDayCredit(c.getCreditType()))
+                        .findFirst())
+                .orElse(null);
+        CreditRulesLoader.FestivalPay festival = rules.festival();
+        if (base == null) {
+            log.error("Festival {} of {} is outside the Festival Pay limits of assignment {}'s pay terms, and the day"
+                    + " has no day credit to raise it on", festival.festivalId(), date, assignmentId);
+            return;
+        }
+        if (anomalies.existsByPayrollCreditIdAndAnomalyType(base.getId(), PayrollAnomalyType.FESTIVAL_OUTSIDE_LIMITS)) {
+            return;
+        }
+        raiseOnCredit(base, PayrollAnomalyType.FESTIVAL_OUTSIDE_LIMITS, "No Festival Pay for " + festival.name()
+                + " on " + PayText.date(date) + ": its multiplier " + FestivalPayLimits.times(festival.multiplier())
+                + " is outside the Festival Pay limits of the vacancy's pay terms that day ("
+                + FestivalPayLimits.text(festival.lower(), festival.upper()) + "). Pay it by hand if it is owed.");
+    }
+
+    private static boolean isDayCredit(CreditType type) {
+        return type == CreditType.DAY || type == CreditType.SALARY_DAY;
     }
 
     /** Raises a credit-level anomaly on {@code credit} (its worker and company), its details cut to fit. */

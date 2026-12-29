@@ -41,6 +41,15 @@ public interface AttendanceRepository extends JpaRepository<Attendance, UUID>, J
     Optional<Attendance> findByVacancyApplicationIdAndAttendanceDateForUpdate(
             @Param("vacancyApplicationId") UUID vacancyApplicationId, @Param("attendanceDate") LocalDate attendanceDate);
 
+    /**
+     * The days on one of {@code dates} checked in but not yet checked out, ids only (payroll redesign step 2f, plan §18
+     * AY-27): after a festival changes, each is locked and its Week-off Work decision checked again. A festival changes
+     * only for tomorrow or later, so these are the few early check-ins of a shift that starts just after midnight.
+     */
+    @Query("select a.id from Attendance a where a.attendanceDate in :dates and a.checkInAt is not null"
+            + " and a.checkOutAt is null order by a.attendanceDate asc, a.id asc")
+    List<UUID> findOpenDayIdsOn(@Param("dates") java.util.Collection<LocalDate> dates);
+
     /** Locked single-row read for the writes on an EXISTING day (flagging a forgotten check-out, units, deciding its requests) - every writer locks the day first, then its decisions, so concurrent changes to one day queue up (same reasoning as {@code VacancyRepository#findByIdForUpdate}). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from Attendance a where a.id = :id")

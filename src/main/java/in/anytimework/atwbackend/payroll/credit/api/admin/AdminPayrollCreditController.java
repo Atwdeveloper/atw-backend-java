@@ -60,8 +60,8 @@ public class AdminPayrollCreditController {
 
             `creditTypes` (multi-select): `DAY` (a worked day of a Daily, Hourly or Piece Rate vacancy), `SALARY_DAY` \
             (every employed day of a Salary month, worked days and week-offs alike), `OVERTIME`, `WEEK_OFF_WORK` (the \
-            extra pay for working on a week-off, on top of the day's own credit), `FESTIVAL_WORK` (not produced until \
-            the festival calendar exists), `CORRECTION`, made by an approved attendance correction (step 2a-2): \
+            extra pay for working on a week-off, on top of the day's own credit), `FESTIVAL_WORK` (the extra pay for \
+            working on a company festival, step 2f, at the festival's multiplier), `CORRECTION`, made by an approved attendance correction (step 2a-2): \
             its amounts are signed changes to the credit it corrects (`correctsCreditId`), and \
             `MONTH_END_ADJUSTMENT` (step 2b), the Fixed-mode month-end adjustment: one per Salary assignment and \
             month, plus a difference row per later change; no statutory. It is dated on the month's last employed \

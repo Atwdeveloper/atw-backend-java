@@ -132,6 +132,8 @@ public class AttendanceApprovalService {
     private final AttendanceAdjustmentRepository adjustments;
     private final AttendanceService attendanceService;
     private final CreditedDayLock creditedDayLock;
+    /** The company festivals (step 2f): a festival is a day off like a week-off. */
+    private final FestivalCalendar festivalCalendar;
     private final VacancyAssignmentLookupService assignmentLookup;
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
@@ -152,13 +154,15 @@ public class AttendanceApprovalService {
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
                                      PayrollCorrectionService payrollCorrections,
                                      ObjectProvider<AttendanceCorrectionService> correctionService,
-                                     Clock clock, PlatformTransactionManager transactionManager) {
+                                     FestivalCalendar festivalCalendar, Clock clock,
+                                     PlatformTransactionManager transactionManager) {
         this.approvalRepository = approvalRepository;
         this.approvals = approvals;
         this.attendances = attendances;
         this.adjustments = adjustments;
         this.attendanceService = attendanceService;
         this.creditedDayLock = creditedDayLock;
+        this.festivalCalendar = festivalCalendar;
         this.assignmentLookup = assignmentLookup;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
@@ -564,10 +568,11 @@ public class AttendanceApprovalService {
      * a day-1 no-show: the worker is known to the company. On one of the assignment's week-off dates the day becomes
      * an unworked week-off instead ({@code WEEK_OFF}, plan §18 AP-3): the worker owed no work that day, so it is no
      * absence (leave isn't asked, nothing counts toward the auto-exit run) and a Salary assignment is paid the day off.
+     * A festival is a day off alike (step 2f, plan §18 AY-5, AY-7).
      */
     private void rejectManualEntry(Attendance day, VacancyAssignmentSummary assignment, Instant now) {
         LocalDate date = day.getAttendanceDate();
-        AttendanceStatus outcome = assignment.weekOffDays().contains(date.getDayOfWeek())
+        AttendanceStatus outcome = festivalCalendar.dayOff(assignment, date)
                 ? AttendanceStatus.WEEK_OFF
                 : attendanceService.absenceStatus(day.getVacancyApplicationId(), date);
         day.rejectManualEntry(outcome);

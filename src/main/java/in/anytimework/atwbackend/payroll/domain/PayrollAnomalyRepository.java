@@ -46,6 +46,12 @@ public interface PayrollAnomalyRepository extends JpaRepository<PayrollAnomaly, 
      */
     boolean existsByStatutoryCategoryVersionIdAndPayrollCreditId(UUID statutoryCategoryVersionId, UUID payrollCreditId);
 
+    /**
+     * Whether this credit already has an anomaly of this kind, resolved or not: a credit-level anomaly that a day can
+     * raise again each time it is sent (FESTIVAL_OUTSIDE_LIMITS, step 2f) is raised once.
+     */
+    boolean existsByPayrollCreditIdAndAnomalyType(UUID payrollCreditId, PayrollAnomalyType anomalyType);
+
     // ======================================================================== MONTH_NET_NEGATIVE (plan §18 AS-62)
 
     /**

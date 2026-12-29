@@ -41,7 +41,12 @@ late government notice (built and tested 26 Dec 2026 (V87, V88), on Azure dev si
 vacancy, or every running vacancy of a type, to a newer Pay Structure version, or break one vacancy's lock to set some
 of its company values, from a date tomorrow or later, each with a preview, and cancel a saved change before its date;
 the owners of the affected companies get the change-notice emails (§6.12.1; `V89`; built and tested 27 Dec 2026, on
-Azure dev since 27 Dec 2026, revision 0000089). Read the "Changes in step 2e", "Changes in step
+Azure dev since 27 Dec 2026, revision 0000089). **Step 2f (29 Dec 2026)** adds each company's festival calendar: an
+admin adds a festival (a date tomorrow or later, a name, a Festival Pay multiplier and what it covers), a worker who
+works it is paid the day plus (multiplier − 1) × the day's pay (`FESTIVAL_WORK`, now produced), a Salary worker is paid
+it whether or not they come, the other workers have a day off, and the company owner is emailed on every add, change
+and delete (§6.16; `V97`; built and tested 29 Dec 2026, not yet on Azure dev). Read the "Changes in step 2f",
+"Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
 in step 1g" and "Breaking changes in step 1f" boxes below first.
@@ -63,6 +68,59 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
 
+> ## Changes in step 2f (29 Dec 2026)
+>
+> The company festival calendar and Festival Pay (plan `docs/payroll-redesign-plan.md` §18 AY; migration `V97`).
+> **Built and tested 29 Dec 2026, not yet on Azure dev.** Five endpoints are new: `GET`, `POST
+> /api/v1/admin/payroll/festivals` and `GET`, `PUT`, `DELETE /api/v1/admin/payroll/festivals/{id}` (§6.16). Two permission codes are new: `payroll.view_festivals` and
+> `payroll.manage_festivals` (§8). No endpoint was removed or renamed and no request body of another endpoint changed.
+>
+> 1. **A festival** (AY-1 to AY-4): a company, a date tomorrow or later (India time), a name (1 to 80 characters), a
+>    Festival Pay multiplier (at least 1, at most 4 decimals) and what it covers: `ALL` the company's vacancies,
+>    `SITE` the vacancies at some of its addresses (also those published there later) or `VACANCY` chosen published
+>    vacancies that run on the date. No vacancy may be covered by two active festivals on one date. It can be changed
+>    or deleted until the day before its date; from its date it is locked. Every add, change and delete keeps who and
+>    when, and a history row with the lines its email sent. (§6.16)
+> 2. **The multiplier is the only source of Festival Pay** (AY-3): the save is refused when the multiplier is outside
+>    the Festival Pay limits of any vacancy it covers (from that vacancy's pay terms on the date), naming them, e.g.
+>    `2.5× is outside the Festival Pay limits of VAC0000012 (1× to 2×)`. Nothing is clamped. A covered vacancy whose
+>    pay terms have Festival Pay switched off only adds a warning.
+> 3. **`FESTIVAL_WORK` credits are produced** (AY-3, AY-9): a worked festival gets its day credit plus a
+>    `FESTIVAL_WORK` credit of (multiplier − 1) × the day's pay (by the share of the shift worked; Hourly by hours,
+>    Piece Rate by approved units). Overtime on a festival is paid as on any day. The credit's saved calculation keeps
+>    the festival's multiplier, so a correction works it out at what it was paid at (the AS-37 refusal is lifted).
+>    (§5)
+> 4. **A festival is a day off** (AY-5, AY-7): a Salary worker is paid it as a `SALARY_DAY` whether or not they come
+>    (like a week-off; a part day still pays the whole day, plus Festival Pay for the share worked); no absence is
+>    recorded, it never counts toward auto-exit, it is never cut in Fixed Month days mode and no Earned Leave is drawn.
+>    A Daily, Hourly or Piece Rate worker who skips it is paid nothing and is not absent. Day 1 on a festival moves the
+>    day-1 check to the next working day. (`docs/attendance-api.md`)
+> 5. **A festival on a week-off** (AY-8, AY-20, AY-21): worked, only the higher of the two extras is credited (a tie
+>    goes to Festival Pay). With Manual week-off approval, the week-off approval is asked only when the week-off extra
+>    pays more (on a whole shift); otherwise only Festival Pay is credited, whatever share is worked, and nothing is
+>    asked (AY-26). Rejected, the day still gets Festival Pay. A day checked in before its date began whose festival
+>    is then deleted or lowered gets its week-off approval asked then (AY-27).
+> 6. **Earned Leave** (AY-6, AY-23, AY-26): Earned Leave a Salary worker drew for a date that becomes a festival is
+>    given back, and leave approved on a festival draws none; when the day stops being a festival, only that leave
+>    draws it again (unpaid when none is left). Leave left unpaid for want of balance is never touched. Checked in the
+>    background after each save.
+> 7. **A new anomaly type `FESTIVAL_OUTSIDE_LIMITS`** (AY-19): a day credited without Festival Pay because the
+>    multiplier was outside the vacancy's limits on the day (a vacancy published after the festival was saved, or
+>    terms changed since). Raised once on the day's credit. (§6.3)
+> 8. **Change notices** (AY-11, AY-14): the company owner is emailed on every add, change and delete (no reminder);
+>    the change-notices list shows them with `sourceKind` `FESTIVAL`. The subject reads `Anytime Work: Festival
+>    added: Diwali on 8 Nov 2027`. (§6.15)
+> 9. **The vacancy form stops taking Festival Pay** (AY-24): the pay options mark it not editable, with a `note`; a
+>    `payValues` entry for it is refused; the lock break refuses it with new wording; `V97` deletes the Festival Pay
+>    values saved on vacancies. (`docs/vacancy-api.md`, §6.12)
+> 10. **Stored contracts:** the enum names of `FestivalScope` (`ALL`, `SITE`, `VACANCY`), `FestivalStatus` (`ACTIVE`,
+>     `DELETED`), `FestivalChangeAction` (`ADDED`, `CHANGED`, `DELETED`), the anomaly type `FESTIVAL_OUTSIDE_LIMITS`,
+>     the change-notice source kind `FESTIVAL`, the `festival` block of a credit's saved calculation and the event
+>     listener id `attendance.festival-calendar-changed` are saved in the database: never rename them.
+> 11. **Roll forward only:** an image from before `V97` still starts, but it can't read `FESTIVAL` change notices or
+>     deliver festival calendar events, and its vacancy form takes Festival Pay again; fix forward instead of rolling
+>     back.
+>
 > ## Changes in step 2e (27 Dec 2026)
 >
 > Pay terms changes of running vacancies: the move tool and the lock break (plan `docs/payroll-redesign-plan.md` D11
@@ -979,7 +1037,7 @@ that isn't released (its work month, else the first later month that isn't), so 
 | `SALARY_DAY` | One calendar day of a **Salary** month, worth salary ÷ days in the month. **Every employed day gets one**: a worked day and a week-off alike, so a full month pays exactly the salary (the "Salary month" formula, plan §5 — this fixes the old week-off bug). An unpaid absence gets none. A week-off Salary day has no `attendanceId` (nobody checked in) — except the paid day off of a `WEEK_OFF` row (a manual entry rejected on a week-off day, since step 1h-3, plan §18 AP-3), which carries that row's id. A week-off nobody worked is paid only by the payroll sweep (every night at 01:00 since step 1h-4, or "retry now"), never by the background credit. | Yes |
 | `OVERTIME` | Extra Pay for approved overtime on a worked day, only when the vacancy allows overtime. `overtimeMinutes` = the minutes paid. Since step 1h-2 that is what the day's `OVERTIME` decision allows: the minutes an approver approved (perhaps fewer than recorded, plan §18 AJ-11), and **no `OVERTIME` credit** when the overtime was rejected; when the company's overtime mode is Auto there is no decision and the minutes attendance recorded are used. In every case never more than the time from the scheduled shift end (or the check-in, when that is later: since step 1h, plan §18 AM-4) to the check-out, and nothing when that time doesn't pass the check-out rule (beyond the grace, at least the "starts after" hours; plan §18 AI-29). Overtime is recorded only at a check-out, and a day takes its check-out only until its closing time (the earlier of the shift end + the cut-off and the next date's check-in opening, `docs/attendance-api.md` §2.1); a forgotten check-out records none. Since the follow-up to step 1h-2, publish refuses a vacancy whose overtime could never be recorded before that time (§6.12). | Yes |
 | `WEEK_OFF_WORK` | Extra Pay for working on one of the vacancy's week-off days, paid **on top of** that day's own `DAY` / `SALARY_DAY` credit (plan Example 13). Since step 1h-2, when the company's week-off mode is Manual the day waits for its `WEEK_OFF_WORK` decision, and a **rejected** decision means **no `WEEK_OFF_WORK` credit**: the day's own credit still pays the time worked (plan §18 AJ-14, AL-3). | Yes |
-| `FESTIVAL_WORK` | Extra Pay for working on a festival (was `FESTIVAL`). | **No** — waits for the company festival calendar (Phase 2) |
+| `FESTIVAL_WORK` | **Produced since step 2f** (plan §18 AY-3, AY-9; was `FESTIVAL`): Extra Pay for working on a company festival (§6.16), paid **on top of** that day's own `DAY` / `SALARY_DAY` credit. Festival Pay = (the festival's multiplier − 1) × the day's pay (its Pay Rate Breakup lines; Hourly by the shift's paid hours, Piece Rate by approved units), by the share of the shift worked. The multiplier is the festival's own: the pay terms' Festival Pay value is never used, only its limits (outside them, no `FESTIVAL_WORK` credit and a `FESTIVAL_OUTSIDE_LIMITS` anomaly, §6.3). The multiplier is kept in the credit's saved calculation, so a correction works it out at that multiplier. On a worked festival that is also a week-off, only the higher of `WEEK_OFF_WORK` and `FESTIVAL_WORK` is credited (a tie goes to `FESTIVAL_WORK`), never both. *Example:* Daily ₹1,000 with Basic, HRA and Balance making up the day, multiplier 2.5 → ₹1,500 of Festival Pay. | Yes, since step 2f |
 | `CORRECTION` | **Produced since step 2a-2** (plan §18 AS-2 to AS-4, AS-12): the pay difference of an approved attendance correction of a day already credited (the correction request, `docs/attendance-api.md`). One `CORRECTION` credit per credit of the day whose pay changes: `correctsCreditId` = that credit (always an original, never another correction) and `payrollCorrectionId` = the correction it was posted under (§6.1, §6.13). Its amounts are **signed changes**: what the corrected day should pay for that credit's type (worked out with the credit's own saved inputs and pay rate; only the corrected facts differ) minus what is already posted for it (the credit plus its earlier corrections), so they can be negative; `ARREARS` earning lines, `CORRECTION` statutory lines, no deductions. It keeps the corrected credit's `creditDate` and is paid in that credit's payroll month while that month isn't released, else in the first later month that isn't (§6.4; a held one moves at its trial's release, §4). A credit type the corrected day newly needs (say overtime it didn't have) is made afterwards by the normal crediting, as an ordinary credit. A forfeited credit is never corrected, and a day whose locked pay terms changed after it was paid can't be corrected (AS-29); since step 2a-3 a day whose statutory rules a late notice changed replays under the law it was last priced under (AT-7). **Since step 2a-3** a `CORRECTION` credit is also posted for a late government notice's arrears (`correction.source` = `LATE_NOTICE`, plan §18 AT-3): no earning lines, one `ARREARS` statutory line per changed row (base 0), so its gross is 0 (§6.14). | Yes, since step 2a-2 |
 | `MONTH_END_ADJUSTMENT` | **Produced since step 2b** (plan §18 AU), only when Month days is set to Fixed (§6.6): the month-end adjustment of a **Salary** assignment's work month. With Fixed N an unpaid absence must cost salary ÷ N, but a `SALARY_DAY` credit is worth salary ÷ days in month, so a missing Salary day cuts less. Once the month's employed days have ended, payroll works the month out with the Salary month formula: month total = salary × employed days ÷ days in month − unpaid absences × salary ÷ N, never below 0 (days paid as Earned Leave are left out of it: they are paid from EL and never cut). The adjustment is the month total minus what the month's Salary day credits (with their corrections) pay, so it comes to unpaid absences × salary × (1 ÷ days in month − 1 ÷ N): negative when N is below the month's days, positive when it is above. It never takes back more than the month's Salary days paid to the wallet in the Pay Rate Breakup. Days still waiting (a decision pending, or no attendance yet on a running assignment) aren't counted until they turn into something. The salary is the pay rate saved with the month's latest Salary day credit, and N its saved Month days. One earning line (`lineKind` `MONTH_END_ADJUSTMENT`: no component, `PAY_RATE_BREAKUP`, inside the pay rate, to the `WALLET`), either sign, never 0; for now no statutory lines, fund part, deductions or minimum-wage top-up (until the CA confirms, Open Questions item 20), so net = gross. Dated on the month's last employed day (the month's last day, or the leaving day), with no `attendanceId`: a month line, never a day, so every day-level read leaves it out (the credited-day lock, the salary sheet's day count, a late notice's arrears). Never corrected or edited: one per assignment and work month, plus a **difference row** each time a later change moves the month's figure (below); a difference row keeps the salary of the month's first adjustment (corrections fix facts, never prices). Money state as in §4. *Example* (plan Example 4, §6.1): ₹20,000, October 2026 (31 days), Fixed 26, two unpaid absences: 2 × 20,000 × (1 ÷ 31 − 1 ÷ 26) = `-248.138958`. With Calendar Month days the formula gives 0, so nothing is posted (a month that already holds an adjustment, possible only if Month days went from Fixed back to Calendar for that month itself, which only a missing setting can do as Month days changes only from a coming 1st, gets a row that reverses it). | Yes, since step 2b (Fixed Month days only) |
 
@@ -1069,8 +1127,8 @@ usable salary or Month days. Nothing was posted.` and shows the same way.
   they share the month's entry (§6.5).
 - A month with no Salary day credit at all (every day unpaid, on a vacancy with no week-off) has no saved salary,
   so nothing is posted, even where N above the month's days would pay something (Open Questions item 20).
-- Until the company festival calendar (step 2f), a skipped festival is an absence, so in Fixed mode it is cut at
-  salary ÷ N.
+- Since step 2f a company festival is a paid day off for a Salary worker (§6.16): it is never an absence, so it is
+  never cut, in Fixed mode or otherwise.
 - Months walked before step 2b get no adjustment unless a later check covers them (with the default Calendar, none
   is expected).
 
@@ -1914,6 +1972,7 @@ hand."), `VALIDATION_ERROR` (`resolutionNote` over 500 chars, or `id` not a pars
 | `DEDUCTION_OVER_WALL` | **New in step 2a-2** (the type came with step 2a-1's engine, `V83`, and is first raised now; plan §18 AS-21). After a correction, the deductions the day credit took (a `DAY` or `SALARY_DAY` credit) no longer fit the deduction walls of the corrected day (§6.2). A correction takes and refunds no deductions, so the difference is settled by hand. Raised again by each later correction of the day while it still doesn't fit. `details`: "The day's deductions of ₹50.00 no longer fit the minimum-wage/50%-of-wages wall after this correction (₹0.00 allowed). Refunds aren't automatic yet: settle the difference by hand." (only "the 50%-of-wages wall" while `MIN_WAGE_WALL` is Off; the percent is `MAX_TOTAL_DEDUCTION_PERCENT`) | Yes — the correction credit |
 | `MONTH_NET_NEGATIVE` | **New in step 2a-2** (plan §18 AS-62). A worker's payable net for one payroll month (`periodMonth`) is below zero: the exact sum of the `netAmount` of their `PENDING` and `RELEASED` credits paid in that month, at every company (`HELD` and `FORFEITED` left out, nothing rounded). Checked after every posting that changes it (a day's new credits, a trial's release, a correction, and since step 2b a month-end adjustment; each month it touches) and every night (the nightly job's fifth step, "Month net", after the Salary release and, since step 2a-3, before the "Arrears" step: every open one, and every worker-month that got a credit, or had one changed (a trial's release), in the last 2 days). `details`: "The worker's net pay for December 2026 is ₹1,061.25 below zero after this credit. It resolves by itself once the month's net is back at zero or more." It resolves by itself and can't be resolved by hand (above). Since step 2b a Fixed month whose adjustment takes back all its wallet pay (every working day unpaid) can go below zero this way, as the statutory already withheld on its paid days isn't given back. | Yes — the credit whose posting took the month below zero (the first one below zero in that posting, else its last) and that credit's company; when the nightly re-check raises it, the month's newest `PENDING` or `RELEASED` credit |
 | `ARREARS_NOT_AUTOMATIC` | **New in step 2a-3** (plan §18 AT-2, AT-20, AT-24; `V85` widened `anomaly_type` to 30 characters for it). A late government notice changes rates, but payroll couldn't work out this credit's arrears by itself: a statutory row whose saved amount isn't exactly its base × rate (capped at a ceiling, moved at an age or cut by an earlier correction), a credit last priced under an older version that the notice changes by more than rates, or a credit whose saved calculation can't be read or doesn't match its statutory lines. The credit then gets no arrears on any row: all of a credit or none (§6.14). `statutoryCategoryVersionId` names the notice. Staff settle that credit's arrears by hand, then resolve it. `details`: "The late government notice of 20-May-2026 for EPF (from 01-Apr-2026) changes rates, but this credit's Employee PF was capped at a ceiling, moved at an age or cut by an earlier correction, so no arrears were worked out automatically for any of this credit's rows: settle them by hand." (several rows: "Employee PF and Employer EPS were"), "The late government notice of {date} for {category} (from {date}) changes more than rates for this credit ({reasons}), so its arrears weren't worked out automatically: settle them by hand.", or "The late government notice of {date} for {category} (from {date}) can't be applied to this credit automatically: its saved calculation can't be read or doesn't match its statutory lines, so its arrears weren't worked out: settle them by hand." | Yes — the original credit (the one the arrears were for) and its company |
+| `FESTIVAL_OUTSIDE_LIMITS` | **New in step 2f** (plan §18 AY-19). A worked festival got no Festival Pay because the festival's multiplier is outside the Festival Pay limits of the vacancy's pay terms on that day: a vacancy published after an `ALL` or `SITE` festival was saved, or pay terms a Super Admin changed since (the save checks the vacancies that run on the date). The day's own credit is made as usual; nothing is clamped. Raised once per day. `details`: "No Festival Pay for Diwali on 08-Nov-2027: its multiplier 2.5× is outside the Festival Pay limits of the vacancy's pay terms that day (1× to 2×). Pay it by hand if it is owed." Resolve it by hand once settled. | Yes — the day's `DAY` or `SALARY_DAY` credit and its company |
 | `RELEASE_SHORTFALL` | **New in step 2a-2** (plan §18 AS-63). Releasing an unpaid trial's held credits couldn't take part of their statutory lines' amounts off a month's running totals, which stay at zero (§4; possible only when a held correction's negative lines are among them). Raised only when an amount fell short: a row that fell short only on its wages (a capped line's refund carries wages and no amount) is only logged, as the running total's wages feed no figure. `details`: "Releasing 3 trial credit(s) into December 2026 couldn't take Employee PF: ₹12.00 off the month's running totals; they stay at zero. Check that month's PF/ESIC figures." (one "name: amount" per row, joined by ", "). A WARN log is written too. Resolve it by hand after checking. | Yes — the first credit released into that month |
 
 `MISSING_UAN`/`MISSING_ESIC`/`MISSING_DOB` are raised **once while unresolved** — a new row is only raised if no
@@ -4102,9 +4161,10 @@ inactive component is not listed and not paid):
 | `paidWhen` | Extra Pay only: the event, e.g. `Approved overtime hours`. |
 | `baseText` | The base, e.g. `Basic Pay`; `null` when none. |
 | `defaultValue`, `lowerLimit`, `upperLimit` | The default and the company limits. |
-| `editable` | `true` when the company may pick a value (lower < upper): show the field only then. A fixed one (`false`) is not shown on the form; its value is used as it is, and the cost preview lists it read-only in `valuesUsed`. |
+| `editable` | `true` when the company may pick a value (lower < upper): show the field only then. A fixed one (`false`) is not shown on the form; its value is used as it is, and the cost preview lists it read-only in `valuesUsed`. **Since step 2f Festival Pay is always `false`**, even with a range: each company festival sets its own multiplier (§6.16). |
 | `startsAfter` | Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`. Show the hours field only when its own `editable` is `true`. |
 | `legalMinimum` | Bonus %, Salary EL days and Overtime multiplier: the legal minimum today, else `null`. |
+| `note` | **New in step 2f.** Festival Pay only, else `null`: "Set per festival: each company festival sets its own multiplier, 1× to 3×; shown at the default 2×." Show it as read-only text where the field would be. |
 
 422 `No Daily Pay Structure version is in force on 21-Dec-2026.` (or `There is no Daily Pay Structure.`) should never happen after V69.
 
@@ -4157,8 +4217,8 @@ show them next to the numbers. (Saving the vacancy does refuse `overtimeAllowed`
 | `statutoryRows` | `{categoryCode, name, paidBy, base, ratePercent, amount, note}`. |
 | `totals` | `{total, wages, addBack, workerStatutory, companyStatutory, fund, wallet, companyCost, fee, beforeGst, gst, grandTotal}`: the same numbers as Try it (§6.10.6). Amounts are exact (up to 6 decimals); round for display. |
 | `overtime` | When overtime is allowed and the version has an active Overtime Pay: `{componentId, name, perHour, multiplier, baseNames, startsAfterHours}`. |
-| `paidPerEvent` | Try it's "Paid per event" rows, `{componentId, name, event, amount, how, used, note}`. `used: false` with a note when the vacancy can't have the event (no week-off days, overtime not allowed, not a night shift). |
-| `valuesUsed` | Every value in force: `{componentId, name, value, unitLabel, startsAfterHours, chosen}` (`chosen` = the company's pick). |
+| `paidPerEvent` | Try it's "Paid per event" rows, `{componentId, name, event, amount, how, used, note}`. `used: false` with a note when the vacancy can't have the event (no week-off days, overtime not allowed, not a night shift). Since step 2f the Festival Pay row is worked out at the default multiplier and its `note` says it is set per festival, with the range. |
+| `valuesUsed` | Every value in force: `{componentId, name, value, unitLabel, startsAfterHours, chosen}` (`chosen` = the company's pick). Since step 2f Festival Pay always shows the version's default with `chosen: false`, even when an old period saved a value for it. |
 | `blocks` | What stops a publish: the minimum wage, Bonus % below the legal minimum, Salary EL days below the floor, a missing legal-limit setting, since step 1g `overtimeAllowed: true` without an active Overtime Pay (the save check's text: `Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime Pay. Turn overtime off.`) and, since the follow-up to step 1h-2, overtime that can never be recorded (see "The overtime block" below). Publish refuses with every block in one 422: one `fieldErrors` entry each, `field` null; the message is the block itself when there is one, else `The vacancy can't be published yet: N problems. Fix them and try again.` |
 | `warnings` | Allowed but worth showing: Overtime below the legal multiplier. |
 | `notes` | The engine's notes, as in Try it. |
@@ -4225,7 +4285,7 @@ The fields step 2e adds (the others are as before):
 | `reason`, `changedBy` | For a `MOVE` or `LOCK_BREAK` period: the change's reason and the Super Admin who saved it (for `PUBLISH`: who published, no reason). |
 | `values[].companyMin`, `values[].companyMax` | The company limits of the value in the period's version; equal when the value is fixed. |
 | `values[].startsAfterMin`, `values[].startsAfterMax` | Overtime Pay's "starts after" range in that version; left out for every other component. |
-| `values[].breakable` | Whether a Super Admin may break the lock on this value (§6.12.3): a company choice of the version (its value, or Overtime Pay's hours, can move), except Festival Pay, which is not set per vacancy until the festival calendar comes. A lock break starts from the vacancy's last period, so read `breakable` and the limits on the **last** period. |
+| `values[].breakable` | Whether a Super Admin may break the lock on this value (§6.12.3): a company choice of the version (its value, or Overtime Pay's hours, can move), except Festival Pay, which is never set per vacancy: each company festival sets its own multiplier (step 2f, §6.16). A lock break starts from the vacancy's last period, so read `breakable` and the limits on the **last** period. |
 
 When a value's component isn't found in the period's version, `name`, `unitLabel` and the limits are left out and
 `breakable` is `false`.
@@ -4535,7 +4595,7 @@ again.`):
 
 | `field` | Text |
 |---|---|
-| `values[i].componentId` | `{componentId} is not on this vacancy's Pay Structure.` (no component of the vacancy's version has this id) · `{name} is switched off in this vacancy's Pay Structure version, so it can't be set.` · `{name} can't be set for one vacancy: only company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms).` (a Pay Rate Breakup line, or a component with no value) · `{name} is sent twice.` · `Festival Pay isn't set per vacancy yet: it comes with the festival calendar.` · `{name} is fixed by the Pay Structure, so it can't be changed for one vacancy.` |
+| `values[i].componentId` | `{componentId} is not on this vacancy's Pay Structure.` (no component of the vacancy's version has this id) · `{name} is switched off in this vacancy's Pay Structure version, so it can't be set.` · `{name} can't be set for one vacancy: only company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms).` (a Pay Rate Breakup line, or a component with no value) · `{name} is sent twice.` · `Festival Pay isn't set on a vacancy: each company festival sets its own multiplier (Payroll → Festivals).` (since step 2f) · `{name} is fixed by the Pay Structure, so it can't be changed for one vacancy.` |
 | `values[i].value` | `{name} can have at most 4 decimals.` · `{name} is fixed at {value}.` (an Overtime Pay whose multiplier is fixed, e.g. `Overtime Pay is fixed at 2×.`) · `{name} must be between {min} and {max}. To go outside them, activate a new Pay Structure version and move the vacancy.` (e.g. `Overtime Pay must be between 1× and 3×. To go outside them, …`) · `That is the current value.` (the value, and the hours when sent, are what the vacancy already has) |
 | `values[i].startsAfterHours` | `Only Overtime Pay has “starts after” hours.` · `Overtime starts after 1 h, fixed by the Pay Structure.` · `Overtime must start after 0 to 4 hours.` |
 
@@ -4562,7 +4622,7 @@ Example: a preview with two problems:
     "message": "The lock break has 2 problems. Fix them and try again.",
     "fieldErrors": [
       { "field": "values[0].value", "message": "Overtime Pay must be between 1× and 3×. To go outside them, activate a new Pay Structure version and move the vacancy." },
-      { "field": "values[1].componentId", "message": "Festival Pay isn't set per vacancy yet: it comes with the festival calendar." }
+      { "field": "values[1].componentId", "message": "Festival Pay isn't set on a vacancy: each company festival sets its own multiplier (Payroll → Festivals)." }
     ],
     "timestamp": "2026-12-27T06:35:00Z",
     "traceId": "0f8c...-correlation-id"
@@ -5342,6 +5402,24 @@ itself, and no endpoint sends, repeats or stops one. The screen has no mockup ye
    `REMINDER` or `WITHDRAWN`) and no reminder runs; a change saved while it is off is never told later, and switching
    it back on sends nothing for it. The test profile sets it `false`; only the change-notice tests switch it on.
 
+**A festival** (`sourceKind` `FESTIVAL`, `sourceId` the festival's history row id, `history[].id` in §6.16; since step
+2f, plan §18 AY-11, AY-14) goes through the same flow, with these differences:
+
+- **Who:** only the festival's own company, always (even when no vacancy of it runs on the date yet). One notice
+  (`CHANGE`) per add, change and delete; **no reminder** and no `WITHDRAWN` (a delete is its own `CHANGE` notice).
+- **Title:** `Festival added: {name}`, `Festival changed: {name}` or `Festival deleted: {name}`. The subject reads
+  `Anytime Work: {title} on {d MMM yyyy}`, e.g. `Anytime Work: Festival added: Diwali on 8 Nov 2027`.
+- **The lines** (frozen in the history row when saved): an add `Diwali on 8 Nov 2027: work that day is paid the day
+  plus Festival Pay at 2×.`, `Covers: all your vacancies.` (or `the vacancies at 2 of your addresses`, or `vacancies
+  VAC0000012, VAC0000014`) and `A Salary worker is paid the day whether or not they come; other workers are paid only
+  if they work.`; a change one line per field that changed (`Date: 8 Nov 2027 → 9 Nov 2027`, `Name: … → …`,
+  `Festival Pay: 2× → 2.5×`, `Covers: … → …`); a delete `Diwali on 8 Nov 2027 (2×) is no longer a festival: that day
+  is an ordinary working day.`
+- **Opening and closing:** "Anytime Work has updated your company's festival calendar:" and "A festival can be changed
+  or deleted until the day before its date. Pay for that day follows the calendar as it stands then. This is an
+  automatic message from Anytime Work."
+- `vacancyCount` is the company's running vacancies the festival covers on its date; never a late notice.
+
 **A pay terms change of running vacancies** (`sourceKind` `VACANCY_PAY_CHANGE`, `sourceId` the change's id; since
 step 2e, on Azure dev since 27 Dec 2026, revision 0000089; plan §18 AW-3) goes through the same flow: one notice per
 change, one email per company.
@@ -5371,7 +5449,7 @@ Request — all optional:
 
 | Param | Type | Notes |
 |---|---|---|
-| `sourceKind` | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE` or (since step 2e) `VACANCY_PAY_CHANGE` | only notices about this kind of change; leave it out for every kind |
+| `sourceKind` | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`, (since step 2e) `VACANCY_PAY_CHANGE` or (since step 2f) `FESTIVAL` | only notices about this kind of change; leave it out for every kind |
 | `noticeKind` | `CHANGE`, `REMINDER` or `WITHDRAWN` | only notices of this kind; leave it out for every kind |
 | `page`, `size` | standard Pageable | default size 100, max 500 |
 | `sort` | `createdAt`, `effectiveFrom`, `completedAt` or `title`, with `,asc` or `,desc` | default `createdAt,desc` (newest first) |
@@ -5382,7 +5460,7 @@ JSON.
 | Field | Type | Notes |
 |---|---|---|
 | `id` | UUID | the notice |
-| `sourceKind` | string | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE` or (since step 2e) `VACANCY_PAY_CHANGE`: what kind of change it is about |
+| `sourceKind` | string | `STATUTORY_VERSION`, `PAYROLL_SETTING`, `MINIMUM_WAGE_RATE`, (since step 2e) `VACANCY_PAY_CHANGE` or (since step 2f) `FESTIVAL`: what kind of change it is about |
 | `sourceId` | UUID | the changed row: a statutory category version (its `id` in `GET /{id}/versions`, §6.9), a Payroll Settings row (its `id`, §6.6), a minimum wage rate (its `id`) or a pay terms change of running vacancies (its `changeId`, §6.12.6). A change's `CHANGE`, `REMINDER` and `WITHDRAWN` notices share it |
 | `noticeKind` | string | `CHANGE`, `REMINDER` or `WITHDRAWN` (above) |
 | `title` | string | what the change is: "Statutory change: {category name}" (e.g. "Statutory change: ESIC"), "Payroll setting change: {setting label}" (e.g. "Payroll setting change: GST"), "Minimum wage change: {state} · {skill category}" (e.g. "Minimum wage change: Rajasthan · Skilled"), or since step 2e "Pay terms change: {Type} Pay Structure version {n}" for a move (e.g. "Pay terms change: Daily Pay Structure version 2") and "Pay terms change: {vacancy code}" for a lock break (e.g. "Pay terms change: VAC0000131") |
@@ -5501,7 +5579,7 @@ Example: the ESIC notice above. Its fourth company, Metro Facility Services, had
 - To see the change itself, open its source: the statutory category's history (`GET /{id}/versions`, §6.9), the
   setting's history (`GET /{key}/history`, §6.6), the minimum wage rates list (masterdata) or, for
   `VACANCY_PAY_CHANGE`, `GET /api/v1/admin/payroll/vacancies/pay-terms/changes/{sourceId}` (§6.12.6, Super Admin
-  only).
+  only); for `FESTIVAL`, the festival whose `history[]` holds the row `sourceId` (§6.16).
 - **No company scoping**: a change applies to every company, so the list shows every notice and the detail every
   company told.
 
@@ -5509,6 +5587,131 @@ Errors (beyond the cross-cutting set): `VALIDATION_ERROR` (400): a `sourceKind` 
 values, or an `id` that isn't a UUID ("Invalid value for parameter '{name}'"), or a sort field not allowed ("Cannot
 sort by '{field}'. Allowed fields: completedAt, createdAt, effectiveFrom, title"); `RESOURCE_NOT_FOUND` (404) "Payroll
 change notice not found" for `GET /{id}`.
+
+---
+
+### 6.16 Festivals (payroll redesign, step 2f) — `/api/v1/admin/payroll/festivals`
+
+Each company's festival calendar (plan §18 AY; `V97`; built and tested 29 Dec 2026, not yet on Azure dev). A festival
+is a date, a name, a Festival Pay multiplier and what it covers. What it does to pay and attendance:
+
+- **Worked:** the day's own credit plus a `FESTIVAL_WORK` credit of (multiplier − 1) × the day's pay, by the share of
+  the shift worked (§5). Overtime is paid as on any day. On a week-off, only the higher of the week-off extra and
+  Festival Pay (a tie goes to Festival Pay).
+- **Not worked:** a Salary worker is paid the day (`SALARY_DAY`, like a week-off); a Daily, Hourly or Piece Rate worker
+  has an unpaid day off. Never an absence, never counted toward auto-exit, never cut in Fixed Month days mode.
+- **Earned Leave** a Salary worker drew for the date is given back; when the festival is deleted, the leave draws it
+  again, or stays unpaid (excused) leave when none is left.
+- The **company owner is emailed** on every add, change and delete (§6.15, `sourceKind` `FESTIVAL`).
+
+**Rules** (refused with 422 `BUSINESS_RULE_VIOLATION`, one `fieldErrors` entry per problem; the message is the first
+problem, or "The festival can't be saved: {n} problems."):
+
+| Field | Rule and message |
+|---|---|
+| `companyId` | Required ("Choose the company."); must exist ("No company has this id."). On a change it can't differ: "A festival can't move to another company: delete it and add it to the other company." |
+| `date` | Required; tomorrow or later, India time: "A festival is dated tomorrow or later (India time): {dd-MMM-yyyy} has already started." |
+| `name` | 1 to 80 characters after spaces are tidied: "Enter the festival's name." / "A festival's name is at most 80 characters." |
+| `multiplier` | Required; at least 1 ("The multiplier is at least 1×: a festival never pays less than the day."); below 100; at most 4 decimals. And inside the Festival Pay limits of every running vacancy it covers, from that vacancy's pay terms on the date: "2.5× is outside the Festival Pay limits of VAC0000012 (1× to 2×), VAC0000014 (1× to 2×). Choose a multiplier every covered vacancy allows, or cover fewer vacancies." Never clamped. |
+| `scope` | `ALL`, `SITE` or `VACANCY` ("Choose what the festival covers: ALL, SITE or VACANCY."). And no vacancy covered by two active festivals on one date: "“Holi” is already a festival on 08-Nov-2027 for all your vacancies: a vacancy can have only one festival a day." |
+| `siteIds` | `SITE` only, at least one ("Choose at least one company address."); each an address of the company: `siteIds[0]` "{id} is not an address of this company."; "Only a SITE festival lists addresses." otherwise. A `SITE` festival also covers vacancies published at those addresses later |
+| `vacancyIds` | `VACANCY` only, at least one ("Choose at least one vacancy."); each a published vacancy of the company that runs on the date (started by then): `vacancyIds[1]` "{id} is not a published vacancy of this company that runs on 08-Nov-2027."; "Only a VACANCY festival lists vacancies." otherwise |
+| (both lists) | A repeated id: "{id} is listed twice."; an empty entry: "Choose an id." |
+
+Overlap: `ALL` overlaps every festival of the company on the date; two `SITE` festivals overlap when they share an
+address, two `VACANCY` festivals when they share a vacancy, and a `SITE` with a `VACANCY` festival when one of the
+vacancies is at one of the addresses. A covered vacancy whose pay terms have Festival Pay switched off doesn't block:
+it adds a `warnings` entry ("VAC0000012 pays no Festival Pay: its pay terms on 08-Nov-2027 have Festival Pay switched
+off. A Salary worker is still paid the day.").
+
+**Locked from its date:** a change or delete of a festival dated today or earlier answers 422 "“Diwali” on 08-Nov-2027
+can't be changed: a festival is locked from its date (India time)." (or "deleted"); of a deleted one, "This festival
+was deleted, so it can't be changed." Saves of one company's calendar are taken one at a time.
+
+#### `GET /`
+**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`
+
+Query (all optional): `companyId`, `from`, `to` (dates, inclusive), `status` (`ACTIVE` or `DELETED`; both when left
+out), plus paging. Default sort `festivalDate,asc`; sort keys `festivalDate`, `name`, `multiplier`, `createdAt`,
+`updatedAt` (another: 400 "Cannot sort by '{field}'. Allowed fields: …"). The default page size is the app-wide one.
+
+Response: `ApiResponse<PageResponse<FestivalView>>`. A `FestivalView`:
+
+```json
+{
+  "id": "6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11",
+  "companyId": "2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7",
+  "companyName": "Sunrise Logistics",
+  "date": "2027-11-08",
+  "name": "Diwali",
+  "multiplier": 2.0000,
+  "scope": "ALL",
+  "siteIds": [],
+  "vacancyIds": [],
+  "status": "ACTIVE",
+  "editable": true,
+  "createdBy": { "id": "…", "name": "A. Admin", "userType": "ADMIN" },
+  "createdAt": "2026-12-29T10:15:02Z",
+  "updatedBy": { "id": "…", "name": "A. Admin", "userType": "ADMIN" },
+  "updatedAt": "2026-12-29T10:15:02Z",
+  "deletedBy": null,
+  "deletedAt": null
+}
+```
+
+- `editable`: active and dated tomorrow or later (India time): show Change and Delete only then.
+- `updatedBy` is the admin who last added, changed or deleted it (on a new festival, the one who added it);
+  `deletedBy`/`deletedAt` only on a `DELETED` one.
+
+#### `GET /{id}`
+**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`
+
+Response: `ApiResponse<FestivalDetailView>`: `{festival: FestivalView, coveredVacancies: [CoveredVacancy],
+history: [FestivalHistoryRow]}`. 404 `RESOURCE_NOT_FOUND` "No festival has the id {id}." when it doesn't exist.
+
+- `coveredVacancies`, by vacancy code: the company's published vacancies running on the date that it covers, worked
+  out now: `{vacancyId, vacancyCode, startDate, endDate, festivalPayActive, lowerLimit, upperLimit, activeWorkers}`.
+  `festivalPayActive=false` (limits `null`): its pay terms that day have no active Festival Pay, so no extra is paid.
+- `history`, oldest first: `{id, action (ADDED | CHANGED | DELETED), festivalDate, title, lines[], changedBy,
+  changedAt}`; `title` and `lines` are what the owner's email said (§6.15).
+
+#### `POST /`
+**Permission:** `payroll.manage_festivals`
+
+Body (`FestivalRequest`):
+
+```json
+{
+  "companyId": "2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7",
+  "date": "2027-11-08",
+  "name": "Diwali",
+  "multiplier": 2,
+  "scope": "SITE",
+  "siteIds": ["9b8c7d6e-5f4a-4b3c-2d1e-0f9a8b7c6d5e"],
+  "vacancyIds": []
+}
+```
+
+Response: `ApiResponse<FestivalSaveResult>`: `{festival: FestivalView, changed: true, coveredVacancies:
+[CoveredVacancy], warnings: [string]}`. 400 `VALIDATION_ERROR` when `name` is over 200 characters or a list too long
+(`siteIds` 200, `vacancyIds` 500); every rule above is a 422.
+
+#### `PUT /{id}`
+**Permission:** `payroll.manage_festivals`
+
+The same body and rules; `companyId` may be left out (it can't change). Sending the festival exactly as it is saves
+nothing and sends no email: `changed: false`. Otherwise one `CHANGED` history row and one email. Moving the date
+rechecks Earned Leave on both dates. 404 when it doesn't exist.
+
+#### `DELETE /{id}`
+**Permission:** `payroll.manage_festivals`
+
+Only before its date. The row stays (`status: DELETED`, who and when) with its history; that day is an ordinary
+working day again. Response: `ApiResponse<FestivalView>`. 404 when it doesn't exist.
+
+**For the screen:** a Festivals page per company (Payroll → Festivals): the list with Add, Change and Delete on
+`editable` rows; the add form shows the covered vacancies and their limits from the save's answer, and the
+refusals on their fields. See `docs/payroll-ui-guide.md` "Festivals".
 
 ---
 
@@ -5606,6 +5809,8 @@ earlier period (§6.12.1). It has no late-notice form: a date that has started c
 | `payroll.setup_view` | Read Payroll Setup: statutory categories (§6.9), Pay Structures incl. Try it (§6.10), Payroll Settings (§6.6), designation switches (§6.11); since step 2d also the change-notices list and, together with `company.view`, a notice's detail (§6.15). Seeded by `V68` |
 | `payroll.deduction_type_manage` | Deduction types (§6.7): add (with approval), rename, payslip name, Active/Inactive. Seeded by `V71` |
 | `vacancy.view` | The vacancy pay-terms endpoints (§6.12): pay options, cost preview, a vacancy's pay terms. The vacancy module's own code, reused because the vacancy screens call them |
+| `payroll.view_festivals` | **New in step 2f.** The festivals list and one festival (§6.16). Seeded by `V97` |
+| `payroll.manage_festivals` | **New in step 2f.** Add, change and delete festivals (§6.16); also reads them. Seeded by `V97` |
 | `company.view` | The company module's own code. Since step 2d also needed, together with `payroll.setup_view`, for a change notice's detail (`GET /api/v1/admin/payroll/change-notices/{id}`, §6.15), because it shows the company owners' emails. Seeded by `V37` |
 
 **Super Admin only, no code grants it:** statutory changes, Pay Structure draft actions, every Payroll Settings
@@ -5636,6 +5841,10 @@ and a late government notice is Super Admin only on top of it (`403 ACCESS_DENIE
 (`403 ACCESS_DENIED` for anyone else). A vacancy's pay terms (`GET /vacancies/{vacancyId}/pay-terms`, §6.12), with
 its new fields, stays under `vacancy.view`; the change notices about a pay terms change are in the change-notices
 list under `payroll.setup_view`, like the others (§6.15).
+
+**Step 2f adds two permission codes** (plan §18 AY-1): `payroll.view_festivals` (the list and one festival) and
+`payroll.manage_festivals` (add, change, delete, and read). Neither is granted to any role by `V97`; give them in
+Roles. A festival's change notices are in the change-notices list under `payroll.setup_view`, like the others (§6.15).
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).

@@ -160,6 +160,7 @@ class SalaryMonthPoster {
                 .stream()
                 .map(LeaveApplication::getLeaveDate)
                 .collect(Collectors.toSet());
-        return SalaryMonthDays.classify(firstDay, lastDay, rows, decisions, elLeaveDates, ctx::weekOff, ctx.ended());
+        // A festival is a paid day off like a week-off (step 2f, plan §18 AY-5): never an absence, never cut.
+        return SalaryMonthDays.classify(firstDay, lastDay, rows, decisions, elLeaveDates, ctx::dayOff, ctx.ended());
     }
 }

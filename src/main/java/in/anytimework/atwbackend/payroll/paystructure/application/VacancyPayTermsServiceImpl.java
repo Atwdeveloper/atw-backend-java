@@ -116,10 +116,11 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
                     PayUnits.unitLabel(c.kind(), c.paidWhen(), c.method(), type),
                     c.section() == PaySection.EXTRA_PAY ? PayUnits.eventOf(c).label() : null,
                     VacancyPayQuoter.baseText(c, spec), c.value(), c.companyMin(), c.companyMax(),
-                    VacancyPayQuoter.valueEditable(c),
+                    VacancyPayQuoter.valueEditable(c) && c.kind() != ComponentKind.FESTIVAL_PAY,
                     s == null ? null : new VacancyPayOptionsView.StartsAfterOption(s.defaultHours(), s.minHours(),
                             s.maxHours(), s.minHours() < s.maxHours()),
-                    legalMinimum(c, type, limits)));
+                    legalMinimum(c, type, limits),
+                    c.kind() == ComponentKind.FESTIVAL_PAY ? VacancyPayQuoter.festivalPayNote(c) : null));
         }
         return new VacancyPayOptionsView(type, version.getId(), version.getVersionNo(), version.getEffectiveFrom(),
                 VacancyPayQuoter.overtimeOffered(spec), options);
@@ -410,8 +411,8 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
 
     /**
      * One stored value with its version's name, unit and limits. {@code breakable} follows the lock break's own
-     * rule (step 2e): a company choice of the version, except Festival Pay, which the vacancy form doesn't set until
-     * the festival calendar comes (step 2f).
+     * rule (step 2e): a company choice of the version. Festival Pay never is one: each company festival sets its own
+     * multiplier (step 2f, plan §18 AY-3).
      */
     private static VacancyPayTermsView.Value value(VacancyPayComponentValue v, PayStructureSpec spec) {
         Optional<ComponentSpec> found = spec == null ? Optional.empty() : spec.byId(v.getPayComponentId());
@@ -424,7 +425,7 @@ public class VacancyPayTermsServiceImpl implements VacancyPayTermsService {
         return new VacancyPayTermsView.Value(v.getPayComponentId(), c.name(), v.getValue(),
                 PayUnits.unitLabel(c.kind(), c.paidWhen(), c.method(), spec.type()), v.getStartsAfterHours(),
                 c.companyMin(), c.companyMax(), s == null ? null : s.minHours(), s == null ? null : s.maxHours(),
-                VacancyPayQuoter.companyChoice(c) && c.kind() != ComponentKind.FESTIVAL_PAY);
+                VacancyPayQuoter.companyChoice(c));
     }
 
     // =================================================================================================================

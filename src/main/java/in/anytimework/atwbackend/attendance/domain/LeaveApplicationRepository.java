@@ -41,6 +41,19 @@ public interface LeaveApplicationRepository extends JpaRepository<LeaveApplicati
             + "and l.leaveDate <= :through order by l.leaveDate asc, l.id asc")
     List<UUID> findPendingIdsDatedOnOrBefore(@Param("through") LocalDate through);
 
+    /**
+     * The pending, approved and silently approved applications dated on one of {@code dates}, for the festival
+     * calendar's Earned Leave check (payroll redesign step 2f, plan §18 AY-6): ids only, each is locked and checked
+     * again. Pending ones too, so a decision being made while a festival is saved is waited for and checked once it
+     * commits. Uses the partial index {@code idx_leave_application_festival_check_leave_date} (V97).
+     */
+    @Query("select l.id from LeaveApplication l where l.leaveDate in :dates and l.status in ("
+            + "in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus.PENDING, "
+            + "in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus.APPROVED, "
+            + "in.anytimework.atwbackend.attendance.domain.LeaveApplicationStatus.SILENTLY_APPROVED) "
+            + "order by l.leaveDate asc, l.id asc")
+    List<UUID> findIdsOnDatesForFestivalCheck(@Param("dates") java.util.Collection<LocalDate> dates);
+
     /** Locked single-row read for {@code decide}/{@code resolveSilentApproval} - serializes a concurrent double-decision on the same application (e.g. two admins deciding it at once, or a decision racing the silent-approval sweep). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from LeaveApplication l where l.id = :id")

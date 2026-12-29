@@ -125,8 +125,8 @@ public class AdminVacancyPayChangeController {
             What setting `values` (1 to 20 company values of the vacancy's current Pay Structure version) from \
             `effectiveFrom` would do: one new period on the same version, every other value as it is. Only company \
             choices can be set, inside the version's company limits (to go outside them, activate a new version \
-            and move the vacancy); Overtime Pay's `startsAfterHours` can be set too; Festival Pay can't (it comes \
-            with the festival calendar). `GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms` says which \
+            and move the vacancy); Overtime Pay's `startsAfterHours` can be set too; Festival Pay can't (each company \
+            festival sets its own multiplier, step 2f). `GET /api/v1/admin/payroll/vacancies/{vacancyId}/pay-terms` says which \
             values are `breakable`, with their limits.
 
             The new terms go through the same checks as a move (blocks, the minimum-wage rule, the gross pay cap, \

@@ -106,6 +106,8 @@ class CreditReplayIntegrationTest {
     private PayrollCreditStatutoryRepository statutoryLines;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private CreditTestFixture fx;
     private TransactionTemplate readOnly;
@@ -173,6 +175,34 @@ class CreditReplayIntegrationTest {
         assertReplaysExactly(credit(a, OCT_4, SHIFT_END, true, null, null, true, Trial.NONE), "DAY", "WEEK_OFF_WORK");
         assertReplaysExactly(credit(a, OCT_5, SEVEN_THIRTY_PM, false, NINETY_MINUTES, null, true, Trial.NONE), "DAY",
                 "OVERTIME");
+    }
+
+    /**
+     * Step 2f: two worked festivals of the company, at 2× and at 2.5×. Each day gets its DAY credit and a FESTIVAL_WORK
+     * credit worked out at that festival's multiplier ((multiplier - 1) × the day's pay, so 2.5× pays 1.5 times what
+     * 2× pays), and each is worked out again exactly from the multiplier pinned in its snapshot.
+     */
+    @Test
+    void workedFestivals_payFestivalWorkAtEachFestivalsMultiplier_andAreWorkedOutAgainExactly() {
+        Assignment a = assign(fx.company(), VacancyType.DAILY, DAILY_RATE, false, null);
+        LocalDate oct7 = OCT_6.plusDays(1);
+        UUID twice = festival(a, OCT_6, "2.0000");
+        UUID twiceAndAHalf = festival(a, oct7, "2.5000");
+        try {
+            PayrollIngestionRequest first = creditFestival(a, OCT_6, twice);
+            PayrollIngestionRequest second = creditFestival(a, oct7, twiceAndAHalf);
+
+            assertReplaysExactly(first, "DAY", "FESTIVAL_WORK");
+            assertReplaysExactly(second, "DAY", "FESTIVAL_WORK");
+            BigDecimal atTwo = festivalWorkGross(a, OCT_6);
+            BigDecimal atTwoAndAHalf = festivalWorkGross(a, oct7);
+            assertThat(atTwo).isPositive();
+            // Saved amounts keep 6 decimals, so the two can differ by the last one's rounding.
+            assertThat(atTwoAndAHalf).isCloseTo(atTwo.multiply(new BigDecimal("1.5")),
+                    org.assertj.core.data.Offset.offset(new BigDecimal("0.000001")));
+        } finally {
+            jdbc.update("DELETE FROM payroll_festival WHERE company_id = ?", a.companyId());
+        }
     }
 
     /** A Piece Rate day, paid for its approved units. */
@@ -284,6 +314,33 @@ class CreditReplayIntegrationTest {
      * Inserts the day's attendance row (09:00 to {@code checkOut}, with its approved overtime) and hands the day to
      * payroll as attendance does once it is final (a worked week-off's Week-off Work payable); returns the request.
      */
+    /** A festival of the assignment's whole company on {@code date}, saved straight into the table (it is past). */
+    private UUID festival(Assignment a, LocalDate date, String multiplier) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO payroll_festival (id, company_id, festival_date, name, multiplier, scope) "
+                + "VALUES (?, ?, ?, ?, ?, 'ALL')", id, a.companyId(), date, "Replay festival " + multiplier,
+                new BigDecimal(multiplier));
+        return id;
+    }
+
+    /** The whole shift worked on the festival, Festival Work payable, credited through the real ingestDay. */
+    private PayrollIngestionRequest creditFestival(Assignment a, LocalDate date, UUID festivalId) {
+        UUID attendanceId = fx.present(a, date, SHIFT_START, SHIFT_END, null);
+        Day worked = CreditTestFixture.worked(date, attendanceId, SHIFT_START, SHIFT_END, false, null, null, false);
+        PayrollIngestionRequest request = CreditTestFixture.request(a, false, Trial.NONE, new Day(worked.date(),
+                worked.kind(), worked.weekOff(), worked.attendanceId(), worked.checkInAt(), worked.checkOutAt(),
+                worked.overtimeMinutes(), worked.unitsCompleted(), worked.minutesInShift(), worked.weekOffWorkPayable(),
+                festivalId, true));
+        assertThat(ingestion.ingestDay(request)).as("credits made for %s", date).isEqualTo(2);
+        return request;
+    }
+
+    private BigDecimal festivalWorkGross(Assignment a, LocalDate date) {
+        return readOnly.execute(status -> credits.findDayChain(a.applicationId(), date).stream()
+                .filter(c -> c.getCreditType().name().equals("FESTIVAL_WORK"))
+                .map(PayrollCredit::getGrossAmount).findFirst().orElseThrow());
+    }
+
     private PayrollIngestionRequest credit(Assignment a, LocalDate date, LocalTime checkOut, boolean weekOff,
                                            Integer overtimeMinutes, BigDecimal units, boolean overtimeAllowed,
                                            Trial trial) {

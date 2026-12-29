@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
 import in.anytimework.atwbackend.payroll.engine.PaySettings;
 import in.anytimework.atwbackend.payroll.settings.domain.MonthDays;
@@ -21,10 +22,26 @@ import java.util.UUID;
  * @param statutoryVersions the statutory category versions that applied
  * @param eligibility       the eligibility decisions behind the credit (provisional until CA item 3)
  * @param structureNotes    the rule checker's notes the engine was given
+ * @param festival          a Festival Work credit's festival (step 2f); left out of the JSON for every other credit
  */
 record CreditSnapshot(PaySettings settings, MonthDays monthDays, Facts facts,
                       List<VacancyPayQuote.StatutoryVersionUsed> statutoryVersions,
-                      List<StatutoryEligibilityService.Decision> eligibility, List<String> structureNotes) {
+                      List<StatutoryEligibilityService.Decision> eligibility, List<String> structureNotes,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Festival festival) {
+
+    /** A credit of no festival (every credit but a Festival Work one; every credit before step 2f). */
+    CreditSnapshot(PaySettings settings, MonthDays monthDays, Facts facts,
+                   List<VacancyPayQuote.StatutoryVersionUsed> statutoryVersions,
+                   List<StatutoryEligibilityService.Decision> eligibility, List<String> structureNotes) {
+        this(settings, monthDays, facts, statutoryVersions, eligibility, structureNotes, null);
+    }
+
+    /**
+     * A Festival Work credit's festival (step 2f, plan §18 AY-3), pinned so a correction re-runs it with the same
+     * multiplier: the company value it set on the pay terms' Festival Pay component.
+     */
+    record Festival(UUID festivalId, String name, BigDecimal multiplier, UUID componentId) {
+    }
 
     /**
      * The facts of one credit.

@@ -771,7 +771,7 @@ class VacancyPayChangeServiceIntegrationTest {
         assertThat(several.getStatus().value()).isEqualTo(422);
         assertThat(several.getFieldErrors()).containsExactly(
                 problem("values[0].componentId",
-                        "Festival Pay isn't set per vacancy yet: it comes with the festival calendar."),
+                        VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL),
                 problem("values[1].componentId",
                         bonusName + " is fixed by the Pay Structure, so it can't be changed for one vacancy."),
                 problem("values[2].value", overtimeName + " must be between 1× and 3×. To go outside them, activate"

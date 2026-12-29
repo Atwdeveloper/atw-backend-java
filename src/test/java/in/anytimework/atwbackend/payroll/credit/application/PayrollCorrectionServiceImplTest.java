@@ -651,15 +651,16 @@ class PayrollCorrectionServiceImplTest {
     }
 
     @Test
-    void aFestivalWorkCredit_isRefused_untilPayrollWorksFestivalPayOut() {
+    void aFestivalWorkCredit_isWorkedOutAgainLikeAnyOtherCredit_now() {
+        // Step 2f lifts AS-37: a festival credit is replayed from its pinned multiplier (CreditReplayLoaderTest).
         PayrollCredit festival = new PayrollCredit(draft(CreditType.FESTIVAL_WORK, WORKER, wholeDay(), false));
         ReflectionTestUtils.setField(festival, "id", ORIGINAL);
         when(credits.findDayChain(APPLICATION, DATE)).thenReturn(List.of(festival));
+        when(replayLoader.load(any(), any(), any())).thenThrow(new IllegalStateException("reached the replay"));
 
         assertThatThrownBy(() -> service.previewCorrection(daily(halfDay())))
-                .isInstanceOf(BusinessRuleException.class)
-                .hasMessageStartingWith("The festival work credit of 10-Nov-2026 can't be corrected yet");
-        verifyNoInteractions(replayLoader);
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("reached the replay");
     }
 
     @Test

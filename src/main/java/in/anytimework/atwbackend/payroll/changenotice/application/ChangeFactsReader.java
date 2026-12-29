@@ -3,6 +3,7 @@ package in.anytimework.atwbackend.payroll.changenotice.application;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateDetails;
 import in.anytimework.atwbackend.masterdata.application.lookup.MinimumWageRateLookupService;
 import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
+import in.anytimework.atwbackend.payroll.festival.application.FestivalNoticeReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.VacancyPayChangeQueryService;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingReader;
 import in.anytimework.atwbackend.payroll.settings.application.PayrollSettingValues;
@@ -57,15 +58,17 @@ class ChangeFactsReader {
     private final MinimumWageRateLookupService minimumWages;
     private final VacancyPayChangeQueryService payChanges;
     private final ChangeImpactService impact;
+    private final FestivalNoticeReader festivalNotices;
 
     ChangeFactsReader(StatutoryVersionReader statutoryVersions, PayrollSettingReader settings,
                       MinimumWageRateLookupService minimumWages, VacancyPayChangeQueryService payChanges,
-                      ChangeImpactService impact) {
+                      ChangeImpactService impact, FestivalNoticeReader festivalNotices) {
         this.statutoryVersions = statutoryVersions;
         this.settings = settings;
         this.minimumWages = minimumWages;
         this.payChanges = payChanges;
         this.impact = impact;
+        this.festivalNotices = festivalNotices;
     }
 
     /**
@@ -82,13 +85,22 @@ class ChangeFactsReader {
      *                      isn't sent)
      * @param changes       the change in plain lines (at least one)
      * @param affected      the running vacancies it affects, worked out now
+     * @param ownCompanyId  the company whose own change it is (a festival, step 2f): told even when none of its
+     *                      vacancies is affected, and the only company told; {@code null} for every other kind
      * @param notifiesCompanies whether companies are told about it at all: false only for a Payroll Settings key
      *                      whose scope is {@link SettingImpactScope#NONE} (the save publishes no event for one; this
      *                      guards an event that arrives anyway)
      */
     record ChangeFacts(ChangeSourceKind kind, UUID sourceId, String title, LocalDate effectiveFrom, boolean lateNotice,
                        boolean live, String reason, List<String> changes, AffectedVacancies affected,
-                       boolean notifiesCompanies) {
+                       boolean notifiesCompanies, UUID ownCompanyId) {
+
+        ChangeFacts(ChangeSourceKind kind, UUID sourceId, String title, LocalDate effectiveFrom, boolean lateNotice,
+                    boolean live, String reason, List<String> changes, AffectedVacancies affected,
+                    boolean notifiesCompanies) {
+            this(kind, sourceId, title, effectiveFrom, lateNotice, live, reason, changes, affected, notifiesCompanies,
+                    null);
+        }
 
         ChangeFacts {
             Objects.requireNonNull(kind, "kind");
@@ -117,6 +129,7 @@ class ChangeFactsReader {
             case PAYROLL_SETTING -> setting(sourceId);
             case MINIMUM_WAGE_RATE -> minimumWage(sourceId);
             case VACANCY_PAY_CHANGE -> vacancyPayChange(sourceId);
+            case FESTIVAL -> festival(sourceId);
         };
     }
 
@@ -164,6 +177,17 @@ class ChangeFactsReader {
         return payChanges.noticeFacts(changeId).map(facts -> new ChangeFacts(ChangeSourceKind.VACANCY_PAY_CHANGE,
                 changeId, facts.title(), facts.effectiveFrom(), false, facts.live(), null, facts.lines(),
                 impact.vacancyPayChange(facts.vacancyIds(), facts.effectiveFrom()), true));
+    }
+
+    /**
+     * A company festival's add, change or delete (step 2f): the words saved with the change, dated on the festival's
+     * date (after a change). Never late, always live (the change happened), no reason; told to the festival's company
+     * only, with the running vacancies the festival covers on that date.
+     */
+    private Optional<ChangeFacts> festival(UUID changeId) {
+        return festivalNotices.facts(changeId).map(f -> new ChangeFacts(ChangeSourceKind.FESTIVAL, changeId, f.title(),
+                f.date(), false, true, null, f.lines(), impact.festival(f.companyId(), f.date(), f.shape()::covers),
+                true, f.companyId()));
     }
 
     /** "Minimum wage: ₹350.00 → ₹375.00 a day"; "none" before when no rate was in force. */

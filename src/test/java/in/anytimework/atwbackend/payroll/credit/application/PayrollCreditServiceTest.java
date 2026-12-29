@@ -321,6 +321,12 @@ class PayrollCreditServiceTest {
     /** The rules {@link CreditRulesLoader} would load: 8 paid hours (none on Salary), minimum wage ₹283 a day. */
     private CreditRules rules(PayrollIngestionRequest request, WorkerPayrollProfile profile, PayStructureSpec spec,
                               StatutoryLaw law, Map<UUID, UUID> rateIds) {
+        return rules(request, profile, spec, law, rateIds, null);
+    }
+
+    /** {@link #rules} for a day of {@code festival} (step 2f); {@code null} for a day of no festival. */
+    private CreditRules rules(PayrollIngestionRequest request, WorkerPayrollProfile profile, PayStructureSpec spec,
+                              StatutoryLaw law, Map<UUID, UUID> rateIds, CreditRulesLoader.FestivalPay festival) {
         PayrollIngestionRequest.Day day = request.day();
         BigDecimal overtimeHours = day.overtimeMinutes() == null ? BigDecimal.ZERO
                 : BigDecimal.valueOf(day.overtimeMinutes()).divide(BigDecimal.valueOf(60), MathContext.DECIMAL64);
@@ -331,7 +337,7 @@ class PayrollCreditServiceTest {
                 new BigDecimal("283"), profile, profile.dateOfBirth() == null ? 0 : 36,
                 new StatutoryEligibilityService.Result(Set.of(), List.of()),
                 request.vacancyType() == PayStructureType.SALARY ? null : new BigDecimal("8"), null, overtimeHours,
-                false, day.date().lengthOfMonth(), day.kind() == DayKind.WORKED ? 1 : 0, BigDecimal.ONE, json);
+                false, day.date().lengthOfMonth(), day.kind() == DayKind.WORKED ? 1 : 0, BigDecimal.ONE, festival, json);
     }
 
     /** Replaces the engine for this test: each credit kind gets its result, and every input is recorded. */
@@ -669,8 +675,8 @@ class PayrollCreditServiceTest {
         PayrollIngestionRequest request = salary(PayrollIngestionRequest.Day.absent(DATE, true, ATTENDANCE));
 
         assertThatThrownBy(() -> PayrollCreditService.plan(request)).isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("A Salary week-off is paid whether or not the worker came: send it as a paid day off, not"
-                        + " as an absence");
+                .hasMessage("A Salary week-off or festival is paid whether or not the worker came: send it as a paid"
+                        + " day off, not as an absence");
         assertThatThrownBy(() -> service.ingestDay(request)).isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(credits, rulesLoader, monthCloses);
     }
@@ -2050,5 +2056,188 @@ class PayrollCreditServiceTest {
         verify(deductions).take(eq(APPLICATION), eq(WORKER), eq(DATE),
                 argThat(wages -> wages.compareTo(new BigDecimal("300")) == 0),
                 argThat(floor -> floor.compareTo(new BigDecimal("283")) == 0));
+    }
+
+    // =================================================================================================================
+    // Festivals (payroll redesign step 2f, plan §18 AY)
+    // =================================================================================================================
+
+    private static final UUID FESTIVAL = id("festival");
+    private static final UUID FESTIVAL_PAY = id("Festival Pay");
+
+    /** A worked festival on {@link #DATE}, the whole shift. */
+    private static PayrollIngestionRequest.Day festivalWorked(boolean weekOff, boolean weekOffWorkPayable,
+                                                              boolean festivalWorkPayable) {
+        return new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, weekOff, ATTENDANCE,
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), null, null, 540,
+                weekOffWorkPayable, FESTIVAL, festivalWorkPayable);
+    }
+
+    /** A festival credit: {@code amount} of Festival Pay, which counts for PF. */
+    private static PayResult festivalWork(String amount) {
+        return result()
+                .wallet(FESTIVAL_PAY, "Festival Pay", PaySection.EXTRA_PAY, ComponentKind.FESTIVAL_PAY, amount)
+                .build();
+    }
+
+    /** A week-off work credit of {@code amount}. */
+    private static PayResult weekOffWork(String amount) {
+        return result()
+                .wallet(WEEK_OFF_PAY, "Week-off Work Pay", PaySection.EXTRA_PAY, ComponentKind.WEEK_OFF_WORK_PAY, amount)
+                .build();
+    }
+
+    /** Diwali at {@code multiplier}× on terms whose Festival Pay allows {@code lower}× to {@code upper}×. */
+    private static CreditRulesLoader.FestivalPay diwali(String multiplier, String lower, String upper) {
+        return new CreditRulesLoader.FestivalPay(FESTIVAL, "Diwali", new BigDecimal(multiplier), FESTIVAL_PAY,
+                new BigDecimal(lower), new BigDecimal(upper));
+    }
+
+    private void stubFestivalRules(PayrollIngestionRequest request, CreditRulesLoader.FestivalPay festival) {
+        when(rulesLoader.load(request)).thenReturn(rules(request, everythingOnFile(),
+                new PayStructureSpec(request.vacancyType(), List.of(), Map.of()), LAW, RATE_IDS, festival));
+    }
+
+    @Test
+    void plan_aSalaryFestivalNotWorked_isAPaidDayOff_andNeverAnAbsence() {
+        // AY-5: a Salary worker is paid a festival whether or not they come, like a week-off.
+        assertThat(PayrollCreditService.plan(salary(PayrollIngestionRequest.Day.paidDayOff(DATE, null, false,
+                FESTIVAL)))).containsExactly(CreditType.SALARY_DAY);
+        assertThatThrownBy(() -> PayrollCreditService.plan(salary(PayrollIngestionRequest.Day.absent(DATE, false,
+                FESTIVAL, null)))).isInstanceOf(IllegalArgumentException.class);
+        // AY-7: any other worker who skips a festival has an unpaid day off.
+        assertThat(PayrollCreditService.plan(daily(PayrollIngestionRequest.Day.absent(DATE, false, FESTIVAL, null))))
+                .isEmpty();
+    }
+
+    @Test
+    void plan_aWorkedFestival_addsFestivalWork_onlyWhenItIsPayable() {
+        assertThat(PayrollCreditService.plan(daily(festivalWorked(false, false, true))))
+                .containsExactly(CreditType.DAY, CreditType.FESTIVAL_WORK);
+        assertThat(PayrollCreditService.plan(salary(festivalWorked(false, false, true))))
+                .containsExactly(CreditType.SALARY_DAY, CreditType.FESTIVAL_WORK);
+        // Waiting for a week-off decision on the same day: the day is sent again once it is decided.
+        assertThat(PayrollCreditService.plan(daily(festivalWorked(true, false, false))))
+                .containsExactly(CreditType.DAY);
+        // Both payable: ingestDay pays only the higher (AY-8).
+        assertThat(PayrollCreditService.plan(daily(festivalWorked(true, true, true))))
+                .containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK, CreditType.FESTIVAL_WORK);
+    }
+
+    @Test
+    void aDay_refusesFestivalWorkWithoutAFestival_andAPaidDayOffThatIsNeitherAWeekOffNorAFestival() {
+        assertThatThrownBy(() -> new PayrollIngestionRequest.Day(DATE, DayKind.WORKED, false, ATTENDANCE,
+                DATE.atTime(9, 0).toInstant(IST), DATE.atTime(18, 0).toInstant(IST), null, null, 540, false, null, true))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PayrollIngestionRequest.Day.paidDayOff(DATE, null, false, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(PayrollIngestionRequest.Day.paidDayOff(DATE, null, false, FESTIVAL).dayOff()).isTrue();
+    }
+
+    @Test
+    void ingestDay_aWorkedFestival_paysFestivalWorkAtTheFestivalsMultiplier_andPinsItInTheSnapshot() {
+        PayrollIngestionRequest request = daily(festivalWorked(false, false, true));
+        stubFestivalRules(request, diwali("2.5", "1", "3"));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay(), CreditKind.FESTIVAL_WORK, festivalWork("1050")));
+
+        assertThat(service.ingestDay(request)).isEqualTo(2);
+
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType)
+                .containsExactly(CreditType.DAY, CreditType.FESTIVAL_WORK);
+        // Only the festival credit replaces Festival Pay's value with the festival's multiplier (AY-3).
+        assertThat(engineInputs.get(0).companyValues()).doesNotContainKey(FESTIVAL_PAY);
+        assertThat(engineInputs.get(1).companyValues()).containsEntry(FESTIVAL_PAY, new BigDecimal("2.5"));
+        JsonNode pinned = json.readTree(savedCredits.get(1).getSettingsSnapshot()).path("festival");
+        assertThat(pinned.path("festivalId").asString()).isEqualTo(FESTIVAL.toString());
+        assertThat(pinned.path("multiplier").decimalValue()).isEqualByComparingTo("2.5");
+        assertThat(json.readTree(savedCredits.get(0).getSettingsSnapshot()).has("festival")).isFalse();
+        verify(anomalies, never()).save(any());
+    }
+
+    @Test
+    void ingestDay_aWorkedFestivalOnAWeekOff_paysOnlyTheHigherExtra_theFestivalOnATie() {
+        PayrollIngestionRequest request = daily(festivalWorked(true, true, true));
+        stubFestivalRules(request, diwali("2", "1", "3"));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay(), CreditKind.WEEK_OFF_WORK, weekOffWork("350"),
+                CreditKind.FESTIVAL_WORK, festivalWork("700")));
+
+        assertThat(service.ingestDay(request)).isEqualTo(2);
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType)
+                .containsExactly(CreditType.DAY, CreditType.FESTIVAL_WORK);
+    }
+
+    @Test
+    void ingestDay_aWorkedFestivalOnAWeekOff_paysTheWeekOffExtra_whenItIsHigher() {
+        PayrollIngestionRequest request = daily(festivalWorked(true, true, true));
+        stubFestivalRules(request, diwali("1.25", "1", "3"));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay(), CreditKind.WEEK_OFF_WORK, weekOffWork("350"),
+                CreditKind.FESTIVAL_WORK, festivalWork("175")));
+
+        assertThat(service.ingestDay(request)).isEqualTo(2);
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType)
+                .containsExactly(CreditType.DAY, CreditType.WEEK_OFF_WORK);
+    }
+
+    @Test
+    void ingestDay_aTieBetweenTheExtras_goesToTheFestival() {
+        PayrollIngestionRequest request = daily(festivalWorked(true, true, true));
+        stubFestivalRules(request, diwali("1.5", "1", "3"));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay(), CreditKind.WEEK_OFF_WORK, weekOffWork("350"),
+                CreditKind.FESTIVAL_WORK, festivalWork("350")));
+
+        service.ingestDay(request);
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType)
+                .containsExactly(CreditType.DAY, CreditType.FESTIVAL_WORK);
+    }
+
+    @Test
+    void ingestDay_neverAddsTheSecondExtra_onceOneIsCredited() {
+        PayrollIngestionRequest request = daily(festivalWorked(true, true, true));
+        when(credits.findCreditTypes(APPLICATION, DATE)).thenReturn(List.of(CreditType.DAY, CreditType.WEEK_OFF_WORK));
+
+        assertThat(service.ingestDay(request)).isZero();
+        assertThat(savedCredits).isEmpty();
+        verify(rulesLoader, never()).load(any());
+    }
+
+    @Test
+    void ingestDay_aFestivalOutsideThePayTermsLimits_paysNoFestivalPay_andRaisesTheAnomalyOnceOnTheDayCredit() {
+        PayrollIngestionRequest request = daily(festivalWorked(false, false, true));
+        stubFestivalRules(request, diwali("2.5", "1", "2"));
+        engineReturns(Map.of(CreditKind.DAY, dailyDay()));
+        ArgumentCaptor<PayrollAnomaly> raised = ArgumentCaptor.forClass(PayrollAnomaly.class);
+
+        assertThat(service.ingestDay(request)).isEqualTo(1);
+
+        assertThat(savedCredits).extracting(PayrollCredit::getCreditType).containsExactly(CreditType.DAY);
+        verify(anomalies).save(raised.capture());
+        assertThat(raised.getValue().getAnomalyType()).isEqualTo(PayrollAnomalyType.FESTIVAL_OUTSIDE_LIMITS);
+        assertThat(raised.getValue().getPayrollCreditId()).isEqualTo(savedCredits.get(0).getId());
+        assertThat(raised.getValue().getDetails()).contains("Diwali", "2.5×", "1× to 2×");
+
+        // Sent again on a later event: the day credit exists, the anomaly too, so nothing is saved or raised again.
+        when(credits.findCreditTypes(APPLICATION, DATE)).thenReturn(List.of(CreditType.DAY));
+        when(credits.findDayChain(APPLICATION, DATE)).thenReturn(List.of(savedCredits.get(0)));
+        when(anomalies.existsByPayrollCreditIdAndAnomalyType(savedCredits.get(0).getId(),
+                PayrollAnomalyType.FESTIVAL_OUTSIDE_LIMITS)).thenReturn(true);
+
+        assertThat(service.ingestDay(request)).isZero();
+        verify(anomalies, times(1)).save(any());
+    }
+
+    @Test
+    void weekOffWorkPaysMoreThanFestival_comparesTheTwoExtras_andAsksOnAnyFailure() {
+        PayrollIngestionRequest request = daily(festivalWorked(true, true, true));
+        stubFestivalRules(request, diwali("2", "1", "3"));
+        engineReturns(Map.of(CreditKind.WEEK_OFF_WORK, weekOffWork("350"), CreditKind.FESTIVAL_WORK,
+                festivalWork("700")));
+        assertThat(service.weekOffWorkPaysMoreThanFestival(request)).isFalse();
+
+        // Outside the limits the festival pays nothing, so the week-off decision is asked.
+        stubFestivalRules(request, diwali("2.5", "1", "2"));
+        assertThat(service.weekOffWorkPaysMoreThanFestival(request)).isTrue();
+
+        when(rulesLoader.load(request)).thenThrow(new BusinessRuleException("No minimum wage"));
+        assertThat(service.weekOffWorkPaysMoreThanFestival(request)).isTrue();
     }
 }

@@ -88,9 +88,12 @@ final class VacancyPayQuoter {
     /**
      * A Benefit or Extra Pay component the company may set on the vacancy form: active, with company limits, and
      * either its value can move (lower below upper) or, for Overtime Pay, its "starts after" hours can (plan §4.5).
+     * Never Festival Pay: each company festival sets its own multiplier, inside the version's company limits (step 2f,
+     * plan §18 AY-3).
      */
     static boolean companyChoice(ComponentSpec c) {
-        if (!c.active() || c.companyMin() == null || c.companyMax() == null || c.section() == PaySection.PAY_RATE_BREAKUP) {
+        if (!c.active() || c.companyMin() == null || c.companyMax() == null || c.section() == PaySection.PAY_RATE_BREAKUP
+                || c.kind() == ComponentKind.FESTIVAL_PAY) {
             return false;
         }
         return c.companyMin().compareTo(c.companyMax()) < 0 || startsAfterEditable(c);
@@ -109,6 +112,26 @@ final class VacancyPayQuoter {
     static String overtimeNotOffered(PayStructureType type) {
         return "Overtime can’t be allowed: the " + type.label() + " Pay Structure in force has no active Overtime Pay."
                 + " Turn overtime off.";
+    }
+
+    /** The refusal when Festival Pay is sent with a vacancy (step 2f, plan §18 AY-3). */
+    static final String FESTIVAL_PAY_PER_FESTIVAL = "Festival Pay isn't set on a vacancy: each company festival sets its"
+            + " own multiplier (Payroll → Festivals).";
+
+    /**
+     * Festival Pay's line on the pay options and the cost preview (AY-3): set per festival, inside the version's limits,
+     * shown at the default.
+     */
+    static String festivalPayNote(ComponentSpec c) {
+        BigDecimal lower = c.companyMin() != null ? c.companyMin() : c.value();
+        BigDecimal upper = c.companyMax() != null ? c.companyMax() : c.value();
+        String range = lower.compareTo(upper) == 0 ? fmtTimes(lower) : fmtTimes(lower) + " to " + fmtTimes(upper);
+        return "Set per festival: each company festival sets its own multiplier, " + range + "; shown at the default "
+                + fmtTimes(c.value()) + ".";
+    }
+
+    private static String fmtTimes(BigDecimal multiplier) {
+        return multiplier.stripTrailingZeros().toPlainString() + "×";
     }
 
     static boolean valueEditable(ComponentSpec c) {
@@ -139,6 +162,11 @@ final class VacancyPayQuoter {
                 continue;
             }
             ComponentSpec c = choices.get(v.componentId());
+            if (c == null && spec.byId(v.componentId()).map(ComponentSpec::kind)
+                    .filter(k -> k == ComponentKind.FESTIVAL_PAY).isPresent()) {
+                problems.add(new ApiError.FieldError(field + ".componentId", FESTIVAL_PAY_PER_FESTIVAL));
+                continue;
+            }
             if (c == null) {
                 problems.add(new ApiError.FieldError(field + ".componentId", v.componentId()
                         + " is not a company choice in the " + spec.type().label() + " Pay Structure in force."));
@@ -195,7 +223,8 @@ final class VacancyPayQuoter {
             if (!c.active() || c.section() == PaySection.PAY_RATE_BREAKUP || c.value() == null) {
                 continue;
             }
-            VacancyPayValue pick = sent.get(c.componentId());
+            // Festival Pay is never picked on a vacancy (AY-3): an old pick is ignored, the default stands.
+            VacancyPayValue pick = c.kind() == ComponentKind.FESTIVAL_PAY ? null : sent.get(c.componentId());
             BigDecimal value = pick != null && pick.value() != null ? pick.value() : c.value();
             Integer startsAfter = null;
             if (c.kind() == ComponentKind.OVERTIME_PAY && c.startsAfter() != null) {
@@ -568,6 +597,9 @@ final class VacancyPayQuoter {
             } else if (e.event() == PayEvent.NIGHT_SHIFT && !ctx.nightShift()) {
                 used = false;
                 note = "Not used: this shift is not a night shift.";
+            } else if (e.event() == PayEvent.FESTIVAL_WORKED) {
+                note = ctx.spec().byId(e.componentId()).filter(c -> c.kind() == ComponentKind.FESTIVAL_PAY)
+                        .map(VacancyPayQuoter::festivalPayNote).orElse(null);
             }
             rows.add(new VacancyPayQuote.EventPay(e.componentId(), e.name(), e.event().label(), e.amount(), e.how(),
                     used, note));

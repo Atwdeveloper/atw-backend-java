@@ -36,6 +36,14 @@ public interface RunningVacancyLookup {
      */
     List<RunningVacancy> findRunning(Collection<UUID> vacancyIds, LocalDate date);
 
+    /**
+     * One company's PUBLISHED vacancies that end on or after {@code date}, by vacancy code, with their active
+     * assignments' workers (payroll redesign step 2f: the vacancies a company festival may cover on its date). The
+     * same rows as {@link #findPublishedRunningOnOrAfter}, narrowed to the company; a vacancy that starts after
+     * {@code date} is included (the caller checks the start).
+     */
+    List<RunningVacancy> findPublishedRunningOfCompany(UUID companyId, LocalDate date);
+
     /** The quote facts of these vacancies, the same the vacancy's cost preview sends; unknown ids are left out. */
     Map<UUID, VacancyPayFacts> payFacts(Collection<UUID> vacancyIds);
 

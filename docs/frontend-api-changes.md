@@ -11,6 +11,7 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 26 Dec 2026 for step 2d, impact previews, change notices and the minimum-wage date rules (V87, V88). What it changes for the frontend is in §1.12: **the statutory and Payroll Settings previews say who a change touches, saving a change emails the owners of the affected companies, and a minimum wage takes future dates only (a date already started is a Super Admin's late government notice)**, with 3 new endpoints (the minimum-wage preview, and the change-notices list and detail), an `impact` block on the two previews, new fields on the minimum wage rates, and new 422s on the minimum wage create and status calls. Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.
 - Updated on 27 Dec 2026 for step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (V89). What it changes for the frontend is in §1.13: **a Super Admin can change the locked pay terms of running vacancies from a future date**, by moving one vacancy, or every running vacancy of a type, to a newer ACTIVE Pay Structure version, or by breaking the lock on 1 to 20 company values of one vacancy, and can cancel such a change before its date. It adds 6 Super Admin-only endpoints (the move preview and save, the lock break preview and save, one saved change and its cancel), new fields on the vacancy pay terms (A-10), a new sentence in the Activate message (A-40) and the change notice `sourceKind` `VACANCY_PAY_CHANGE`. It breaks no current screen. On Azure dev since 27 Dec 2026 (V89, revision 0000089).
 - Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, not yet on Azure dev.
+- Updated on 29 Dec 2026 for step 2f, company festivals (V97). What it changes for the frontend is in §1.15: **each company gets a festival calendar** (5 new endpoints, 2 new permission codes, a new Festivals screen), `FESTIVAL_WORK` credits are produced, one anomaly type and one change-notice source are new, and **Festival Pay leaves the vacancy form** (the pay options mark it not editable; a `payValues` entry for it is refused). Built and tested, not yet on Azure dev.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -99,6 +100,8 @@ Step 2d (V87, V88) adds 3 more, so the admin API has 276: the minimum-wage previ
 
 Step 2e (V89) adds 6 more, so the admin API has 282: the move preview and save, the lock break preview and save, one saved change and its cancel, all Super Admin only; see §1.13. On Azure dev since 27 Dec 2026, revision 0000089.
 
+The deduction fix (V96) adds 2 more (preview and stop; see §1.14) and step 2f (V97) adds 5 more (the festivals list, one festival, add, change and delete; see §1.15).
+
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
 - **Ids:** R-n is a removed endpoint, C-n a changed one and A-n an added one. They match the analysis the other handover docs use. C-47 to C-52 were the uniform endpoints and are retired.
@@ -148,11 +151,10 @@ Since the deploy, Swagger on Azure dev shows the new API. Three long-standing ca
 These don't exist yet. Build none of them: no button, menu item or placeholder (decided 24 Dec). The mockups mark them "Coming later".
 - **The wallet:** paying Released pay into the worker's wallet. Since step 1i a credit can be Released (§1.8), but no money moves yet.
 - **Phase 2:**
-  - payslip rounding lines (step 2c, with the month-end rounding);
-  - the festival calendar (`FESTIVAL_WORK` credits).
+  - payslip rounding lines (step 2c, with the month-end rounding).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13). The festival calendar and `FESTIVAL_WORK` credits left it with step 2f: built and tested 29 Dec 2026 (V97), not yet on Azure dev (§1.15).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -613,7 +615,7 @@ Step 2e (Flyway V89) gives a Super Admin a tool for the locked pay terms of **ru
 - **Payroll terms only.** The Pay Structure version and the company values change. The vacancy's own fields (pay rate, shift, dates) and its `payValues` (what the company chose at publish) don't: read the values in force from the pay terms (A-10).
 - **A move** goes to an ACTIVE version of the same Pay Structure, with a higher version number, that starts on or before `effectiveFrom`. Scope VACANCY moves one vacancy. Scope TYPE moves every running vacancy of the version's type, with or without workers; the ones that can't move are skipped, each with its reason.
 - **Which company values a move keeps ("keep real choices", AW-1).** A value carries over when the company really chose it (it differs from the old version's default), the new version still lets the company set it (its lower limit is below its upper one), it is in the same unit (the same calculation method, and for an Other Extra Pay the same event), and it is inside the new limits. Otherwise the new version's default applies. Overtime Pay's "starts after" hours follow the same rule on their own. `valueChanges` lists each value that changes, and why.
-- **A lock break** sets only company choices: a value whose lower limit is below its upper one, or Overtime Pay's "starts after" hours when their range is open, inside the version's limits. To go outside them, activate a new version and move the vacancy. Festival Pay can't be set yet (it comes with the festival calendar). Every value not sent stays as it is. The pay terms answer says which values are `breakable`, with their limits.
+- **A lock break** sets only company choices: a value whose lower limit is below its upper one, or Overtime Pay's "starts after" hours when their range is open, inside the version's limits. To go outside them, activate a new version and move the vacancy. Festival Pay is never set on a vacancy (since step 2f each festival sets its own multiplier, §1.15). Every value not sent stays as it is. The pay terms answer says which values are `breakable`, with their limits.
 - **The checks (AW-2).** The new terms are quoted on `effectiveFrom`, as at publish. A legal limit (Bonus, EL), overtime allowed with no Overtime Pay, or overtime out of reach **blocks** the vacancy. A minimum wage failure blocks only when the change causes it: when the current terms fail it on that day too, it is a warning (the automatic top-up pays the difference). A Piece Rate quote has no minimum wage check, so this rule never applies to a Piece Rate vacancy. The gross pay cap works as at publish: over the cap is a block while `GROSS_PAY_CAP_ENFORCEMENT` is BLOCK and a warning while it is WARN; a designation that can't be found, or a vacancy over its cap while that setting has no value on the date, is a block; a designation with no cap isn't checked. A value that goes down, Overtime hours that go up, a component dropped (unless its value was 0) or a unit change only adds a warning: lowered pay is never refused.
 - **Who is told (AW-3).** A save emails the owner of each company with a changed vacancy, through step 2d's change notices (§1.12): a `CHANGE` notice right after the save, a `REMINDER` 3 days before `effectiveFrom` (none when the change starts within those 3 days) and a `WITHDRAWN` notice when it is cancelled. The email lists the change, never its reason: the reason is internal, kept for the audit trail. Workers are not messaged (there is no worker app or SMS template yet): the save records the workers assigned today to each changed vacancy, to tell later.
 - **Cancel (AW-4).** A saved change can be cancelled before its date, with a reason. Its periods are deleted (they never paid anything); the change stays, CANCELLED, with who cancelled it, when and why. A change whose date has come can't be cancelled: make a new change instead. When a later change is saved for one of its vacancies, cancel that one first.
@@ -789,7 +791,7 @@ A type move's result (trimmed: its 11 CHANGE rows, listed first, are left out):
 - **403 `ACCESS_DENIED`** for anyone who isn't a Super Admin, and **401 `UNAUTHENTICATED`** when not signed in.
 
 **The lock break's value texts** (422; component and limit names and amounts change):
-- `values[i].componentId`: "e0000000-0000-0000-0000-000000000001 is not on this vacancy's Pay Structure." (no component of its version has that id); "Shift Allowance is switched off in this vacancy's Pay Structure version, so it can't be set."; "Basic Pay can't be set for one vacancy: only company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms)." (a Pay Rate Breakup line, or a component with no value); "Shift Allowance is sent twice."; "Festival Pay isn't set per vacancy yet: it comes with the festival calendar."; "Overtime Pay is fixed by the Pay Structure, so it can't be changed for one vacancy."
+- `values[i].componentId`: "e0000000-0000-0000-0000-000000000001 is not on this vacancy's Pay Structure." (no component of its version has that id); "Shift Allowance is switched off in this vacancy's Pay Structure version, so it can't be set."; "Basic Pay can't be set for one vacancy: only company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms)." (a Pay Rate Breakup line, or a component with no value); "Shift Allowance is sent twice."; "Festival Pay isn't set on a vacancy: each company festival sets its own multiplier (Payroll → Festivals)." (since step 2f); "Overtime Pay is fixed by the Pay Structure, so it can't be changed for one vacancy."
 - `values[i].value`: "Night Allowance can have at most 4 decimals."; "Night Allowance must be between ₹30 and ₹60. To go outside them, activate a new Pay Structure version and move the vacancy."; "Overtime Pay is fixed at 2×." (a new value for a component whose only open choice is its hours); "That is the current value." (the value and the hours both unchanged).
 - `values[i].startsAfterHours`: "Only Overtime Pay has “starts after” hours."; "Overtime starts after 1 h, fixed by the Pay Structure."; "Overtime must start after 1 to 3 hours."
 
@@ -863,6 +865,59 @@ limits had cut it, is shown `STOPPED` with a `stopReason` saying why. On a serve
 answer 404 "No such endpoint" and the response has `appliedAt` and no `status`.
 
 It adds 2 admin operations (preview and stop) and removes none.
+
+### 1.15 Step 2f (V97): company festivals and Festival Pay
+
+Built and tested 29 Dec 2026 (V97), **not yet on Azure dev**. Plan §18 AY. Contract: [docs/payroll-api.md](payroll-api.md)
+§6.16 (and "Changes in step 2f"); screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) P9.
+
+Why: Festival Pay used to be a pay option on each vacancy, but nothing knew which days were festivals, so it was never
+paid, and a skipped festival was an absence. Now each company has a festival calendar, and each festival sets its own
+multiplier.
+
+**It removes and renames nothing.** It adds 5 endpoints and 2 permission codes, produces the `FESTIVAL_WORK` credit
+type, and adds an anomaly type and a change-notice source. Add the new codes to every label map that looks a code up
+(atw-admin P0-4): `FESTIVAL_OUTSIDE_LIMITS`, the change notice `sourceKind` FESTIVAL, the festival `scope` (ALL, SITE,
+VACANCY), `status` (ACTIVE, DELETED) and history `action` (ADDED, CHANGED, DELETED).
+
+**The five endpoints** (`/api/v1/admin/payroll/festivals`):
+
+| Method and path | Permission | What it does |
+|---|---|---|
+| `GET /` | `payroll.view_festivals` or `payroll.manage_festivals` | The list: filters `companyId`, `from`, `to`, `status`; sort `festivalDate` (default, ascending), `name`, `multiplier`, `createdAt`, `updatedAt` |
+| `GET /{id}` | the same | One festival: `{festival, coveredVacancies, history}` |
+| `POST /` | `payroll.manage_festivals` | Add: `{companyId, date, name, multiplier, scope, siteIds, vacancyIds}`; answers `{festival, changed, coveredVacancies, warnings}` |
+| `PUT /{id}` | `payroll.manage_festivals` | Change (the same body; the company can't change); `changed: false` when nothing differed |
+| `DELETE /{id}` | `payroll.manage_festivals` | Delete (kept as `DELETED`, with its history) |
+
+The rules (all 422 `BUSINESS_RULE_VIOLATION` with `fieldErrors`): dated tomorrow or later (India time); changed or
+deleted only until the day before; multiplier at least 1 and inside the Festival Pay limits of every vacancy it covers
+(the message names them, nothing is clamped); no vacancy covered by two active festivals on one date. A covered
+vacancy whose Festival Pay is switched off only adds a `warnings` entry.
+
+**Behaviour changes the screens should reflect:**
+- **Credits (§7):** a worked festival gets its day credit plus a `FESTIVAL_WORK` credit of (multiplier − 1) × the
+  day's pay. Show the type in the credits filter and list (label "Festival work"). On a festival that is also a
+  week-off, only the higher of the two extras is credited.
+- **Attendance (§3):** a festival is a day off. No absence is recorded and it never counts toward auto-exit; a Salary
+  worker is paid it (`SALARY_DAY`) whether or not they come; leave on it draws no Earned Leave. With Manual week-off
+  approval, a worked festival on a week-off opens the `WEEK_OFF_WORK` approval only when the week-off extra pays more.
+  Such an approval can also appear after the check-in, when the festival of a day checked in before its date began is
+  deleted or lowered: the approvals list just shows it as pending. No attendance endpoint or field changed.
+- **Anomalies (§7):** `FESTIVAL_OUTSIDE_LIMITS`, "No Festival Pay for {name} on {date}: its multiplier {m}× is outside
+  the Festival Pay limits of the vacancy's pay terms that day ({lower}× to {upper}×). Pay it by hand if it is owed."
+- **Change notices (§1.12):** each add, change and delete emails the company owner; the list shows them with
+  `sourceKind` FESTIVAL (no reminder, no WITHDRAWN).
+- **Vacancy form (§4):** the pay options (A-8) answer Festival Pay with `editable: false` and a new `note` field
+  (null on every other option): show the note read-only. A `payValues` entry for Festival Pay is refused on create,
+  update and publish ("Festival Pay isn't set on a vacancy: each company festival sets its own multiplier (Payroll →
+  Festivals)."), and so is a lock break that sends it. The cost preview shows it at the default with the range.
+  `V97` deleted the Festival Pay picks already saved on vacancies.
+
+On a server before V97 the five endpoints answer 404 "No such endpoint", the pay options have no `note` and still mark
+Festival Pay editable.
+
+It adds 5 admin operations and removes none.
 
 ---
 
@@ -1532,7 +1587,7 @@ Where the removed vacancy fields went:
   - `startsAfter` is given for Overtime Pay only: `{defaultHours, lowerLimit, upperLimit, editable}`.
 - **What to build:**
   - One input per option where `editable` is true, with its `unitLabel` and limits.
-  - **Except Festival Pay** (`kind` FESTIVAL_PAY). The API lists it as editable, but the festival calendar that sets it is Phase 2. Hide it and leave it out of `payValues`, so the server uses the default (decided 23 Dec).
+  - **Except Festival Pay** (`kind` FESTIVAL_PAY). Each company festival sets its own multiplier. Hide the input and leave it out of `payValues` (decided 23 Dec). Since step 2f (§1.15) the API agrees: it answers Festival Pay with `editable: false` and a `note` (show the note read-only), and refuses it in `payValues`.
   - Show `baseText` read-only, and `legalMinimum` as a hint.
   - Show the overtime switch only when `overtimeOffered` is true.
 
@@ -2201,7 +2256,7 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
 - `creditTypes` is now DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, FESTIVAL_WORK, CORRECTION and, since step 2b, MONTH_END_ADJUSTMENT.
   - TRIAL and FESTIVAL are gone. Sending them gives 400 "Invalid value for parameter 'creditTypes'".
   - A trial day is now a normal credit with `trial: true`.
-  - Produced today: DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, since step 2a-2 CORRECTION, and since step 2b MONTH_END_ADJUSTMENT (only in Fixed Month days mode). FESTIVAL_WORK comes with the festival calendar (Phase 2).
+  - Produced today: DAY, SALARY_DAY, OVERTIME, WEEK_OFF_WORK, since step 2a-2 CORRECTION, since step 2b MONTH_END_ADJUSTMENT (only in Fixed Month days mode), and since step 2f FESTIVAL_WORK (a worked company festival, §1.15).
   - A CORRECTION credit is made by an approved correction request (§1.9). Its amounts are signed changes to the credit it corrects (`correctsCreditId`), so they can be below zero. It carries no deductions.
   - **New in step 2b** (§1.11, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085): a MONTH_END_ADJUSTMENT credit is a Salary month's month-end adjustment, one per assignment and month plus a difference row per later change. It is dated on the month's last employed day, has no `attendanceId`, and is either sign. Its statutory, fund, deduction and top-up amounts are 0, so `netAmount` = `grossAmount`. `trial` is true when it was held with the month's undecided unpaid-trial days. Before V86 is deployed, sending this value gives the same 400.
 - **Sort keys:** `creditDate` (the default, descending), `payrollMonth`, `creditType`, `status`, `netAmount`, `createdAt`.
@@ -2494,6 +2549,7 @@ How to handle errors:
 | V70 | `payroll_rate.view`, `payroll_rate.create`, `payroll_rate.toggle_status`, `payroll_setting.view`, `payroll_setting.create`, `payroll_setting.toggle_status` | |
 | V71 | | `payroll.deduction_type_manage` |
 | V76 | `vacancy.manage_field_config` | |
+| V97 | | `payroll.view_festivals`, `payroll.manage_festivals` (step 2f, §1.15) |
 
 - No code was renamed.
 - The deleted codes are **not** remapped. Roles that held them simply lose them, along with the menu entries they gated.
@@ -2503,6 +2559,7 @@ How to handle errors:
 - Step 2b adds no code: the month-end adjustments show on the credits screens (`payroll.view_credits`) and the reports (`payroll.view_reports`), and the Month days preview stays Super Admin only.
 - Step 2d adds no code: the minimum-wage preview reuses `minimum_wage.create`, the change-notices list reuses `payroll.setup_view`, and a change notice's detail, which shows the owners' emails, needs `payroll.setup_view` and `company.view` (§10.2). A minimum wage late notice also needs a Super Admin (§10.3).
 - Step 2e adds no code: its 6 endpoints are Super Admin only (§10.3), and the vacancy pay terms (A-10), with their new fields, stay under `vacancy.view`.
+- Step 2f adds 2 codes, granted to no role: `payroll.view_festivals` (the festivals list and one festival) and `payroll.manage_festivals` (add, change, delete, and read). Grant them in Roles (§10.5).
 
 ### 10.2 Endpoint to permission
 
@@ -2531,6 +2588,8 @@ How to handle errors:
 | Payroll | Corrections list (step 2a-2, §7.2) | `payroll.view_credits` |
 | Payroll | Late-notices list (step 2a-3, §7.2) | `payroll.view_credits` |
 | Payroll | Anomalies list and resolve | `payroll.manage_anomalies` |
+| Payroll | Festivals list and one festival (step 2f, §1.15) | `payroll.view_festivals` OR `payroll.manage_festivals` |
+| Payroll | Festival add, change, delete (step 2f, §1.15) | `payroll.manage_festivals` |
 | Payroll | Reports | `payroll.view_reports` |
 | Payroll | Month close: the overview, one company's month, Release, Release all, close fully, challan | `payroll.close_month` |
 | Deductions | List and GET; create and bulk; decide | `deduction.view`; `deduction.create`; `deduction.approve` |
@@ -2732,7 +2791,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
   - The overtime switch shows only when `overtimeOffered` is true.
   - The multiplier, the base and the "starts after" hours come from the Pay Structure.
   - If "starts after" can't fit before the check-out closes, that is a quote **block**.
-- **Pay options:** one field per `editable` option, with its limits and unit, except Festival Pay, which stays hidden (A-8). The fixed values show read-only in the cost preview.
+- **Pay options:** one field per `editable` option, with its limits and unit; Festival Pay is never editable (since step 2f it comes with `editable: false` and a `note`, A-8, §1.15). The fixed values show read-only in the cost preview.
 - **Cost preview:**
   - Use A-9 while the form is being typed, and C-17 for a saved vacancy.
   - `blocks` would stop a publish; `warnings` don't.

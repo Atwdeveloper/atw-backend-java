@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.attendance.domain.ApprovalMode;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
@@ -49,6 +50,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -65,6 +67,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -149,7 +152,30 @@ class AttendanceServiceTest {
     private AttendanceService service(Clock clock) {
         return new AttendanceService(attendances, approvals, scheduleLookup, assignmentEnding, settingService,
                 faceAuthService, leaveLookup, payrollSettingLookup, vacancyPayTerms, payProgress, creditedDayLock,
-                events, clock, transactionManager);
+                new FestivalCalendar(festivalLookup, mock(PayrollCreditIngestionService.class), clock), events, clock,
+                transactionManager);
+    }
+
+    /** The company festival calendar's lookup: no festival unless a test gives one (step 2f). */
+    private final FestivalLookup festivalLookup = mock(FestivalLookup.class);
+
+    private void festivalsOn(LocalDate... dates) {
+        Map<LocalDate, FestivalLookup.FestivalDay> days = new java.util.HashMap<>();
+        for (LocalDate date : dates) {
+            days.put(date, new FestivalLookup.FestivalDay(UUID.randomUUID(), UUID.randomUUID(), date, "Diwali",
+                    new BigDecimal("2")));
+        }
+        when(festivalLookup.festivals(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            LocalDate from = invocation.getArgument(3);
+            LocalDate to = invocation.getArgument(4);
+            Map<LocalDate, FestivalLookup.FestivalDay> inRange = new java.util.HashMap<>();
+            days.forEach((date, day) -> {
+                if (!date.isBefore(from) && !date.isAfter(to)) {
+                    inRange.put(date, day);
+                }
+            });
+            return inRange;
+        });
     }
 
     private static Clock clockAt(LocalDate date, LocalTime time) {
@@ -2520,6 +2546,118 @@ class AttendanceServiceTest {
 
         assertThat(created).isEqualTo(0);
         verify(attendances, never()).save(any());
+    }
+
+    // ---- review finding D3 (plan §18 AY-27): the week-off decision of an early check-in, after a festival change ----
+
+    /** Sunday 6 Dec 2026, a week-off, checked in early on Saturday 23:45 for a shift that starts just after midnight. */
+    private Attendance earlyCheckInForSunday() {
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        Attendance row = openPunch(sunday, ist(LocalDate.of(2026, 12, 5), LocalTime.of(23, 45)));
+        when(attendances.findOpenDayIdsOn(Set.of(sunday))).thenReturn(List.of(row.getId()));
+        when(attendances.findByIdForUpdate(row.getId())).thenReturn(Optional.of(row));
+        VacancyAssignmentSummary a = dayShiftAssignment().build();
+        // With a designation and an address, so payroll can be asked to compare the two extras (the shared fixture has
+        // neither, and a comparison that can't be asked opens the decision).
+        VacancyAssignmentSummary assignment = new VacancyAssignmentSummary(a.vacancyApplicationId(), a.vacancyId(),
+                a.workerId(), a.companyId(), a.active(), a.assignmentStartedAt(), a.vacancyType(), a.shiftStartTime(),
+                a.shiftEndTime(), a.weekOffDays(), a.payRate(), a.overtimeAllowed(), a.payoutFrequency(),
+                a.trialPeriodDays(), a.trialPeriodHours(), a.trialPeriodPaid(), a.autoRefillEnabled(),
+                a.vacancyEndDate(), UUID.randomUUID(), UUID.randomUUID(), a.vacancyStartDate(), a.assignmentEndedAt(),
+                a.assignmentEndedReason(), a.lunchDurationMinutes(), a.lunchPaid(), null);
+        when(scheduleLookup.getAll(List.of(vacancyApplicationId))).thenReturn(Map.of(vacancyApplicationId, assignment));
+        return row;
+    }
+
+    /**
+     * Manual week-off mode: the check-in asked no week-off decision because the festival paid at least as much; the
+     * festival is then deleted before its date begins, so the day now needs that decision, and it is opened.
+     */
+    @Test
+    void recheckWeekOffWork_aFestivalGoneAfterAnEarlyCheckIn_opensTheWeekOffWorkDecision() {
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO);
+        Attendance row = earlyCheckInForSunday();
+        Instant now = ist(LocalDate.of(2026, 12, 5), LocalTime.of(23, 50));
+
+        assertThat(service(clockAt(now)).recheckWeekOffWorkOnFestivalDates(companyId, Set.of(row.getAttendanceDate())))
+                .isOne();
+
+        assertPendingRequests(savedDecisions(1), row.getId(), now, ApprovalSubject.WEEK_OFF_WORK);
+    }
+
+    /**
+     * Left alone: the festival still pays at least the week-off extra, the Auto mode, another company's day, a day
+     * already checked out, and a day whose decision is already open.
+     */
+    @Test
+    void recheckWeekOffWork_leavesTheDayAlone_whenNoDecisionIsNeededOrOneIsAlreadyThere() {
+        Attendance row = earlyCheckInForSunday();
+        LocalDate sunday = row.getAttendanceDate();
+        Instant now = ist(LocalDate.of(2026, 12, 5), LocalTime.of(23, 50));
+        AttendanceService service = service(clockAt(now));
+
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.AUTO);
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(companyId, Set.of(sunday))).as("Auto mode").isZero();
+
+        stubSettings(30, ApprovalMode.AUTO, ApprovalMode.AUTO, ApprovalMode.MANUAL, ApprovalMode.AUTO);
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(UUID.randomUUID(), Set.of(sunday)))
+                .as("another company's festival").isZero();
+
+        festivalsOn(sunday); // payroll (a mock) answers that the week-off extra doesn't pay more
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(companyId, Set.of(sunday)))
+                .as("the festival still pays at least as much").isZero();
+
+        doReturn(Map.of()).when(festivalLookup).festivals(any(), any(), any(), any(), any());
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(row.getId())).thenReturn(List.of(
+                AttendanceApproval.request(row.getId(), ApprovalSubject.WEEK_OFF_WORK, null, row.getCheckInAt())));
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(companyId, Set.of(sunday)))
+                .as("its decision is already open").isZero();
+
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(row.getId())).thenReturn(List.of());
+        ReflectionTestUtils.setField(row, "checkOutAt", ist(sunday, LocalTime.of(9, 0)));
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(companyId, Set.of(sunday)))
+                .as("already checked out").isZero();
+
+        verify(approvalRepository, never()).save(any());
+        assertThat(service.recheckWeekOffWorkOnFestivalDates(companyId, Set.of())).isZero();
+    }
+
+    /** Step 2f, plan §18 AY-5/AY-7: a festival is a day off like a week-off, so no absence is recorded for it. */
+    @Test
+    void closeOutMissedDays_skipsFestivals() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        // Last row Monday 2026-12-07; Tuesday 2026-12-08 is a festival; boundary = 2026-12-08.
+        when(attendances.findLatestAttendanceDate(vacancyApplicationId)).thenReturn(Optional.of(LocalDate.of(2026, 12, 7)));
+        stubSettledThrough(LocalDate.of(2026, 12, 7));
+        festivalsOn(LocalDate.of(2026, 12, 8));
+
+        int created = service(clockAt(LocalDate.of(2026, 12, 9), LocalTime.of(0, 0))).closeOutMissedDays();
+
+        assertThat(created).isZero();
+        verify(attendances, never()).save(any());
+    }
+
+    /** AY-7: when day 1 is a festival, the day-1 no-show check waits for the next working day. */
+    @Test
+    void closeOutMissedDays_aFestivalOnDay1_movesTheDay1NoShowCheckToTheNextWorkingDay() {
+        AssignmentFixture fixture = dayShiftAssignment();
+        fixture.assignmentStartedAt = Instant.parse("2026-12-01T00:00:00Z"); // Tuesday 2026-12-01
+        when(scheduleLookup.findActiveAssignmentIds()).thenReturn(List.of(vacancyApplicationId));
+        when(scheduleLookup.get(vacancyApplicationId)).thenReturn(fixture.build());
+        stubNoRowsYet();
+        festivalsOn(LocalDate.of(2026, 12, 1));
+        when(leaveLookup.hasApprovedOrPendingLeave(any(), any())).thenReturn(false);
+        stubSaveEchoesArgument();
+
+        assertThat(service(clockAt(LocalDate.of(2026, 12, 2), LocalTime.of(0, 0))).closeOutMissedDays()).isZero();
+        verify(assignmentEnding, never()).endAssignment(any(), any(), any());
+
+        service(clockAt(LocalDate.of(2026, 12, 3), LocalTime.of(0, 0))).closeOutMissedDays();
+        verify(attendances).save(argThat(f -> f.getAttendanceDate().equals(LocalDate.of(2026, 12, 2))
+                && f.getStatus() == AttendanceStatus.ABSENT_UNEXCUSED));
+        verify(assignmentEnding).endAssignment(vacancyId, workerId, AssignmentEndedReason.DAY1_NO_SHOW);
     }
 
     @Test

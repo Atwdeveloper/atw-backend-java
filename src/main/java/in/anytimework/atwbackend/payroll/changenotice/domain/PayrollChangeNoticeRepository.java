@@ -76,6 +76,7 @@ public interface PayrollChangeNoticeRepository extends JpaRepository<PayrollChan
             SELECT n.id
             FROM payroll_change_notice n
             WHERE n.notice_kind = 'CHANGE' AND NOT n.late_notice AND n.status = 'DONE'
+              AND n.source_kind <> 'FESTIVAL'
               AND n.effective_from > :today AND n.effective_from <= :lastDate
               AND CAST(n.created_at AT TIME ZONE 'Asia/Kolkata' AS DATE) < n.effective_from - CAST(:days AS INTEGER)
               AND NOT EXISTS (SELECT 1 FROM payroll_change_notice r

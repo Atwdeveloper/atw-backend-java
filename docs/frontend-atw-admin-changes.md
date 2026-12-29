@@ -360,6 +360,29 @@ V89 adds two tables and a column, and changes no existing row: every existing pa
 lock break saved there, and every cancel, emails the owners of the test companies whose vacancies it changes. Make
 such changes there only when that is meant, and check the change-notices list for who was told.
 
+### 1.10 Step 2f: company festivals and Festival Pay (V97)
+
+Step 2f (Flyway V97) gives each company a festival calendar. An admin adds a festival (a date tomorrow or later, a
+name, a Festival Pay multiplier, and what it covers: all the company's vacancies, those at some addresses, or chosen
+vacancies). A worked festival then pays the day plus (multiplier − 1) × the day's pay as a `FESTIVAL_WORK` credit; a
+Salary worker is paid it whether or not they come; the other workers have a day off (no absence). The company owner
+is emailed on every add, change and delete. `docs/frontend-api-changes.md` §1.15 has every field, rule and server
+text; `docs/payroll-api.md` §6.16 the full contract; the UI guide P9 the screen.
+**Built and tested 29 Dec 2026, not yet on Azure dev.** **Nothing is removed or renamed, and no current screen
+breaks**, but the vacancy form must stop offering Festival Pay (the server now refuses it).
+
+| Screen | What changes | Item |
+|---|---|---|
+| Festivals (new page) | The list per company, the detail drawer (covered vacancies, history), the Add / Change dialog and Delete | P1-20 |
+| Enum and label maps | `FESTIVAL_WORK` is now produced (label "Festival work"); new anomaly type `FESTIVAL_OUTSIDE_LIMITS`; change notice `sourceKind` `FESTIVAL`; festival `scope` (`ALL`, `SITE`, `VACANCY`), `status` (`ACTIVE`, `DELETED`) and history `action` (`ADDED`, `CHANGED`, `DELETED`) | P0-4 |
+| Vacancy form | Festival Pay comes with `editable: false` and a `note`: show the note read-only, never send it in `payValues` | P1-7 |
+| Payroll credits | Show `FESTIVAL_WORK` in the type filter and the rows | P1-9 |
+| Payroll anomalies | `FESTIVAL_OUTSIDE_LIMITS` | P1-15 |
+| Change notices | The rows and the filter gain `sourceKind` `FESTIVAL` | P1-18 |
+| Sidebar | Payroll → **"Festivals"** | section 7 |
+
+Two new permission codes, granted to no role: `payroll.view_festivals` and `payroll.manage_festivals` (section 6.2).
+
 ---
 
 ## 2. Checklist
@@ -371,7 +394,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | **P0-1** | **Show every problem of a 422 (do this first)** | `src/api/javaApi.js`, `admin/components/engine/ui.jsx` | — | [ ] |
 | P0-2 | Approving attendance is impossible: the old approve calls are gone | `api/attendanceAPI.js`, `DailyAttendance.jsx`, `AttendanceModals.jsx` | `aq` | [ ] |
 | P0-3 | Daily attendance and monthly register lose their approval data | `DailyAttendance.jsx`, `MonthlyRegister.jsx` | `daily`, `reg` | [ ] |
-| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2, and step 2a-3's `ARREARS_NOT_AUTOMATIC`, `ARREARS` line kind, correction source and late-notice status, and step 2b's `MONTH_END_ADJUSTMENT` credit type and adjustment trigger, and step 2d's change-notice `sourceKind`, `noticeKind` and `status`, and step 2e's `VACANCY_PAY_CHANGE` and pay terms change codes) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
+| P0-4 | Enum and label maps (WEEK_OFF, approval statuses, SALARY_DAY, MISSING_DOB, credit statuses of step 1i, the `CORRECTION` subject and the anomaly types of step 2a-2, and step 2a-3's `ARREARS_NOT_AUTOMATIC`, `ARREARS` line kind, correction source and late-notice status, and step 2b's `MONTH_END_ADJUSTMENT` credit type and adjustment trigger, and step 2d's change-notice `sourceKind`, `noticeKind` and `status`, and step 2e's `VACANCY_PAY_CHANGE` and pay terms change codes, and step 2f's `FESTIVAL_WORK` label, `FESTIVAL_OUTSIDE_LIMITS`, `FESTIVAL` source and festival codes) | `api/attendanceAPI.js`, `api/payrollAPI.js`, `admin/utils/engineMeta.js` | — | [ ] |
 | P0-5 | Attendance modals: result texts and the raw-record dialog | `AttendanceModals.jsx` | `entry`, `day` | [ ] |
 | P0-6 | Company Settings: grace range from a removed API; normal-day mode | `AttendanceSettings.jsx` | — | [ ] |
 | P0-7 | Deduction create → 400 | `DeductionModal.jsx`, `api/payrollAPI.js` | — | [ ] |
@@ -401,6 +424,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-17 | Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d; **breaks at its deploy**) | the existing minimum wage pages and their API wrappers (not analysed at `8a28662`) | no mockup yet | [ ] |
 | P1-18 | Change notices: list and detail (step 2d), with step 2e's `VACANCY_PAY_CHANGE` notices | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
 | P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; on Azure dev since 27 Dec 2026, revision 0000089) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
+| P1-20 | Festivals: list, detail, add, change, delete (step 2f; not yet on Azure dev) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -1228,10 +1252,11 @@ prepares the ground is named where there is one.
   - :246 lists the trial and the night allowance as Tier 2.
   - :503 says "Minimum wage, bonus floor and payroll-rate checks run when you publish, not here". The live cost
     panel now shows the blocks while the admin edits.
-- **Decided (23 Dec):** the API offers **Festival Pay** as an editable option (seeded at 2×, limits 1×-3×), but the
-  festival multiplier belongs to the company's festival calendar (Phase 2). Hide it and leave it out of `payValues`:
-  the server then uses the default (UI guide, section 8, question 1). The setup mockup v3.5 hides it too, with one
-  "Coming later" note.
+- **Decided (23 Dec):** Festival Pay is not set on the vacancy form: the festival multiplier belongs to the company's
+  festival calendar. Hide it and leave it out of `payValues` (UI guide, section 8, question 1). **Since step 2f**
+  (section 1.10) the API agrees: it answers Festival Pay with `editable: false` and a `note` ("Set per festival: each
+  company festival sets its own multiplier, 1× to 3×; shown at the default 2×."): show the note read-only. A
+  `payValues` entry for it is refused with 422. The setup mockup v3.5 shows a "Coming later" badge there: drop it.
 
 ### P1-8. Vacancy view: pay terms, cost from the quote, publish
 
@@ -1770,6 +1795,29 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 - **States:** a 404 on the pay terms as in P1-8; no newer `ACTIVE` version (Move explains, as above); no `breakable`
   value (hide "Break a lock"); a server before V89 (no `status` on the periods: show neither tool).
 
+### P1-20. Festivals (step 2f)
+
+**Built and tested 29 Dec 2026 (V97), not yet on Azure dev.** No mockup. Contract: `docs/payroll-api.md` §6.16;
+screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
+
+- **Route and menu:** `/admin/payroll/festivals` (a recommendation), Payroll → "Festivals", shown with
+  `payroll.view_festivals` or `payroll.manage_festivals`. Add, Change and Delete need `payroll.manage_festivals`.
+- **API wrappers** (`api/payrollAPI.js`): `GET /admin/payroll/festivals` (`companyId`, `from`, `to`, `status`, page,
+  size, sort), `GET /admin/payroll/festivals/{id}`, `POST /admin/payroll/festivals`, `PUT /admin/payroll/festivals/{id}`,
+  `DELETE /admin/payroll/festivals/{id}`.
+- **List:** a company picker first; columns Date, Festival, Festival Pay (`multiplier` + "×"), Covers, Status, Added by;
+  Change and Delete only on rows with `editable: true`.
+- **Dialog:** company (read-only on Change), date (tomorrow or later, India time), name (up to 80), multiplier (at
+  least 1, up to 4 decimals), covers (`ALL`, `SITE` with addresses, `VACANCY` with vacancies). After a save show
+  `coveredVacancies` and every `warnings` line; `changed: false` means nothing changed and no email went out.
+- **Errors:** every 422 through P0-1: put `fieldErrors` on their fields (`multiplier`, `date`, `scope`,
+  `siteIds[0]`, `vacancyIds[1]`), the message at the top. Show the texts as sent: they name the vacancies whose
+  limits the multiplier misses, or the festival it overlaps.
+- **Not provided by the backend** (don't build): festivals for a past date or today; changing a festival on or after
+  its date; moving a festival to another company (delete it and add it there); a Festival Pay value on a vacancy;
+  national or state holiday lists (company festivals only).
+- **States:** a server before V97 answers 404 "No such endpoint": hide the menu item there.
+
 ---
 
 ## 5. P2: cleanup
@@ -1871,9 +1919,11 @@ No code was renamed.
 |---|---|---|
 | `payroll.setup_view` (V68) | Reading Pay Structures (Try it included), Statutory Components, Payroll Settings and the designation switches; since step 2d, also the change-notices list, and with `company.view` a notice's detail (it shows the owners' emails) | The Pay Structures, Statutory and Settings menu items and pages (P1-5), the grace range (P0-6), the designation card (P1-6), the Change notices menu item and page (P1-18; the detail also checks `company.view`) |
 | `payroll.deduction_type_manage` (V71) | Adding, editing and (de)activating deduction types | The Deduction Types menu item (with `deduction.view` / `deduction.create`) and its write buttons (P1-5) |
+| `payroll.view_festivals` (V97, step 2f) | The festivals list and one festival | The Festivals menu item and page (P1-20) |
+| `payroll.manage_festivals` (V97, step 2f) | Adding, changing and deleting festivals (and reading them) | The Festivals menu item and page, and their Add, Change and Delete buttons (P1-20) |
 
 **No role has these codes after the deploy.** A Super Admin grants them in Roles. The role form lists the permission
-catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Payroll" with no code change.
+catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "Payroll" with no code change (since step 2f, four).
 
 ### 6.3 Super Admin only (no permission code: gate on `isSuperAdmin`)
 
@@ -1917,6 +1967,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so both codes appear under "Pa
 | KEEP | Payroll → Credits, Anomalies, Deductions, Month Close, Payroll Reports | :183-212 | Routes and permissions unchanged |
 | ADD (P1-14, if it is a page) | Payroll → **"Corrections"** (step 2a-2), or a tab on Credits instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | ADD (P1-16, if it is a page) | Payroll → **"Late notices"** (step 2a-3), or a tab next to the corrections list instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
+| ADD (P1-20) | Payroll → **"Festivals"** (step 2f; a recommendation) | the Payroll section, :176-226 | `requiredPermission` `{payroll, view_festivals}` or `{payroll, manage_festivals}`. Path `/admin/payroll/festivals` |
 | ADD (P1-18) | Payroll Setup → **"Change notices"** (step 2d; a recommendation) | the new Payroll Setup section | `requiredPermission {payroll, setup_view}`. Path `/admin/payroll-setup/change-notices`. A notice's detail also needs `{company, view}` (P1-18) |
 | KEEP | Attendance → "Company Settings" | :162-167 | Same route. It gains "Normal day" (P0-6) |
 | QUESTION | Vacancy → "Demo Dash" | :109-114 | Demo data only. Keeping or dropping it is a product call |
@@ -1956,7 +2007,6 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 |---|---|
 | Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
 | Payslip rounding lines ("Net before rounding", the per-line rupee rounding) | Step 2c (the month-end rounding) |
-| The festival calendar, the per-festival multiplier, `FESTIVAL_WORK` credits | Phase 2 |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
 | Minimum-wage top-up billing and alerts | Phase 2 (`minWageTopUp` already shows on credits) |
 | Company and worker portals: owner approval of forgotten check-outs, overdue reminder e-mails, the worker's own payslip, the company's own vacancy form | Portals |

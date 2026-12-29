@@ -10,6 +10,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -44,6 +45,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -101,6 +103,8 @@ class AttendanceDayCreditorTest {
     private final AttendanceService attendanceService = mock(AttendanceService.class);
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
+    /** The company festival calendar's lookup: no festival unless a test gives one (step 2f). */
+    private final FestivalLookup festivalLookup = mock(FestivalLookup.class);
     /** The real day lock: its advisory lock is the mocked repository's {@code lockAssignmentDays} call. */
     private final CreditedDayLock creditedDayLock = new CreditedDayLock(payroll, attendances);
     /** A plain mock behind each day's transaction; its getTransaction hands out {@link #transactionStatus}. */
@@ -139,9 +143,10 @@ class AttendanceDayCreditorTest {
     }
 
     private AttendanceDayCreditor creditor() {
+        Clock clock = Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST);
         return new AttendanceDayCreditor(attendances, approvals, attendanceService, assignmentLookup, payroll,
-                creditedDayLock, mock(SalaryMonthPoster.class), Clock.fixed(ist(TODAY, LocalTime.of(9, 0)), IST),
-                transactionManager);
+                creditedDayLock, mock(SalaryMonthPoster.class), new FestivalCalendar(festivalLookup, payroll, clock),
+                clock, transactionManager);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------
@@ -726,6 +731,124 @@ class AttendanceDayCreditorTest {
         PayrollIngestionRequest request = ingested(1).get(0);
         assertThat(request.day()).isEqualTo(Day.paidDayOff(oct(11), weekOff.getId()));
         assertThat(request.vacancyType()).isEqualTo(PayStructureType.SALARY);
+    }
+
+    // ---- festivals (step 2f, plan §18 AY) ----------------------------------------------------------------------
+
+    private static final UUID FESTIVAL = UUID.nameUUIDFromBytes("festival".getBytes());
+
+    private void festivalOn(LocalDate date) {
+        when(festivalLookup.festivals(any(), any(), any(), any(), any())).thenReturn(Map.of(date,
+                new FestivalLookup.FestivalDay(FESTIVAL, companyId, date, "Diwali", new BigDecimal("2"))));
+    }
+
+    /** AY-5: a Salary worker is paid a festival they didn't come on, like a week-off: a paid day off naming it. */
+    @Test
+    void creditPaidDayOff_aSalaryFestivalWithNoRow_isAPaidDayOffNamingTheFestival() {
+        festivalOn(oct(13));
+        Fixture fixture = new Fixture();
+        fixture.type = VacancyType.SALARY;
+        AssignmentPayContext ctx = fixture.context();
+        when(attendances.findByVacancyApplicationIdAndAttendanceDateForUpdate(id, oct(13))).thenReturn(Optional.empty());
+
+        assertThat(creditor().creditPaidDayOff(oct(13), ctx)).isEqualTo(new DayCredit(1, null));
+
+        assertThat(ingested(1).get(0).day()).isEqualTo(Day.paidDayOff(oct(13), null, false, FESTIVAL));
+        assertThat(ctx.dayOff(oct(13))).isTrue();
+        assertThat(ctx.dayOff(oct(12))).isFalse();
+    }
+
+    /** AY-7: any other worker who skips a festival has an unpaid day off, so there is nothing to credit. */
+    @Test
+    void creditPaidDayOff_aDailyFestival_isRefused_asNoPaidDayOff() {
+        festivalOn(oct(13));
+        AssignmentPayContext daily = new Fixture().context();
+
+        assertThatThrownBy(() -> creditor().creditPaidDayOff(oct(13), daily))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(payroll, never()).ingestDay(any());
+    }
+
+    /** A worked festival is sent with its festival, Festival Work payable (AY-3). */
+    @Test
+    void creditDay_aWorkedFestival_isSentWithItsFestival_andFestivalWorkPayable() {
+        festivalOn(oct(13));
+        Attendance tuesday = worked(oct(13));
+
+        assertThat(credit(new Fixture().context(), tuesday)).isEqualTo(new DayCredit(1, null));
+
+        Day day = ingested(1).get(0).day();
+        assertThat(day.festivalId()).isEqualTo(FESTIVAL);
+        assertThat(day.festivalWorkPayable()).isTrue();
+        assertThat(day.weekOff()).isFalse();
+    }
+
+    /**
+     * A worked festival on a week-off whose Week-off Work decision waits (AY-8: the week-off extra pays more): no extra
+     * is payable until the decision; then payroll pays the higher one, or Festival Work when it is rejected.
+     */
+    @Test
+    void creditDay_aWorkedFestivalOnAWeekOffWhileItsDecisionWaits_sendsNoExtraPayable_untilDecided() {
+        festivalOn(oct(11));
+        AssignmentPayContext ctx = new Fixture().context();
+        Attendance sunday = worked(oct(11));
+        AttendanceApproval weekOffWork = pending(sunday, ApprovalSubject.WEEK_OFF_WORK);
+
+        assertThat(credit(ctx, sunday)).isEqualTo(DayCredit.extraPending(1));
+        weekOffWork.reject(approver, DECIDED_AT, "Festival Pay is enough");
+        assertThat(credit(ctx, sunday)).isEqualTo(new DayCredit(1, null));
+
+        List<PayrollIngestionRequest> requests = ingested(2);
+        assertThat(requests.get(0).day().festivalWorkPayable()).isFalse();
+        assertThat(requests.get(0).day().weekOffWorkPayable()).isFalse();
+        assertThat(requests.get(1).day().festivalWorkPayable()).isTrue();
+        assertThat(requests.get(1).day().weekOffWorkPayable()).isFalse();
+    }
+
+    /**
+     * Review finding M1 (plan §18 AY-26): in the Manual week-off mode, a worked festival on a week-off with no Week-off
+     * Work decision had none opened because Festival Work pays at least as much on a whole shift, so only Festival Work
+     * is payable, whatever share is worked (a flat Week-off Pay doesn't shrink with the share, Festival Pay does).
+     */
+    @Test
+    void creditDay_manualWeekOffMode_aWorkedFestivalOnAWeekOffWithNoDecision_paysOnlyFestivalWork() {
+        festivalOn(oct(11));
+        when(attendanceService.weekOffWorkManual(companyId, oct(11))).thenReturn(true);
+        Attendance sunday = worked(oct(11));
+
+        assertThat(credit(new Fixture().context(), sunday)).isEqualTo(new DayCredit(1, null));
+
+        Day day = ingested(1).get(0).day();
+        assertThat(day.festivalWorkPayable()).isTrue();
+        assertThat(day.weekOffWorkPayable()).isFalse();
+    }
+
+    /** Manual mode with the week-off decision approved: both extras are payable, and payroll pays the higher (AY-8). */
+    @Test
+    void creditDay_manualWeekOffMode_aWorkedFestivalOnAWeekOffWithItsDecisionApproved_sendsBothExtrasPayable() {
+        festivalOn(oct(11));
+        when(attendanceService.weekOffWorkManual(companyId, oct(11))).thenReturn(true);
+        Attendance sunday = worked(oct(11));
+        pending(sunday, ApprovalSubject.WEEK_OFF_WORK).approve(approver, DECIDED_AT, null, null);
+
+        assertThat(credit(new Fixture().context(), sunday)).isEqualTo(new DayCredit(1, null));
+
+        Day day = ingested(1).get(0).day();
+        assertThat(day.festivalWorkPayable()).isTrue();
+        assertThat(day.weekOffWorkPayable()).isTrue();
+    }
+
+    /** The Auto week-off mode has no decisions: both extras are payable and payroll pays the higher (AY-20). */
+    @Test
+    void creditDay_autoWeekOffMode_aWorkedFestivalOnAWeekOff_sendsBothExtrasPayable() {
+        festivalOn(oct(11));
+        Attendance sunday = worked(oct(11));
+
+        assertThat(credit(new Fixture().context(), sunday)).isEqualTo(new DayCredit(1, null));
+
+        Day day = ingested(1).get(0).day();
+        assertThat(day.festivalWorkPayable()).isTrue();
+        assertThat(day.weekOffWorkPayable()).isTrue();
     }
 
     /** Every other type pays an unworked week-off nothing, with a row or without (AP-3). */
