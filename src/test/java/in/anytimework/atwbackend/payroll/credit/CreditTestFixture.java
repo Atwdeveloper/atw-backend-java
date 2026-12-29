@@ -18,8 +18,8 @@ import in.anytimework.atwbackend.masterdata.application.SkillCategoryService;
 import in.anytimework.atwbackend.masterdata.application.lookup.GeographyLookupService;
 import in.anytimework.atwbackend.masterdata.domain.MinimumWageRate;
 import in.anytimework.atwbackend.masterdata.domain.MinimumWageRateRepository;
-import in.anytimework.atwbackend.payroll.application.CreateDeductionCommand;
-import in.anytimework.atwbackend.payroll.application.DeductionService;
+import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
+import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.PayCalculator;
@@ -168,7 +168,7 @@ public final class CreditTestFixture {
     private final WorkerService workerService;
     private final VacancyService vacancyService;
     private final VacancyApplicationService applications;
-    private final DeductionService deductionService;
+    private final WorkerDeductionRepository deductions;
     private final PayRulesReader payRules;
     private final PayStructureSettingsReader engineSettings;
     private final PayrollSettingReader settingReader;
@@ -203,7 +203,7 @@ public final class CreditTestFixture {
         this.workerService = context.getBean(WorkerService.class);
         this.vacancyService = context.getBean(VacancyService.class);
         this.applications = context.getBean(VacancyApplicationService.class);
-        this.deductionService = context.getBean(DeductionService.class);
+        this.deductions = context.getBean(WorkerDeductionRepository.class);
         this.payRules = context.getBean(PayRulesReader.class);
         this.engineSettings = context.getBean(PayStructureSettingsReader.class);
         this.settingReader = context.getBean(PayrollSettingReader.class);
@@ -585,16 +585,30 @@ public final class CreditTestFixture {
     // ============================================================================================== deductions
 
     /**
-     * A recurring deduction (a type that needs no approval, so it is active at once) of {@code amount} a worked day,
-     * created through the real service and back-dated to the day before the assignment started - a deduction only
-     * applies to credits on or after the day it was made.
+     * A recurring deduction (a type that needs no approval, so it is active at once) of {@code amount} a worked day on
+     * the assignment, starting the day before the assignment started. Saved straight through the repository: the
+     * service refuses a start before today (plan §18 AX), and these assignments run on past dates.
      */
-    UUID recurringDeduction(Assignment a, BigDecimal amount) {
+    public UUID recurringDeduction(Assignment a, BigDecimal amount) {
         UUID typeId = jdbc.queryForObject("SELECT id FROM deduction_type WHERE needs_approval = FALSE "
                 + "AND status = 'ACTIVE' ORDER BY display_order LIMIT 1", UUID.class);
-        UUID id = deductionService.create(new CreateDeductionCommand(a.companyId(), a.workerId(), a.applicationId(),
-                typeId, amount, true, adminId, "Payroll credit integration test")).id();
-        jdbc.update("UPDATE worker_deduction SET created_at = ? WHERE id = ?", startOfDay(a.start().minusDays(1)), id);
+        LocalDate from = a.start().minusDays(1);
+        UUID id = deductions.save(new WorkerDeduction(a.companyId(), a.workerId(), a.applicationId(), typeId, false,
+                amount, true, from, null, adminId, "Payroll credit integration test")).getId();
+        jdbc.update("UPDATE worker_deduction SET created_at = ? WHERE id = ?", startOfDay(from), id);
+        return id;
+    }
+
+    /**
+     * A one-time deduction (a type that needs no approval) of {@code amount} on the assignment, from {@code from};
+     * saved straight through the repository, like {@link #recurringDeduction}.
+     */
+    public UUID oneTimeDeduction(Assignment a, BigDecimal amount, LocalDate from) {
+        UUID typeId = jdbc.queryForObject("SELECT id FROM deduction_type WHERE needs_approval = FALSE "
+                + "AND status = 'ACTIVE' ORDER BY display_order LIMIT 1", UUID.class);
+        UUID id = deductions.save(new WorkerDeduction(a.companyId(), a.workerId(), a.applicationId(), typeId, false,
+                amount, false, from, null, adminId, "Payroll credit integration test")).getId();
+        jdbc.update("UPDATE worker_deduction SET created_at = ? WHERE id = ?", startOfDay(from), id);
         return id;
     }
 

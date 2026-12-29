@@ -1,11 +1,14 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
-import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.deduction.application.DeductionTypeNames;
+import in.anytimework.atwbackend.payroll.domain.DeductionApprovalStatus;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -17,153 +20,174 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests (no Spring, no real DB) for {@link DeductionLookupServiceImpl} - the payroll-credit engine's
- * own seam. Covers exactly the filtering rules {@link DeductionLookupService#activeDeductionsFor}'s own
- * Javadoc promises: NOT_REQUIRED/APPROVED included, PENDING_APPROVAL/REJECTED excluded (the repository query
- * itself is trusted to do this restriction - these tests prove the service passes the right status set and
- * applies the creation-date ceiling correctly), a ONE_TIME row already consumed (non-null {@code appliedAt})
- * never returned, and {@link DeductionLookupService#claimOneTime} taking a ONE_TIME deduction only when its one
- * conditional UPDATE changed the row (never a RECURRING one).
+ * Unit tests (no Spring, no real DB) for {@link DeductionLookupServiceImpl} - the credit writer's seam (the deduction
+ * fix, plan §18 AX). The repository query is trusted to do the filtering (its text is checked here for the rules that
+ * matter); these tests prove the service passes the assignment, the worker, the date and the usable statuses, that a
+ * one-time deduction asks only for what it still owes (its lines on credits that aren't forfeited, summed), that one
+ * already covered is marked and skipped, and the two updates.
  */
 class DeductionLookupServiceImplTest {
 
-    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-06-15T10:00:00Z"), ZoneId.of("UTC"));
-
-    private final WorkerDeductionRepository deductions = mock(WorkerDeductionRepository.class);
-    private final DeductionTypeNames typeNames = mock(DeductionTypeNames.class);
-    private final DeductionLookupServiceImpl service = new DeductionLookupServiceImpl(deductions, typeNames, FIXED_CLOCK);
-
+    private static final Instant NOW = Instant.parse("2026-12-29T06:00:00Z");
+    private static final Clock CLOCK = Clock.fixed(NOW, ZoneId.of("Asia/Kolkata"));
+    private static final LocalDate DATE = LocalDate.of(2026, 12, 29);
+    private static final UUID ASSIGNMENT = UUID.randomUUID();
+    private static final UUID WORKER = UUID.randomUUID();
     private static final UUID FOOD = UUID.randomUUID();
     private static final UUID TRAVEL = UUID.randomUUID();
-    private static final UUID CUSTOM = UUID.randomUUID();
 
-    private static WorkerDeduction aDeduction(UUID companyId, UUID workerId, UUID type, boolean recurring, LocalDate createdOn) {
-        WorkerDeduction deduction = new WorkerDeduction(companyId, workerId, null, type, type.equals(CUSTOM),
-                new BigDecimal("50.00"), recurring, UUID.randomUUID(), "test reason");
-        setCreatedAt(deduction, createdOn.atStartOfDay(ZoneId.of("UTC")).toInstant());
-        return deduction;
+    private final WorkerDeductionRepository deductions = mock(WorkerDeductionRepository.class);
+    private final PayrollCreditDeductionRepository lines = mock(PayrollCreditDeductionRepository.class);
+    private final DeductionTypeNames typeNames = mock(DeductionTypeNames.class);
+    private final DeductionLookupServiceImpl service = new DeductionLookupServiceImpl(deductions, lines, typeNames, CLOCK);
+
+    private static WorkerDeduction deduction(UUID type, String amount, boolean recurring) {
+        WorkerDeduction d = new WorkerDeduction(UUID.randomUUID(), WORKER, ASSIGNMENT, type, false,
+                new BigDecimal(amount), recurring, DATE.minusDays(3), null, UUID.randomUUID(), "test reason");
+        ReflectionTestUtils.setField(d, "id", UUID.randomUUID());
+        return d;
     }
 
-    private static void setCreatedAt(WorkerDeduction deduction, Instant createdAt) {
-        try {
-            var field = in.anytimework.atwbackend.shared.persistence.BaseEntity.class.getDeclaredField("createdAt");
-            field.setAccessible(true);
-            field.set(deduction, createdAt);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+    private void due(WorkerDeduction... rows) {
+        when(deductions.findDueForCredit(ASSIGNMENT, WORKER, DATE, DeductionLookupServiceImpl.USABLE_STATUSES))
+                .thenReturn(List.of(rows));
+        when(typeNames.of(any())).thenReturn(Map.of(FOOD, "Food", TRAVEL, "Travel"));
     }
+
+    private static PayrollCreditDeductionRepository.DeductionTaken taken(UUID deductionId, String amount) {
+        return new PayrollCreditDeductionRepository.DeductionTaken() {
+            @Override
+            public UUID getDeductionId() {
+                return deductionId;
+            }
+
+            @Override
+            public BigDecimal getTaken() {
+                return new BigDecimal(amount);
+            }
+        };
+    }
+
+    // ---- dueFor ---------------------------------------------------------------------------------------------------
 
     @Test
-    void activeDeductionsFor_queriesRepositoryWithUsableStatusesOnly() {
-        UUID workerId = UUID.randomUUID();
-        UUID companyId = UUID.randomUUID();
-        when(deductions.findActiveForCredit(eq(workerId), eq(companyId), anyCollection())).thenReturn(List.of());
+    void dueFor_asksForTheAssignmentsUsableDeductionsOnTheDate() {
+        due();
 
-        service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
+        assertThat(service.dueFor(ASSIGNMENT, WORKER, DATE)).isEmpty();
 
-        verify(deductions).findActiveForCredit(workerId, companyId,
+        verify(deductions).findDueForCredit(ASSIGNMENT, WORKER, DATE,
                 List.of(DeductionApprovalStatus.NOT_REQUIRED, DeductionApprovalStatus.APPROVED));
+        verifyNoInteractions(lines, typeNames); // nothing due: no second query
     }
 
     @Test
-    void activeDeductionsFor_mapsEachRowToDeductionAmount() {
-        UUID workerId = UUID.randomUUID();
-        UUID companyId = UUID.randomUUID();
-        WorkerDeduction food = aDeduction(companyId, workerId, FOOD, true, LocalDate.of(2026, 1, 1));
-        when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(food));
-        when(typeNames.of(List.of(FOOD))).thenReturn(Map.of(FOOD, "Food"));
+    void dueFor_aRecurringDeductionAsksForItsPerDayAmount_andIsNeverSummed() {
+        WorkerDeduction canteen = deduction(FOOD, "50.00", true);
+        due(canteen);
 
-        List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
+        List<DeductionAmount> result = service.dueFor(ASSIGNMENT, WORKER, DATE);
 
-        assertThat(result).hasSize(1);
-        assertThat(result.get(0).deductionId()).isEqualTo(food.getId());
-        assertThat(result.get(0).deductionTypeId()).isEqualTo(FOOD);
-        assertThat(result.get(0).deductionTypeName()).isEqualTo("Food");
-        assertThat(result.get(0).amount()).isEqualByComparingTo("50.00");
-        assertThat(result.get(0).reason()).isEqualTo("test reason");
+        assertThat(result).singleElement().satisfies(d -> {
+            assertThat(d.deductionId()).isEqualTo(canteen.getId());
+            assertThat(d.amount()).isEqualByComparingTo("50.00");
+            assertThat(d.recurring()).isTrue();
+            assertThat(d.deductionTypeName()).isEqualTo("Food");
+            assertThat(d.reason()).isEqualTo("test reason");
+        });
+        verifyNoInteractions(lines);
     }
 
     @Test
-    void activeDeductionsFor_excludesADeductionCreatedAfterTheCreditDate() {
-        UUID workerId = UUID.randomUUID();
-        UUID companyId = UUID.randomUUID();
-        WorkerDeduction createdAfterCreditDate = aDeduction(companyId, workerId, CUSTOM, false, LocalDate.of(2026, 7, 1));
-        when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(createdAfterCreditDate));
+    @DisplayName("One-time ₹800 with ₹500 taken before: asks for ₹300")
+    void dueFor_aOneTimeDeductionAsksForWhatItStillOwes() {
+        WorkerDeduction travel = deduction(TRAVEL, "800.00", false);
+        due(travel);
+        when(lines.sumTakenByDeduction(List.of(travel.getId()))).thenReturn(List.of(taken(travel.getId(), "500.000000")));
 
-        List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
-
-        assertThat(result).isEmpty();
-        verify(typeNames, never()).of(any()); // nothing to name: no second query
+        assertThat(service.dueFor(ASSIGNMENT, WORKER, DATE)).singleElement()
+                .satisfies(d -> assertThat(d.amount()).isEqualByComparingTo("300.00"));
     }
 
     @Test
-    void activeDeductionsFor_includesADeductionCreatedOnOrBeforeTheCreditDate() {
-        UUID workerId = UUID.randomUUID();
-        UUID companyId = UUID.randomUUID();
-        WorkerDeduction createdOnCreditDate = aDeduction(companyId, workerId, TRAVEL, true, LocalDate.of(2026, 6, 15));
-        when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of(createdOnCreditDate));
+    void dueFor_aOneTimeDeductionNothingTookYet_asksForItsWholeAmount() {
+        WorkerDeduction travel = deduction(TRAVEL, "800.00", false);
+        due(travel);
+        when(lines.sumTakenByDeduction(List.of(travel.getId()))).thenReturn(List.of());
 
-        List<DeductionAmount> result = service.activeDeductionsFor(workerId, companyId, LocalDate.of(2026, 6, 15));
-
-        assertThat(result).hasSize(1);
+        assertThat(service.dueFor(ASSIGNMENT, WORKER, DATE)).singleElement()
+                .satisfies(d -> assertThat(d.amount()).isEqualByComparingTo("800.00"));
     }
 
     @Test
-    void activeDeductionsFor_withNullCreditDate_defaultsToTodayInTheClocksZone() {
-        UUID workerId = UUID.randomUUID();
-        UUID companyId = UUID.randomUUID();
-        when(deductions.findActiveForCredit(any(), any(), any())).thenReturn(List.of());
+    void dueFor_aOneTimeDeductionAlreadyCoveredButNotMarked_isMarkedAndSkipped() {
+        WorkerDeduction travel = deduction(TRAVEL, "800.00", false);
+        WorkerDeduction canteen = deduction(FOOD, "50.00", true);
+        due(travel, canteen);
+        when(lines.sumTakenByDeduction(List.of(travel.getId()))).thenReturn(List.of(taken(travel.getId(), "800.00")));
 
-        service.activeDeductionsFor(workerId, companyId, null);
+        List<DeductionAmount> result = service.dueFor(ASSIGNMENT, WORKER, DATE);
 
-        // No row to filter, but this proves the method runs without NPE and resolves "today" from the clock -
-        // combined with the two tests above (which DO prove the date-ceiling filter itself), this is sufficient.
-        verify(deductions).findActiveForCredit(eq(workerId), eq(companyId), any());
-    }
-
-    // ---- claimOneTime -----------------------------------------------------------------------------
-
-    @Test
-    void claimOneTime_whenTheUpdateTakesTheRow_returnsTrue_stampedWithTheClock() {
-        UUID deductionId = UUID.randomUUID();
-        when(deductions.claimOneTime(deductionId, FIXED_CLOCK.instant())).thenReturn(1);
-
-        assertThat(service.claimOneTime(deductionId)).isTrue();
-        verify(deductions).claimOneTime(deductionId, FIXED_CLOCK.instant());
-        verify(deductions, never()).save(any()); // one conditional UPDATE, never read-change-save
+        assertThat(result).extracting(DeductionAmount::deductionId).containsExactly(canteen.getId());
+        verify(deductions).markFullyRecovered(travel.getId(), NOW);
     }
 
     @Test
-    void claimOneTime_whenNoRowIsUpdated_returnsFalse() {
-        // 0 rows: another credit took it first (applied_at already set), so this credit must not apply it.
-        UUID deductionId = UUID.randomUUID();
-        when(deductions.claimOneTime(deductionId, FIXED_CLOCK.instant())).thenReturn(0);
+    void dueFor_needsAllThreeKeys() {
+        assertThatThrownBy(() -> service.dueFor(null, WORKER, DATE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> service.dueFor(ASSIGNMENT, null, DATE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> service.dueFor(ASSIGNMENT, WORKER, null)).isInstanceOf(NullPointerException.class);
+    }
 
-        assertThat(service.claimOneTime(deductionId)).isFalse();
+    // ---- the query's rules ----------------------------------------------------------------------------------------
+
+    @Test
+    void theDueQuery_keysOnTheAssignmentAndWorker_andKeepsTheDateStopAndRecoveryRules() throws Exception {
+        String jpql = WorkerDeductionRepository.class.getMethod("findDueForCredit", UUID.class, UUID.class,
+                LocalDate.class, java.util.Collection.class).getAnnotation(Query.class).value();
+
+        assertThat(jpql)
+                .contains("d.vacancyApplicationId = :vacancyApplicationId and d.workerId = :workerId")
+                .contains("d.approvalStatus in :approvalStatuses")
+                .contains("d.stoppedAt is null")
+                .contains("d.deductFrom <= :creditDate")
+                .contains("(d.deductUntil is null or d.deductUntil >= :creditDate)")
+                .contains("d.recurring = false and d.fullyRecoveredAt is null")
+                .doesNotContain("companyId");
+    }
+
+    // ---- the updates ----------------------------------------------------------------------------------------------
+
+    @Test
+    void markFullyRecovered_stampsTheClocksInstant() {
+        service.markFullyRecovered(FOOD);
+
+        verify(deductions).markFullyRecovered(FOOD, NOW);
     }
 
     @Test
-    void claimOneTime_neverTakesARecurringDeduction() throws NoSuchMethodException {
-        // The guard is in the UPDATE itself: it matches only an unused ONE_TIME row, so for a recurring deduction it
-        // updates nothing and the service answers false (a recurring deduction has no "used up" state).
-        Query claim = WorkerDeductionRepository.class.getMethod("claimOneTime", UUID.class, Instant.class)
-                .getAnnotation(Query.class);
-        assertThat(claim.nativeQuery()).isTrue();
-        assertThat(claim.value()).contains("recurring = FALSE").contains("applied_at IS NULL");
+    void reopenAfterForfeit_reopensTheDeductionsOfThoseCredits() {
+        List<UUID> credits = List.of(UUID.randomUUID(), UUID.randomUUID());
+        when(deductions.reopenRecoveredBy(credits, NOW)).thenReturn(1);
 
-        UUID recurringId = UUID.randomUUID();
-        when(deductions.claimOneTime(eq(recurringId), any())).thenReturn(0);
+        assertThat(service.reopenAfterForfeit(credits)).isEqualTo(1);
+    }
 
-        assertThat(service.claimOneTime(recurringId)).isFalse();
+    @Test
+    void reopenAfterForfeit_withNoCredits_queriesNothing() {
+        assertThat(service.reopenAfterForfeit(List.of())).isZero();
+
+        verify(deductions, never()).reopenRecoveredBy(anyCollection(), eq(NOW));
     }
 }

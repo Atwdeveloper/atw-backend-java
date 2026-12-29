@@ -708,6 +708,17 @@ so nothing changes in that file.
   - The cap is the dated Payroll Setting `MAX_TOTAL_DEDUCTION_PERCENT` (plus `MIN_WAGE_WALL`). Don't hard-code 50%.
 - Remove the `DEDUCTION_TYPES` and `DEDUCTION_TYPE_META` imports (:6, :9).
 
+**Since the deduction fix (V96, built and tested 29 Dec 2026, not yet on Azure dev; [frontend-api-changes.md](frontend-api-changes.md) §1.14, [payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions"):**
+
+- The body sends **`vacancyApplicationId`** (required) and no longer `companyId`/`workerId`. From
+  `VacancyWorkers.jsx` the `preset` already carries the assignment: send it as `vacancyApplicationId`. From the
+  Deductions page the modal must pick a worker row of a vacancy (company, vacancy, then a row from
+  `GET /admin/vacancies/{vacancyId}/applications`, active rows only). Bulk: `targets: [{vacancyApplicationId}]`, no
+  `companyId`; a failure's `id` is the `vacancyApplicationId`.
+- Add "Cut from" (`deductFrom`, no day before today, pre-filled with today) and, for recurring only, "Until
+  (optional)" (`deductUntil`). Show the 422 `fieldErrors` under those two fields (P0-1).
+- Before Save, call `POST /admin/deductions/preview` with the same body and show its `notes` (recommendation).
+
 ### P0-8. Deductions list: filter ignored, Type sort → 400, Approve/Reject gone
 
 **File:** `admin/pages/payrollV1/Deductions.jsx`.
@@ -720,6 +731,12 @@ so nothing changes in that file.
 | :139 and :176: `d.deductionType === "CUSTOM" && …` | The field is gone, so `decidable` is always false. **Pending deductions can never be approved or rejected** | :139 becomes `decidable = d.approvalStatus === "PENDING_APPROVAL" && canApprove && !mine`. Drop the `CUSTOM` check at :176 too. Any type with `needsApproval` makes pending deductions |
 | :145 `MetaTag … value={d.deductionType}` | Blank | Show `d.deductionTypeName` |
 | :9, :32 imports; copy at :69 and :85 | Fixed list of types | Remove the imports. Drop the fixed type names from the copy |
+
+Since the deduction fix (V96, §1.14 of the API changes): read `fullyRecoveredAt` instead of `appliedAt`; add the
+columns Vacancy (`vacancyCode`), Dates (`deductFrom`–`deductUntil`), Deducted (`totalDeducted`), Remaining
+(`amountRemaining`, one-time only) and Status (`status`); add a Stop action (`POST /admin/deductions/{id}/stop`
+`{reason}`, `deduction.create`) on `PENDING_APPROVAL`, `SCHEDULED` and `ACTIVE` rows; the list now sorts by
+`createdAt,desc` by default, and `deductFrom` is a sort key. Labels: [payroll-ui-guide.md](payroll-ui-guide.md) §7.
 
 ### P0-9. Payroll credits: Gross and every split show "N/A"
 

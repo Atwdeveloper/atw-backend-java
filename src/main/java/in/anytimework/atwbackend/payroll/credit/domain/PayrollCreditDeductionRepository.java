@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
@@ -27,4 +28,25 @@ public interface PayrollCreditDeductionRepository extends JpaRepository<PayrollC
             + "where l.payrollCreditId = c.id and l.workerDeductionId = :deductionId and c.creditDate = :creditDate "
             + "and c.status <> in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.FORFEITED")
     boolean existsRecurringOn(@Param("deductionId") UUID deductionId, @Param("creditDate") LocalDate creditDate);
+
+    /**
+     * What each of {@code deductionIds} has taken so far: the sum of its lines on credits that aren't FORFEITED (a
+     * forfeited credit is never paid, so it recovered nothing). A deduction with no such line is left out (it has taken
+     * nothing). This is the only record of what a deduction has taken (plan §18 AX): a one-time deduction is carried
+     * forward until it reaches the amount.
+     */
+    @Query("select l.workerDeductionId as deductionId, sum(l.amount) as taken "
+            + "from PayrollCreditDeduction l, PayrollCredit c "
+            + "where l.payrollCreditId = c.id and l.workerDeductionId in :deductionIds "
+            + "and c.status <> in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.FORFEITED "
+            + "group by l.workerDeductionId")
+    List<DeductionTaken> sumTakenByDeduction(@Param("deductionIds") Collection<UUID> deductionIds);
+
+    /** One deduction's total so far ({@link #sumTakenByDeduction}). */
+    interface DeductionTaken {
+
+        UUID getDeductionId();
+
+        BigDecimal getTaken();
+    }
 }

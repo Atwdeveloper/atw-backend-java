@@ -5,19 +5,13 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * One deduction to apply against a single payroll credit - the per-credit shape {@link
- * DeductionLookupService#activeDeductionsFor} returns, never the full {@code WorkerDeduction} row (same
- * "flattened, denormalized, answers only what a consumer needs" reasoning as {@code
- * VacancyAssignmentSummary}'s own Javadoc). {@code reason} is included because the earning calendar's own
- * transparency requirement (governing spec Sec 5.6: "each deduction with its reason") needs it displayed
- * alongside the amount, not just the type.
+ * One deduction a credit may take - what {@link DeductionLookupService#dueFor} returns, never the full
+ * {@code WorkerDeduction} row. {@code reason} is included because the earning calendar's own transparency requirement
+ * (governing spec Sec 5.6: "each deduction with its reason") needs it displayed alongside the amount.
  *
- * <p>{@code recurring} was ADDED this phase (the payroll-credit engine's own addition - the deductions
- * feature itself did not need it, since {@code activeDeductionsFor} already filters correctly without
- * exposing it): the engine must claim each ONE_TIME deduction it uses with
- * {@link DeductionLookupService#claimOneTime}, and never a RECURRING one, so a caller needs this flag to know which is which without re-deriving
- * it from {@code appliedAt}'s own nullability (a RECURRING row's {@code appliedAt} is always null too,
- * so nullability alone can't tell the two apart).</p>
+ * <p>{@code amount}: for a recurring deduction, the per-day amount; for a one-time one, what it still owes (its amount
+ * less what earlier credits took), so a credit that takes all of it has fully recovered it
+ * ({@link DeductionLookupService#markFullyRecovered}). The walls may still let only part of it through.</p>
  *
  * <p>{@code deductionTypeName} is the type's CURRENT name (V71): a renamed type shows its new name on old credits
  * too, because nothing copies the name onto them.</p>

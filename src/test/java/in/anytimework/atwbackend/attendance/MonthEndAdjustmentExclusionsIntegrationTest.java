@@ -15,8 +15,8 @@ import in.anytimework.atwbackend.attendance.application.ManualAttendanceService;
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
 import in.anytimework.atwbackend.attendance.application.SweepOutcome;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
-import in.anytimework.atwbackend.payroll.application.CreateDeductionCommand;
-import in.anytimework.atwbackend.payroll.application.DeductionService;
+import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
+import in.anytimework.atwbackend.payroll.domain.WorkerDeductionRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.credit.application.MonthEndAdjustmentSnapshot;
@@ -129,7 +129,7 @@ class MonthEndAdjustmentExclusionsIntegrationTest {
     @Autowired
     private PayrollCreditIngestionService ingestion;
     @Autowired
-    private DeductionService deductionService;
+    private WorkerDeductionRepository deductions;
 
     private AttendanceCorrectionTestFixture fx;
     private final List<UUID> monthDaysRows = new ArrayList<>();
@@ -481,14 +481,15 @@ class MonthEndAdjustmentExclusionsIntegrationTest {
     }
 
     /**
-     * A recurring deduction of {@code amount} for the worker at the assignment's company, of a type that needs no
-     * approval, dated the day before 1 Oct so it applies to every October credit that takes deductions.
+     * A recurring deduction of {@code amount} on the assignment, of a type that needs no approval, starting the day
+     * before 1 Oct so it applies to every October credit that takes deductions. Saved straight through the repository:
+     * the service refuses a start before today (plan §18 AX).
      */
     private void recurringDeduction(Assignment a, BigDecimal amount) {
         UUID typeId = jdbc.queryForObject("SELECT id FROM deduction_type WHERE needs_approval = FALSE "
                 + "AND status = 'ACTIVE' ORDER BY display_order LIMIT 1", UUID.class);
-        UUID id = deductionService.create(new CreateDeductionCommand(a.companyId(), a.workerId(), a.applicationId(),
-                typeId, amount, true, fx.makerId(), "Month-end adjustment integration test")).id();
+        UUID id = deductions.save(new WorkerDeduction(a.companyId(), a.workerId(), a.applicationId(), typeId, false,
+                amount, true, OCT_1.minusDays(1), null, fx.makerId(), "Month-end adjustment integration test")).getId();
         jdbc.update("UPDATE worker_deduction SET created_at = ? WHERE id = ?",
                 at(OCT_1.minusDays(1), LocalTime.MIDNIGHT), id);
     }

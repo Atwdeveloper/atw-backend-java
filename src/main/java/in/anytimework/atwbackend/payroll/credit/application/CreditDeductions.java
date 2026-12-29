@@ -12,28 +12,31 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * The worker's deductions on a credit (spec §9.1 step 3). The walls are the old engine's: the deductions active on the
+ * The worker's deductions on a credit (spec §9.1 step 3). The walls are the old engine's: the deductions due on the
  * day may never take more than {@code MAX_TOTAL_DEDUCTION_PERCENT} of the day's wages nor, while {@code MIN_WAGE_WALL}
  * is On, bring the day below the minimum wage. When capped, every deduction line is scaled down and the last one takes
- * the rounding remainder, so the lines add up to exactly what was applied.
+ * the rounding remainder, so the lines add up to exactly what was applied; no line ever takes more than its deduction
+ * asked for.
  *
+ * <p>Since the deduction fix (plan §18 AX) a deduction belongs to one vacancy assignment and is read only when that
+ * assignment is credited ({@link DeductionLookupService#dueFor}, which locks the rows until the credit's transaction
+ * ends):</p>
  * <ul>
- *   <li>A one-time deduction is claimed atomically before it is counted ({@link DeductionLookupService#claimOneTime}),
- *       so two credits made at the same moment can't both take it. Once counted it is used up, even when the walls
- *       cut it down (there is no partial use, as before).</li>
- *   <li>A recurring deduction is charged once per day at a company: a worker on two assignments of the same company
- *       who works both on one day pays it on the first credit only.</li>
+ *   <li>A one-time deduction asks for what it still owes. When the walls let only part through, the rest stays owed and
+ *       the next credit takes it (carry forward); the credit that takes the last of it marks it fully recovered.</li>
+ *   <li>A recurring deduction is charged once per worked day; a day the walls cut is not made up later.</li>
  * </ul>
  *
  * <p>A correction credit takes and refunds no deductions (plan §18 AS, Q13): it only asks how far the walls reach on the
  * corrected day ({@link #maxAllowedOn}, {@link #wallTextOn}), with the same arithmetic as {@link #take}, to warn staff
  * when the deductions the original took no longer fit.</p>
  *
- * <p>Runs inside the caller's transaction: if the credit fails, the claims roll back with it.</p>
+ * <p>Runs inside the caller's transaction: if the credit fails, nothing it did here is kept.</p>
  */
 @Component
 class CreditDeductions {
@@ -52,17 +55,16 @@ class CreditDeductions {
     }
 
     /**
-     * Takes the deductions for one credit: claims its one-time deductions and works out what the walls let through.
-     * The lines are saved by {@link #save} once the credit has an id.
+     * Works out the deductions one credit of the assignment takes: what is due on the date (a recurring one not yet
+     * charged that day), cut by the walls. The lines are saved by {@link #save} once the credit has an id.
      *
      * @param wages            the day's wages the walls are measured on (what goes to the wallet before deductions)
      * @param minimumWageFloor the day's minimum wage (the engine's floor)
      */
-    Applied take(UUID workerId, UUID companyId, LocalDate date, BigDecimal wages, BigDecimal minimumWageFloor) {
-        List<DeductionAmount> deductions = deductionLookup.activeDeductionsFor(workerId, companyId, date).stream()
-                .filter(d -> d.recurring()
-                        ? !lines.existsRecurringOn(d.deductionId(), date)
-                        : deductionLookup.claimOneTime(d.deductionId()))
+    Applied take(UUID vacancyApplicationId, UUID workerId, LocalDate date, BigDecimal wages,
+                 BigDecimal minimumWageFloor) {
+        List<DeductionAmount> deductions = deductionLookup.dueFor(vacancyApplicationId, workerId, date).stream()
+                .filter(d -> !d.recurring() || !lines.existsRecurringOn(d.deductionId(), date))
                 .toList();
         if (deductions.isEmpty()) {
             return Applied.NONE;
@@ -102,30 +104,70 @@ class CreditDeductions {
         return new Walls(maxPercent, minimumWageWallOn);
     }
 
-    /** Saves the credit's deduction lines (the one-time deductions were claimed by {@link #take}). */
+    /**
+     * Saves the credit's deduction lines, and marks each one-time deduction whose line takes all it still owed as fully
+     * recovered (one that got less stays owed for the next credit).
+     */
     void save(UUID creditId, Applied applied) {
         if (applied.deductions().isEmpty() || applied.applied().signum() == 0) {
             return;
         }
-        boolean capped = applied.capped();
-        BigDecimal remaining = applied.applied();
         List<DeductionAmount> list = applied.deductions();
+        List<BigDecimal> amounts = allocate(applied);
         for (int i = 0; i < list.size(); i++) {
             DeductionAmount d = list.get(i);
-            BigDecimal amount;
-            if (!capped) {
-                amount = d.amount();
-            } else if (i == list.size() - 1) {
-                amount = remaining;
-            } else {
-                amount = d.amount().multiply(applied.applied())
-                        .divide(applied.requested(), PayCalculator.MONEY_SCALE, RoundingMode.HALF_UP);
-                remaining = remaining.subtract(amount);
-            }
+            BigDecimal amount = amounts.get(i);
             if (amount.signum() > 0) {
                 lines.save(new PayrollCreditDeduction(creditId, d.deductionId(), amount));
             }
+            if (!d.recurring() && amount.compareTo(d.amount()) >= 0) {
+                deductionLookup.markFullyRecovered(d.deductionId());
+            }
         }
+    }
+
+    /**
+     * After an unpaid trial's HELD credits are forfeited: the one-time deductions they took part of are owed again (a
+     * forfeited credit is never paid). Recurring charges on a forfeited day are not made up.
+     */
+    void reopenAfterForfeit(List<UUID> forfeitedCreditIds) {
+        deductionLookup.reopenAfterForfeit(forfeitedCreditIds);
+    }
+
+    /**
+     * Each deduction's share of what the walls let through. Not capped: each takes its whole amount. Capped: each but
+     * the last takes its amount × applied ÷ requested (rounded to the money scale) and the last takes what is left, so
+     * the shares add up to exactly the applied total. Rounding can't push a share outside zero..its amount: a difference
+     * that would is moved to the earlier lines, last first (a fraction of a paisa, and only in rare cases).
+     */
+    static List<BigDecimal> allocate(Applied applied) {
+        List<DeductionAmount> list = applied.deductions();
+        List<BigDecimal> shares = new ArrayList<>(list.size());
+        if (!applied.capped()) {
+            list.forEach(d -> shares.add(d.amount()));
+            return shares;
+        }
+        int last = list.size() - 1;
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int i = 0; i < last; i++) {
+            BigDecimal share = list.get(i).amount().multiply(applied.applied())
+                    .divide(applied.requested(), PayCalculator.MONEY_SCALE, RoundingMode.HALF_UP)
+                    .min(list.get(i).amount());
+            shares.add(share);
+            sum = sum.add(share);
+        }
+        BigDecimal lastShare = applied.applied().subtract(sum).max(BigDecimal.ZERO).min(list.get(last).amount());
+        shares.add(lastShare);
+        BigDecimal difference = applied.applied().subtract(sum.add(lastShare));
+        for (int i = last; i >= 0 && difference.signum() != 0; i--) {
+            BigDecimal share = shares.get(i);
+            BigDecimal move = difference.signum() > 0
+                    ? difference.min(list.get(i).amount().subtract(share))
+                    : difference.max(share.negate());
+            shares.set(i, share.add(move));
+            difference = difference.subtract(move);
+        }
+        return shares;
     }
 
     /**
@@ -157,9 +199,10 @@ class CreditDeductions {
     /**
      * The deductions of one credit.
      *
-     * @param requested what the active deductions add up to
-     * @param applied   what the walls let through
-     * @param wallText  which walls were in force (for the DEDUCTION_CAPPED anomaly)
+     * @param deductions the deductions due, oldest first; a one-time one's amount is what it still owes
+     * @param requested  what they add up to
+     * @param applied    what the walls let through
+     * @param wallText   which walls were in force (for the DEDUCTION_CAPPED anomaly)
      */
     record Applied(List<DeductionAmount> deductions, BigDecimal requested, BigDecimal applied, String wallText) {
 

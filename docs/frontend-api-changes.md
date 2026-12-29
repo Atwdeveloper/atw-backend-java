@@ -10,6 +10,7 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 26 Dec 2026 for step 2b, the Fixed-mode month-end adjustment (V86). What it changes for the frontend is in §1.11: **in Fixed Month days mode each Salary month gets a signed month-end adjustment credit**, with no new endpoint, one more credit type (`MONTH_END_ADJUSTMENT`), a `monthEndAdjustment` block on the credit detail, `lineKind` and `workMonth` on the pay slip's and salary sheet's earning rows, and a new Month days preview note. Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.
 - Updated on 26 Dec 2026 for step 2d, impact previews, change notices and the minimum-wage date rules (V87, V88). What it changes for the frontend is in §1.12: **the statutory and Payroll Settings previews say who a change touches, saving a change emails the owners of the affected companies, and a minimum wage takes future dates only (a date already started is a Super Admin's late government notice)**, with 3 new endpoints (the minimum-wage preview, and the change-notices list and detail), an `impact` block on the two previews, new fields on the minimum wage rates, and new 422s on the minimum wage create and status calls. Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.
 - Updated on 27 Dec 2026 for step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (V89). What it changes for the frontend is in §1.13: **a Super Admin can change the locked pay terms of running vacancies from a future date**, by moving one vacancy, or every running vacancy of a type, to a newer ACTIVE Pay Structure version, or by breaking the lock on 1 to 20 company values of one vacancy, and can cancel such a change before its date. It adds 6 Super Admin-only endpoints (the move preview and save, the lock break preview and save, one saved change and its cancel), new fields on the vacancy pay terms (A-10), a new sentence in the Activate message (A-40) and the change notice `sourceKind` `VACANCY_PAY_CHANGE`. It breaks no current screen. On Azure dev since 27 Dec 2026 (V89, revision 0000089).
+- Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, not yet on Azure dev.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -59,6 +60,7 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 2b, the Fixed-mode month-end adjustment (§1.11; built, on Azure dev since 26 Dec 2026, revision 0000085) | `feature-rahul` | Flyway V86 |
 | Then: step 2d, impact previews, change notices and the minimum-wage date rules (§1.12; built, on Azure dev since 27 Dec 2026, revision 0000087) | `feature-rahul` | Flyway V87, V88 |
 | Then: step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (§1.13; on Azure dev since 27 Dec 2026, revision 0000089) | `feature-rahul` | Flyway V89, V90 |
+| Then: the deduction fix (§1.14; built and tested 29 Dec 2026, not yet on Azure dev). The partner module (V91 to V95) came in between from `develop` | `feature-rahul` | Flyway V96 |
 
 - **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11). Step 2d (V87, V88) is built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087: it adds 3 endpoints, the `impact` block of the statutory and Payroll Settings previews and new fields on the minimum wage rates, and its minimum-wage date and status rules refuse calls the current minimum wage screen can make (§1.12). Step 2e (V89) is on Azure dev since 27 Dec 2026, revision 0000089: it adds 6 Super Admin-only endpoints and new fields on the vacancy pay terms, adds a sentence to the Activate message and a fourth change notice `sourceKind` (§1.13).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
@@ -814,6 +816,54 @@ A type move's result (trimmed: its 11 CHANGE rows, listed first, are left out):
 - The reminders come from step 2d's daily job (09:00 India time). The notices need no new Azure setting (the switch `ATW_CHANGE_NOTICES_ENABLED`, §1.12).
 - On a server before V89, the 6 endpoints answer 404 `NOT_FOUND` "No such endpoint", the pay terms answer has no `status`, `effectiveTo`, `changeId`, limits or `breakable`, and the Activate message ends at "Running vacancies keep their version." Treat a period with no `status` as a server before V89: show no status and no Move or Break buttons (a recommendation).
 
+### 1.14 The deduction fix (V96): a deduction belongs to one vacancy assignment, with dates, preview and stop
+
+Built and tested 29 Dec 2026 (V96), **not yet on Azure dev**. Plan §18 AX. Contract: [docs/payroll-api.md](payroll-api.md)
+§6.2; screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions".
+
+Why: deductions used to be the worker's at a company, with no dates. A canteen charge made on one vacancy kept being
+taken on the worker's next vacancy at the same company, a recurring one never ended, a one-time one the deduction
+limits cut short lost its rest, and there was no way to stop one. Pay is credited at check-out and a Daily day goes to
+the wallet at once, so a deduction can only come out of pay credited after it is made.
+
+**Breaking (create, bulk, every response):**
+
+| Where | Before | Now |
+|---|---|---|
+| C-43 `POST /admin/deductions` body | `companyId`, `workerId` required, `vacancyApplicationId` optional | `vacancyApplicationId` **required** (the worker's row on the vacancy, `id` in `GET /admin/vacancies/{vacancyId}/applications`); `companyId` and `workerId` are gone (ignored if sent). It must be an active row, else 422 |
+| C-43 body, new | — | `deductFrom` (date, optional: today, or the vacancy's first day when it starts later; today or later, inside the vacancy's dates) and `deductUntil` (date, optional, recurring only; up to the vacancy's last day) |
+| C-44 `POST /admin/deductions/bulk` | `companyId` + `targets: [{workerId, vacancyApplicationId?}]`; a failure's `id` = `workerId` | `targets: [{vacancyApplicationId}]` (no `companyId`); `deductFrom`/`deductUntil` shared; a failure's `id` = the target's **`vacancyApplicationId`** |
+| Every `DeductionResponse` (C-42, C-43, C-45, C-46) | `appliedAt` | renamed **`fullyRecoveredAt`** |
+
+**Added (nothing to remove):**
+- Response fields: `vacancyId`, `vacancyCode`, `deductFrom`, `deductUntil`, `status` (`PENDING_APPROVAL`, `REJECTED`,
+  `STOPPED`, `SCHEDULED`, `ACTIVE`, `RECOVERED`, `ENDED`, `NOT_RECOVERED`), `totalDeducted`, `amountRemaining`
+  (one-time only; null for recurring), `stoppedAt`, `stoppedByAdminId`, `stopReason`.
+- `POST /admin/deductions/preview` (`deduction.create`): the create body; answers `{vacancyApplicationId, vacancyCode,
+  deductFrom, deductUntil, needsApproval, fromDayAlreadyCredited, notes[]}` without saving. Show `notes` as sent.
+- `POST /admin/deductions/{id}/stop` (`deduction.create`): body `{reason}` (required, up to 500). Allowed while
+  `PENDING_APPROVAL`, `SCHEDULED` or `ACTIVE`; what was already taken stays taken.
+- List (C-42): filters `vacancyApplicationId` and `vacancyId`; sort key `deductFrom`; **default sort `createdAt,desc`**
+  (there used to be none).
+- New 422s: "The deduction's dates don't fit." with one `fieldErrors` entry per problem (`deductFrom`,
+  `deductUntil`); "This worker's assignment to VAC… has ended, so there is no pay left to deduct from."; the four
+  stop refusals; "This deduction was stopped on …, so it can't be approved or rejected." New 404: "Vacancy assignment
+  not found".
+
+**Behaviour changes the screen should explain:**
+- A one-time deduction the limits cut short is carried to the next worked days until fully recovered (`status`
+  `ACTIVE` with `amountRemaining` > 0 until then). If the worker leaves first, it shows `NOT_RECOVERED` with the
+  amount never collected; it does not block the exit.
+- A recurring deduction is taken on each worked day from `deductFrom` to `deductUntil` (or until the worker leaves);
+  a day not worked isn't charged and a day cut short isn't made up.
+
+**Existing deductions on Azure dev at the V96 deploy:** each is linked to an assignment and given `deductFrom` = the
+day it was made. One no assignment could be found for, or a one-time one the old code had marked used although the
+limits had cut it, is shown `STOPPED` with a `stopReason` saying why. On a server before V96 the two new endpoints
+answer 404 "No such endpoint" and the response has `appliedAt` and no `status`.
+
+It adds 2 admin operations (preview and stop) and removes none.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -848,6 +898,8 @@ Step 2a-2 (V84) removes and renames nothing. Its new codes show blank, or throw 
 Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087) removes and renames nothing either, but since its deploy the current minimum wage screen gets 422 for a rate dated today or earlier, for switching a rate back on and for switching off a rate that has started, and bulk status lists those ids in `failures` (§1.12).
 
 Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) removes and renames nothing and breaks no current screen: the vacancy pay terms answer only gains fields, and the Activate message gains a sentence. Since the V89 deploy, a change-notices screen built for step 2d can get rows with the new `sourceKind` `VACANCY_PAY_CHANGE`: add it to the label map first (§1.13).
+
+The deduction fix (V96; built and tested 29 Dec 2026, not yet on Azure dev) **breaks the deduction create and bulk calls**: without `vacancyApplicationId` they get 400 `VALIDATION_ERROR`, and a screen reading `appliedAt` shows nothing (it is `fullyRecoveredAt` now). Ship the §1.14 changes with that deploy.
 
 ---
 
@@ -2346,6 +2398,8 @@ All endpoints need `payroll.close_month`, the reads too. Base path `/admin/payro
 ## 8. Deductions
 
 Screens: Deductions and the deduction modal. The type picker and filter come from A-15 (§6.4). The permissions are unchanged: `deduction.view`, `deduction.create`, `deduction.approve`.
+
+> **Since the deduction fix (V96, §1.14)** C-42 to C-46 changed again: a deduction belongs to one vacancy assignment (`vacancyApplicationId` required; no `companyId`/`workerId`), has `deductFrom`/`deductUntil`, a `status`, `totalDeducted`, `amountRemaining`, and `fullyRecoveredAt` instead of `appliedAt`; the list has a default sort (`createdAt,desc`) and the sort key `deductFrom`; preview and stop are new. The notes below are the step 1c change (V71) and still hold for the type fields.
 
 **C-42 `GET /admin/deductions`**
 - The `types` query parameter is removed; it is ignored if sent. Use `deductionTypeIds` instead: UUIDs, as a repeated parameter.

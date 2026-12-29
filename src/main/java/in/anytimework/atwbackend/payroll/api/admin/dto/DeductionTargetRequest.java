@@ -1,12 +1,13 @@
 package in.anytimework.atwbackend.payroll.api.admin.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.UUID;
 
-/** One worker in a {@link CreateBulkDeductionRequest} - {@code vacancyApplicationId} optional, same audit-only semantics as {@link CreateDeductionRequest#vacancyApplicationId()}. */
+/** One assignment in a {@link CreateBulkDeductionRequest}. */
 public record DeductionTargetRequest(
-        @NotNull UUID workerId,
-        UUID vacancyApplicationId
+        @Schema(description = "The vacancy assignment (the worker's row on the vacancy); it must still be active.")
+        @NotNull UUID vacancyApplicationId
 ) {
 }

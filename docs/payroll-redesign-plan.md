@@ -514,6 +514,8 @@ This is a plain list that replaces today's fixed enum (FOOD, ACCOMMODATION, TRAV
 
 Seeds: Food, Accommodation, Travel (no approval) and Custom (needs approval). How deductions are applied does not change: the per-occurrence amount, recurring or one-time, the minimum-wage wall, the 50% wall and the per-credit breakdown all stay as they are.
 
+*(29 Dec, the deduction fix, §18 AX, V96.)* A deduction now belongs to one vacancy assignment and has dates (`deductFrom`, today or later; `deductUntil` for recurring), a preview, a Stop with a reason and a derived status; a one-time deduction the walls cut short is carried to the next worked days until fully recovered. The walls and the per-credit breakdown are unchanged.
+
 ---
 
 ### 4.4 Payroll Settings
@@ -1291,7 +1293,7 @@ Rules 2–4, 8–9 and 11 also run on **every Save and Copy**, not only at Activ
 
 ## 14. Migration plan
 
-Flyway runs numbered SQL files once, in order, in every environment. The next free number is **V91** (V67 was the clean-up done before Phase 1; V66.1 is the 24 Dec deploy fix that runs before it). Applied migrations are never edited. We still follow **expand → move data → contract**, but **inside each step** *(your decision, §18 AD)*: the step's migration adds the new things, copies the data across, then drops the old things that step replaces. Every drop is copied first where there is anything to keep, and I list each one in the step's report before the commit.
+Flyway runs numbered SQL files once, in order, in every environment. The next free number is **V97** (V91 to V95 are the partner module's, merged from `develop` on 29 Dec) (V67 was the clean-up done before Phase 1; V66.1 is the 24 Dec deploy fix that runs before it). Applied migrations are never edited. We still follow **expand → move data → contract**, but **inside each step** *(your decision, §18 AD)*: the step's migration adds the new things, copies the data across, then drops the old things that step replaces. Every drop is copied first where there is anything to keep, and I list each one in the step's report before the commit.
 
 | # | Step | Migration | What it does | Destructive? |
 |---|---|---|---|---|
@@ -1320,6 +1322,7 @@ Flyway runs numbered SQL files once, in order, in every environment. The next fr
 | V88 | 2d | `payroll_change_notices` | `payroll_change_notice` (one per change and kind: `CHANGE`, `REMINDER` or `WITHDRAWN`, unique; `PENDING` or `DONE`; a reminder is never late) and `payroll_change_notice_recipient` (one per notice and company: the company name and owner email it went to, how many vacancies, when it was queued; unique; RESTRICT to `company`); the `PAYROLL_CHANGE_NOTICE` email template (§18 AV-1, AV-14) | No |
 | V89 | 2e | `vacancy_pay_change` | `vacancy_pay_change` (one per saved move or lock break: kind, scope, type, the vacancy (scope VACANCY), the version moved to (a move), date, reason, admin, counts, `details` JSON, and `SAVED` or `CANCELLED` with who, when and why; ten CHECKs, among them at least one vacancy changed, a lock break always one vacancy, and the cancel fields only when cancelled); `vacancy_pay_structure.vacancy_pay_change_id` (RESTRICT) with `chk_vacancy_pay_structure_change_link` (a `PUBLISH` period names no change, every other period names one) and a partial index; `vacancy_pay_change_worker` (the workers to tell: one per change, vacancy and worker, unique); `payroll_change_notice`'s source-kind CHECK re-created with `VACANCY_PAY_CHANGE` (§9.3, §18 AW). Changes no data. An image from before V89 can't read a notice about a step 2e change, so roll forward | No |
 | V90 | 2e | `vacancy_pay_change_indexes` | A review follow-up to V89: `idx_payroll_credit_vacancy_pay_structure` on `payroll_credit (vacancy_pay_structure_id)`, for the foreign-key check on each period a cancel deletes, and `idx_vacancy_pay_change_worker_vacancy` on `vacancy_pay_change_worker (vacancy_id)`, for the check when a vacancy row is deleted (§9.3). Changes no data; an image from before V90 runs unchanged | No |
+| V96 | deduction fix (29 Dec) | `worker_deduction_dates_and_stop` | `worker_deduction`: `deduct_from` (backfilled with the India date each row was made, then NOT NULL), `deduct_until`, `stopped_at`, `stopped_by_admin_id`, `stop_reason`; `applied_at` renamed `fully_recovered_at`. Existing rows linked to their assignment (a link to another worker's or company's assignment cleared; a missing one filled from the latest credit that took it, else the worker's latest assignment at that company); a one-time row the old code marked used although cut short, and a row with no assignment, are stopped with a reason. CHECKs for the assignment, the dates and the stop; the assignment FK becomes RESTRICT; two indexes (§18 AX-15, AX-16) | No rows deleted; old leftovers stopped, not collected |
 | V8x | Phase 2 | `cancellation_compensation` | The 3 cancellation tables (§9.5) | No |
 
 Each migration ships **with** the code that uses it, in the same change, because Hibernate schema validation would otherwise fail.
@@ -1474,7 +1477,7 @@ The engine will do what the screens say, so these answers change **data, not cod
 
 <a id="18-decisions"></a>
 
-## 18. Decisions made while writing (A–AD decided; AE–AI made while building steps 1b–1f; AJ decided 22 Dec; AK made while building step 1g; AL decided 22 Dec for step 1h; AM made while building step 1h-1; AN decided 22 Dec for step 1h-2; AO made while building step 1h-2 and its follow-up; AP-1 to AP-3 decided 22 Dec for step 1h-3, AP-4 to AP-10 made while building it; AQ made while building step 1h-4; AR designed for step 1i and approved 24 Dec, with your answers; AS designed for step 2a and approved 25 Dec, with your answers; AS-35 to AS-42 made while building step 2a-1; AS-43 to AS-66 for step 2a-2: your two answers, then the choices made while building it; AT designed for step 2a-3 and approved 26 Dec, then the choices made while building it; AU designed for step 2b and built 26 Dec, with your answer on rounding; AV designed for step 2d and approved 26 Dec, with your answers, then the choices made while building it; AW designed for step 2e and approved 27 Dec, with your answers, then the choices made while building it)
+## 18. Decisions made while writing (A–AD decided; AE–AI made while building steps 1b–1f; AJ decided 22 Dec; AK made while building step 1g; AL decided 22 Dec for step 1h; AM made while building step 1h-1; AN decided 22 Dec for step 1h-2; AO made while building step 1h-2 and its follow-up; AP-1 to AP-3 decided 22 Dec for step 1h-3, AP-4 to AP-10 made while building it; AQ made while building step 1h-4; AR designed for step 1i and approved 24 Dec, with your answers; AS designed for step 2a and approved 25 Dec, with your answers; AS-35 to AS-42 made while building step 2a-1; AS-43 to AS-66 for step 2a-2: your two answers, then the choices made while building it; AT designed for step 2a-3 and approved 26 Dec, then the choices made while building it; AU designed for step 2b and built 26 Dec, with your answer on rounding; AV designed for step 2d and approved 26 Dec, with your answers, then the choices made while building it; AW designed for step 2e and approved 27 Dec, with your answers, then the choices made while building it; AX for the deduction fix, approved 29 Dec with your answers, then the choices made while building it)
 
 These are **not** in our agreed list (§2). I chose what looked simplest and safest, and you reviewed each one. *(Round 4: you approved S–X and decided Y and Z. Round 5: you approved A–R and decided AA, AB and AC. 19 Dec, before Phase 1: you decided AD. A to AD are decided. 21 Dec: AE, AF, AG, AH and AI list the routine choices made while building steps 1b, 1c, 1d, 1e and 1f; they wait for your review. AI also lists eleven open questions for the PO. 22 Dec: you approved every recommendation of the credit-at-check-out discussion; AJ records them and answers AI's questions. AK lists the routine choices made while building step 1g; they wait for your review. 22 Dec: you approved all ten recommendations of the step 1h design; AL records them. AM lists the routine choices made while building step 1h-1; you approved them and both recommendations on 22 Dec. 22 Dec: you chose all four recommendations for step 1h-2's questions; AN records them. AO lists the routine choices made while building step 1h-2; you approved them on 22 Dec. 22 Dec: you chose all three recommendations for step 1h-3's questions; AP-1 to AP-3 record them. AP-4 to AP-10 list the routine choices made while building step 1h-3 (23 Dec); they wait for your review. 23 Dec: you kept AP-8's Salary week-off wait. AQ lists the routine choices made while building step 1h-4 (24 Dec); they wait for your review. 24 Dec: you approved step 1i's design with your answers; AR records it. 25 Dec: you approved step 2a's design with the recommended answers to its 16 questions; AS records it, and AS-35 to AS-42 list the routine choices made while building step 2a-1; they wait for your review. 26 Dec: you confirmed AS-46, AS-55, AS-60, AS-62 and AS-64 as built ("yes approved all") and approved step 2a-3's design; AT-1 to AT-15 record it, and AT-16 to AT-31 list the choices made while building it; they wait for your review. 26 Dec: step 2b was designed and built; AU-1 to AU-15 record its rules as built, AU-16 your answer on rounding (all of rule P moves to step 2c), and AU-17 to AU-22 list the choices made while building it; you approved them on 26 Dec.)*
 
@@ -1618,7 +1621,7 @@ These are **not** in our agreed list (§2). I chose what looked simplest and saf
 - **AI-12:** No separate minimum-wage top-up line (the engine's lines already include it). The credit keeps `min_wage_top_up` and `below_minimum_wage`. *Why:* A line would count it twice.
 - **AI-13:** Running totals only for statutory rows with a wage ceiling (today Employee PF), keyed by statutory component. *Why:* The engine reads the month's totals only for ceiling rows.
 - **AI-14:** HELD (unpaid trial) credits are worked out against the month's totals plus the same trial's earlier held days, and don't add to the totals; release adds them. Known limit: a release can push a month over the cap if credits of another assignment used the headroom meanwhile (Phase 2 corrections). *Why:* §18 N.
-- **AI-15:** Forfeit leaves one-time deductions consumed. *Why:* Today's behaviour.
+- **AI-15:** Forfeit leaves one-time deductions consumed. *Why:* Today's behaviour. *(Replaced on 29 Dec by AX-14: a forfeit now reopens a one-time deduction its held credits had recovered.)*
 - **AI-16:** ESIC eligibility is decided once per worker, category and half-year and kept for the period. Until CA item 3 says which wage decides it, everyone is eligible and the decision is saved as provisional (no basis), to be decided again when the rule lands. *Why:* Spec p.9; today charges everyone.
 - **AI-17:** Missing date of birth: the age rules use 0 and a MISSING_DOB worklist item is raised. MISSING_UAN / MISSING_ESIC only when the credit has EPF / ESIC lines. Each is raised once until resolved (safe under concurrency). *Why:* Never hide data gaps.
 - **AI-18:** Reports are rebuilt from the lines: payslip with payslip names and each deduction's reason; earning calendar with the worker's PF/ESIC lines and the fund part; salary sheet with the earnings breakdown (Bonus/EL) and statutory lines; ECR/ESIC file limited to EPF and ESIC. Payslip, salary sheet and ECR leave out HELD and FORFEITED credits; the calendar lists every credit with its status. Month totals still round up to 2 dp, after first rounding to 3 dp so the leftovers of the 6-decimal day lines can't add a paisa (₹15,000 over 31 days sums to 15000.000008 and shows ₹15,000.00, not ₹15,000.01). *Why:* Plan §4.6, spec §10.1, §9.1 ("kept to the paisa … rounded once at month end, upward").
@@ -2269,6 +2272,104 @@ The choices:
 - ~~`vacancy_pay_change_worker.vacancy_id` has no index of its own~~ *(fixed by V90, a review follow-up: it has one now, and so has `payroll_credit.vacancy_pay_structure_id`, which is checked for each period a cancel deletes; §9.3, §14)*.
 - After V89, roll forward, never back: an image from before V89 doesn't know the source kind `VACANCY_PAY_CHANGE`, so it can't read a notice about a step 2e change or deliver its change-notice event.
 
+**AX, the deduction fix (29 Dec).** A deduction belongs to one vacancy assignment and has dates, a preview, a stop and
+a carry-forward (V96). Raised by the owner on 29 Dec, with screenshots of the Add Deduction dialog: a deduction must
+name the vacancy it is for, and it must happen before check-out, because once pay reaches the worker's wallet it
+can't be cut. What the code did until then (verified): deductions were the worker's at a company with no dates
+(`findActiveForCredit` by worker + company), so a recurring one never ended and followed the worker to the next
+vacancy at the same company; a one-time one the walls cut short was "used up" by the first day and its rest lost; and
+nothing could stop a deduction. You approved recommendations A to E on 29 Dec ("yes approved your recommendations so
+start the deduction fix"), with four answers (AX-1 to AX-4); AX-5 to AX-20 are choices made while building it.
+
+*Your answers (29 Dec)*
+
+- **AX-1 (the date):** the date is "the pay day it's cut from": `deductFrom` is today or later, and the reason names
+  what the money is for (a meal on 20 Dec, an advance). *Why:* pay is credited at check-out (Daily, Hourly and Piece
+  Rate days are released at once), so a deduction can only come out of pay credited after it is made.
+- **AX-2 (carry forward):** yes. A one-time deduction asks each worked day for what it still owes; the walls may let
+  only part through, and the rest comes out of the next worked days until it is fully recovered.
+- **AX-3 (recurring on worked days only):** yes, as before: a recurring deduction is taken on each worked day in its
+  dates, never on a day not worked.
+- **AX-4 (the worker leaves first):** just show it as not recovered (`NOT_RECOVERED` with `amountRemaining`); it
+  never blocks the exit.
+
+*Choices made while building it (29 Dec), owner to confirm*
+
+- **AX-5 (one assignment):** *(build choice, owner to confirm)* `vacancy_application_id` is required on a new
+  deduction, and company and worker come from the assignment, so the request no longer sends `companyId`/`workerId`
+  (breaking for the frontend, §20). Payroll takes a deduction only from credits of its own assignment and worker.
+  The assignment must be active (accepted, not ended) when the deduction is made. *Why:* one source of truth; it
+  also closes the old gap that a worker was never checked against the company.
+- **AX-6 (the dates checked):** *(build choice, owner to confirm)* `deductFrom` (left out: today, or the vacancy's
+  first day when it starts later) must be today or later and inside the vacancy's dates; `deductUntil` is for a
+  recurring deduction only, on or after `deductFrom`, on or before the vacancy's last day (left out: until the
+  worker leaves). Every problem comes back in one 422 "The deduction's dates don't fit." with one field error each.
+  India dates (the app clock).
+- **AX-7 (the preview):** *(build choice, owner to confirm)* `POST /admin/deductions/preview` runs the create checks
+  without saving and answers the dates and ready-made sentences, including whether `deductFrom` is already credited
+  (the worker checked out today), in which case that day isn't charged.
+- **AX-8 (stop):** *(build choice, owner to confirm)* `POST /admin/deductions/{id}/stop` with a required reason,
+  allowed while pending approval (it withdraws the request), scheduled or active; refused when already stopped,
+  rejected, fully recovered, or recurring past its end. What was taken stays taken (nothing is refunded); a one-time
+  deduction's rest is not collected. Permission `deduction.create`: the admins who make deductions stop them, an
+  approver alone can't. A stopped deduction can't be approved or rejected.
+- **AX-9 (the status):** *(build choice, owner to confirm)* a `status` worked out on each read, never stored:
+  `PENDING_APPROVAL`, `REJECTED`, `STOPPED`, `SCHEDULED`, `ACTIVE`, `RECOVERED`, `ENDED`, `NOT_RECOVERED`, plus
+  `totalDeducted` (lines on credits that aren't forfeited) and `amountRemaining` (one-time only). No status filter
+  on the list for now (it would need the assignment state in the query).
+- **AX-10 (one-time recovery is summed, not claimed):** *(build choice, owner to confirm)* the old one-shot claim
+  (`claimOneTime`) is gone. A one-time deduction's remaining amount is its amount minus its lines on credits that
+  aren't forfeited; the credit that takes the last of it sets `fully_recovered_at` (renamed from `applied_at`; the
+  API field `appliedAt` became `fullyRecoveredAt`). The deduction rows are locked (`PESSIMISTIC_WRITE`) while a
+  credit takes them, so two credits of the same assignment can't both take the last of it, and a stop or a decision
+  waits for the credit.
+- **AX-11 (the worker lock is kept):** *(build choice, owner to confirm)* the credit writer still takes the worker
+  advisory lock before deductions, as before; it costs little and keeps one worker's credits taking deductions one
+  at a time.
+- **AX-12 (a recurring shortfall is not carried):** *(build choice, owner to confirm)* a recurring deduction cut by
+  the walls on a day is not made up later (AX-2 is for one-time deductions only). *Why:* a per-day charge belongs
+  to its day.
+- **AX-13 (the cut never overshoots a line):** *(build choice, owner to confirm)* when the walls bite, each line is
+  cut in proportion (HALF_UP, 6 decimals) and never above what its deduction asked for; the last takes the rounding
+  remainder, and any difference left goes back to the earlier lines. In the normal case the lines are exactly as
+  before; it fixes an old edge case where rounding could leave the last line below zero.
+- **AX-14 (forfeit reopens):** *(build choice, owner to confirm)* replaces AI-15. When an unpaid trial's held credits
+  are forfeited, a one-time deduction they had fully recovered is owed again (`fully_recovered_at` cleared); the
+  assignment has ended by then, so it shows `NOT_RECOVERED`. *Why:* a forfeited credit is never paid, so nothing was
+  really recovered.
+- **AX-15 (the existing rows, V96):** *(build choice, owner to confirm)* a `vacancy_application_id` that points at
+  another worker's or company's assignment is cleared; a missing one is filled from the assignment of the latest
+  credit that took the deduction, else the worker's latest accepted assignment at that company (active first).
+  `deduct_from` = the India date it was made. A one-time row marked used although its lines total less than its
+  amount, and a row still without an assignment, are **stopped** with a `stop_reason` saying why (the old leftover is
+  not collected). All Azure dev data is test data (owner, 24 Dec).
+- **AX-16 (the schema, V96):** *(build choice, owner to confirm)* new columns `deduct_from` (NOT NULL),
+  `deduct_until`, `stopped_at`, `stopped_by_admin_id` (FK `admin_user`, SET NULL), `stop_reason`; CHECKs: an
+  assignment unless stopped, `deduct_until` only on recurring and not before `deduct_from`, the stop columns
+  together with a reason that isn't blank, and `fully_recovered_at` only on one-time. The assignment FK becomes
+  RESTRICT (it was SET NULL: deleting an assignment would have orphaned its deductions). Indexes on
+  `worker_deduction (vacancy_application_id)` and `payroll_credit_deduction (worker_deduction_id)`.
+- **AX-17 (the vacancy lookup):** *(build choice, owner to confirm)* payroll can't import the vacancy module (vacancy
+  already depends on payroll), so payroll declares `DeductionAssignmentLookup` and the vacancy module implements it
+  (`DeductionAssignmentLookupAdapter`), as `RunningVacancyLookup` already does.
+- **AX-18 (bulk):** *(build choice, owner to confirm)* targets are `{vacancyApplicationId}`; each is checked like a
+  single create in its own transaction, and a failure's `id` is the `vacancyApplicationId`.
+- **AX-19 (the list):** *(build choice, owner to confirm)* new filters `vacancyApplicationId` and `vacancyId`, sort
+  key `deductFrom`, default sort `createdAt,desc` (it had none, api doc Open Question 6).
+- **AX-20 (the dev seeder):** *(build choice, owner to confirm)* devseed deductions are made with no dates (today)
+  and then moved back to the assignment's first day (`created_at` and `deduct_from`), so the seeded history keeps
+  taking them.
+
+*Known limits of the deduction fix* (for your review)
+
+- A one-time deduction's remaining amount is summed from its lines on each credit that takes it (one indexed
+  query); fine for normal volumes.
+- Money already credited before a deduction is made is never cut (by design, AX-1); a deduction for an earlier day is
+  recovered from coming days.
+- Company staff will make deductions once a company portal exists; today ATW admins do it.
+- After V96, roll forward, never back: an image from before V96 doesn't know `fully_recovered_at` and would fail
+  Hibernate validation.
+
 ---
 
 ## 19. Risks
@@ -2305,6 +2406,7 @@ The choices:
   - *(round 5)* in the Pay Structure, Overtime uses the normal **"Of which components?" tick list** (no options, no Default), and rows show the new-allowance warning;
   - vacancy pay terms: the read-only view (`GET /admin/payroll/vacancies/{vacancyId}/pay-terms`, permission `vacancy.view`, built in step 1e); only Phase 2's Move to a newer version and Break a lock are Super Admin *(27 Dec: both built in step 2e, on Azure dev since 27 Dec 2026, revision 0000089; see the step 2e bullet below)*;
   - payslip and earning calendar with dynamic lines;
+  - *(29 Dec, §18 AX)* the Deductions page and the Add Deduction dialog: the assignment, the dates, the preview notes, the Stop button and the status (breaking: `vacancyApplicationId` replaces `companyId`/`workerId`, `appliedAt` is `fullyRecoveredAt`);
   - Phase 2: the pending Cancellation Compensation list.
 - *(round 2, D25)* **Build the component dialog as one generic form** driven by the form-rules API: methods, events, units, base lists and limits all come from the server. A new rule then needs no frontend change, and the browser can never allow what the server refuses. The live bar calls the validate API (debounced while typing).
 - **Changed APIs:**

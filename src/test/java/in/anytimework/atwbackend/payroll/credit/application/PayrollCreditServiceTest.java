@@ -96,6 +96,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -1300,7 +1301,7 @@ class PayrollCreditServiceTest {
         // Net = gross - worker statutory - the fund part - deductions = 336.0739 - 36.21 - 36.0739 - 17.00 (AI-10).
         assertThat(credit.getNetAmount()).isEqualByComparingTo("246.79");
         // The walls are measured on what reaches the wallet (336.0739 - 36.0739 = 300) and the engine's floor (AI-9).
-        verify(deductions).take(eq(WORKER), eq(COMPANY), eq(DATE),
+        verify(deductions).take(eq(APPLICATION), eq(WORKER), eq(DATE),
                 argThat(wages -> wages.compareTo(new BigDecimal("300")) == 0),
                 argThat(floor -> floor.compareTo(new BigDecimal("283")) == 0));
         verify(deductions).save(credit.getId(), capped);
@@ -1825,9 +1826,22 @@ class PayrollCreditServiceTest {
                 PayrollCreditStatus.HELD);
         assertThat(first.getStatus()).isEqualTo(PayrollCreditStatus.FORFEITED);
         assertThat(second.getStatus()).isEqualTo(PayrollCreditStatus.FORFEITED);
-        // Nothing is counted in the running totals or given back (AI-15: one-time deductions stay used), and no month
-        // is locked: a forfeited credit is never paid in any month.
-        verifyNoInteractions(totalsRepository, statutoryLines, deductions, monthCloses);
+        // A forfeited credit's deduction lines no longer count as taken (plan §18 AX): a one-time deduction they had
+        // fully recovered is owed again. Nothing is counted in the running totals, and no month is locked: a
+        // forfeited credit is never paid in any month.
+        verify(deductions).reopenAfterForfeit(List.of(first.getId(), second.getId()));
+        verifyNoMoreInteractions(deductions);
+        verifyNoInteractions(totalsRepository, statutoryLines, monthCloses);
+    }
+
+    @Test
+    void forfeit_withNothingHeld_reopensNothing() {
+        when(credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(APPLICATION, PayrollCreditStatus.HELD))
+                .thenReturn(List.of());
+
+        service.forfeitHeldCredits(APPLICATION);
+
+        verifyNoInteractions(deductions);
     }
 
     // =================================================================================================================
@@ -2033,7 +2047,7 @@ class PayrollCreditServiceTest {
                 .isEqualTo(rateIds.get(line.getStatutoryComponentId())));
         // ₹9,000 a month is ₹300 a day: what reaches the wallet; the Benefits go into the funds on top.
         assertThat(credit.getGrossAmount().subtract(credit.getFundTotal())).isEqualByComparingTo("300");
-        verify(deductions).take(eq(WORKER), eq(COMPANY), eq(DATE),
+        verify(deductions).take(eq(APPLICATION), eq(WORKER), eq(DATE),
                 argThat(wages -> wages.compareTo(new BigDecimal("300")) == 0),
                 argThat(floor -> floor.compareTo(new BigDecimal("283")) == 0));
     }

@@ -4946,7 +4946,7 @@
     },
     {
       "name": "Deductions",
-      "description": "Company-side worker deductions (`AdminDeductionController`, governing spec Sec 5.6), each of one **deduction type** from **Deduction Types** (seeded Food, Accommodation, Travel - usable immediately - and Custom, which needs a different admin's maker-checker approval). Requests send `deductionTypeId` (run **List Deduction Types** first; it saves `{{deductionTypeId}}`); responses return `deductionTypeId` + `deductionTypeName`. No statutory value lives here at all - PF/ESIC/gratuity are computed entirely separately inside the payroll-credit engine from the Statutory screen, never represented as a deduction row. No edit/cancel endpoint exists for an existing deduction - only create (single/bulk), decide, get, and list.",
+      "description": "Company-side worker deductions (`AdminDeductionController`, governing spec Sec 5.6; the deduction fix, `V96`, plan §18 AX), each of one **deduction type** from **Deduction Types** (seeded Food, Accommodation, Travel - usable at once - and Custom, which needs a different admin's maker-checker approval). Run **List Deduction Types** first (it saves `{{deductionTypeId}}`) and set `{{vacancyApplicationId}}` to an active worker row of a vacancy (`GET /api/v1/admin/vacancies/{vacancyId}/applications`).\n\n**Since V96 (29 Dec 2026, breaking):** a deduction belongs to one vacancy assignment (`vacancyApplicationId` required; `companyId`/`workerId` are no longer request fields) and has dates (`deductFrom`, today or later; `deductUntil`, recurring only), a derived `status`, `totalDeducted` and `amountRemaining`; `appliedAt` is renamed `fullyRecoveredAt`. New: **Preview Deduction** and **Stop Deduction**. A one-time deduction the deduction limits cut short is carried to the next worked days until fully recovered. A deduction comes out of pay when that pay is credited (check-out or approval), never out of pay already credited.\n\nNo statutory value lives here: PF/ESIC/gratuity are computed by the payroll-credit engine from the Statutory screen. Contract: `docs/payroll-api.md` §6.2.",
       "item": [
         {
           "name": "Create Deduction",
@@ -4970,10 +4970,215 @@
                 "deductions"
               ]
             },
-            "description": "**Permission:** `deduction.create`.\n\nCreates one `WorkerDeduction` for one worker (governing spec Sec 5.6). A type with\n`needsApproval: false` (seeded Food, Accommodation, Travel) starts `approvalStatus: NOT_REQUIRED` and is usable\nimmediately - no worker-consent step exists for any type. A type with `needsApproval: true` (seeded Custom)\nstarts `PENDING_APPROVAL` and needs a DIFFERENT admin's decision (**Decide Deduction**) before it is ever applied\nagainst pay. The approval need is fixed when the deduction is made; later changes to the type never change it. `requestedByAdminId` is never a request field - it is always filled server-side\nfrom the caller's own bearer token.\n\n`vacancyApplicationId` is optional and audit/display-only - never validated against `workerId`/`companyId`\nownership (there is also no check anywhere that `workerId` is actually assigned to/employed by `companyId`\nat all - confirm this is intended for your use case).\n\n**Validation:** `companyId`/`workerId`/`deductionTypeId` required (an **Active** type); `amount` required, `> 0`, up to 8 integer and\n2 fraction digits; `reason` optional, max 500 chars; `recurring` is a plain boolean and must always be sent\n(`true` or `false`): leaving it out gives 400 `MALFORMED_REQUEST` (`Request body is missing or malformed`, naming no field), not `false`. Swagger doesn't mark it required.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/invalid field | `VALIDATION_ERROR` | 400 |\n| `recurring` left out, or the body isn't valid JSON | `MALFORMED_REQUEST` | 400 |\n| Unknown `companyId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `workerId` | `RESOURCE_NOT_FOUND` | 404 |\n| Unknown `deductionTypeId` (\"Deduction type not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| Inactive type (\"“Travel” is Inactive. Pick an active deduction type.\", field `deductionTypeId`) | `BUSINESS_RULE_VIOLATION` | 422 |\n",
+            "description": "**Permission:** `deduction.create`.\n\nCreates one deduction on one **vacancy assignment** (the worker's row on the vacancy: set `{{vacancyApplicationId}}` to an active row's `id` from `GET /api/v1/admin/vacancies/{vacancyId}/applications`). Company and worker come from the assignment: `companyId`/`workerId` are no longer request fields (since `V96`, the deduction fix, plan §18 AX). Payroll takes the deduction only from that assignment's pay, never from the worker's other vacancies.\n\nA type with `needsApproval: false` (seeded Food, Accommodation, Travel) starts `NOT_REQUIRED` and is usable at once; a type with `needsApproval: true` (seeded Custom) starts `PENDING_APPROVAL` and needs a DIFFERENT admin's decision (**Decide Deduction**). `requestedByAdminId` is filled from the bearer token. `recurring` is a plain boolean and must always be sent.\n\nDates are India dates. `deductFrom` (left out: today, or the vacancy's first day when it starts later) must be today or later and inside the vacancy's dates: pay already credited can't be charged (a Daily, Hourly or Piece Rate day goes to the wallet at check-out). `deductUntil` is for a recurring deduction only, on or after `deductFrom` and on or before the vacancy's last day (left out: until the worker leaves). A one-time deduction comes out of the first worked days on or after `deductFrom`; when the deduction limits (`MAX_TOTAL_DEDUCTION_PERCENT`, `MIN_WAGE_WALL`) let only part of it through, the rest comes out of the next worked days until it is fully recovered (`fullyRecoveredAt`). A recurring one is taken on each worked day in its dates; a day not worked isn't charged, and a day the limits cut short isn't made up. To recover money for an earlier day, start today and name that day in the `reason`.\n\nThe response has `status` (PENDING_APPROVAL, REJECTED, STOPPED, SCHEDULED, ACTIVE, RECOVERED, ENDED, NOT_RECOVERED), `totalDeducted` and `amountRemaining` (one-time only). The test saves `{{deductionId}}`.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Missing/invalid field (`vacancyApplicationId`, `deductionTypeId`, `amount`; `reason` over 500) | `VALIDATION_ERROR` | 400 |\n| `recurring` left out, or a body that isn't JSON | `MALFORMED_REQUEST` | 400 |\n| Unknown deduction type / assignment (\"Deduction type not found\", \"Vacancy assignment not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| Inactive type (field `deductionTypeId`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| The assignment has ended (\"This worker's assignment to VAC... has ended, so there is no pay left to deduct from.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"The deduction's dates don't fit.\", one `fieldErrors` entry per problem (`deductFrom`, `deductUntil`) | `BUSINESS_RULE_VIOLATION` | 422 |\n",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+              "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "pm.test('Saves deductionId', function () {",
+                  "  const d = pm.response.json().data;",
+                  "  if (d && d.id) { pm.environment.set('deductionId', d.id); }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Created (NOT_REQUIRED, starts today)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"vacancyId\": \"b2222222-2222-4222-8222-222222222222\",\n    \"vacancyCode\": \"VAC0000009\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"deductFrom\": \"2026-12-29\",\n    \"deductUntil\": null,\n    \"status\": \"ACTIVE\",\n    \"totalDeducted\": 0,\n    \"amountRemaining\": null,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"fullyRecoveredAt\": null,\n    \"stoppedAt\": null,\n    \"stoppedByAdminId\": null,\n    \"stopReason\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-12-29T06:00:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - The dates don't fit",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 800.00,\n  \"recurring\": false,\n  \"deductFrom\": \"2026-12-28\",\n  \"deductUntil\": \"2027-01-31\",\n  \"reason\": \"Advance of 20 Dec\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The deduction's dates don't fit.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"deductFrom\",\n        \"message\": \"Pick today (29-Dec-2026) or later: pay for an earlier day may already be credited. To recover money for an earlier day, start today and name that day in the reason.\"\n      },\n      {\n        \"field\": \"deductUntil\",\n        \"message\": \"Only a recurring deduction has an end date. A one-time deduction is taken until it is fully recovered.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+            },
+            {
+              "name": "422 - The assignment has ended",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyApplicationId\": \"a3333333-3333-4333-8333-333333333333\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This worker's assignment to VAC0000009 has ended, so there is no pay left to deduct from.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+            },
+            {
+              "name": "404 - Unknown assignment",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vacancyApplicationId\": \"00000000-0000-4000-8000-000000000000\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true\n}"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Vacancy assignment not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Preview Deduction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/deductions/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "deductions",
+                "preview"
+              ]
+            },
+            "description": "**Permission:** `deduction.create`.\n\nThe same body as **Create Deduction**. Runs the same checks (and gives the same errors) **without saving**, and answers the dates the deduction would get and ready-made sentences (`notes`) for the Add Deduction dialog to show before Save - most importantly whether `deductFrom` is already credited (`fromDayAlreadyCredited`: the worker checked out that day), in which case that day can't be charged.\n\nDates are India dates. `deductFrom` (left out: today, or the vacancy's first day when it starts later) must be today or later and inside the vacancy's dates: pay already credited can't be charged (a Daily, Hourly or Piece Rate day goes to the wallet at check-out). `deductUntil` is for a recurring deduction only, on or after `deductFrom` and on or before the vacancy's last day (left out: until the worker leaves). A one-time deduction comes out of the first worked days on or after `deductFrom`; when the deduction limits (`MAX_TOTAL_DEDUCTION_PERCENT`, `MIN_WAGE_WALL`) let only part of it through, the rest comes out of the next worked days until it is fully recovered (`fullyRecoveredAt`). A recurring one is taken on each worked day in its dates; a day not worked isn't charged, and a day the limits cut short isn't made up. To recover money for an earlier day, start today and name that day in the `reason`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
             }
           },
           "event": [
@@ -4995,7 +5200,7 @@
           ],
           "response": [
             {
-              "name": "200 - Created (NOT_REQUIRED)",
+              "name": "200 - Today already credited (recurring)",
               "originalRequest": {
                 "method": "POST",
                 "header": [
@@ -5005,7 +5210,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/preview",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -5013,12 +5218,13 @@
                     "api",
                     "v1",
                     "admin",
-                    "deductions"
+                    "deductions",
+                    "preview"
                   ]
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"{{workerId}}\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+                  "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
                 }
               },
               "status": "OK",
@@ -5030,10 +5236,10 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"vacancyCode\": \"VAC0000009\",\n    \"deductFrom\": \"2026-12-29\",\n    \"deductUntil\": null,\n    \"needsApproval\": false,\n    \"fromDayAlreadyCredited\": true,\n    \"notes\": [\n      \"₹50.00 comes out of each worked day's pay on VAC0000009 from 29-Dec-2026 until the worker leaves this vacancy. Days not worked are not charged, and a day the deduction limits cut short is not made up later.\",\n      \"Pay for 29-Dec-2026 is already credited, so that day isn't charged: charging starts with the next worked day.\"\n    ]\n  },\n  \"error\": null\n}"
             },
             {
-              "name": "404 - Unknown worker",
+              "name": "422 - The dates don't fit",
               "originalRequest": {
                 "method": "POST",
                 "header": [
@@ -5043,7 +5249,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/deductions",
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/preview",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -5051,16 +5257,17 @@
                     "api",
                     "v1",
                     "admin",
-                    "deductions"
+                    "deductions",
+                    "preview"
                   ]
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"workerId\": \"00000000-0000-4000-8000-000000000000\",\n  \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 50.00,\n  \"recurring\": true,\n  \"reason\": \"Daily canteen charge\"\n}"
+                  "raw": "{\n  \"vacancyApplicationId\": \"{{vacancyApplicationId}}\",\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 800.00,\n  \"recurring\": false,\n  \"deductFrom\": \"2026-12-28\",\n  \"deductUntil\": \"2027-01-31\",\n  \"reason\": \"Advance of 20 Dec\"\n}"
                 }
               },
-              "status": "Not Found",
-              "code": 404,
+              "status": "Unprocessable Entity",
+              "code": 422,
               "_postman_previewlanguage": "json",
               "header": [
                 {
@@ -5068,7 +5275,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Worker not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The deduction's dates don't fit.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"deductFrom\",\n        \"message\": \"Pick today (29-Dec-2026) or later: pay for an earlier day may already be credited. To recover money for an earlier day, start today and name that day in the reason.\"\n      },\n      {\n        \"field\": \"deductUntil\",\n        \"message\": \"Only a recurring deduction has an end date. A one-time deduction is taken until it is fully recovered.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         },
@@ -5095,10 +5302,10 @@
                 "bulk"
               ]
             },
-            "description": "**Permission:** `deduction.create`.\n\nOne shared `companyId`/`deductionTypeId`/`amount`/`recurring`/`reason` fanned out to every worker in `targets` -\none `WorkerDeduction` row created per target. For a \"whole vacancy\" selection, first resolve that vacancy's\ncurrently-assigned workers yourself (e.g. via the vacancy module's own applicants/assignments screen - this\nservice deliberately has no dependency on the vacancy module, to avoid a Spring Modulith cycle) and stamp each\none's own `vacancyApplicationId` here for audit.\n\nThe type is checked ONCE for the whole request, before any row is made: an unknown (404) or Inactive\n(422) type fails the whole request.\n\n`recurring` is a plain boolean: always send it (`true` or `false`) - leaving it out gives 400\n`MALFORMED_REQUEST` (naming no field), not `false`.\n\nEach target runs in its OWN `REQUIRES_NEW` transaction (not one shared transaction for the whole loop) -\ndeliberately, so a cross-module lookup failure on one target can never silently roll back every OTHER target\ntoo. Any `ApplicationException` from one target (unknown company/worker, a conflict, a business-rule\nviolation) is caught per-target and reported in `data.failures` keyed by that target's own `workerId` - this\nis a genuine partial-success endpoint.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `companyId`/`deductionTypeId`/`amount` missing, `targets` empty, or a target missing its own `workerId` (request-level Bean Validation) | `VALIDATION_ERROR` | 400 |\n| `recurring` left out, or the body isn't valid JSON | `MALFORMED_REQUEST` | 400 |\n| Unknown type / Inactive type (whole request) | `RESOURCE_NOT_FOUND` / `BUSINESS_RULE_VIOLATION` | 404 / 422 |\n| An individual target's company/worker doesn't exist, or any other per-target failure | reported in `data.failures`, not an HTTP error | 200 |\n",
+            "description": "**Permission:** `deduction.create`.\n\nThe same deduction (`deductionTypeId`, `amount`, `recurring`, `deductFrom`, `deductUntil`, `reason`) for several assignments: `targets: [{vacancyApplicationId}]` (`@NotEmpty`; no `companyId` since `V96`). For \"the whole vacancy\", send its active worker rows. The type is checked once for the whole request (unknown 404 / Inactive 422 fail it all); each target is checked like **Create Deduction** and runs in its own transaction, so one bad target never rolls back the others.\n\nResponse: `{successCount, failures: [{id, reason}]}`; a failure's `id` is the target's **`vacancyApplicationId`**, and its `reason` is the message followed by each date problem.\n\nDates are India dates. `deductFrom` (left out: today, or the vacancy's first day when it starts later) must be today or later and inside the vacancy's dates: pay already credited can't be charged (a Daily, Hourly or Piece Rate day goes to the wallet at check-out). `deductUntil` is for a recurring deduction only, on or after `deductFrom` and on or before the vacancy's last day (left out: until the worker leaves). A one-time deduction comes out of the first worked days on or after `deductFrom`; when the deduction limits (`MAX_TOTAL_DEDUCTION_PERCENT`, `MIN_WAGE_WALL`) let only part of it through, the rest comes out of the next worked days until it is fully recovered (`fullyRecoveredAt`). A recurring one is taken on each worked day in its dates; a day not worked isn't charged, and a day the limits cut short isn't made up. To recover money for an earlier day, start today and name that day in the `reason`.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+              "raw": "{\n  \"targets\": [\n    { \"vacancyApplicationId\": \"{{vacancyApplicationId}}\" },\n    { \"vacancyApplicationId\": \"a3333333-3333-4333-8333-333333333333\" }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 30.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
             }
           },
           "event": [
@@ -5144,7 +5351,7 @@
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\"\n    },\n    {\n      \"workerId\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n      \"vacancyApplicationId\": null\n    }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+                  "raw": "{\n  \"targets\": [\n    { \"vacancyApplicationId\": \"{{vacancyApplicationId}}\" },\n    { \"vacancyApplicationId\": \"a3333333-3333-4333-8333-333333333333\" }\n  ],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 30.00,\n  \"recurring\": true,\n  \"deductFrom\": null,\n  \"deductUntil\": null,\n  \"reason\": \"Daily canteen charge\"\n}"
                 }
               },
               "status": "OK",
@@ -5156,10 +5363,60 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": [\n      {\n        \"id\": \"2ba2d37f-caec-5158-a428-dcf82efdaa65\",\n        \"reason\": \"Worker not found\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"successCount\": 1,\n    \"failures\": [\n      {\n        \"id\": \"a3333333-3333-4333-8333-333333333333\",\n        \"reason\": \"This worker's assignment to VAC0000009 has ended, so there is no pay left to deduct from.\"\n      }\n    ]\n  },\n  \"error\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Stop Deduction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/deductions/{{deductionId}}/stop",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "deductions",
+                "{{deductionId}}",
+                "stop"
+              ]
             },
+            "description": "**Permission:** `deduction.create` (the admins who make deductions stop them; an approver alone can't).\n\nNew in `V96` (the deduction fix). Stops a deduction: no credit takes it again. What it already took stays taken (nothing is given back), and a one-time deduction's rest is not collected. `reason` is required (not blank, up to 500). Allowed while `PENDING_APPROVAL` (the request is withdrawn and can no longer be decided), `SCHEDULED` or `ACTIVE`. Waits for a credit that is taking the deduction right now (row lock).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `reason` missing/blank | `VALIDATION_ERROR` | 400 |\n| Unknown id (\"Worker deduction not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| Already stopped; rejected; fully recovered; recurring past its end date | `BUSINESS_RULE_VIOLATION` | 422 |\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"No longer eats at the canteen\"\n}"
+            }
+          },
+          "event": [
             {
-              "name": "400 - targets empty",
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 - Stopped",
               "originalRequest": {
                 "method": "POST",
                 "header": [
@@ -5169,7 +5426,7 @@
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/deductions/bulk",
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/{{deductionId}}/stop",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -5178,16 +5435,17 @@
                     "v1",
                     "admin",
                     "deductions",
-                    "bulk"
+                    "{{deductionId}}",
+                    "stop"
                   ]
                 },
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"targets\": [],\n  \"deductionTypeId\": \"{{deductionTypeId}}\",\n  \"amount\": 500.00,\n  \"recurring\": false,\n  \"reason\": \"Hostel charge for November\"\n}"
+                  "raw": "{\n  \"reason\": \"No longer eats at the canteen\"\n}"
                 }
               },
-              "status": "Bad Request",
-              "code": 400,
+              "status": "OK",
+              "code": 200,
               "_postman_previewlanguage": "json",
               "header": [
                 {
@@ -5195,7 +5453,47 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Request validation failed\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"targets\",\n        \"message\": \"must not be empty\"\n      }\n    ],\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"vacancyId\": \"b2222222-2222-4222-8222-222222222222\",\n    \"vacancyCode\": \"VAC0000009\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"deductFrom\": \"2026-12-26\",\n    \"deductUntil\": null,\n    \"status\": \"STOPPED\",\n    \"totalDeducted\": 100.000000,\n    \"amountRemaining\": null,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"fullyRecoveredAt\": null,\n    \"stoppedAt\": \"2026-12-29T06:05:00Z\",\n    \"stoppedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"stopReason\": \"No longer eats at the canteen\",\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-12-26T05:00:00Z\"\n  },\n  \"error\": null\n}"
+            },
+            {
+              "name": "422 - Already stopped",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/{{deductionId}}/stop",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions",
+                    "{{deductionId}}",
+                    "stop"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"No longer eats at the canteen\"\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This deduction was already stopped on 29-Dec-2026.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         },
@@ -5223,7 +5521,7 @@
                 "decide"
               ]
             },
-            "description": "**Permission:** `deduction.approve`.\n\nApproves (`approved: true`) or rejects (`approved: false`) a `PENDING_APPROVAL` deduction - the spec's own\nmaker-checker step. `approved` is a boxed `Boolean` with `@NotNull`, so leaving it out\n(or sending `null`) gives 400 `VALIDATION_ERROR` with a `fieldErrors` entry naming `approved`. (`recurring` on the two\ncreate requests is a plain boolean instead: leaving it out gives 400 `MALFORMED_REQUEST`, naming no field.)\n\n**Business rule, checked in this order:** only the deduction's OWN `approvalStatus` counts, never its type's\ncurrent \"needs approval\" - a `NOT_REQUIRED` deduction is refused (\"This deduction needs no approval: its type\nneeded none when it was made.\"); it must currently be `PENDING_APPROVAL`; the deciding admin (from the caller's own bearer token) must be a DIFFERENT admin than\nwhoever originally requested it. The row is pessimistic-write-locked for the duration, serializing two\nconcurrent decide calls on the same deduction.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown deduction id | `RESOURCE_NOT_FOUND` | 404 |\n| `approved` missing/null (`fieldErrors` names `approved`) | `VALIDATION_ERROR` | 400 |\n| This deduction needs no approval (`NOT_REQUIRED`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| This deduction is not currently `PENDING_APPROVAL` | `BUSINESS_RULE_VIOLATION` | 422 |\n| The deciding admin is the SAME admin who requested it | `BUSINESS_RULE_VIOLATION` | 422 |\n",
+            "description": "**Permission:** `deduction.approve`.\n\nApproves (`approved: true`) or rejects (`approved: false`) a `PENDING_APPROVAL` deduction - the spec's maker-checker step. `approved` is a boxed `Boolean` with `@NotNull` (left out: 400 `VALIDATION_ERROR` naming `approved`).\n\n**Checked in this order:** a stopped deduction can't be decided (\"This deduction was stopped on ..., so it can't be approved or rejected.\"); only the deduction's OWN `approvalStatus` counts, never its type's current \"needs approval\" (\"This deduction needs no approval: its type needed none when it was made.\"); it must be `PENDING_APPROVAL`; the deciding admin must differ from the requester. The row is pessimistic-write-locked. A recurring deduction approved late charges only days credited after the approval.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown deduction id | `RESOURCE_NOT_FOUND` | 404 |\n| `approved` missing/null | `VALIDATION_ERROR` | 400 |\n| Stopped; needs no approval; not `PENDING_APPROVAL`; same admin as the requester | `BUSINESS_RULE_VIOLATION` | 422 |\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"approved\": true\n}"
@@ -5285,10 +5583,10 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"fd976b3f-41ee-4239-b3f5-cbc898c125e6\",\n    \"deductionTypeName\": \"Custom\",\n    \"amount\": 1500.00,\n    \"recurring\": false,\n    \"approvalStatus\": \"APPROVED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": \"123be3d3-5648-59f6-933a-0f325757e6b0\",\n    \"decidedAt\": \"2026-11-05T11:30:00Z\",\n    \"appliedAt\": null,\n    \"reason\": \"Replacement cost for damaged safety equipment\",\n    \"createdAt\": \"2026-11-04T15:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"vacancyId\": \"b2222222-2222-4222-8222-222222222222\",\n    \"vacancyCode\": \"VAC0000009\",\n    \"deductionTypeId\": \"6a0f1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d\",\n    \"deductionTypeName\": \"Custom\",\n    \"amount\": 500.00,\n    \"recurring\": false,\n    \"deductFrom\": \"2026-12-29\",\n    \"deductUntil\": null,\n    \"status\": \"ACTIVE\",\n    \"totalDeducted\": 0,\n    \"amountRemaining\": 500.00,\n    \"approvalStatus\": \"APPROVED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": \"5d1c2b3a-4f5e-4d6c-8b7a-9e0f1a2b3c4d\",\n    \"decidedAt\": \"2026-12-29T07:00:00Z\",\n    \"fullyRecoveredAt\": null,\n    \"stoppedAt\": null,\n    \"stoppedByAdminId\": null,\n    \"stopReason\": null,\n    \"reason\": \"Damaged safety shoes, 22 Dec\",\n    \"createdAt\": \"2026-12-29T06:00:00Z\"\n  },\n  \"error\": null\n}"
             },
             {
-              "name": "422 - Same admin cannot decide their own request",
+              "name": "422 - Stopped",
               "originalRequest": {
                 "method": "POST",
                 "header": [
@@ -5325,7 +5623,47 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The admin who requested this deduction cannot also decide it; a different admin must approve or reject.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"This deduction was stopped on 29-Dec-2026, so it can't be approved or rejected.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+            },
+            {
+              "name": "422 - Same admin as the requester",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/{{deductionId}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "deductions",
+                    "{{deductionId}}",
+                    "decide"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"approved\": true\n}"
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The admin who requested this deduction cannot also decide it; a different admin must approve or reject.\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         },
@@ -5347,7 +5685,7 @@
                 "{{deductionId}}"
               ]
             },
-            "description": "**Permission:** `deduction.view`.\n\nIdentical shape to **List Deductions**' own rows (one shared `DeductionResponse` DTO - no Summary/full split\nanywhere in this module).\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown deduction id | `RESOURCE_NOT_FOUND` | 404 |\n"
+            "description": "**Permission:** `deduction.view`.\n\nOne deduction, with its assignment's vacancy, its `status` (worked out today), what it has taken so far (`totalDeducted`, forfeited trial credits don't count) and, for a one-time deduction, `amountRemaining`. `NOT_RECOVERED` = the worker left before it was fully recovered (it never blocks the exit).\n\n**Errors:** unknown id -> 404 `RESOURCE_NOT_FOUND` \"Worker deduction not found\"; a bad UUID -> 400."
           },
           "event": [
             {
@@ -5368,7 +5706,7 @@
           ],
           "response": [
             {
-              "name": "200 - OK",
+              "name": "200 - One-time, carried forward",
               "originalRequest": {
                 "method": "GET",
                 "header": [],
@@ -5395,15 +5733,15 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n    \"deductionTypeName\": \"Food\",\n    \"amount\": 50.00,\n    \"recurring\": true,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"appliedAt\": null,\n    \"reason\": \"Daily canteen charge\",\n    \"createdAt\": \"2026-11-01T09:00:00Z\"\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n    \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n    \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n    \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n    \"vacancyId\": \"b2222222-2222-4222-8222-222222222222\",\n    \"vacancyCode\": \"VAC0000009\",\n    \"deductionTypeId\": \"9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n    \"deductionTypeName\": \"Travel\",\n    \"amount\": 1200.00,\n    \"recurring\": false,\n    \"deductFrom\": \"2026-12-26\",\n    \"deductUntil\": null,\n    \"status\": \"ACTIVE\",\n    \"totalDeducted\": 1000.000000,\n    \"amountRemaining\": 200.000000,\n    \"approvalStatus\": \"NOT_REQUIRED\",\n    \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n    \"decidedByAdminId\": null,\n    \"decidedAt\": null,\n    \"fullyRecoveredAt\": null,\n    \"stoppedAt\": null,\n    \"stoppedByAdminId\": null,\n    \"stopReason\": null,\n    \"reason\": \"Advance of 20 Dec\",\n    \"createdAt\": \"2026-12-26T05:00:00Z\"\n  },\n  \"error\": null\n}"
             },
             {
-              "name": "404 - Unknown deduction id",
+              "name": "404 - Not found",
               "originalRequest": {
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/deductions/00000000-0000-4000-8000-000000000000",
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions/{{deductionId}}",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -5412,7 +5750,7 @@
                     "v1",
                     "admin",
                     "deductions",
-                    "00000000-0000-4000-8000-000000000000"
+                    "{{deductionId}}"
                   ]
                 }
               },
@@ -5425,7 +5763,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Worker deduction not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Worker deduction not found\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         },
@@ -5435,7 +5773,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/deductions?companyId={{companyId}}&workerId={{workerId}}&deductionTypeIds={{deductionTypeId}}&approvalStatuses=NOT_REQUIRED&createdFrom=2026-11-01&createdTo=2026-11-30&sort=createdAt,desc",
+              "raw": "{{baseUrl}}/api/v1/admin/deductions?vacancyId={{vacancyId}}&sort=createdAt,desc",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5447,36 +5785,57 @@
               ],
               "query": [
                 {
+                  "key": "vacancyId",
+                  "value": "{{vacancyId}}",
+                  "description": "Only the deductions of this vacancy's assignments"
+                },
+                {
+                  "key": "vacancyApplicationId",
+                  "value": "{{vacancyApplicationId}}",
+                  "disabled": true,
+                  "description": "Only this assignment's deductions"
+                },
+                {
                   "key": "companyId",
-                  "value": "{{companyId}}"
+                  "value": "{{companyId}}",
+                  "disabled": true
                 },
                 {
                   "key": "workerId",
-                  "value": "{{workerId}}"
+                  "value": "{{workerId}}",
+                  "disabled": true
                 },
                 {
                   "key": "deductionTypeIds",
-                  "value": "{{deductionTypeId}}"
+                  "value": "{{deductionTypeId}}",
+                  "disabled": true,
+                  "description": "Repeat for several"
                 },
                 {
                   "key": "approvalStatuses",
-                  "value": "NOT_REQUIRED"
+                  "value": "NOT_REQUIRED",
+                  "disabled": true,
+                  "description": "NOT_REQUIRED, PENDING_APPROVAL, APPROVED, REJECTED; repeat for several"
                 },
                 {
                   "key": "createdFrom",
-                  "value": "2026-11-01"
+                  "value": "2026-12-01",
+                  "disabled": true,
+                  "description": "Filters createdAt (when the row was made), not deductFrom"
                 },
                 {
                   "key": "createdTo",
-                  "value": "2026-11-30"
+                  "value": "2026-12-31",
+                  "disabled": true
                 },
                 {
                   "key": "sort",
-                  "value": "createdAt,desc"
+                  "value": "createdAt,desc",
+                  "description": "amount, recurring, approvalStatus, deductFrom, createdAt; default createdAt,desc"
                 }
               ]
             },
-            "description": "**Permission:** `deduction.view`.\n\nThe \"monthly list for admin\" screen the spec requires for approval deductions, usable for every type in\npractice. Filter by type with `deductionTypeIds` (repeat for several; step 1c replaced `types`). Allowed `sort`\nvalues: amount, approvalStatus, createdAt, recurring (`deductionType` is no longer sortable). `createdFrom`/`createdTo` filter\nagainst `createdAt` (row-creation time, not any business-effective date).\n\n**Confirmed from the controller source, worth flagging explicitly:** unlike every other list endpoint in this\ncollection, this one's `Pageable` parameter carries no `@SortDefault` annotation at all, and the service\npasses it straight through with no fallback. Its own `@Operation` doc claims \"Default sort is `createdAt,\ndesc`\", but that default is not actually wired up in code - calling this endpoint with no `sort` query\nparameter returns database-decided (effectively unordered) results, not `createdAt,desc`. Pass `sort=\ncreatedAt,desc` explicitly if you want that order.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |\n| A query param fails to bind to its type (bad UUID, unrecognized enum token, non-ISO-8601 date) | `VALIDATION_ERROR` | 400 |\n"
+            "description": "**Permission:** `deduction.view`.\n\nThe admin list, paginated. Filters (all optional): `companyId`, `workerId`, `vacancyApplicationId` (one assignment's deductions, e.g. from the vacancy worker row), `vacancyId` (every assignment of one vacancy), `deductionTypeIds`, `approvalStatuses`, `createdFrom`/`createdTo` (on `createdAt`). Sort keys: amount, recurring, approvalStatus, deductFrom, createdAt; **default `createdAt,desc`** (since `V96`; it had none). There is no `status` filter (status is worked out on read). The page's type names, assignments and amounts taken are read in one query each."
           },
           "event": [
             {
@@ -5502,7 +5861,7 @@
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/v1/admin/deductions?companyId={{companyId}}&sort=createdAt,desc",
+                  "raw": "{{baseUrl}}/api/v1/admin/deductions?vacancyId={{vacancyId}}",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -5514,12 +5873,8 @@
                   ],
                   "query": [
                     {
-                      "key": "companyId",
-                      "value": "{{companyId}}"
-                    },
-                    {
-                      "key": "sort",
-                      "value": "createdAt,desc"
+                      "key": "vacancyId",
+                      "value": "{{vacancyId}}"
                     }
                   ]
                 }
@@ -5533,7 +5888,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n        \"deductionTypeName\": \"Food\",\n        \"amount\": 50.00,\n        \"recurring\": true,\n        \"approvalStatus\": \"NOT_REQUIRED\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Daily canteen charge\",\n        \"createdAt\": \"2026-11-01T09:00:00Z\"\n      },\n      {\n        \"id\": \"998a7f44-2c64-5464-8b8e-f9f9d0d5f9ba\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"deductionTypeId\": \"fd976b3f-41ee-4239-b3f5-cbc898c125e6\",\n        \"deductionTypeName\": \"Custom\",\n        \"amount\": 1500.00,\n        \"recurring\": false,\n        \"approvalStatus\": \"PENDING_APPROVAL\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"appliedAt\": null,\n        \"reason\": \"Replacement cost for damaged safety equipment\",\n        \"createdAt\": \"2026-11-04T15:00:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"91be1373-7e04-5446-9763-40bb55a8e2d3\",\n        \"companyId\": \"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\n        \"workerId\": \"2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f\",\n        \"vacancyApplicationId\": \"a1111111-1111-4111-8111-111111111111\",\n        \"vacancyId\": \"b2222222-2222-4222-8222-222222222222\",\n        \"vacancyCode\": \"VAC0000009\",\n        \"deductionTypeId\": \"83126812-9aa0-4c77-b80e-9551e49cd45f\",\n        \"deductionTypeName\": \"Food\",\n        \"amount\": 50.00,\n        \"recurring\": true,\n        \"deductFrom\": \"2026-12-26\",\n        \"deductUntil\": null,\n        \"status\": \"ACTIVE\",\n        \"totalDeducted\": 150.000000,\n        \"amountRemaining\": null,\n        \"approvalStatus\": \"NOT_REQUIRED\",\n        \"requestedByAdminId\": \"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\n        \"decidedByAdminId\": null,\n        \"decidedAt\": null,\n        \"fullyRecoveredAt\": null,\n        \"stoppedAt\": null,\n        \"stoppedByAdminId\": null,\n        \"stopReason\": null,\n        \"reason\": \"Daily canteen charge\",\n        \"createdAt\": \"2026-12-26T05:00:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  },\n  \"error\": null\n}"
             },
             {
               "name": "400 - Unsupported sort property",
@@ -5568,7 +5923,7 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'workerId'. Allowed fields: amount, approvalStatus, createdAt, recurring\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-05T10:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
+              "body": "{\n  \"success\": false,\n  \"data\": null,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Cannot sort by 'workerId'. Allowed fields: amount, approvalStatus, createdAt, deductFrom, recurring\",\n    \"fieldErrors\": null,\n    \"timestamp\": \"2026-12-29T06:00:00Z\",\n    \"traceId\": \"f1e2d3c4b5a69788\"\n  }\n}"
             }
           ]
         }

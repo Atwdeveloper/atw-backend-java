@@ -10,26 +10,31 @@ import lombok.Getter;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
  * A company-side worker deduction (governing spec Sec 5.6) of one deduction type (Food, Accommodation, Travel,
- * Custom… the {@code deduction_type} list since V71), applied against one worker's pay at one company, either as a single
- * ONE-TIME occurrence or RECURRING (applied again every day the worker has an attendance-driven payroll
- * credit, until it stops mattering - see below). {@code companyId}/{@code workerId} are plain UUIDs, no
- * JPA relationship - this codebase's standing cross-module-reference convention (company/worker are
- * different modules); {@code vacancyApplicationId} is the same, but additionally nullable and read by
- * NOTHING in this module's own business logic (see its own field Javadoc).
+ * Custom… the {@code deduction_type} list since V71), taken from the pay of ONE vacancy assignment (since V96, plan
+ * §18 AX): payroll reads it only when it credits that assignment, never the worker's other assignments.
+ * {@code companyId}/{@code workerId} are the assignment's company and worker, copied when the deduction is made and
+ * kept for filtering; like every cross-module reference here they are plain UUIDs, no JPA relationship.
  *
- * <p><strong>Deliberately NO "is this recurring deduction still active" lifecycle/state machine.</strong> A
- * recurring deduction naturally stops mattering the moment {@code
- * in.anytimework.atwbackend.payroll.application.lookup.DeductionLookupService} has no more attendance-driven
- * payroll credits to apply it against: the worker's assignment ending (removal/auto-exit/vacancy-ended -
- * see {@code VacancyApplication}'s own class Javadoc) means no more credits are ever generated for that
- * worker+company pair, which means no more occasions this row is ever read for again. Tracking a separate
- * "stopped" flag here would duplicate a fact the vacancy module's own assignment lifecycle already owns, for
- * no behavioral benefit - a deliberate simplification, not a missing feature. Do not "fix" this by adding
- * one.</p>
+ * <ul>
+ *   <li><b>One-time</b> ({@code recurring = false}): {@link #amount} comes out of the assignment's first credits dated
+ *       on or after {@link #deductFrom}. When the walls (at most 50% of the day's wages, never below the minimum wage)
+ *       let only part of it through, the rest comes out of the next credits: it is carried forward until the lines it
+ *       has on the worker's credits (FORFEITED ones not counted) add up to the amount, and then
+ *       {@link #fullyRecoveredAt} is set.</li>
+ *   <li><b>Recurring</b>: {@link #amount} comes out of each worked day credited from {@link #deductFrom} to
+ *       {@link #deductUntil} (empty: until the worker leaves the vacancy). A day the walls cut is not made up later, and
+ *       a day not worked is not charged.</li>
+ * </ul>
+ *
+ * <p>Nothing is ever taken while the deduction is {@code PENDING_APPROVAL} or {@code REJECTED}, nor after it is
+ * stopped ({@link #stop}). What has been taken so far is never stored here: it is the sum of the deduction's
+ * {@code payroll_credit_deduction} lines, so it can't drift from the credits.</p>
  */
 @Getter
 @Entity
@@ -43,10 +48,9 @@ public class WorkerDeduction extends BaseEntity {
     private UUID workerId;
 
     /**
-     * Set only when this row was created via the "whole vacancy" bulk-selection convenience (one deduction
-     * row per currently-assigned worker). For audit/display ONLY - never read by {@code
-     * DeductionLookupService}'s own per-credit logic, which only ever cares about {@link #workerId} +
-     * {@link #companyId} (see this class's own Javadoc on why no "stops on exit" state machine exists).
+     * The vacancy assignment whose pay this deduction comes out of (since V96). Never null for a deduction made since
+     * then; null only on a legacy row the V96 upgrade could not link, which it stopped
+     * ({@code chk_worker_deduction_assignment_or_stopped}).
      */
     @Column(name = "vacancy_application_id")
     private UUID vacancyApplicationId;
@@ -55,12 +59,20 @@ public class WorkerDeduction extends BaseEntity {
     @Column(name = "deduction_type_id", nullable = false)
     private UUID deductionTypeId;
 
-    /** The per-OCCURRENCE rupee amount - charged once (ONE_TIME) or once per eligible attended day (RECURRING). */
+    /** One-time: the whole amount to recover. Recurring: the amount charged on each worked day. */
     @Column(name = "amount", nullable = false, precision = 10, scale = 2)
     private BigDecimal amount;
 
     @Column(name = "recurring", nullable = false)
     private boolean recurring;
+
+    /** One-time: the first credit date it may come out of. Recurring: the first day charged. */
+    @Column(name = "deduct_from", nullable = false)
+    private LocalDate deductFrom;
+
+    /** Recurring only: the last day charged; {@code null} = until the worker leaves the vacancy. */
+    @Column(name = "deduct_until")
+    private LocalDate deductUntil;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "approval_status", nullable = false, length = 20)
@@ -76,15 +88,21 @@ public class WorkerDeduction extends BaseEntity {
     private Instant decidedAt;
 
     /**
-     * Only ever meaningful for a ONE-TIME ({@link #recurring} {@code == false}) deduction - set the moment
-     * a payroll credit takes it, so it is never applied a second time. It is set only by
-     * {@link WorkerDeductionRepository#claimOneTime}, one conditional UPDATE ({@code applied_at IS NULL}), so two
-     * credits made at the same moment can never both take it; this entity has no setter for it. Always
-     * {@code null} for a RECURRING deduction (it has no "already used" concept - see
-     * {@code chk_worker_deduction_applied_at_only_one_time}, V55).
+     * One-time only: when the lines on the worker's credits reached {@link #amount}. Set (and, after a forfeit, cleared)
+     * only by {@link WorkerDeductionRepository}'s updates, under the assignment's credit lock; this entity has no setter
+     * for it. Always {@code null} for a recurring deduction ({@code chk_worker_deduction_recovered_only_one_time}).
      */
-    @Column(name = "applied_at")
-    private Instant appliedAt;
+    @Column(name = "fully_recovered_at")
+    private Instant fullyRecoveredAt;
+
+    @Column(name = "stopped_at")
+    private Instant stoppedAt;
+
+    @Column(name = "stopped_by_admin_id")
+    private UUID stoppedByAdminId;
+
+    @Column(name = "stop_reason", length = 500)
+    private String stopReason;
 
     @Column(name = "reason", length = 500)
     private String reason;
@@ -94,19 +112,27 @@ public class WorkerDeduction extends BaseEntity {
     }
 
     /**
+     * A new deduction. The service checks the dates against the assignment and today; this constructor only refuses
+     * what can never be right whatever the context.
+     *
      * @param needsApproval the type's "needs approval" at this moment. It is fixed here as the approval status and
      *                      never re-read (step 1c decision U1): changing the type later never strands a pending
      *                      deduction or unlocks one that skipped approval.
      */
     public WorkerDeduction(UUID companyId, UUID workerId, UUID vacancyApplicationId, UUID deductionTypeId,
-                           boolean needsApproval, BigDecimal amount, boolean recurring, UUID requestedByAdminId,
-                           String reason) {
-        this.companyId = companyId;
-        this.workerId = workerId;
-        this.vacancyApplicationId = vacancyApplicationId;
-        this.deductionTypeId = deductionTypeId;
-        this.amount = amount;
+                           boolean needsApproval, BigDecimal amount, boolean recurring, LocalDate deductFrom,
+                           LocalDate deductUntil, UUID requestedByAdminId, String reason) {
+        this.companyId = Objects.requireNonNull(companyId, "companyId");
+        this.workerId = Objects.requireNonNull(workerId, "workerId");
+        this.vacancyApplicationId = Objects.requireNonNull(vacancyApplicationId, "vacancyApplicationId");
+        this.deductionTypeId = Objects.requireNonNull(deductionTypeId, "deductionTypeId");
+        this.amount = Objects.requireNonNull(amount, "amount");
         this.recurring = recurring;
+        this.deductFrom = Objects.requireNonNull(deductFrom, "deductFrom");
+        if (deductUntil != null && (!recurring || deductUntil.isBefore(deductFrom))) {
+            throw new IllegalArgumentException("An end date belongs to a recurring deduction only, on or after its start");
+        }
+        this.deductUntil = deductUntil;
         this.requestedByAdminId = requestedByAdminId;
         this.reason = reason;
         // Maker-checker only for types that need approval (seeded: Custom). Food/Accommodation/Travel are usable
@@ -128,5 +154,20 @@ public class WorkerDeduction extends BaseEntity {
         this.approvalStatus = DeductionApprovalStatus.REJECTED;
         this.decidedByAdminId = decidedByAdminId;
         this.decidedAt = decidedAt;
+    }
+
+    /** Stops the deduction: no credit takes it any more; what it already took stays. The service checks it may stop. */
+    public void stop(UUID stoppedByAdminId, Instant stoppedAt, String stopReason) {
+        if (this.stoppedAt != null) {
+            throw new IllegalStateException("Deduction " + getId() + " is already stopped");
+        }
+        this.stoppedAt = Objects.requireNonNull(stoppedAt, "stoppedAt");
+        this.stoppedByAdminId = stoppedByAdminId;
+        this.stopReason = Objects.requireNonNull(stopReason, "stopReason");
+    }
+
+    /** Whether this deduction was stopped (by an admin, or by the V96 upgrade). */
+    public boolean isStopped() {
+        return stoppedAt != null;
     }
 }
