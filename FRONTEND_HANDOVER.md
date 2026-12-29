@@ -15,8 +15,8 @@ to move running vacancies to a newer Pay Structure version or break a vacancy's 
 vacancy assignment with dates, a preview, a Stop button and carry-forward, is on Azure dev since 29 Dec 2026, revision
 0000093, and **breaks the Deductions screen's create and bulk calls** (1.9). Step 2f, each company's festival calendar
 and Festival Pay (V97), is built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094 (1.8). Step
-2c, the month-end rounding, is not built
-yet.
+2c, the month-end rounding (V98: a Round off line, "Provisional" figures until "Close fully", and `ROUNDING` credits),
+is built and tested 30 Dec 2026 and breaks no screen (1.10).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -111,7 +111,8 @@ since 27 Dec 2026, revision 0000089: with it, Swagger also lists `POST /api/v1/a
 and the other five step 2e endpoints (1.7). The deduction fix (V96) is on Azure dev since 29 Dec 2026, revision
 0000093: Swagger also lists `POST /api/v1/admin/deductions/preview` and `POST /api/v1/admin/deductions/{id}/stop`
 (1.9). Step 2f (V97) is on Azure dev since 30 Dec 2026, revision 0000094: Swagger also lists
-`/api/v1/admin/payroll/festivals` (1.8).
+`/api/v1/admin/payroll/festivals` (1.8). Step 2c (V98) adds no endpoint: the report and month close answers gain
+`figuresStatus` and the rounding fields (1.10).
 
 **How much changed, compared with the old API (V66):**
 
@@ -174,8 +175,8 @@ Arrears for a late-notice statutory change (step 2a-3, V85) run on Azure dev sin
 them yet (1.4): the setup mockup's late-notice warning is the old Phase 2 text. The Fixed-mode month-end adjustment
 (step 2b, V86) is built, on Azure dev since 26 Dec 2026, revision 0000085 (1.5). The setup mockup v3.5 still badges it "Coming later (Phase 2)",
 shows the old Month days note ("Payroll pays calendar days until the Fixed month-end adjustment arrives"), and its
-Month days calculator rounds Example 4's adjustment to −₹248.14, where the pay slip shows −₹248.13 for now: follow
-the server. No mockup shows step 2d (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087) yet: the setup
+Month days calculator rounds Example 4's adjustment to −₹248.14, which the pay slip also shows since step 2c (it showed
+−₹248.13 before): follow the server. No mockup shows step 2d (built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087) yet: the setup
 mockup v3.5 still shows the statutory impact counts and notices as "Coming later (Phase 2)". Build the impact box,
 the minimum wage form's new parts and the Change notices screen from the UI guide with the design kit (1.6). The setup
 mockup v3.5 shows step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) on the vacancy pay terms: "Move
@@ -523,7 +524,7 @@ The rule:
   new type `MONTH_END_ADJUSTMENT`, per Salary assignment and month.
 - Example 4: salary ₹20,000, a 31-day month, 2 unpaid absences, Fixed 26. The 29 paid days pay 18,709.677410 (29 ×
   645.161290). Each absence should cost ₹20,000 ÷ 26 instead of ₹20,000 ÷ 31, so the adjustment is 2 × 20,000 × (1 ÷
-  31 − 1 ÷ 26) = −248.138958 (the pay slip shows −₹248.13 for now), and the month comes to 18,461.538452 (₹18,461.54).
+  31 − 1 ÷ 26) = −248.138958 (the pay slip shows −₹248.14 since step 2c), and the month comes to 18,461.538452 (₹18,461.54).
   It is negative when N is less than the month's days and positive when N is more (Fixed 30 in February). In Calendar
   mode it is always 0, so nothing is posted.
 - It is a month line, not a day: no attendance row, dated on the month's last employed day, and one earning line
@@ -899,6 +900,29 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.14,
 Stop button). Postman: `ATW-Payroll` › Deductions (7 requests). The decisions:
 [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 AX.
 
+
+### 1.10 What changes with step 2c: month-end rounding (V98)
+
+Step 2c (database version V98) is **built and tested 30 Dec 2026**. It removes and renames nothing and breaks no
+current screen; the report totals change amount and gain fields.
+
+- **Rounding once per worker per company per month** (plan rule P): every earnings row to the paisa (one row takes
+  the leftover paisa, so the rows add up to the gross), every statutory row to the paisa for now, and the net up to the
+  next rupee, shown as "Round off". *Example:* net before rounding 2,340.62, round off +0.38, net 2,341.00.
+- **Provisional until fully closed:** every pay slip, salary sheet and ECR row says `figuresStatus` `PROVISIONAL`,
+  `FINAL` or `CLOSED_BEFORE_ROUNDING`; show a badge. New fields `netBeforeRounding`, `roundOff` and the pay slip's
+  `companies[]`.
+- **"Close fully" freezes the figures** and posts one `ROUNDING` credit per worker (label "Rounding"), so the month's
+  credits add up to the net; ATW pays it. The month view shows a `rounding` summary.
+- **Pending / Released** stay the money credited: until "Close fully" they leave out the round off.
+- **A 28th Payroll Setting**, "Month-end net rounding" (Up to the rupee / Paisa, from a 1st).
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.16,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.11 and P1-21,
+[docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2c", §3, §6.4, §6.5), and
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P10. The decisions:
+[docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 AZ.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -972,7 +996,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13, the deduction fix (V96) in its §1.14 and step 2f (V97) in its §1.15, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13, the deduction fix (V96) in its §1.14, step 2f (V97) in its §1.15 and step 2c (V98) in its §1.16, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.5) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -1094,11 +1118,12 @@ Show each failure with its reason.
   `₹12,34,567.50`.
 - Credits and their lines carry 6 decimals (`935.861111`). Round them to 2 decimals for display only.
 - **Never calculate money in the browser.** Don't add up rows, subtract, split or re-round: every total comes from
-  the API. Report totals are rounded on their own, so a column need not add up to its total exactly. Show the API's
-  figure.
-- Report figures use an interim rounding (3 decimals half up, then up to the paisa), which moves a negative figure
-  toward zero. So since step 2b the pay slip shows Example 4's month-end adjustment of −248.138958 as −₹248.13, while
-  the credit itself (6 decimals) displays as −₹248.14. Both are right: show each as sent (1.5).
+  the API. Show the API's figure.
+- Report figures follow rule P since step 2c (1.10): each row half-up to the paisa, one row taking the leftover
+  paisa so the rows add up to the gross, and the net up to the rupee with its own Round off line. So the pay slip
+  shows Example 4's month-end adjustment of −248.138958 as −₹248.14, like the credit. "of which Pending / Released"
+  are rounded on their own and, before "Close fully", leave out the round off, so they need not add up to the net. A
+  month fully closed before step 2c keeps the old interim rounding (3 decimals half up, then up to the paisa).
 - Show Hourly amounts with 3 decimals in a pay quote and in Try it, as the setup mockup does; see
   [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md).
 - The admin payslip shows `companyStatutory[]` in a separate "Paid by the company, for information" block, as the

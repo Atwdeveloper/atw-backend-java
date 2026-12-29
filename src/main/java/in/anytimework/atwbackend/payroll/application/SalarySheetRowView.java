@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 
 import java.math.BigDecimal;
@@ -37,6 +38,12 @@ import java.util.UUID;
  *                        worker's exit), rounded up on its own
  * @param releasedNet     the part of the net Released, rounded up on its own (with {@code pendingNet} it can differ
  *                        from {@code totalNet} by a paisa)
+ * @param figuresStatus   where the row's figures come from (step 2c, plan §18 AZ-13): PROVISIONAL (month not fully
+ *                        closed: rule P worked out live), FINAL (frozen at "Close fully") or CLOSED_BEFORE_ROUNDING
+ *                        (fully closed before step 2c: each figure rounded up to the paisa on its own, as before)
+ * @param netBeforeRounding gross − worker statutory − to funds − deductions, before the net's rounding; {@code null}
+ *                        for CLOSED_BEFORE_ROUNDING
+ * @param roundOff        {@code totalNet} − {@code netBeforeRounding}; {@code null} for CLOSED_BEFORE_ROUNDING
  */
 public record SalarySheetRowView(
         UUID workerId,
@@ -52,7 +59,10 @@ public record SalarySheetRowView(
         BigDecimal totalDeductions,
         BigDecimal totalNet,
         BigDecimal pendingNet,
-        BigDecimal releasedNet
+        BigDecimal releasedNet,
+        MonthFiguresStatus figuresStatus,
+        BigDecimal netBeforeRounding,
+        BigDecimal roundOff
 ) {
 
     /**

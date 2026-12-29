@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.application;
 
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 
 import java.math.BigDecimal;
@@ -28,6 +29,10 @@ import java.util.UUID;
  * @param changed          {@code true} when this call moved the month on (released it, or fully closed it); always
  *                         {@code false} on a read
  * @param creditsReleased  how many PENDING credits this call made RELEASED; 0 on a read and on a full close
+ * @param figuresStatus    where the month's figures come from (step 2c, plan §18 AZ-13): PROVISIONAL until it is
+ *                         fully closed, FINAL once "Close fully" froze them, CLOSED_BEFORE_ROUNDING for a month fully
+ *                         closed before step 2c
+ * @param rounding         what "Close fully" froze and paid (AZ-12); {@code null} unless {@code figuresStatus} is FINAL
  */
 public record PayrollMonthCloseView(
         UUID id,
@@ -45,6 +50,20 @@ public record PayrollMonthCloseView(
         BigDecimal releasedNet,
         int pendingCredits,
         boolean changed,
-        int creditsReleased
+        int creditsReleased,
+        MonthFiguresStatus figuresStatus,
+        Rounding rounding
 ) {
+
+    /**
+     * The month-end rounding of a fully closed month (step 2c, plan §18 AZ-12).
+     *
+     * @param workers         how many workers' months were frozen
+     * @param roundOff        the total of their Round off lines (each net minus its net before rounding), 2 decimals
+     * @param roundingCredits how many ROUNDING credits were posted (none for a worker whose rounding was zero)
+     * @param roundingTotal   the total of those credits (6 decimals, like every credit): what the round off added to the
+     *                        month's released money
+     */
+    public record Rounding(int workers, BigDecimal roundOff, int roundingCredits, BigDecimal roundingTotal) {
+    }
 }

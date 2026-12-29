@@ -635,6 +635,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             case FESTIVAL_WORK -> "festival work";
             case CORRECTION -> "correction";
             case MONTH_END_ADJUSTMENT -> "month-end adjustment";
+            case ROUNDING -> "rounding";
         };
     }
 

@@ -13,6 +13,7 @@ import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Assignment;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Company;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.ReleaseKind;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
@@ -32,7 +33,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -231,22 +231,30 @@ class LateCreditIntegrationTest {
             assertThat(item.status()).isEqualTo(PayrollCreditStatus.RELEASED);
             assertThat(item.releaseKind()).isEqualTo(ReleaseKind.AT_ONCE);
         });
-        assertThat(november.totalGross()).isEqualByComparingTo(monthFigure(late.gross()));
-        assertThat(november.totalNet()).isEqualByComparingTo(monthFigure(late.net()));
+        RulePFigures novemberFigures = RulePFigures.of(jdbc, worker, company.id(), NOV_1);
+        assertThat(november.totalGross()).isEqualByComparingTo(novemberFigures.gross());
+        assertThat(november.totalNet()).as("rule P: up to the rupee (step 2c)")
+                .isEqualByComparingTo(novemberFigures.net());
 
         PayslipView october = reports.payslip(worker, OCTOBER);
-        assertThat(october.lineItems()).extracting(PayrollCreditView::creditDate).containsExactly(OCT_1, OCT_2);
+        assertThat(october.lineItems()).filteredOn(i -> i.creditType() != CreditType.ROUNDING)
+                .extracting(PayrollCreditView::creditDate).containsExactly(OCT_1, OCT_2);
+        assertThat(october.lineItems()).as("Close fully's ROUNDING credit (step 2c), on the month's last day")
+                .filteredOn(i -> i.creditType() == CreditType.ROUNDING)
+                .allSatisfy(i -> assertThat(i.creditDate()).isEqualTo(OCT_31)).hasSizeLessThanOrEqualTo(1);
+        assertThat(october.lineItems()).extracting(PayrollCreditView::id)
+                .containsExactlyElementsOf(octoberSlipAtClose.lineItems().stream().map(PayrollCreditView::id).toList());
         assertThat(october.lineItems()).extracting(PayrollCreditView::payrollMonth).containsOnly(OCTOBER);
         assertThat(october.totalGross()).as("a fully closed month's pay slip doesn't change")
                 .isEqualByComparingTo(octoberSlipAtClose.totalGross())
-                .isEqualByComparingTo(monthFigure(oct1.gross().add(oct2.gross())));
+                .isEqualByComparingTo(RulePFigures.of(jdbc, worker, company.id(), OCT_1).gross());
         assertThat(october.totalNet()).isEqualByComparingTo(octoberSlipAtClose.totalNet());
 
         // ---- Salary sheet: by payroll month.
         SalarySheetRowView novemberRow = onlyRow(reports.salarySheet(company.id(), NOVEMBER), worker);
         assertThat(novemberRow.creditDaysCount()).as("the late October day").isEqualTo(1);
-        assertThat(novemberRow.totalGross()).isEqualByComparingTo(monthFigure(late.gross()));
-        assertThat(novemberRow.totalNet()).isEqualByComparingTo(monthFigure(late.net()));
+        assertThat(novemberRow.totalGross()).isEqualByComparingTo(novemberFigures.gross());
+        assertThat(novemberRow.totalNet()).isEqualByComparingTo(novemberFigures.net());
         SalarySheetRowView octoberRow = onlyRow(reports.salarySheet(company.id(), OCTOBER), worker);
         assertThat(octoberRow.creditDaysCount()).isEqualTo(2);
         assertThat(octoberRow.totalGross()).as("a fully closed month's salary sheet doesn't change")
@@ -258,7 +266,9 @@ class LateCreditIntegrationTest {
                 .as("November's file comes from the late day").containsExactly(worker);
 
         // ---- Earning calendar: by work date, each row showing its payroll month.
-        List<EarningCalendarRowView> calendar = reports.earningCalendar(worker, OCTOBER);
+        // October's ROUNDING credit (step 2c) is a row of its own on the 31st, not a worked day.
+        List<EarningCalendarRowView> calendar = reports.earningCalendar(worker, OCTOBER).stream()
+                .filter(r -> r.jobType() != CreditType.ROUNDING).toList();
         assertThat(calendar).extracting(EarningCalendarRowView::creditDate).containsExactly(OCT_1, OCT_2, OCT_3);
         assertThat(calendar).extracting(EarningCalendarRowView::payrollMonth)
                 .containsExactly(OCTOBER, OCTOBER, NOVEMBER);
@@ -587,13 +597,5 @@ class LateCreditIntegrationTest {
         assertThat(sheet).extracting(SalarySheetRowView::workerId).as("one row, the worker's")
                 .containsExactly(workerId);
         return sheet.get(0);
-    }
-
-    /**
-     * The reports' month-end rule (spec §9.1): rounded to 3 decimals first, so the leftovers of the 6-decimal day lines
-     * can't round a paisa up, then up to the paisa.
-     */
-    private static BigDecimal monthFigure(BigDecimal sum) {
-        return sum.setScale(3, RoundingMode.HALF_UP).setScale(2, RoundingMode.CEILING);
     }
 }

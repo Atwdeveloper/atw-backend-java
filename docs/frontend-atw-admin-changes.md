@@ -383,6 +383,26 @@ breaks**, but the vacancy form must stop offering Festival Pay (the server now r
 
 Two new permission codes, granted to no role: `payroll.view_festivals` and `payroll.manage_festivals` (section 6.2).
 
+### 1.11 Step 2c: month-end rounding (V98)
+
+Step 2c (Flyway V98) rounds each worker's month at each company once, at month end: every earnings row to the paisa
+(the rows add up to the gross), every statutory row to the paisa for now, and the net up to the next rupee as its own
+Round off line. "Close fully" freezes those figures and posts one `ROUNDING` credit per worker so the month's credits
+add up to the net (ATW pays it). `docs/frontend-api-changes.md` §1.16 lists every new field; `docs/payroll-api.md` §3
+and §6.4–§6.5 the full contract; the UI guide P10 the screens. **Built and tested 30 Dec 2026.** **Nothing is removed
+or renamed, and no current screen breaks**; the report totals change amount.
+
+| Screen | What changes | Item |
+|---|---|---|
+| Pay slip, salary sheet | "Net before rounding" and "Round off" rows above the net; a "Provisional" badge until the month is fully closed; the pay slip's per-company block | P1-21 |
+| ECR / ESIC file | A "Provisional" badge per row (`figuresStatus`) | P1-21 |
+| Month close | The `rounding` summary after "Close fully" | P1-21 |
+| Enum and label maps | Credit type `ROUNDING` ("Rounding"); figures status `PROVISIONAL`, `FINAL`, `CLOSED_BEFORE_ROUNDING`; setting choices `UP_TO_RUPEE`, `PAISA` | P0-4 |
+| Payroll credits, earning calendar | `ROUNDING` rows (type filter and rows) | P1-9 |
+| Payroll Settings | The new key "Month-end net rounding" shows on its own (the screen lists what the server sends) | — |
+
+No new permission code.
+
 ---
 
 ## 2. Checklist
@@ -1464,8 +1484,8 @@ prepares the ground is named where there is one.
       adjustment (Oct 2026)"; `workMonth` can be an earlier month) and the amount with its sign. They have no
       `payComponentId` or `kind`, so key the rows by `lineKind`, `workMonth` and `goesTo`, and read a row with no
       `lineKind` (a server before V86) as `COMPONENT`. The totals and `lineItems` already include them, and the
-      Corrections block never lists them. Example 4 shows −248.13 (the interim rounding moves a negative month figure
-      toward zero) while its credit shows −248.14: show both as sent.
+      Corrections block never lists them. Example 4 shows −248.14 since step 2c (−248.13 before it), the same as its
+      credit's 2 decimals: show both as sent.
   - **Earning calendar:** one row per credit; `creditId` opens the credit detail (P0-9) for admins with
     `payroll.view_credits`. Since step 2a-2, a correction is a row of its own after the day's own rows
     (`correction: true`, `correctsCreditId`, signed amounts): mark it. Since step 2b, a month-end adjustment is a row
@@ -1484,8 +1504,10 @@ prepares the ground is named where there is one.
       :325) and the operations mockup does. Show the full numbers only on this tab. Never log them and never put
       them in a URL.
     - Show a "missing" badge when a number is absent.
-  - **Never cross-foot or fix totals.** Each month figure is rounded up to the paisa on its own, so a total may
-    differ from the sum of its rounded lines by a paisa or two.
+  - **Never cross-foot or fix totals.** Since step 2c the rows add up to the gross and the net is net before
+    rounding plus the round off, but Pending / Released (and every figure of a month fully closed before step 2c)
+    are rounded up to the paisa on their own, so they may differ from the net by a paisa, or by the round off before
+    "Close fully".
 
 ### P1-13. Correct a credited day: the correction dialog (step 2a-2)
 
@@ -1817,6 +1839,28 @@ screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
   its date; moving a festival to another company (delete it and add it there); a Festival Pay value on a vacancy;
   national or state holiday lists (company festivals only).
 - **States:** a server before V97 answers 404 "No such endpoint": hide the menu item there.
+
+### P1-21. Month-end rounding on the reports and month close (step 2c)
+
+**Built and tested 30 Dec 2026 (V98).** No new mockup. Contract: `docs/payroll-api.md` §3, §6.4, §6.5; screen: UI
+guide P10; changes: `docs/frontend-api-changes.md` §1.16.
+
+- **Pay slip and salary sheet:** after "Total deductions" (and "Into the Bonus and EL funds"), show "Net before
+  rounding" = `netBeforeRounding`, "Round off" = `roundOff` (signed, e.g. `+0.38`), then "Net to wallet" =
+  `totalNet`. Hide both rows when they are absent (a month fully closed before step 2c, or a server before V98).
+- **Badge:** `figuresStatus` `PROVISIONAL` → a "Provisional" badge with the tooltip "The month isn't fully closed yet:
+  these figures can still change." `FINAL` → nothing, or "Final". `CLOSED_BEFORE_ROUNDING` → "Closed before
+  rounding" in grey **(recommendations)**.
+- **Pay slip per company:** when `companies` has more than one entry, a small table under the totals: Company, Gross,
+  Net before rounding, Round off, Net, each company's badge.
+- **Pending / Released:** keep showing them as sent; until "Close fully" they don't include the round off, so they
+  don't add up to the net. Never recompute.
+- **Month close:** after "Close fully" (and on the view of a `FINAL` month) show `rounding`: "{workers} workers'
+  months frozen · round off ₹{roundOff} · {roundingCredits} rounding credits (₹{roundingTotal}, paid by ATW)".
+- **Credits and calendar:** label `ROUNDING` "Rounding"; it has no lines, so the detail's earnings, statutory and
+  deductions blocks are empty; its saved calculation (`rule` `MONTH_END_ROUNDING`) can be shown as key-value pairs.
+- **Not provided by the backend** (don't build): rounding a month again, or rounding a month fully closed before
+  step 2c; per-company or per-vacancy rounding settings; billing the round off to the company.
 
 ---
 

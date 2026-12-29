@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.payroll.api.admin.dto;
 
 import in.anytimework.atwbackend.payroll.application.EarningAmountView;
 import in.anytimework.atwbackend.payroll.application.SalarySheetRowView;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -47,11 +48,22 @@ public record SalarySheetRowResponse(
         BigDecimal pendingNet,
         @Schema(description = "The part of the net Released (officially credited). Rounded up to the paisa on its "
                 + "own.")
-        BigDecimal releasedNet
+        BigDecimal releasedNet,
+        @Schema(description = "Where the row's figures come from (month-end rounding, step 2c): PROVISIONAL (month "
+                + "not fully closed: worked out live, can still change), FINAL (frozen at Close fully) or "
+                + "CLOSED_BEFORE_ROUNDING (fully closed before month-end rounding existed: shown as before).")
+        MonthFiguresStatus figuresStatus,
+        @Schema(description = "Gross − worker statutory − to funds − deductions, before the net is rounded. Left out "
+                + "for CLOSED_BEFORE_ROUNDING.", nullable = true, example = "2340.62")
+        BigDecimal netBeforeRounding,
+        @Schema(description = "The Round off line: totalNet − netBeforeRounding. Left out for "
+                + "CLOSED_BEFORE_ROUNDING.", nullable = true, example = "0.38")
+        BigDecimal roundOff
 ) {
     public static SalarySheetRowResponse from(SalarySheetRowView v) {
         return new SalarySheetRowResponse(v.workerId(), v.workerCode(), v.workerName(), v.creditDaysCount(),
                 v.totalGross(), v.earnings(), v.totalToFunds(), v.totalWorkerStatutory(), v.totalCompanyStatutory(),
-                v.statutory(), v.totalDeductions(), v.totalNet(), v.pendingNet(), v.releasedNet());
+                v.statutory(), v.totalDeductions(), v.totalNet(), v.pendingNet(), v.releasedNet(), v.figuresStatus(),
+                v.netBeforeRounding(), v.roundOff());
     }
 }

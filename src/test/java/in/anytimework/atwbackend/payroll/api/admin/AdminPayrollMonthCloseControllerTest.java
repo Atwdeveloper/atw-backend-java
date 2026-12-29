@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseView;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthOverviewRowView;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.shared.api.ApiVersions;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -77,7 +78,7 @@ class AdminPayrollMonthCloseControllerTest {
         return new PayrollMonthCloseView(UUID.randomUUID(), companyId, DECEMBER,
                 PayrollMonthCloseState.EARNINGS_CLOSED, RELEASED_AT, new ActorRef(adminId, "Asha Verma",
                 ActorType.ADMIN), null, null, null, null, null, new BigDecimal("150.02"), new BigDecimal("12.34"), 2,
-                changed, creditsReleased);
+                changed, creditsReleased, MonthFiguresStatus.PROVISIONAL, null);
     }
 
     // ======================================================================================== overview

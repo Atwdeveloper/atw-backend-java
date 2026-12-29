@@ -7,6 +7,7 @@ import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryVersi
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryCategoryVersionRepository;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryComponentRate;
 import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryComponentRateRepository;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryRounding;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -70,7 +71,7 @@ public class StatutoryRateReader {
                     .getStatutoryCategoryId());
             out.put(r.getId(), new RateDetail(r.getId(), r.getStatutoryComponentId(), category.getId(),
                     category.getCode(), category.getName(), r.getName(), r.getPaidBy(), r.getReportField(),
-                    r.getRatePercent(), r.getWageCeiling()));
+                    r.getRatePercent(), r.getWageCeiling(), r.getRounding()));
         }
         return out;
     }
@@ -79,9 +80,10 @@ public class StatutoryRateReader {
      * One statutory rate row as a credit used it.
      *
      * @param wageCeiling the monthly wage ceiling, or {@code null} when the row has none
+     * @param rounding    how the row's month total is rounded (step 2c, plan §18 AZ-10)
      */
     public record RateDetail(UUID rateId, UUID statutoryComponentId, UUID categoryId, String categoryCode,
                              String categoryName, String name, PaidBy paidBy, String reportField,
-                             BigDecimal ratePercent, BigDecimal wageCeiling) {
+                             BigDecimal ratePercent, BigDecimal wageCeiling, StatutoryRounding rounding) {
     }
 }

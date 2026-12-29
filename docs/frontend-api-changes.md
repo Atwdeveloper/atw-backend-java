@@ -920,6 +920,55 @@ Festival Pay editable.
 
 It adds 5 admin operations and removes none.
 
+### 1.16 Step 2c (V98): month-end rounding
+
+Built and tested 30 Dec 2026 (V98). Plan §18 AZ. Contract: [docs/payroll-api.md](payroll-api.md) §3, §5, §6.4, §6.5
+(and "Changes in step 2c"); screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) P10.
+
+Why: the reports rounded every month figure up to the paisa on its own, so a pay slip's rows could miss its gross by a
+paisa and its net was never a whole rupee. Now each worker's month at each company is rounded once (plan rule P), the
+net goes up to the next rupee as its own Round off line, and "Close fully" freezes the figures and posts a `ROUNDING`
+credit so the month's credits add up to the net (ATW pays the paise).
+
+**It removes and renames nothing, and no request changes.** Responses only gain fields; the month totals' amounts
+change. Add the new codes to every label map (atw-admin P0-4): the credit type `ROUNDING` (label "Rounding"), the
+figures status (`PROVISIONAL` "Provisional", `FINAL` "Final", `CLOSED_BEFORE_ROUNDING` "Closed before rounding") and
+the setting's choices (`UP_TO_RUPEE`, `PAISA`).
+
+**New fields:**
+
+| Response | New fields |
+|---|---|
+| Pay slip (C-40) | `figuresStatus`, `netBeforeRounding`, `roundOff`, `companies[]` = `{companyId, companyName, figuresStatus, netRounding, gross, netBeforeRounding, roundOff, net}` |
+| Salary sheet row (C-41) | `figuresStatus`, `netBeforeRounding`, `roundOff` |
+| ECR / ESIC row (C-42) | `figuresStatus` |
+| Month close view, every action's answer (§6.4) | `figuresStatus`, and once frozen `rounding` = `{workers, roundOff, roundingCredits, roundingTotal}` |
+| Payroll Settings | the 28th key `MONTH_END_NET_ROUNDING` ("Month-end net rounding", group Billing, CHOICE `UP_TO_RUPEE` / `PAISA`, changes only from a 1st) |
+
+`netBeforeRounding` and `roundOff` are left out (`null`) on a salary sheet row that is `CLOSED_BEFORE_ROUNDING` (a
+month fully closed before step 2c, which keeps its old figures), and on a pay slip only when **every** company's month
+closed before step 2c: a slip mixing such a company with a `FINAL` one is `CLOSED_BEFORE_ROUNDING` yet sends them.
+Hide the rows when the fields are absent, not by reading `figuresStatus`.
+
+**Behaviour changes the screens should reflect:**
+- **Pay slip and salary sheet:** under the earnings and deductions, show "Net before rounding", then "Round off", then
+  the net (`totalNet`), and a "Provisional" badge while `figuresStatus` is `PROVISIONAL` (the figures can still
+  change until the month is fully closed). The earnings rows now add up to `totalGross` exactly. Plan Example 4's
+  adjustment row shows −248.14 (it was −248.13).
+- **Pending and Released stay the money credited:** until "Close fully" they don't hold the round off, so with each
+  other they can differ from `totalNet` by up to a rupee. Show them as sent.
+- **Month close:** "Close fully" now also freezes the figures and posts the `ROUNDING` credits, in one go. After it,
+  show the `rounding` summary ("42 workers rounded, round off ₹21.37, paid by ATW") **(recommendation)**.
+- **Credits list, pay slip `lineItems`, earning calendar:** `ROUNDING` credits appear (dated the month's last day,
+  `RELEASED`, no lines; `jobType` `ROUNDING` in the calendar, after the day's other rows). A negative one is "to
+  recover".
+- **Statutory components:** every rate row's rounding now reads "No rounding (to the paisa)" (`NONE`).
+
+On a server before V98 none of these fields come and `ROUNDING` never appears: treat a missing `figuresStatus` as the
+old behaviour (no Round off line).
+
+It adds no admin operation and removes none.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -954,6 +1003,8 @@ Step 2a-2 (V84) removes and renames nothing. Its new codes show blank, or throw 
 Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087) removes and renames nothing either, but since its deploy the current minimum wage screen gets 422 for a rate dated today or earlier, for switching a rate back on and for switching off a rate that has started, and bulk status lists those ids in `failures` (§1.12).
 
 Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) removes and renames nothing and breaks no current screen: the vacancy pay terms answer only gains fields, and the Activate message gains a sentence. Since the V89 deploy, a change-notices screen built for step 2d can get rows with the new `sourceKind` `VACANCY_PAY_CHANGE`: add it to the label map first (§1.13).
+
+Step 2c (V98) removes and renames nothing and breaks no current screen: the reports' totals only change amount (nets are whole rupees now) and gain fields; add `ROUNDING` and the figures statuses to the label maps (§1.16).
 
 The deduction fix (V96; on Azure dev since 29 Dec 2026, revision 0000093) **breaks the current deduction create and bulk calls**: without `vacancyApplicationId` they get 400 `VALIDATION_ERROR`, and a screen reading `appliedAt` shows nothing (it is `fullyRecoveredAt` now). Ship the §1.14 changes now.
 
@@ -2383,7 +2434,7 @@ Label the month pickers "Payroll month" or "Work month" to match.
   - After them comes one row per (month adjusted, destination) for the Fixed-mode month-end adjustments paid this month: `lineKind` MONTH_END_ADJUSTMENT, `workMonth` the month it adjusts (`yyyy-MM`; earlier than `yearMonth` when a difference was posted after its month's release), `name` like "Month-end adjustment (Oct 2026)", section PAY_RATE_BREAKUP, no `payComponentId` or `kind`, either sign, rounded like every month figure. Oldest work month first. Two assignments adjusted for the same month share one row. The UI guide (P7) recommends showing them after the last section's rows, just above the gross, not inside the Pay Rate Breakup group.
   - The totals and `lineItems[]` include the adjustments (`creditType` MONTH_END_ADJUSTMENT). The `corrections[]` block lists corrections only.
   - `toRecover` also counts a RELEASED adjustment below zero, but only one that is to recover (§1.11): released after some of its month's Salary day pay, for example a leaver's adjustment posted after the exit. One released in the same batch as its month's Salary days (the month's release, an exit or a trial's release) was netted there and isn't counted.
-  - Example 4's row shows −248.13: −248.138958 rounded by the interim rule, which moves a negative figure toward zero. The plan's Example 4 says −248.14; the month-end rounding is settled in step 2c. Show the row as sent.
+  - Example 4's row shows −248.14 since step 2c (rule P rounds each row half-up to the paisa; −248.13 before it). Show the row as sent.
 - **Show `companyStatutory[]` and `totalCompanyStatutory` in a separate "Paid by the company, for information" block** (decided 24 Dec, as in the setup mockup v3.4). The company pays them, so they never reduce the worker's `totalNet`.
 
 **C-41 `GET /admin/payroll/reports/salary-sheet`** (`companyId`, `month`)

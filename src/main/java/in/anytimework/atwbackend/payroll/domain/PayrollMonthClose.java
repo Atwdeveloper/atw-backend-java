@@ -68,6 +68,14 @@ public class PayrollMonthClose extends BaseEntity {
     @Column(name = "challan_filed_at")
     private LocalDate challanFiledAt;
 
+    /**
+     * When "Close fully" froze the month's figures (step 2c, plan §18 AZ-12): each worker's rounded month and its
+     * ROUNDING credit. Empty while the month isn't fully closed, and for a month fully closed before step 2c, whose
+     * reports stay as they were (AZ-8, C8).
+     */
+    @Column(name = "figures_frozen_at")
+    private Instant figuresFrozenAt;
+
     protected PayrollMonthClose() {
         // required by JPA
     }
@@ -114,6 +122,12 @@ public class PayrollMonthClose extends BaseEntity {
         this.state = PayrollMonthCloseState.FULLY_CLOSED;
         this.fullyClosedAt = at;
         this.fullyClosedByAdminId = byAdminId;
+        this.figuresFrozenAt = at;
+    }
+
+    /** Whether "Close fully" froze this month's figures (step 2c): fully closed by this version, not before it. */
+    public boolean isFiguresFrozen() {
+        return figuresFrozenAt != null;
     }
 
     /** A dumb setter, always a full replace - {@code PayrollMonthCloseService} is the only caller; never validated against {@link #state} (a correction may need recording before or after close). */

@@ -35,7 +35,8 @@ import java.util.UUID;
  *
  * <p><b>When it is checked.</b> After every posting that changes a payable net, as the posting's last step and in its
  * transaction ({@link #checkPosted}): a day's new credits ({@link PayrollCreditService#ingestDay}), a trial's release
- * (each month it releases into) and a correction (each month it posts into). Below zero with none open, one is raised,
+ * (each month it releases into), a correction (each month it posts into) and, since step 2c, the ROUNDING credits
+ * "Close fully" posts (from the month-end package, which is why the class is public). Below zero with none open, one is raised,
  * naming the credit whose posting took the month below zero and that credit's company; at zero or more with one open,
  * it resolves by itself (no admin; the note says so). Every night {@link #recheck} looks again at every open one and
  * every worker-month that got a credit lately.</p>
@@ -51,7 +52,7 @@ import java.util.UUID;
  * shows up here, as its month's net, instead.</p>
  */
 @Component
-class MonthNetCheck implements PayrollMonthNetCheckService {
+public class MonthNetCheck implements PayrollMonthNetCheckService {
 
     private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
     /** The worker-months of one posting, oldest month first (the order the month locks were taken in). */

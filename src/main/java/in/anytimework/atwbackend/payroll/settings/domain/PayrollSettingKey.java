@@ -123,7 +123,17 @@ public enum PayrollSettingKey {
             NumberRule.wholeBetween("2", "7"), List.of(), false,
             "On this day of each month (at 01:00) the system approves the attendance requests still pending from "
                     + "earlier months and releases last month's Salary pay if nobody did. A month can be fully "
-                    + "closed from its billing day.");
+                    + "closed from its billing day."),
+    /**
+     * Plan §18 AZ-4 (step 2c, the owner's answer C4 of 29 Dec 2026), seeded by V98: how each worker's month net is
+     * rounded at month end, as its own Round off line. A month uses the value in force on its last day, and the value
+     * changes only from a month's 1st, so a month has one value; "Close fully" freezes the month with it.
+     */
+    MONTH_END_NET_ROUNDING(SettingGroup.BILLING, "Month-end net rounding", SettingType.CHOICE, null, null,
+            Choices.NET_ROUNDING, true,
+            "How each worker's month net is rounded at month end, as its own Round off line on the pay slip: up to the "
+                    + "next rupee, or kept to the paisa. A month uses the value in force on its last day; \"Close "
+                    + "fully\" freezes the month's figures and pays the round off.");
 
     private final SettingGroup group;
     private final String label;
@@ -174,7 +184,10 @@ public enum PayrollSettingKey {
         return choices;
     }
 
-    /** {@code true} only for Month days, which changes only from the 1st of a month (plan §11 Settings rule 2). */
+    /**
+     * {@code true} for Month days (plan §11 Settings rule 2) and Month-end net rounding (plan §18 AZ-4), which change
+     * only from the 1st of a month.
+     */
     public boolean firstOfMonthOnly() {
         return firstOfMonthOnly;
     }
@@ -195,6 +208,8 @@ public enum PayrollSettingKey {
                 List.of(new SettingChoice("WARN", "Warn"), new SettingChoice("BLOCK", "Block"));
         static final List<SettingChoice> PAYOUT = List.of(new SettingChoice("WITH_EACH_CREDIT", "With each credit"),
                 new SettingChoice("INTO_FUND", "Into the fund"));
+        static final List<SettingChoice> NET_ROUNDING = List.of(new SettingChoice("UP_TO_RUPEE", "Up to the rupee"),
+                new SettingChoice("PAISA", "Paisa"));
 
         private Choices() {
         }

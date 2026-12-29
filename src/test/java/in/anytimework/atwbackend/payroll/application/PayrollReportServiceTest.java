@@ -21,6 +21,8 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRep
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerRateTotal;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerReportFieldTotal;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresService;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
@@ -30,6 +32,7 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryRounding;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerLookupService;
 import in.anytimework.atwbackend.worker.application.lookup.WorkerStatutorySummary;
@@ -89,6 +92,15 @@ class PayrollReportServiceTest {
     private final WorkerLookupService workerLookup = mock(WorkerLookupService.class);
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final PayrollCorrectionRepository corrections = mock(PayrollCorrectionRepository.class);
+    private final MonthFiguresService monthFigures = mock(MonthFiguresService.class);
+
+    {
+        // These tests read months fully closed before step 2c (the interim rule); rule P has its own tests
+        // (MonthRoundingTest, MonthEndRoundingIntegrationTest).
+        when(monthFigures.status(any(), any())).thenReturn(MonthFiguresStatus.CLOSED_BEFORE_ROUNDING);
+        when(monthFigures.forCompany(any(), any())).thenReturn(new MonthFiguresService.CompanyMonthFigures(
+                MonthFiguresStatus.CLOSED_BEFORE_ROUNDING, Map.of()));
+    }
 
     private final UUID workerId = UUID.randomUUID();
     private final UUID companyId = UUID.randomUUID();
@@ -116,7 +128,7 @@ class PayrollReportServiceTest {
 
     private PayrollReportService service() {
         return new PayrollReportService(payrollCredits, earningLines, statutoryLines, componentNames, statutoryRates,
-                deductionBreakdown, workerLookup, companyLookup, corrections);
+                deductionBreakdown, workerLookup, companyLookup, corrections, monthFigures);
     }
 
     // =================================================================================================================
@@ -181,7 +193,7 @@ class PayrollReportServiceTest {
     private RateDetail rate(UUID rateId, UUID componentId, String categoryCode, String name, PaidBy paidBy,
                             String reportField) {
         return new RateDetail(rateId, componentId, epfCategory, categoryCode, categoryCode, name, paidBy, reportField,
-                new BigDecimal("12.0000"), null);
+                new BigDecimal("12.0000"), null, StatutoryRounding.NONE);
     }
 
     /** Version 1 labels Basic "Basic Pay"; version 2 (newer) labels it "Basic Salary" and also has HRA and Bonus. */

@@ -48,7 +48,12 @@ it whether or not they come, the other workers have a day off, and the company o
 and delete (§6.16; `V97`; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094). **The
 deduction fix (29 Dec 2026)** ties each worker deduction to one vacancy assignment, with the pay day it starts from, a
 preview, a Stop button and carry-forward; it **breaks the deduction create and bulk calls** (§6.2; `V96`; on Azure dev
-since 29 Dec 2026, revision 0000093). Read the "Changes in step 2f", "Changes in the deduction fix",
+since 29 Dec 2026, revision 0000093). **Step 2c (30 Dec 2026)** rounds each worker's month at each company once, at
+month end (plan rule P): every earnings row to the paisa so the rows add up to the gross, every statutory row by its own
+rule (all "to the paisa" for now), and the net up to the next rupee, shown as its own Round off line; "Close fully"
+freezes those figures and posts one `ROUNDING` credit per worker so the month's credits add up to the net, which ATW
+pays (§3, §5, §6.4, §6.5; `V98`; built and tested 30 Dec 2026). Read the "Changes in step 2c", "Changes in step 2f",
+"Changes in the deduction fix",
 "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
@@ -72,6 +77,58 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   worker or a company user. If a future worker/company portal needs any of this data, it will go through a
   new, separately-designed read surface, not these endpoints.
 
+> ## Changes in step 2c (30 Dec 2026)
+>
+> Month-end rounding, all of plan rule P (plan `docs/payroll-redesign-plan.md` §18 AZ; migration `V98`). **Built and
+> tested 30 Dec 2026.** No endpoint was added, removed or renamed, and no request body changed. Responses only gain
+> fields; the amounts of the month totals change (they are rounded by rule P now).
+>
+> 1. **The figures of a worker's month at a company** (AZ-10): each earnings row (component and destination, or the
+>    month-end adjustment of one work month) is rounded half-up to the paisa, and one wallet row (Balance of Pay Rate,
+>    else Basic Pay, else the largest wallet row; never a fund row or an adjustment) takes the leftover paisa, so the
+>    rows add up to the gross; each statutory row is rounded by its own rule (`V98` set every row to `NONE`, "to the
+>    paisa", until the CA answers); each deduction is rounded half-up; **net before rounding** = gross − worker
+>    statutory − to funds − deductions; the **net** is rounded by the new setting "Month-end net rounding" (up to the
+>    rupee by default, so a negative net moves toward zero); **round off** = net − net before rounding. A worker paid by
+>    two companies gets each company's month rounded on its own. *Example:* Basic 1,250, HRA 625, Conveyance (Balance)
+>    458.375, Bonus 104.125, EL 62.50 → rows 1,250.00 + 625.00 + 458.37 + 104.13 + 62.50 = gross 2,500.00 (Conveyance
+>    took the leftover paisa); PF 150.00, ESIC 9.375 → 9.38; net before rounding 2,340.62, round off 0.38, net 2,341.00.
+>    Plan Example 4's adjustment `-248.138958` now shows `-248.14`, as the plan says.
+> 2. **New in every report row: `figuresStatus`** (AZ-13): `PROVISIONAL` (the month isn't fully closed: worked out
+>    live from the credits), `FINAL` (frozen at "Close fully") or `CLOSED_BEFORE_ROUNDING` (fully closed before step 2c:
+>    shown exactly as before, no round off). The pay slip and the salary sheet also gain `netBeforeRounding` and
+>    `roundOff` (the ECR / ESIC rows gain only `figuresStatus`), and the pay slip gains `companies[]`, each company's
+>    own rounded month (§6.5). A salary sheet row leaves the two out when it is `CLOSED_BEFORE_ROUNDING`; a pay slip
+>    leaves them out only when **every** company's month closed before step 2c (a slip mixing such a company with a
+>    `FINAL` one is `CLOSED_BEFORE_ROUNDING` yet sends them, with the `FINAL` company's round off). Hide the rows when
+>    the fields are absent, never by reading `figuresStatus`.
+> 3. **"Close fully" freezes the month** (AZ-12): in the same transaction it saves every worker's figures and rows (the
+>    company's statutory rows too, for billing), posts the `ROUNDING` credits and marks the month `FULLY_CLOSED`. A
+>    repeat changes nothing. The month view gains `figuresStatus` and, once frozen, `rounding` (how many workers, the
+>    total round off, how many `ROUNDING` credits and their total) (§6.4). A month fully closed before step 2c is never
+>    frozen later.
+> 4. **A new credit type `ROUNDING`** (AZ-11, §5): the net minus the exact net of the month's credits (6 decimals), so
+>    the month's credits add up to the net exactly; `RELEASED` at "Close fully" (`releaseKind` `MONTH_RELEASE` under
+>    Salary, `AT_ONCE` under Daily, Hourly and Piece Rate), dated the month's last day, no lines. One below zero is
+>    "to recover". It shows in the credits list, the pay slip's `lineItems` and the earning calendar (`jobType`
+>    `ROUNDING`, after the day's other rows); add the code to every label map (label "Rounding").
+> 5. **Pending and Released stay the money credited** (AZ-13), rounded as before (§3). Before "Close fully" they don't
+>    hold the round off yet, so `totalPendingNet` + `totalReleasedNet` can differ from `totalNet` by up to a rupee;
+>    after it the `ROUNDING` credit is in Released and they add up to the net. Show the round off as its own line;
+>    never recompute one figure from the others.
+> 6. **The ECR / ESIC file** (AZ-14): each field's `amount` adds up the rounded statutory rows with that report field;
+>    `wages` (the bases) round half-up to the paisa. Each row gains `figuresStatus`.
+> 7. **Payroll Settings: 28 keys.** New `MONTH_END_NET_ROUNDING` ("Month-end net rounding", group `BILLING`, CHOICE
+>    `UP_TO_RUPEE` "Up to the rupee" / `PAISA` "Paisa", from 1 Jan 2026 `UP_TO_RUPEE`); it changes only from a 1st
+>    and its change notice reaches every running vacancy (AZ-4, AZ-16; §6.6, §7).
+> 8. **Statutory rows:** `V98` set `rounding` to `NONE` on every statutory rate row of every version (AZ-5, AZ-15); a
+>    later change goes through "Change from a date" as usual (§6.9).
+> 9. **Stored contracts:** the credit type `ROUNDING`, the setting key `MONTH_END_NET_ROUNDING` and its values, the
+>    figures statuses and the `rule: "MONTH_END_ROUNDING"` snapshot of a `ROUNDING` credit are saved in the database:
+>    never rename them.
+> 10. **Roll forward only:** an image from before `V98` can't read `ROUNDING` credits or the new setting; fix forward
+>     instead of rolling back.
+>
 > ## Changes in step 2f (29 Dec 2026)
 >
 > The company festival calendar and Festival Pay (plan `docs/payroll-redesign-plan.md` §18 AY; migration `V97`).
@@ -820,8 +877,9 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > `baseAmount`, every `totalXxx` field on a report, every deduction `amount`) **must be rendered exactly as the
 > backend returns it** — never added, subtracted, re-split, re-rounded, or re-derived in JavaScript. The
 > backend's rounding rules are deliberately inconsistent across endpoints (see §3 below): a credit row is
-> 6-decimal-place raw arithmetic, a report total is independently CEILING-rounded to 2dp, and the two will
-> not always cross-foot to the paisa. That is accepted, documented backend behavior, not a bug for the
+> 6-decimal-place raw arithmetic, a report's month figures are rounded once by rule P since step 2c (the Pending /
+> Released parts, and every figure of a month fully closed before step 2c, independently CEILING-rounded to 2dp), and
+> the credits will not always cross-foot to the report's figures to the paisa. That is accepted, documented backend behavior, not a bug for the
 > frontend to "fix" by recalculating. Treat every number here as a read-only fact from the one financial
 > source of truth.
 
@@ -924,14 +982,17 @@ deliberately departs from that in several places, confirmed directly in the enti
 |---|---|---|---|
 | `PayrollCreditResponse` — every money field (`grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`, `fundTotal`, `totalDeductionsApplied`, `netAmount`, `minWageTopUp`), and every credit line (`earnings[].amount`, `statutory[].baseAmount` / `.amount`, `deductions[].amount` on the detail) | `NUMERIC(14,6)` — 6dp | Each line is kept to 6dp; each credit total is the **sum of its saved 6dp lines** (step 1f, plan §18 AI-26), so `netAmount = grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` holds exactly on every credit (a database CHECK). **Never** collapsed to 2dp per credit | Sec 9.1: "Daily figures are kept to the paisa and rounded once at month end, per worker, upward." Collapsing per-credit would reintroduce drift the spec forbids. |
 | `PayslipResponse.lineItems[]` (= `PayrollCreditResponse`) and every `EarningCalendarRowResponse` row; since step 2a-2 also the pay slip's `corrections[]` and the corrections list's `grossChange`, `netChange` and `toRecover` (§6.13) | Same 6dp, unrounded | Same as above | A single day is never "month end". |
-| `PayslipResponse` top-level `totalXxx` fields (`totalPendingNet` and `totalReleasedNet` too, since step 1i), every `SalarySheetRowResponse` month total (`pendingNet` and `releasedNet` too), every `EcrEsicRowResponse` field amount; the pay slip's `toRecover` (since step 2a-2: rounded like the negative net it is, toward zero, then shown as a positive amount); the month close's and the month overview's `pendingNet` / `releasedNet` (§6.4: the sum over workers of each worker's month total, rounded like the salary sheet) | 2dp | **`CEILING`**, never `HALF_UP` — applied **independently to each field**, after first rounding the month figure to 3dp (`HALF_UP`) so the tiny leftovers of the 6dp day lines never round a whole paisa up (a ₹15,000 Salary over 31 days sums to 15000.000008 and shows `15000.00`; step 1f). Per-line month-end rounding (plan §18 P) comes in step 2c, after the CA answers plan §17 items 7 and 40 (owner, 26 Dec 2026, plan §18 AU-16); until then a month-end adjustment's row (step 2b) is rounded the same way, so plan Example 4's `-248.138958` shows as `-248.13`, where the plan's mockups say −248.14 | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
+| `PayslipResponse` top-level totals, every `SalarySheetRowResponse` month total and earnings / statutory / deduction row, every `EcrEsicRowResponse` field amount, **since step 2c** (plan rule P, §18 AZ-10) | 2dp | **Rule P**, per worker per company per payroll month: each earnings row `HALF_UP` to the paisa, with one wallet row (Balance of Pay Rate, else Basic Pay, else the largest wallet row) taking the leftover paisa so the rows add up to the gross (= the exact gross `HALF_UP`); each statutory row by its rate row's `rounding` (`UP` = up to the rupee, `NEAREST` = nearest rupee, `NONE` = `HALF_UP` to the paisa; `V98` set every row to `NONE`); each deduction `HALF_UP`; `netBeforeRounding` = gross − worker statutory − to funds − deductions; `totalNet` = `netBeforeRounding` rounded by the setting `MONTH_END_NET_ROUNDING` (`UP_TO_RUPEE`, the default: `CEILING` to the rupee, so `-10.40` → `-10.00`; `PAISA`: unchanged); `roundOff` = `totalNet` − `netBeforeRounding`. Worked out live while the month is `PROVISIONAL`, frozen at "Close fully" (`FINAL`). A month fully closed before step 2c (`CLOSED_BEFORE_ROUNDING`) keeps the rule below. Plan Example 4's `-248.138958` shows `-248.14` | Owner's answers C1 to C9 (29 Dec 2026, plan §18 AZ-1 to AZ-9), built before the CA answers plan §17 items 7 and 40 |
+| `PayslipResponse.totalPendingNet` / `totalReleasedNet` and `toRecover`, `SalarySheetRowResponse.pendingNet` / `releasedNet`, the month close's and the month overview's `pendingNet` / `releasedNet` (§6.4: the sum over workers of each worker's month total, rounded like the salary sheet); and, for a month fully closed before step 2c, every figure of the row above | 2dp | **`CEILING`**, never `HALF_UP`, applied **independently to each field**, after first rounding the month figure to 3dp (`HALF_UP`) so the tiny leftovers of the 6dp day lines never round a whole paisa up (a ₹15,000 Salary over 31 days sums to 15000.000008 and shows `15000.00`; step 1f). These are the money credited, so until "Close fully" posts the `ROUNDING` credit they don't hold the round off (step 2c, plan §18 AZ-13) | Sec 9.1: "...rounded once at month end, per worker, **upward**." `CEILING` rounds a negative net (e.g. `-10.004`) to `-10.00` (less negative — still "upward"), the same direction as the ordinary positive case. |
 | `DeductionResponse.amount` | `NUMERIC(10,2)` — this codebase's ordinary 2dp money convention | Admin-entered directly, not computed | A deduction is a flat, admin-entered rupee figure, not a derived payroll output. |
 | A Payroll Setting's number (`value` of a `NUMBER` key, §6.6) | `NUMERIC(14,4)` — 4dp, **not** 2dp | Admin-entered directly | One column serves percentages (e.g. `8.3300`), rupee amounts (e.g. `7000.0000`), and plain counts (e.g. `26.0000`) — see §7. `displayValue` prints it without trailing zeros. |
 
-Because each report total is rounded **independently**, they will not always cross-foot exactly — e.g.
-`totalGross − totalWorkerStatutory − totalToFunds − totalDeductions` can differ from the separately-rounded
-`totalNet` by a paisa or two. This is accepted practice in real payroll systems and is not
-reconciled further by this backend — do not "fix" it in the UI by recomputing one field from the others.
+Since step 2c the month figures cross-foot: the earnings rows add up to `totalGross`, `netBeforeRounding` =
+`totalGross − totalWorkerStatutory − totalToFunds − totalDeductions` and `totalNet` = `netBeforeRounding + roundOff`,
+exactly. The Pending / Released parts are rounded **independently** (row two), so with each other they can differ from
+`totalNet` by a paisa, and before "Close fully" by the round off too. A `CLOSED_BEFORE_ROUNDING` month keeps the old
+behaviour: its totals are rounded independently and can differ by a paisa or two. Never "fix" either in the UI by
+recomputing one field from the others.
 
 ---
 
@@ -1068,6 +1129,7 @@ that isn't released (its work month, else the first later month that isn't), so 
 | `FESTIVAL_WORK` | **Produced since step 2f** (plan §18 AY-3, AY-9; was `FESTIVAL`): Extra Pay for working on a company festival (§6.16), paid **on top of** that day's own `DAY` / `SALARY_DAY` credit. Festival Pay = (the festival's multiplier − 1) × the day's pay (its Pay Rate Breakup lines; Hourly by the shift's paid hours, Piece Rate by approved units), by the share of the shift worked. The multiplier is the festival's own: the pay terms' Festival Pay value is never used, only its limits (outside them, no `FESTIVAL_WORK` credit and a `FESTIVAL_OUTSIDE_LIMITS` anomaly, §6.3). The multiplier is kept in the credit's saved calculation, so a correction works it out at that multiplier. On a worked festival that is also a week-off, only the higher of `WEEK_OFF_WORK` and `FESTIVAL_WORK` is credited (a tie goes to `FESTIVAL_WORK`), never both. *Example:* Daily ₹1,000 with Basic, HRA and Balance making up the day, multiplier 2.5 → ₹1,500 of Festival Pay. | Yes, since step 2f |
 | `CORRECTION` | **Produced since step 2a-2** (plan §18 AS-2 to AS-4, AS-12): the pay difference of an approved attendance correction of a day already credited (the correction request, `docs/attendance-api.md`). One `CORRECTION` credit per credit of the day whose pay changes: `correctsCreditId` = that credit (always an original, never another correction) and `payrollCorrectionId` = the correction it was posted under (§6.1, §6.13). Its amounts are **signed changes**: what the corrected day should pay for that credit's type (worked out with the credit's own saved inputs and pay rate; only the corrected facts differ) minus what is already posted for it (the credit plus its earlier corrections), so they can be negative; `ARREARS` earning lines, `CORRECTION` statutory lines, no deductions. It keeps the corrected credit's `creditDate` and is paid in that credit's payroll month while that month isn't released, else in the first later month that isn't (§6.4; a held one moves at its trial's release, §4). A credit type the corrected day newly needs (say overtime it didn't have) is made afterwards by the normal crediting, as an ordinary credit. A forfeited credit is never corrected, and a day whose locked pay terms changed after it was paid can't be corrected (AS-29); since step 2a-3 a day whose statutory rules a late notice changed replays under the law it was last priced under (AT-7). **Since step 2a-3** a `CORRECTION` credit is also posted for a late government notice's arrears (`correction.source` = `LATE_NOTICE`, plan §18 AT-3): no earning lines, one `ARREARS` statutory line per changed row (base 0), so its gross is 0 (§6.14). | Yes, since step 2a-2 |
 | `MONTH_END_ADJUSTMENT` | **Produced since step 2b** (plan §18 AU), only when Month days is set to Fixed (§6.6): the month-end adjustment of a **Salary** assignment's work month. With Fixed N an unpaid absence must cost salary ÷ N, but a `SALARY_DAY` credit is worth salary ÷ days in month, so a missing Salary day cuts less. Once the month's employed days have ended, payroll works the month out with the Salary month formula: month total = salary × employed days ÷ days in month − unpaid absences × salary ÷ N, never below 0 (days paid as Earned Leave are left out of it: they are paid from EL and never cut). The adjustment is the month total minus what the month's Salary day credits (with their corrections) pay, so it comes to unpaid absences × salary × (1 ÷ days in month − 1 ÷ N): negative when N is below the month's days, positive when it is above. It never takes back more than the month's Salary days paid to the wallet in the Pay Rate Breakup. Days still waiting (a decision pending, or no attendance yet on a running assignment) aren't counted until they turn into something. The salary is the pay rate saved with the month's latest Salary day credit, and N its saved Month days. One earning line (`lineKind` `MONTH_END_ADJUSTMENT`: no component, `PAY_RATE_BREAKUP`, inside the pay rate, to the `WALLET`), either sign, never 0; for now no statutory lines, fund part, deductions or minimum-wage top-up (until the CA confirms, Open Questions item 20), so net = gross. Dated on the month's last employed day (the month's last day, or the leaving day), with no `attendanceId`: a month line, never a day, so every day-level read leaves it out (the credited-day lock, the salary sheet's day count, a late notice's arrears). Never corrected or edited: one per assignment and work month, plus a **difference row** each time a later change moves the month's figure (below); a difference row keeps the salary of the month's first adjustment (corrections fix facts, never prices). Money state as in §4. *Example* (plan Example 4, §6.1): ₹20,000, October 2026 (31 days), Fixed 26, two unpaid absences: 2 × 20,000 × (1 ÷ 31 − 1 ÷ 26) = `-248.138958`. With Calendar Month days the formula gives 0, so nothing is posted (a month that already holds an adjustment, possible only if Month days went from Fixed back to Calendar for that month itself, which only a missing setting can do as Month days changes only from a coming 1st, gets a row that reverses it). | Yes, since step 2b (Fixed Month days only) |
+| `ROUNDING` | **New in step 2c** (plan §18 AZ-11): a worker's month-end rounding at one company, posted by "Close fully" (§6.4). Its amount is the month's rounded net minus the exact net of the month's credits (6 decimals), so the month's credits add up to the pay slip's net exactly; it can differ from the Round off line by less than a paisa a row, and it can be below zero (a few thousandths when the net is already a whole rupee). None is posted when it is zero. `RELEASED` at once (`releaseKind` `MONTH_RELEASE` under Salary, `AT_ONCE` under Daily, Hourly and Piece Rate), dated the payroll month's last day, on the assignment of the worker's latest payable credit there, with its versions; gross = net, no earning, statutory or deduction lines, no `attendanceId`: a month line, never a day, so every day-level read leaves it out like `MONTH_END_ADJUSTMENT`. One below zero is "to recover". One per worker, company and month (a unique index). Its saved calculation (`rule` `MONTH_END_ROUNDING`) keeps the figures it came from. ATW pays it; it isn't billed (AZ-2). *Example:* net before rounding 2,340.62, net 2,341.00, exact net of the credits 2,340.625 → `0.375`. | Yes, since step 2c |
 
 **Rules that hold for every credit type:**
 - **One day can make up to three credits:** the day's own (`DAY` or `SALARY_DAY`), `WEEK_OFF_WORK` on a worked
@@ -1624,7 +1686,8 @@ makes it cost ₹769.23 (salary ÷ 26), so the adjustment is 2 × 20,000 × (1 �
 (`formulaAdjustment`). The floor, −`paidSalary`, is far below it, so `target` is the same, and nothing was posted
 for October before (`postedBefore` 0), so this credit carries all of it (`difference`). October's Pay Rate Breakup
 then comes to 18,709.677410 − 248.138958 = 18,461.538452: ₹18,461.54 as a month figure, the Fixed figure of the
-Payroll Settings preview (§6.6). The pay slip shows the adjustment as −248.13 (§3, §6.5).
+Payroll Settings preview (§6.6). The pay slip shows the adjustment as −248.14 (rule P since step 2c: half-up to the
+paisa; −248.13 before it; §3, §6.5).
 
 The `monthEndAdjustment` block, field by field (S = salary, D = days in the month, N = Fixed Month days, M =
 absence divisor, E = employed days, U = unpaid absences, L = paid leave days):
@@ -1909,7 +1972,8 @@ The Sec 9.5 live worklist: *"Anomalies (missing UAN, ESIC breach, negative net) 
 inline fixes and ageing; payroll never stops."* Every row here is raised **automatically** by the credit
 engine (§6.1) at the moment it computes a credit (since step 2a-2 also when it posts a correction or releases a
 trial, and the nightly job re-checks `MONTH_NET_NEGATIVE`; since step 2a-3 also when it posts a late notice's
-arrears; since step 2b also when it posts a month-end adjustment, which can raise only `MONTH_NET_NEGATIVE`) — this
+arrears; since step 2b also when it posts a month-end adjustment, which can raise only `MONTH_NET_NEGATIVE`; since
+step 2c also when "Close fully" posts its `ROUNDING` credits, which can raise or resolve only `MONTH_NET_NEGATIVE`) — this
 controller only **lists** and **resolves**; it
 never creates or deletes a row. A single permission, `payroll.manage_anomalies`, gates both actions.
 
@@ -2088,6 +2152,8 @@ Endpoints 2, 3, 5 and 6 answer `ApiResponse<PayrollMonthCloseResponse>`. Empty f
 | `pendingCredits` | int | **New in step 1i.** How many `PENDING` credits the month holds: what "Release" would release now |
 | `changed` | boolean | **New in step 1i.** On an action: `true` when this call moved the month's state, `false` on a repeat. Always `false` on the read and on challan details |
 | `creditsReleased` | int | On the release: the credits this call turned from `PENDING` into `RELEASED`; `0` on every other call. **Renamed from `creditsAdvanced` in step 1i** |
+| `figuresStatus` | `MonthFiguresStatus` | **New in step 2c.** Where the month's report figures come from: `PROVISIONAL` (not fully closed: worked out live; also when there is no close row), `FINAL` (frozen at "Close fully"), `CLOSED_BEFORE_ROUNDING` (fully closed before step 2c: the old figures) |
+| `rounding` | `{workers, roundOff, roundingCredits, roundingTotal}`, omitted unless `FINAL` | **New in step 2c.** What "Close fully" froze: how many workers' months, the total of their Round off lines (2dp), how many `ROUNDING` credits were posted (none for a worker whose credits already added up to the net) and their total (6dp, what ATW paid) |
 
 #### 1. `GET /?yearMonth=&state=` — the month overview (new in step 1i)
 **Permission:** `payroll.close_month`
@@ -2299,11 +2365,13 @@ Business rules, in this order (since step 1i; plan §18 AR-6, AR-21):
 6. **Not released yet** (no close row, or `OPEN`): `422` "December 2026 can't be fully closed yet: it hasn't been
    released. Release it first ("Release last month"): that closes its earnings and releases its Salary pay."
    (Before step 1i: `500`.)
-7. Released (`EARNINGS_CLOSED`): it becomes `FULLY_CLOSED`, with `fullyClosedAt` now and `fullyClosedBy` you;
-   `changed: true`, `creditsReleased: 0`.
+7. Released (`EARNINGS_CLOSED`): **since step 2c** it first works out every worker's month figures (rule P, §3)
+   and saves them with their rows, and posts each worker's `ROUNDING` credit (§5), then it becomes `FULLY_CLOSED`,
+   with `fullyClosedAt` now and `fullyClosedBy` you; `changed: true`, `creditsReleased: 0`, `figuresStatus: FINAL`
+   and the `rounding` summary. All of it is one transaction under the month's lock: it all happens or none of it.
 
 - **After the full close nothing more of this company counts in this month** (since step 1h-3, plan §18 AP-2),
-  so its salary sheet and ECR/ESIC file never change (a worker's pay slip spans every company, so it can still
+  so its salary sheet and ECR/ESIC file never change (since step 2c they read the frozen figures) (a worker's pay slip spans every company, so it can still
   change while another of the worker's companies hasn't fully closed the month). A credit made later for one of
   its days (a late approval, or an unpaid trial that passes later) keeps its work date (`creditDate`) but is paid
   in the next month that isn't fully closed (its `payrollMonth`); a Salary credit is `PENDING` there until that
@@ -2332,10 +2400,12 @@ Business rules, in this order (since step 1i; plan §18 AR-6, AR-21):
     "fullyClosedAt": "2027-01-05T06:30:00Z",
     "fullyClosedBy": {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "name": "Priya Sharma", "userType": "ADMIN"},
     "pendingNet": 0.00,
-    "releasedNet": 171528.75,
+    "releasedNet": 171550.00,
     "pendingCredits": 0,
     "changed": true,
-    "creditsReleased": 0
+    "creditsReleased": 0,
+    "figuresStatus": "FINAL",
+    "rounding": {"workers": 42, "roundOff": 21.37, "roundingCredits": 41, "roundingTotal": 21.368125}
   }
 }
 ```
@@ -2451,7 +2521,11 @@ Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 | `totalToFunds` | 2dp | **new**: the part of the gross paid into funds (e.g. Salary Bonus and EL), not to the wallet |
 | `totalNet` | 2dp | to the wallet |
 | `totalPendingNet` | 2dp | **New in step 1i.** The part of the net still `PENDING` (Salary pay waiting for its month's release or the worker's exit), a month total rounded up on its own |
-| `totalReleasedNet` | 2dp | **New in step 1i.** The part of the net `RELEASED`, rounded up on its own. With `totalPendingNet` it can differ from `totalNet` by a paisa (§3) |
+| `totalReleasedNet` | 2dp | **New in step 1i.** The part of the net `RELEASED`, rounded up on its own. With `totalPendingNet` it can differ from `totalNet` by a paisa (§3), and until "Close fully" by the round off too (step 2c) |
+| `figuresStatus` | `MonthFiguresStatus` | **New in step 2c.** `PROVISIONAL` while any of the worker's companies hasn't fully closed the month, else `CLOSED_BEFORE_ROUNDING` while any closed before step 2c, else `FINAL`; `PROVISIONAL` for an empty month |
+| `netBeforeRounding` | 2dp, omitted only when every company's month closed before step 2c | **New in step 2c.** `totalGross − totalWorkerStatutory − totalToFunds − totalDeductions`, before the net is rounded |
+| `roundOff` | 2dp, omitted only when every company's month closed before step 2c | **New in step 2c.** The Round off line: `totalNet − netBeforeRounding` (the sum of each company's; a company closed before step 2c adds 0). A slip that mixes such a company with a `FINAL` one is `CLOSED_BEFORE_ROUNDING` and still sends both fields: hide the rows only when the fields are absent |
+| `companies[]` | `{companyId, companyName, figuresStatus, netRounding, gross, netBeforeRounding, roundOff, net}` | **New in step 2c.** Each company's own rounded month, by company id; the slip's totals add them up. `netRounding` (`UP_TO_RUPEE` / `PAISA`), `netBeforeRounding` and `roundOff` are left out for a `CLOSED_BEFORE_ROUNDING` company. Empty when every company closed before step 2c |
 | `toRecover` | 2dp | **New in step 2a-2.** Pay already released that is owed back: the net of this month's `RELEASED` correction credits that are below zero, rounded like the negative net it is (toward zero, §3) and shown as a positive amount; `0.00` when none. **Since step 2b** it also counts this month's `RELEASED` month-end adjustments below zero, but only those released after some of their month's Salary day pay (a leaver's adjustment posted after the exit, or a difference paid after its month's release); one released together with the month's Salary days was netted in that release and doesn't count (§4). It is already inside `totalReleasedNet`; no money moves until the wallet exists (§4) |
 | `corrections[]` | `{creditId, payrollCorrectionId, workDate, correctedCreditType, changeSummary, reason, grossChange, workerStatutoryChange, netChange, status, toRecover}` | **New in step 2a-2.** One entry per correction credit paid this month (`PENDING` or `RELEASED`, from every company on the slip), by work date, then when it was posted: the corrected day (`workDate`, which can be in an earlier month), the type of the credit corrected (`correctedCreditType`, e.g. `DAY`, `OVERTIME`), what changed (`changeSummary`, times in India time; left out when empty), the `reason`, the signed changes in gross, worker statutory and net (6dp, unrounded), `status` and `toRecover` (`true` for a `RELEASED` one below zero). Every total and list above already includes them, and they are line items too; this block only shows them on their own. An empty list when none. Month-end adjustments (step 2b) are not in this block |
 | `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest work date first, 6dp, unrounded; each keeps its work date (`creditDate`), shows its `payrollMonth` and, since step 1i, its `status`, `vacancyType`, `releaseKind` and `releasedAt`. Since step 2a-2 the month's `CORRECTION` credits are line items too, and since step 2b its month-end adjustments (`creditType` `MONTH_END_ADJUSTMENT`) |
@@ -2530,15 +2604,15 @@ shows them on their own:
 ```
 
 The October 2026 slip of §6.1's month-end adjustment example (since step 2b): the 29 Salary day credits are summed
-into the component entries as before, and the adjustment follows them, rounded like every month figure
-(`-248.138958` shows as `-248.13`, §3):
+into the component entries as before, and the adjustment follows them, rounded half-up to the paisa by rule P
+(`-248.138958` shows as `-248.14` since step 2c; `-248.13` before it, §3):
 
 ```jsonc
 {
   // ...header for October 2026, then:
   "earnings": [
     // ...the month's component entries, each with "lineKind": "COMPONENT", then:
-    {"name": "Month-end adjustment (Oct 2026)", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": -248.13, "lineKind": "MONTH_END_ADJUSTMENT", "workMonth": "2026-10"}
+    {"name": "Month-end adjustment (Oct 2026)", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": -248.14, "lineKind": "MONTH_END_ADJUSTMENT", "workMonth": "2026-10"}
   ],
   // ...statutory, deductions and totals: every total includes the adjustment (PENDING, so in totalPendingNet)
   "toRecover": 0.00,
@@ -2550,7 +2624,7 @@ into the component entries as before, and the adjustment follows them, rounded l
 ```
 
 If October's difference row from §6.1 (−124.069479, posted after October was released) is paid in November,
-November's slip lists "Month-end adjustment (Oct 2026)" (`workMonth` `2026-10`, −124.06) after the component
+November's slip lists "Month-end adjustment (Oct 2026)" (`workMonth` `2026-10`, −124.07) after the component
 entries, then November's own adjustment, if it has one ("Month-end adjustment (Nov 2026)").
 
 Business rules:
@@ -2733,7 +2807,9 @@ company this month:
 | `statutory[]` | **new**: `{statutoryComponentId, categoryCode, name, paidBy, amount}` — every statutory row, worker (`paidBy: WORKER`) and company (`paidBy: COMPANY`), sorted by category, worker before company, then name |
 | `totalDeductions`, `totalNet` | |
 | `pendingNet` | **New in step 1i.** The part of the worker's net at this company still `PENDING`, rounded up on its own |
-| `releasedNet` | **New in step 1i.** The part `RELEASED`, rounded up on its own (with `pendingNet` it can differ from `totalNet` by a paisa) |
+| `releasedNet` | **New in step 1i.** The part `RELEASED`, rounded up on its own (with `pendingNet` it can differ from `totalNet` by a paisa, and until "Close fully" by the round off too) |
+| `figuresStatus` | **New in step 2c.** `PROVISIONAL`, `FINAL` or `CLOSED_BEFORE_ROUNDING` (§3) |
+| `netBeforeRounding`, `roundOff` | **New in step 2c.** As on the pay slip, for this company; left out for `CLOSED_BEFORE_ROUNDING` |
 
 Example row (same worker and month as the payslip example; lists shortened):
 
@@ -2748,7 +2824,7 @@ Example row (same worker and month as the payslip example; lists shortened):
     {"payComponentId": "c0000001-0000-4000-8000-000000000001", "name": "Basic Pay", "kind": "BASIC_PAY", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": 500.00, "lineKind": "COMPONENT"}
     // ... one entry per component and destination, as on the payslip (but with the component names)
     // since step 2b, last, for a worker with month-end adjustments paid this month (e.g. §6.1's October example):
-    // {"name": "Month-end adjustment", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": -248.13, "lineKind": "MONTH_END_ADJUSTMENT"}
+    // {"name": "Month-end adjustment", "section": "PAY_RATE_BREAKUP", "goesTo": "WALLET", "amount": -248.14, "lineKind": "MONTH_END_ADJUSTMENT"}
   ],
   "totalToFunds": 0.00,
   "totalWorkerStatutory": 63.75,
@@ -2775,7 +2851,8 @@ Business rules:
   signed, and in the one "Month-end adjustment" earnings entry, whatever month they adjust; they never add a day
   to `creditDaysCount`. *Example:* a November sheet that pays October's late difference (−124.069479) and
   November's own adjustment (−102.564103) shows one entry of −226.63 (the sum, rounded once).
-- Every money figure is a month figure, CEILING-rounded to 2dp on its own (§3).
+- Every money figure is a month figure rounded by rule P since step 2c, the Pending / Released parts CEILING-rounded
+  on their own (§3). After "Close fully" the row reads the frozen figures (`figuresStatus` `FINAL`).
 - `companyId` must exist (`CompanyLookupService.exists`) — checked unconditionally; 404 if not.
 - Rows are sorted ascending by `workerCode` — `GET /ecr-esic-file` applies the identical sort.
 - A worker who no longer resolves (soft-deleted/deleted) does **not** fail the request — falls back to
@@ -2797,7 +2874,8 @@ company's payable credits of the month:
 |---|---|
 | `workerId`, `workerCode`, `workerName` | |
 | `uanNumber`, `esicNumber` | left out when missing on file (see below) |
-| `fields[]` | **new**: `{reportField, categoryCode, paidBy, wages, amount}` — one entry per report field and payer, **EPF and ESIC categories only** (Gratuity is not filed here); EPF first, then ESIC, the worker's entry before the company's, then by report field. `reportField` is the statutory row's "report field" (e.g. `ECR: employee share`, `ECR: EPS`, `ESIC file: IP share`); `wages` = the sum of the base amounts the rate was applied to; `amount` = the sum of the amounts; both month totals rounded up to the paisa (CEILING, 2dp). Since step 2a-2 both include the signed base and amount differences of the month's correction credits |
+| `fields[]` | **new**: `{reportField, categoryCode, paidBy, wages, amount}` — one entry per report field and payer, **EPF and ESIC categories only** (Gratuity is not filed here); EPF first, then ESIC, the worker's entry before the company's, then by report field. `reportField` is the statutory row's "report field" (e.g. `ECR: employee share`, `ECR: EPS`, `ESIC file: IP share`); `wages` = the sum of the base amounts the rate was applied to, rounded half-up to the paisa; `amount` = the sum of the month's rounded statutory rows with that report field (rule P, §3; the same rows as the salary sheet's `statutory[]`) — **since step 2c**; before it, and still for a month fully closed before step 2c, both were rounded up to the paisa (CEILING, 2dp). Since step 2a-2 both include the signed base and amount differences of the month's correction credits |
+| `figuresStatus` | **New in step 2c.** `PROVISIONAL`, `FINAL` or `CLOSED_BEFORE_ROUNDING` (§3) |
 
 Removed in step 1f: `totalEmployeePf`, `totalEmployerPf`, `totalEmployeeEsic`, `totalEmployerEsic`.
 
@@ -3016,7 +3094,7 @@ says whether scheduling (and later cancelling) the change emails those companies
 
 | Reach | Keys | `scope` | Its line in `notes` |
 |---|---|---|---|
-| Every running vacancy | `NORMAL_WORKING_DAY_HOURS`, `BONUS_BASE_CEILING`, `MAX_TOTAL_DEDUCTION_PERCENT`, `MIN_WAGE_WALL`, `CANCELLATION_WINDOWS`, `GRACE_PERIOD_DEFAULT_MINUTES`, `GRACE_PERIOD_MIN_MINUTES`, `GRACE_PERIOD_MAX_MINUTES`, `EARLIEST_CHECK_IN_HOURS`, `FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, `AUTO_EXIT_ABSENCE_DAYS`, `GST_PERCENT`, `BILLING_DAY` | `Every running vacancy` (for `BONUS_BASE_CEILING`: `Every running vacancy (the bonus base ceiling counts only where Statutory Bonus uses the government ceiling)`) | `Every running vacancy is counted: the setting applies to all of them from its date, and changes a day's pay or cost only where its rule comes into play.` |
+| Every running vacancy | `NORMAL_WORKING_DAY_HOURS`, `BONUS_BASE_CEILING`, `MAX_TOTAL_DEDUCTION_PERCENT`, `MIN_WAGE_WALL`, `CANCELLATION_WINDOWS`, `GRACE_PERIOD_DEFAULT_MINUTES`, `GRACE_PERIOD_MIN_MINUTES`, `GRACE_PERIOD_MAX_MINUTES`, `EARLIEST_CHECK_IN_HOURS`, `FORGOTTEN_CHECKOUT_CUTOFF_HOURS`, `AUTO_EXIT_ABSENCE_DAYS`, `GST_PERCENT`, `BILLING_DAY`, `MONTH_END_NET_ROUNDING` (step 2c) | `Every running vacancy` (for `BONUS_BASE_CEILING`: `Every running vacancy (the bonus base ceiling counts only where Statutory Bonus uses the government ceiling)`) | `Every running vacancy is counted: the setting applies to all of them from its date, and changes a day's pay or cost only where its rule comes into play.` |
 | Salary | `MONTH_DAYS`, `BONUS_EL_PAYOUT_SALARY` | `Running Salary vacancies` | `Only Salary vacancies use this setting, so only they are counted.` |
 | Daily, Hourly and Piece Rate | `BONUS_EL_PAYOUT_OTHER` | `Running Daily, Hourly and Piece Rate vacancies` | `Only Daily, Hourly and Piece Rate vacancies use this setting, so only they are counted.` |
 | Piece Rate | `PIECE_RATE_MIN_WAGE_TOP_UP`, `CANCELLATION_PIECE_RATE_DAY_WAGE` | `Running Piece Rate vacancies` | `Only Piece Rate vacancies use this setting, so only they are counted.` |
@@ -5753,7 +5831,7 @@ Employee PF, Employer EPF, EPS, EDLI, Admin Charges (with the PF wage ceiling), 
 Gratuity (decision U3), plus any row a Super Admin adds (step 1f saves one line per row, §6.1). A category or row that is Inactive on the date counts as 0; no version in force on the
 date is an error, never a silent default. A designation's switch Off (§6.11) makes that category 0 too.
 
-### `PayrollSettingKey` (27 keys, §6.6)
+### `PayrollSettingKey` (28 keys since step 2c, §6.6)
 
 | Group | Key | Label | Type, unit | Value from 01-Jan-2026 (`V70`) |
 |---|---|---|---|---|
@@ -5782,6 +5860,7 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 | | `TRIAL_MAX_HOURS_OTHER` | Trial max hours (others) | NUMBER, hours | 4 |
 | Billing | `GST_PERCENT` | GST | NUMBER, % | 18 |
 | | `BILLING_DAY` | Billing day (on this day of each month (at 01:00) the system approves the attendance requests still pending from earlier months and releases last month's Salary pay if nobody did. A month can be fully closed from its billing day.) | NUMBER, of the month (whole, 2 to 7 since step 1i; it was 2 to 28) | 5 (`V81`, step 1h-4) |
+| | `MONTH_END_NET_ROUNDING` | Month-end net rounding (how each worker's month net is rounded at month end, as its own Round off line on the pay slip; changes only from the 1st). **New in step 2c** (`V98`, plan §18 AZ-4) | CHOICE `UP_TO_RUPEE` "Up to the rupee" / `PAISA` "Paisa" | Up to the rupee |
 
 `DEFAULT_BONUS_PERCENT` and `DEFAULT_EL_PERCENT` (group "Today's engine (until step 1f)") were deleted in step 1f
 (`V74` also deleted their rows); Bonus and EL come from each Pay Structure.

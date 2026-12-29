@@ -3,6 +3,8 @@ package in.anytimework.atwbackend.payroll.application;
 import in.anytimework.atwbackend.payroll.credit.application.PayrollCreditView;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
+import in.anytimework.atwbackend.payroll.monthend.domain.NetRounding;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -20,9 +22,13 @@ import java.util.UUID;
  * day of this month credited after this month's full close is on a later slip (plan §18 AJ-17, AL-9). Each line item
  * keeps its work date ({@code creditDate}) and shows its {@code payrollMonth}.</p>
  *
- * <p>Every money figure except {@link #lineItems} and {@link #corrections} is a month total, rounded up to the paisa
- * ({@code CEILING}, spec §9.1 "rounded once at month end, per worker, upward"), each on its own, so the totals may
- * differ from the sum of the rounded lists by a paisa or two.</p>
+ * <p><b>Rounding</b> (rule P, step 2c, plan §18 AZ). Each company's month is rounded on its own
+ * ({@code companies}): each earnings row half-up to the paisa (the leftover paisa on Balance of Pay Rate), each
+ * statutory row by its own rule, each deduction to the paisa, and the net by the "Month-end net rounding" setting as
+ * its own Round off line. The slip adds up the companies' rounded figures, so its lists add up to its totals. Those
+ * figures are frozen at "Close fully" ({@code FINAL}) and worked out live before ({@code PROVISIONAL}). A month fully
+ * closed before step 2c ({@code CLOSED_BEFORE_ROUNDING}) keeps the interim rule: every figure rounded up to the paisa
+ * on its own (plan §18 AI-18), no round off. {@link #lineItems} and {@link #corrections} keep 6 decimals.</p>
  *
  * <p><b>Corrections</b> (plan §18 AS-23, step 2a-2). A correction credit paid in this month is a credit like any other,
  * so the month totals and the lists above include it (its amounts are signed). The {@link #corrections} block then
@@ -56,7 +62,15 @@ import java.util.UUID;
  *                         Rounded like a negative net (toward zero, spec §9.1), then shown positive
  * @param corrections      this month's correction credits, one per credit, by work date (then when posted), unrounded
  *                         (6 decimals); an empty list when none
- * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals)
+ * @param lineItems        the payable credits themselves, oldest work date first, unrounded (6 decimals); after
+ *                         "Close fully", a company's ROUNDING credit too
+ * @param figuresStatus    PROVISIONAL while any company's month isn't fully closed; else CLOSED_BEFORE_ROUNDING when
+ *                         any was fully closed before step 2c; else FINAL. PROVISIONAL for a slip with no credit
+ * @param netBeforeRounding gross − worker statutory − to funds − deductions, before the net's rounding; {@code null}
+ *                         when every company's month was fully closed before step 2c
+ * @param roundOff         {@code totalNet} − {@code netBeforeRounding}; {@code null} like it
+ * @param companies        each company's own rounded month, by company; empty when every company's month was fully
+ *                         closed before step 2c
  */
 public record PayslipView(
         UUID workerId,
@@ -77,8 +91,22 @@ public record PayslipView(
         BigDecimal totalReleasedNet,
         BigDecimal toRecover,
         List<Correction> corrections,
-        List<PayrollCreditView> lineItems
+        List<PayrollCreditView> lineItems,
+        MonthFiguresStatus figuresStatus,
+        BigDecimal netBeforeRounding,
+        BigDecimal roundOff,
+        List<CompanyFigures> companies
 ) {
+
+    /**
+     * One company's rounded month on the slip (step 2c).
+     *
+     * @param netRounding how the net was rounded (the setting); {@code null} for a month closed before step 2c
+     */
+    public record CompanyFigures(UUID companyId, String companyName, MonthFiguresStatus figuresStatus,
+                                 NetRounding netRounding, BigDecimal gross, BigDecimal netBeforeRounding,
+                                 BigDecimal roundOff, BigDecimal net) {
+    }
 
     /**
      * One worker deduction's month total.

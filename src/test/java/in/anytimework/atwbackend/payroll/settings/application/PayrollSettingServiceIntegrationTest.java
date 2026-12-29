@@ -118,7 +118,7 @@ class PayrollSettingServiceIntegrationTest {
         List<PayrollSettingView> list = service.list(null);
 
         assertThat(list).extracting(PayrollSettingView::key).containsExactly(PayrollSettingKey.values());
-        assertThat(list).hasSize(27).allSatisfy(v -> {
+        assertThat(list).hasSize(28).allSatisfy(v -> {
             assertThat(v.current()).as(v.key() + " has a value today").isNotNull();
             assertThat(v.current().effectiveFrom()).isEqualTo(LocalDate.of(2026, 1, 1));
             assertThat(v.upcoming()).isEmpty();
@@ -138,6 +138,12 @@ class PayrollSettingServiceIntegrationTest {
                 .extracting(PayrollSettingRowView::displayValue, PayrollSettingRowView::reason)
                 .containsExactly("Calendar (28–31)", "Starting value (plan §4.4)");
         assertThat(views.get(PayrollSettingKey.NIGHT_SHIFT_WINDOW).current().displayValue()).isEqualTo("22:00–06:00");
+        assertThat(views.get(PayrollSettingKey.MONTH_END_NET_ROUNDING).current()) // V98, step 2c
+                .extracting(PayrollSettingRowView::value, PayrollSettingRowView::displayValue,
+                        PayrollSettingRowView::reason)
+                .containsExactly("UP_TO_RUPEE", "Up to the rupee", "Starting value (plan §18 AZ-4)");
+        assertThat(views.get(PayrollSettingKey.MONTH_END_NET_ROUNDING).choices()).hasSize(2);
+        assertThat(views.get(PayrollSettingKey.MONTH_END_NET_ROUNDING).key().firstOfMonthOnly()).isTrue();
         assertThat(views.get(PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT).current().displayValue()).isEqualTo("50% of gross");
         assertThat(views.get(PayrollSettingKey.CANCELLATION_WINDOWS).current().displayValue())
                 .isEqualTo("No applicant or more than 24 h: 0% · within 24 h: 25% · within 12 h: 50% · within 3 h: 100%");

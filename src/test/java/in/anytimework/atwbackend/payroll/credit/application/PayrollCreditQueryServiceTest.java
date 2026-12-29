@@ -23,6 +23,7 @@ import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureType;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRateReader.RateDetail;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
+import in.anytimework.atwbackend.payroll.statutory.domain.StatutoryRounding;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
@@ -183,11 +184,13 @@ class PayrollCreditQueryServiceTest {
         UUID esic = UUID.randomUUID();
         when(statutoryRates.details(anyCollection())).thenReturn(Map.of(
                 employeePfRate, new RateDetail(employeePfRate, employeePf, epf, "EPF", "EPF", "Employee PF",
-                        PaidBy.WORKER, "ECR: employee share", new BigDecimal("12.0000"), new BigDecimal("15000.00")),
+                        PaidBy.WORKER, "ECR: employee share", new BigDecimal("12.0000"), new BigDecimal("15000.00"),
+                        StatutoryRounding.NONE),
                 employerEpfRate, new RateDetail(employerEpfRate, employerEpf, epf, "EPF", "EPF", "Employer EPF",
-                        PaidBy.COMPANY, "ECR: employer EPF", new BigDecimal("3.6700"), null),
+                        PaidBy.COMPANY, "ECR: employer EPF", new BigDecimal("3.6700"), null, StatutoryRounding.NONE),
                 employeeEsicRate, new RateDetail(employeeEsicRate, employeeEsic, esic, "ESIC", "ESIC",
-                        "Employee ESIC", PaidBy.WORKER, "ESIC file: IP share", new BigDecimal("0.7500"), null)));
+                        "Employee ESIC", PaidBy.WORKER, "ESIC file: IP share", new BigDecimal("0.7500"), null,
+                        StatutoryRounding.NONE)));
         DeductionAmount canteen = new DeductionAmount(UUID.randomUUID(), UUID.randomUUID(), "Food",
                 new BigDecimal("50"), true, "Daily canteen charge");
         when(deductionBreakdown.resolveForCredit(id)).thenReturn(List.of(canteen));
