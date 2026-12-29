@@ -420,12 +420,15 @@ class PayrollCorrectionReportsIntegrationTest {
 
         BigDecimal recoverable = usual.dayFix().net().add(usual.overtimeFix().net());
         assertThat(slip.toRecover()).isEqualByComparingTo(monthFigure(recoverable).negate()).isPositive();
-        assertThat(slip.totalGross()).isEqualByComparingTo(monthFigure(sum(paid, CreditRow::gross)));
-        assertThat(slip.totalWorkerStatutory()).isEqualByComparingTo(monthFigure(sum(paid, CreditRow::workerStatutory)));
-        assertThat(slip.totalCompanyStatutory())
-                .isEqualByComparingTo(monthFigure(sum(paid, CreditRow::companyStatutory)));
-        assertThat(slip.totalNet()).isEqualByComparingTo(monthFigure(sum(paid, CreditRow::net)));
-        assertThat(slip.totalReleasedNet()).isEqualByComparingTo(monthFigure(sum(paid, CreditRow::net)));
+        // Rule P (step 2c) on every credit of the month, the corrections included.
+        RulePFigures figures = figures(usual.assignment(), OCT_1);
+        assertThat(figures.exactNet()).isEqualByComparingTo(sum(paid, CreditRow::net));
+        assertThat(slip.totalGross()).isEqualByComparingTo(figures.gross());
+        assertThat(slip.totalWorkerStatutory()).isEqualByComparingTo(figures.workerStatutory());
+        assertThat(slip.totalCompanyStatutory()).isEqualByComparingTo(figures.companyStatutory());
+        assertThat(slip.totalNet()).isEqualByComparingTo(figures.net());
+        assertThat(slip.totalReleasedNet()).as("the money credited, before the round off (AZ-13)")
+                .isEqualByComparingTo(monthFigure(sum(paid, CreditRow::net)));
         assertThat(slip.totalPendingNet()).isEqualByComparingTo(ZERO);
         assertThat(slip.lineItems()).extracting(PayrollCreditView::id)
                 .containsExactlyInAnyOrderElementsOf(paid.stream().map(CreditRow::id).toList());
@@ -459,15 +462,18 @@ class PayrollCorrectionReportsIntegrationTest {
             assertThat(line.toRecover()).isTrue();
         });
         assertThat(november.toRecover()).isEqualByComparingTo(monthFigure(fix.net()).negate());
-        assertThat(november.totalGross()).isEqualByComparingTo(monthFigure(fix.gross()));
-        assertThat(november.totalNet()).isEqualByComparingTo(monthFigure(fix.net())).isNegative();
+        RulePFigures novemberFigures = figures(a, NOV_1);
+        assertThat(novemberFigures.exactNet()).isEqualByComparingTo(fix.net());
+        assertThat(november.totalGross()).isEqualByComparingTo(novemberFigures.gross());
+        assertThat(november.totalNet()).as("a negative net moves toward zero").isEqualByComparingTo(novemberFigures.net())
+                .isNegative();
         assertThat(november.lineItems()).extracting(PayrollCreditView::id).containsExactly(fix.id());
 
         PayslipView october = reports.payslip(a.workerId(), OCTOBER);
 
         assertThat(october.corrections()).isEmpty();
         assertThat(october.toRecover()).isEqualByComparingTo(ZERO);
-        assertThat(october.totalNet()).isEqualByComparingTo(monthFigure(day.only().net()));
+        assertThat(october.totalNet()).isEqualByComparingTo(figures(a, OCT_1).net());
     }
 
     // ============================================================================================ salary sheet
@@ -486,9 +492,11 @@ class PayrollCorrectionReportsIntegrationTest {
         SalarySheetRowView row = sheetRow(company, OCTOBER, a.workerId());
         assertThat(row.creditDaysCount()).as("6 Oct and its correction net to nothing").isEqualTo(1);
         List<CreditRow> paid = fx.credits(a.applicationId());
-        assertThat(row.totalGross()).as("the money includes the correction")
-                .isEqualByComparingTo(monthFigure(sum(paid, CreditRow::gross)));
-        assertThat(row.totalNet()).isEqualByComparingTo(monthFigure(sum(paid, CreditRow::net)));
+        RulePFigures figures = figures(a, OCT_1);
+        assertThat(figures.exactNet()).as("the money includes the correction")
+                .isEqualByComparingTo(sum(paid, CreditRow::net));
+        assertThat(row.totalGross()).isEqualByComparingTo(figures.gross());
+        assertThat(row.totalNet()).isEqualByComparingTo(figures.net());
     }
 
     /**
@@ -513,8 +521,10 @@ class PayrollCorrectionReportsIntegrationTest {
                 .isEqualTo(2);
         SalarySheetRowView november = sheetRow(company, NOVEMBER, a.workerId());
         assertThat(november.creditDaysCount()).as("November shows the money only").isZero();
-        assertThat(november.totalGross()).isEqualByComparingTo(monthFigure(sum(fixes, CreditRow::gross)));
-        assertThat(november.totalNet()).isEqualByComparingTo(monthFigure(sum(fixes, CreditRow::net)));
+        RulePFigures figures = figures(a, NOV_1);
+        assertThat(figures.exactNet()).isEqualByComparingTo(sum(fixes, CreditRow::net));
+        assertThat(november.totalGross()).isEqualByComparingTo(figures.gross());
+        assertThat(november.totalNet()).isEqualByComparingTo(figures.net());
     }
 
     /**
@@ -668,18 +678,30 @@ class PayrollCorrectionReportsIntegrationTest {
      * and their rate rows: per category, report field and payer, wages = the bases and amount = the amounts, each
      * rounded as a month's figure.
      */
+    /**
+     * The ECR / ESIC fields a month holding only this credit shows (plan §18 AZ-14): each field's wages are its bases
+     * half-up to the paisa, and its amount adds up the field's statutory rows, each half-up to the paisa (V98 set every
+     * rate row's rule to NONE).
+     */
     private List<EcrEsicRowView.Field> reportFieldsOf(UUID creditId) {
-        return jdbc.query("SELECT cat.code, r.report_field, s.paid_by, SUM(s.base_amount) AS wages, "
-                        + "SUM(s.amount) AS amount FROM payroll_credit_statutory s "
+        return jdbc.query("SELECT code, report_field, paid_by, ROUND(SUM(wages), 2) AS wages, SUM(amount) AS amount "
+                        + "FROM (SELECT cat.code, r.report_field, s.paid_by, SUM(s.base_amount) AS wages, "
+                        + "ROUND(SUM(s.amount), 2) AS amount FROM payroll_credit_statutory s "
                         + "JOIN statutory_component_rate r ON r.id = s.statutory_component_rate_id "
                         + "JOIN statutory_category_version v ON v.id = r.statutory_category_version_id "
                         + "JOIN statutory_category cat ON cat.id = v.statutory_category_id "
                         + "WHERE s.payroll_credit_id = ? AND cat.code IN ('EPF', 'ESIC') "
-                        + "GROUP BY cat.code, r.report_field, s.paid_by",
+                        + "GROUP BY cat.code, r.report_field, s.paid_by, s.statutory_component_id) AS row_sums "
+                        + "GROUP BY code, report_field, paid_by",
                 (rs, rowNum) -> new EcrEsicRowView.Field(rs.getString("report_field"), rs.getString("code"),
-                        PaidBy.valueOf(rs.getString("paid_by")), monthFigure(rs.getBigDecimal("wages")),
-                        monthFigure(rs.getBigDecimal("amount"))),
+                        PaidBy.valueOf(rs.getString("paid_by")), rs.getBigDecimal("wages"),
+                        rs.getBigDecimal("amount")),
                 creditId);
+    }
+
+    /** Rule P's figures of the assignment's worker at its company in a payroll month (its 1st). */
+    private RulePFigures figures(Assignment a, LocalDate payrollMonth) {
+        return RulePFigures.of(jdbc, a.workerId(), a.companyId(), payrollMonth);
     }
 
     /** The rows of a corrections list page that belong to these headers, in the page's order. */

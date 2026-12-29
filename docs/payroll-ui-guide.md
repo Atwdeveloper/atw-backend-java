@@ -612,8 +612,10 @@ second helper.
   lines);
 - compute a statutory "(max ₹…)" from a ceiling and a rate;
 - compare pay with a minimum wage or a gross pay cap;
-- "fix" report totals. Every month figure is rounded up to the paisa on its own, so a total may differ from the
-  sum of its rows by a paisa. That is correct.
+- "fix" report totals. Since step 2c the rows add up to the gross and the net is net before rounding plus the round
+  off; the Pending / Released parts (and every figure of a month fully closed before step 2c) are rounded up to the
+  paisa on their own, so they may differ from the net by a paisa, or by the round off before "Close fully". That is
+  correct.
 
 **When sending money,** send what the admin typed as a number. Don't round it. The server checks the decimals and
 answers with an exact text (for example `{name} can have at most 4 decimals.`).
@@ -1950,16 +1952,16 @@ Each text as sent: a field error under its input, one without a field in the red
      `payComponentId` or `kind`; two assignments adjusting the same month share one row. Their `section` is
      `PAY_RATE_BREAKUP` (`goesTo` `WALLET`), but show them as sent, after the last section's rows and just above
      "Gross earnings", not inside that group **(recommendation)**.
-     The amount is signed, either way (3.2), and rounded like every month figure: Example 4 (₹20,000, a 31-day month,
-     2 unpaid absences, Fixed 26) shows −₹248.13 here, while its credit shows −₹248.14 (S5: 2 decimals of
-     −248.138958). Both are right; never "fix" either. `totalGross` and every total already include these rows.
+     The amount is signed, either way (3.2), and rounded half-up to the paisa (rule P, step 2c): Example 4 (₹20,000,
+     a 31-day month, 2 unpaid absences, Fixed 26) shows −₹248.14 here, as its credit does (S5: 2 decimals of
+     −248.138958; −₹248.13 before step 2c). `totalGross` and every total already include these rows.
 3. **"Deductions"** (`.minihead`): `deductions[]` (`payslipName`, `reason` as `.formula`, `amount` shown as a
    negative), then `workerStatutory[]` (`name`, `amount` as a negative). Then "Total deductions" =
    `totalDeductions`, "Total worker statutory" = `totalWorkerStatutory`, "Into the Bonus and EL funds" =
    `totalToFunds` (only when it isn't 0), and **"Net to wallet"** = `totalNet` (`tr.total`). Under it, two small
    rows (step 1i): "of which Pending" = `totalPendingNet` (Salary pay waiting for its month's release) and "of which
    Released" = `totalReleasedNet`. Each is its own month figure rounded up to the paisa, so together they can differ
-   from `totalNet` by a paisa: show them as sent. "Released" moves no money yet (the wallet comes later). When
+   from `totalNet` by a paisa, and until "Close fully" by the round off too (step 2c, P10): show them as sent. "Released" moves no money yet (the wallet comes later). When
    `toRecover` isn't `0.00`, a third small row in red: "To recover" = `toRecover` (sent as a positive amount; show
    it without a minus sign), with the note "Pay already released that is owed back. It is already counted in
    Released; no money moves until the wallet exists." **(recommendation for the note)**. **New in step 2a-2.** Since
@@ -2379,6 +2381,61 @@ change and delete (contract [`docs/payroll-api.md`](payroll-api.md) §6.16; plan
 - Compute Festival Pay amounts on the screen: payroll works them out per day (S5).
 - Let the admin set a multiplier "for a vacancy": the festival is the only place.
 - Offer festivals for a past date or edit a deleted one.
+
+---
+
+### P10. Month-end rounding on the reports and month close (no new mockup; new in step 2c)
+
+Plan §18 AZ; contract `docs/payroll-api.md` §3, §6.4, §6.5. Built and tested 30 Dec 2026 (V98).
+
+**What the admin sees, in plain words.** Each worker's month at each company is rounded once. The earnings rows are
+each rounded to the paisa, and one row (Balance of Pay Rate, else Basic) takes the leftover paisa so they add up to the
+gross. The net goes up to the next rupee, and the difference is its own line, "Round off". ATW pays that difference.
+Until the month is fully closed the figures are "Provisional" (worked out live); "Close fully" freezes them.
+
+*Example:* Basic 1,250.00, HRA 625.00, Conveyance 458.37, Bonus 104.13, EL 62.50 → Gross 2,500.00; Employee PF 150.00,
+Employee ESIC 9.38; **Net before rounding 2,340.62, Round off +0.38, Net to wallet 2,341.00**.
+
+#### Pay slip and salary sheet
+
+- Under the deductions block: "Net before rounding" = `netBeforeRounding`, "Round off" = `roundOff` (with its sign),
+  then "Net to wallet" = `totalNet` (`tr.total`). Leave both rows out only when the fields are absent (on a pay slip
+  that happens only when every company's month closed before step 2c; a slip mixing such a company with a `FINAL`
+  one is badged "Closed before rounding" yet still sends them). Never decide it from `figuresStatus`.
+- A badge by the title: "Provisional" while `figuresStatus` is `PROVISIONAL`, nothing (or "Final") when `FINAL`,
+  "Closed before rounding" when `CLOSED_BEFORE_ROUNDING` **(recommendation)**.
+- The pay slip covers every company: when `companies[]` has two or more entries, show a small "By company" table:
+  company, gross, net before rounding, round off, net, badge. The slip's totals are their sums.
+- "of which Pending" and "of which Released" are the money credited. Until "Close fully" they leave out the round off,
+  so they don't add up to the net: show them as sent, with no warning.
+
+#### ECR / ESIC file
+
+- A "Provisional" badge per row while `figuresStatus` is `PROVISIONAL`. The amounts add up the salary sheet's
+  rounded statutory rows; the wages are rounded half-up to the paisa.
+
+#### Month close
+
+- "Close fully" does more now (same button, same rules): it freezes every worker's figures and posts the rounding
+  credits. Its confirm text: "Close fully freezes this month's pay slips, salary sheet and ECR file and pays each
+  worker's round off. It can't be undone." **(recommendation)**.
+- After it, and on a `FINAL` month, show the `rounding` summary: "42 workers' months frozen · round off ₹21.37 · 41
+  rounding credits (₹21.368125), paid by ATW". A month fully closed before step 2c shows no summary.
+
+#### Credits and earning calendar
+
+- A `ROUNDING` credit ("Rounding") is dated the month's last day, `RELEASED`, with no lines; it can be negative (a
+  few thousandths) and then counts as "to recover". In the calendar it sits after the day's other rows.
+
+#### Payroll Settings
+
+- "Month-end net rounding" (Billing group): Up to the rupee (default) or Paisa, from a 1st only. Its change notice
+  reaches every running vacancy, like Billing day.
+
+#### Do not
+
+- Recompute the round off, the net or the rows on the screen: show the server's figures.
+- Show a Round off line for a month fully closed before step 2c.
 
 ---
 

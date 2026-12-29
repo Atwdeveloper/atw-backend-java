@@ -12,6 +12,9 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.W
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthEndRounder;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
+import in.anytimework.atwbackend.payroll.monthend.domain.PayrollWorkerMonthRepository;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -97,6 +100,14 @@ class PayrollMonthCloseServiceTest {
     private final CompanyLookupService companyLookup = mock(CompanyLookupService.class);
     private final AdminActorLookupService adminActors = mock(AdminActorLookupService.class);
     private final PayrollSettingLookup settings = mock(PayrollSettingLookup.class);
+    private final MonthEndRounder rounder = mock(MonthEndRounder.class);
+    private final PayrollWorkerMonthRepository workerMonths = mock(PayrollWorkerMonthRepository.class);
+
+    {
+        // A month with no payable credit: nothing frozen, nothing posted (tests that check the freeze stub it).
+        when(rounder.freeze(any(), any())).thenReturn(new MonthEndRounder.Result(0, 0, new BigDecimal("0.00"),
+                new BigDecimal("0.000000")));
+    }
 
     private final UUID companyId = UUID.randomUUID();
     private final UUID adminId = UUID.randomUUID();
@@ -104,7 +115,7 @@ class PayrollMonthCloseServiceTest {
     /** The service with "now" at {@code at} (IST, as the application's clock). */
     private PayrollMonthCloseService serviceAt(Instant at) {
         return new PayrollMonthCloseService(monthCloses, payrollCredits, releaser, companyLookup, adminActors,
-                settings, Clock.fixed(at, IST));
+                settings, rounder, workerMonths, Clock.fixed(at, IST));
     }
 
     private void stubCompanyExists() {
@@ -331,6 +342,7 @@ class PayrollMonthCloseServiceTest {
         assertThat(close.getFullyClosedByAdminId()).as("and its actor").isEqualTo(adminId);
         verifyNoInteractions(settings);
         verify(monthCloses, never()).save(any());
+        verify(rounder, never()).freeze(any(), any());
     }
 
     @Test
@@ -403,12 +415,14 @@ class PayrollMonthCloseServiceTest {
                 .isInstanceOf(BusinessRuleException.class).hasMessage(NOT_RELEASED);
         assertThat(close.getState()).isEqualTo(PayrollMonthCloseState.OPEN);
         verify(monthCloses, never()).save(any());
+        verify(rounder, never()).freeze(any(), any());
         verifyNoInteractions(releaser);
     }
 
     /**
      * From billing day 00:00 IST a released month closes fully, by the admin: under the month's lock (taken before
-     * the row is read and locked), touching no credit.
+     * the row is read and locked), releasing no credit; the month's figures are frozen and its ROUNDING credits posted
+     * first (step 2c), in the same transaction.
      */
     @Test
     void closeFully_ofAReleasedMonth_fromItsBillingDay_marksItFullyClosed_byTheAdmin_touchingNoCredit() {
@@ -416,8 +430,24 @@ class PayrollMonthCloseServiceTest {
         stubBillingDay(5);
         PayrollMonthClose close = existing(PayrollMonthCloseState.EARNINGS_CLOSED, null);
         when(adminActors.findNames(Set.of(adminId))).thenReturn(Map.of(adminId, "Asha Verma"));
+        when(rounder.freeze(close, JAN_5_MIDNIGHT)).thenReturn(new MonthEndRounder.Result(2, 1,
+                new BigDecimal("0.62"), new BigDecimal("0.617777")));
+        PayrollWorkerMonthRepository.RoundingSummary summary = mock(PayrollWorkerMonthRepository.RoundingSummary.class);
+        when(summary.getWorkers()).thenReturn(2L);
+        when(summary.getRoundOff()).thenReturn(new BigDecimal("0.62"));
+        when(summary.getRoundingCredits()).thenReturn(new BigDecimal("0.617777"));
+        when(summary.getCreditsPosted()).thenReturn(1L);
+        when(workerMonths.summarize(close.getId())).thenReturn(summary);
 
         PayrollMonthCloseView view = serviceAt(JAN_5_MIDNIGHT).closeFully(companyId, DECEMBER, adminId);
+
+        assertThat(view.figuresStatus()).isEqualTo(MonthFiguresStatus.FINAL);
+        assertThat(view.rounding()).isEqualTo(new PayrollMonthCloseView.Rounding(2, new BigDecimal("0.62"), 1,
+                new BigDecimal("0.617777")));
+        assertThat(close.getFiguresFrozenAt()).isEqualTo(JAN_5_MIDNIGHT);
+        InOrder freezeFirst = inOrder(rounder, monthCloses);
+        freezeFirst.verify(rounder).freeze(close, JAN_5_MIDNIGHT);
+        freezeFirst.verify(monthCloses).save(close);
 
         assertThat(view.state()).isEqualTo(PayrollMonthCloseState.FULLY_CLOSED);
         assertThat(view.changed()).isTrue();

@@ -956,6 +956,8 @@ public final class CreditTestFixture {
                 jdbc.update("DELETE FROM payroll_credit_statutory WHERE payroll_credit_id IN " + credits, workerId);
                 jdbc.update("DELETE FROM payroll_credit_deduction WHERE payroll_credit_id IN " + credits, workerId);
                 jdbc.update("DELETE FROM payroll_anomaly WHERE worker_id = ?", workerId);
+                // Frozen months (step 2c, V98; their rows go with them) point at the credits and the close rows.
+                jdbc.update("DELETE FROM payroll_worker_month WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ? AND credit_type = 'CORRECTION'", workerId);
                 jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
@@ -966,6 +968,7 @@ public final class CreditTestFixture {
                         + "(SELECT id FROM vacancy_application WHERE vacancy_id = ?)", vacancyId);
             }
             for (UUID companyId : companyIds) {
+                jdbc.update("DELETE FROM payroll_worker_month WHERE company_id = ?", companyId);
                 jdbc.update("DELETE FROM payroll_month_close WHERE company_id = ?", companyId);
             }
             for (UUID vacancyId : vacancyIds) {

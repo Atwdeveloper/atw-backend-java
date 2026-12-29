@@ -43,6 +43,34 @@ public interface PayrollCreditDeductionRepository extends JpaRepository<PayrollC
     List<DeductionTaken> sumTakenByDeduction(@Param("deductionIds") Collection<UUID> deductionIds);
 
     /** One deduction's total so far ({@link #sumTakenByDeduction}). */
+    /**
+     * What each worker deduction took from a company's payable credits (PENDING and RELEASED) of one payroll month (the
+     * 1st of the month), summed by the database per (worker, deduction), with the first work date it was taken on: the
+     * deduction rows of month-end rounding (step 2c, plan §18 AZ-10). Found through
+     * {@code idx_payroll_credit_payroll_month_company}.
+     */
+    @Query("select c.workerId as workerId, l.workerDeductionId as deductionId, sum(l.amount) as amount, "
+            + "min(c.creditDate) as firstCreditDate "
+            + "from PayrollCreditDeduction l, PayrollCredit c where l.payrollCreditId = c.id "
+            + "and c.companyId = :companyId and c.payrollMonth = :payrollMonth "
+            + "and c.status in (in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.PENDING, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus.RELEASED) "
+            + "group by c.workerId, l.workerDeductionId")
+    List<WorkerDeductionTotal> sumPayableByWorkerAndDeduction(@Param("companyId") UUID companyId,
+                                                              @Param("payrollMonth") LocalDate payrollMonth);
+
+    /** One worker deduction's month total ({@link #sumPayableByWorkerAndDeduction}). */
+    interface WorkerDeductionTotal {
+
+        UUID getWorkerId();
+
+        UUID getDeductionId();
+
+        BigDecimal getAmount();
+
+        LocalDate getFirstCreditDate();
+    }
+
     interface DeductionTaken {
 
         UUID getDeductionId();

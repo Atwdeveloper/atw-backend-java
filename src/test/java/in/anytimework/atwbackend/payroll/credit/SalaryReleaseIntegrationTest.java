@@ -14,6 +14,7 @@ import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.Company;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
@@ -234,17 +235,20 @@ class SalaryReleaseIntegrationTest {
         PayslipView slip = reports.payslip(salary.workerId(), OCTOBER);
         assertThat(slip.lineItems()).hasSize(3);
         assertThat(slip.totalPendingNet()).isEqualByComparingTo("0.00");
-        assertThat(slip.totalReleasedNet()).isEqualByComparingTo(slip.totalNet());
+        // Released is the money credited; the month's round off joins it at Close fully (plan §18 AZ-13).
+        assertThat(slip.totalReleasedNet()).isEqualByComparingTo(monthFigure(netOf(salary.workerId(), "RELEASED")));
         List<SalarySheetRowView> sheet = reports.salarySheet(company.id(), OCTOBER);
         assertThat(sheet).hasSize(2).allSatisfy(r -> {
             assertThat(r.pendingNet()).isEqualByComparingTo("0.00");
-            assertThat(r.releasedNet()).isEqualByComparingTo(r.totalNet());
+            assertThat(r.releasedNet()).isEqualByComparingTo(monthFigure(netOf(r.workerId(), "RELEASED")));
+            assertThat(r.totalNet()).isEqualByComparingTo(r.netBeforeRounding().add(r.roundOff()));
         });
     }
 
     /**
      * "Close fully" (brief §2.2): refused while the month isn't released (and creates no close row), refused before
-     * the month's billing day even once released, allowed from billing day 00:00 IST by the admin, touching no credit;
+     * the month's billing day even once released, allowed from billing day 00:00 IST by the admin, touching no day's
+     * credit (it freezes the month's figures and posts its ROUNDING credit, step 2c);
      * a day credited after that is paid in November, PENDING until November's release.
      */
     @Test
@@ -287,7 +291,19 @@ class SalaryReleaseIntegrationTest {
         Map<String, Object> row = closeRow(company.id());
         assertThat(row.get("state")).isEqualTo("FULLY_CLOSED");
         assertThat(row.get("fully_closed_by_admin_id")).isEqualTo(fx.adminId());
-        assertThat(versions(salary.applicationId())).as("no credit is touched").isEqualTo(releasedVersions);
+        assertThat(versions(salary.applicationId())).as("no day's credit is touched")
+                .containsAllEntriesOf(releasedVersions);
+        // Step 2c: Close fully freezes the month and posts its one ROUNDING credit (released, on the 31st), unless the
+        // month's credits already add up to the net.
+        List<CreditRow> rounding = fx.credits(salary.applicationId()).stream()
+                .filter(c -> "ROUNDING".equals(c.type())).toList();
+        assertThat(versions(salary.applicationId())).hasSize(releasedVersions.size() + rounding.size());
+        assertThat(rounding).hasSizeLessThanOrEqualTo(1).allSatisfy(c -> {
+            assertThat(c.date()).isEqualTo(OCT_31);
+            assertThat(c.status()).isEqualTo("RELEASED");
+            assertThat(c.releaseKind()).isEqualTo("MONTH_RELEASE");
+        });
+        assertThat(closed.figuresStatus()).isEqualTo(MonthFiguresStatus.FINAL);
 
         // Closing fully again is fine, whatever the day.
         PayrollMonthCloseView again = at(dayBefore, () -> monthCloses.closeFully(company.id(), OCTOBER, null));

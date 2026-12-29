@@ -54,7 +54,7 @@ class LateNoticeCandidateDays {
     private static final String QUERY = """
             SELECT DISTINCT c.vacancy_application_id, c.credit_date
             FROM payroll_credit c
-            WHERE c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
+            WHERE c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT', 'ROUNDING')
               AND c.status <> 'FORFEITED'
               AND c.credit_date >= :fromDate
               AND c.credit_date < :toDate

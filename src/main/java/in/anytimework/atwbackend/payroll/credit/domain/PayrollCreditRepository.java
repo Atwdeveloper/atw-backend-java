@@ -35,8 +35,8 @@ import java.util.UUID;
  * apart: a correction never is a day of its own, it only keeps or drops the day it corrects
  * ({@link #countSalarySheetDays}, AS-64).</p>
  *
- * <p><b>Month-end adjustments</b> (step 2b) are credits too, but a month line dated on the month's last employed day,
- * never a day of their own. So the day-level reads leave them out: a day's credit types ({@link #findCreditTypes}),
+ * <p><b>Month-end adjustments</b> (step 2b) and <b>roundings</b> (step 2c) are credits too, but month lines (dated on
+ * the month's last employed day, or the payroll month's last day), never a day of their own. So the day-level reads leave them out: a day's credit types ({@link #findCreditTypes}),
  * whether a day is credited ({@link #existsByVacancyApplicationIdAndCreditDate}), the credited days
  * ({@link #findCreditedDays}), a day's chain ({@link #findDayChain}) and the distinct-day count of
  * {@link #sumByWorker}; the salary sheet's day count only ever counts DAY and SALARY_DAY credits. Every read that moves
@@ -52,7 +52,8 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      */
     @Query("select c.creditType from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId "
             + "and c.creditDate = :creditDate "
-            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
+            + "and c.creditType not in (in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.ROUNDING)")
     List<CreditType> findCreditTypes(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                      @Param("creditDate") LocalDate creditDate);
 
@@ -66,7 +67,8 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      */
     @Query("select count(c) > 0 from PayrollCredit c where c.vacancyApplicationId = :vacancyApplicationId "
             + "and c.creditDate = :creditDate "
-            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
+            + "and c.creditType not in (in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.ROUNDING)")
     boolean existsByVacancyApplicationIdAndCreditDate(@Param("vacancyApplicationId") UUID vacancyApplicationId,
                                                       @Param("creditDate") LocalDate creditDate);
 
@@ -78,7 +80,8 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
     @Query("select distinct new in.anytimework.atwbackend.payroll.credit.domain.CreditedDay(c.vacancyApplicationId, "
             + "c.creditDate) from PayrollCredit c where c.vacancyApplicationId in :vacancyApplicationIds "
             + "and c.creditDate between :from and :to "
-            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT")
+            + "and c.creditType not in (in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.ROUNDING)")
     List<CreditedDay> findCreditedDays(@Param("vacancyApplicationIds") Collection<UUID> vacancyApplicationIds,
                                        @Param("from") LocalDate from, @Param("to") LocalDate to);
 
@@ -91,7 +94,8 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      * the day only changes it through the month's next adjustment (step 2b). Uses {@code idx_payroll_credit_app_date}.
      */
     @Query("select c from PayrollCredit c where c.vacancyApplicationId = :assignmentId and c.creditDate = :date "
-            + "and c.creditType <> in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT "
+            + "and c.creditType not in (in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.ROUNDING) "
             + "order by c.createdAt asc, c.id asc")
     List<PayrollCredit> findDayChain(@Param("assignmentId") UUID assignmentId, @Param("date") LocalDate date);
 
@@ -167,6 +171,22 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             UUID workerId, LocalDate payrollMonth, Collection<PayrollCreditStatus> statuses);
 
     /**
+     * Each worker's latest payable credit (PENDING or RELEASED; a ROUNDING credit never counts) paid in one company's
+     * payroll month (the 1st of the month): latest work date, then the latest made, then the largest id. A worker's
+     * ROUNDING credit is posted on it (step 2c, plan §18 AZ-11). One row per worker, found through
+     * {@code idx_payroll_credit_payroll_month_company}.
+     */
+    @Query(value = """
+            SELECT DISTINCT ON (c.worker_id) c.id
+            FROM payroll_credit c
+            WHERE c.company_id = :companyId AND c.payroll_month = :payrollMonth
+              AND c.status IN ('PENDING', 'RELEASED') AND c.credit_type <> 'ROUNDING'
+            ORDER BY c.worker_id, c.credit_date DESC, c.created_at DESC, c.id DESC
+            """, nativeQuery = true)
+    List<UUID> findLatestPayableCreditIdPerWorker(@Param("companyId") UUID companyId,
+                                                  @Param("payrollMonth") LocalDate payrollMonth);
+
+    /**
      * The Pay Structure versions a company's credits of one payroll month in these statuses used (the salary sheet
      * names each component as the newest of them has it).
      */
@@ -183,8 +203,10 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
      * in every sum, but their date is never counted as a day ({@link WorkerTotals#getCreditDays()}). Uses
      * {@code idx_payroll_credit_payroll_month_company}.
      */
-    @Query("select c.workerId as workerId, count(distinct case when c.creditType <> "
-            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT then c.creditDate end) "
+    @Query("select c.workerId as workerId, count(distinct case when c.creditType not in ("
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.MONTH_END_ADJUSTMENT, "
+            + "in.anytimework.atwbackend.payroll.credit.domain.CreditType.ROUNDING) "
+            + "then c.creditDate end) "
             + "as creditDays, sum(c.grossAmount) as gross, "
             + "sum(c.fundTotal) as fundTotal, sum(c.workerStatutoryTotal) as workerStatutory, "
             + "sum(c.companyStatutoryTotal) as companyStatutory, sum(c.totalDeductionsApplied) as deductions, "
@@ -502,7 +524,7 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             FROM payroll_credit c
             WHERE c.payroll_month >= CAST(date_trunc('month', CAST(:from AS timestamp)) AS date)
               AND c.credit_date BETWEEN :from AND :to
-              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
+              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT', 'ROUNDING')
               AND c.status <> 'FORFEITED'
               AND EXISTS (SELECT 1 FROM payroll_credit_statutory s
                           WHERE s.payroll_credit_id = c.id AND s.line_kind = 'CALCULATED'
@@ -527,7 +549,7 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
             FROM payroll_credit c
             WHERE c.payroll_month >= CAST(date_trunc('month', CAST(:from AS timestamp)) AS date)
               AND c.credit_date BETWEEN :from AND :to
-              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT')
+              AND c.credit_type NOT IN ('CORRECTION', 'MONTH_END_ADJUSTMENT', 'ROUNDING')
               AND c.status <> 'FORFEITED'
               AND c.minimum_wage_rate_id IN (:rateIds)
             """, nativeQuery = true)

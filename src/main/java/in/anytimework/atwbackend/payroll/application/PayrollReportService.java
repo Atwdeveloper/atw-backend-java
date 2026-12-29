@@ -23,6 +23,9 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRep
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerRateTotal;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository.WorkerReportFieldTotal;
 import in.anytimework.atwbackend.payroll.engine.PayDestination;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresService;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
+import in.anytimework.atwbackend.payroll.monthend.application.WorkerMonthFigures;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PaySection;
@@ -74,9 +77,15 @@ import java.util.stream.Stream;
  * a fully closed month's outputs never change. The earning calendar stays by work date (it is day-wise and read next
  * to the attendance register by date) and shows each credit's payroll month.</p>
  *
- * <p><b>Rounding</b> (spec §9.1 "daily figures are kept to the paisa and rounded once at month end, per worker,
- * upward"): every month figure is rounded up to 2 decimals ({@link #roundUpAtMonthEnd}); day figures (the calendar rows,
- * the pay slip's line items and its Corrections block) keep their 6 decimals.</p>
+ * <p><b>Rounding</b> (rule P, step 2c, plan §18 AZ): the pay slip, salary sheet and ECR show each worker's month at
+ * each company rounded by {@link MonthFiguresService}: each earnings row half-up to the paisa (the leftover paisa on
+ * Balance of Pay Rate), each statutory row by its own rule, each deduction to the paisa, and the net by the "Month-end
+ * net rounding" setting with its own Round off line. Live while the company's month isn't fully closed
+ * ({@code PROVISIONAL}), frozen at "Close fully" ({@code FINAL}). A month fully closed before step 2c
+ * ({@code CLOSED_BEFORE_ROUNDING}) keeps the interim rule: every month figure rounded up to 2 decimals on its own
+ * ({@link #roundUpAtMonthEnd}). The Pending and Released parts are always the money credited so far, rounded the
+ * interim way (AZ-13). Day figures (the calendar rows, the pay slip's line items and its Corrections block) keep their
+ * 6 decimals.</p>
  *
  * <p><b>Corrections</b> (plan §18 AS-23, step 2a-2): a correction credit is a credit of the month it is paid in, with
  * signed amounts, so every money figure includes it. On top of that, the pay slip lists the month's corrections in
@@ -120,6 +129,14 @@ public class PayrollReportService {
     /** How the pay slip names the month a month-end adjustment row adjusts: "Jan 2027". */
     private static final DateTimeFormatter ADJUSTED_MONTH = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH);
 
+    /** The salary sheet's statutory rows: by category, the worker's before the company's, then by name. */
+    private static final Comparator<SalarySheetRowView.Statutory> SALARY_SHEET_STATUTORY_ORDER = Comparator
+            .comparing(SalarySheetRowView.Statutory::categoryCode, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(s -> s.paidBy() == PaidBy.WORKER ? 0 : 1)
+            .thenComparing(SalarySheetRowView.Statutory::name, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private static final BigDecimal ZERO_MONEY = new BigDecimal("0.00");
+
     /** Statutory rows on a report: by category, then by name. */
     private static final Comparator<StatutoryAmountView> STATUTORY_AMOUNT_ORDER = Comparator
             .comparing(StatutoryAmountView::categoryCode, Comparator.nullsLast(Comparator.naturalOrder()))
@@ -134,12 +151,13 @@ public class PayrollReportService {
     private final WorkerLookupService workerLookup;
     private final CompanyLookupService companyLookup;
     private final PayrollCorrectionRepository corrections;
+    private final MonthFiguresService monthFigures;
 
     public PayrollReportService(PayrollCreditRepository payrollCredits, PayrollCreditEarningRepository earningLines,
                                 PayrollCreditStatutoryRepository statutoryLines, PayComponentNameReader componentNames,
                                 StatutoryRateReader statutoryRates, DeductionBreakdownResolver deductionBreakdown,
                                 WorkerLookupService workerLookup, CompanyLookupService companyLookup,
-                                PayrollCorrectionRepository corrections) {
+                                PayrollCorrectionRepository corrections, MonthFiguresService monthFigures) {
         this.payrollCredits = payrollCredits;
         this.earningLines = earningLines;
         this.statutoryLines = statutoryLines;
@@ -149,6 +167,7 @@ public class PayrollReportService {
         this.workerLookup = workerLookup;
         this.companyLookup = companyLookup;
         this.corrections = corrections;
+        this.monthFigures = monthFigures;
     }
 
     // =================================================================================================================
@@ -197,31 +216,113 @@ public class PayrollReportService {
             }
         }
 
-        List<EarningAmountView> earnings = List.of();
-        List<StatutoryAmountView> workerRows = List.of();
-        List<StatutoryAmountView> companyRows = List.of();
-        List<PayslipView.Deduction> deductionRows = List.of();
-        List<PayslipView.Correction> correctionRows = List.of();
-        if (!creditIds.isEmpty()) {
-            Map<UUID, LocalDate> dateByCredit = credits.stream()
-                    .collect(Collectors.toMap(PayrollCredit::getId, PayrollCredit::getCreditDate));
-            earnings = payslipEarnings(credits, creditIds, dateByCredit);
-            Map<StatutoryKey, StatutoryTotal> statutory = payslipStatutory(creditIds, dateByCredit);
-            workerRows = statutoryAmounts(statutory, PaidBy.WORKER);
-            companyRows = statutoryAmounts(statutory, PaidBy.COMPANY);
-            deductionRows = deductionBreakdown.totalsForCredits(creditIds).stream()
-                    .map(d -> new PayslipView.Deduction(d.deductionId(), d.deductionTypeId(), d.payslipName(),
-                            d.reason(), roundUpAtMonthEnd(d.amount())))
-                    .toList();
-            correctionRows = payslipCorrections(credits);
-        }
         // "To recover" is rounded like the negative net it is (toward zero, spec §9.1), then shown as a positive amount.
-        return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth, earnings, workerRows,
-                companyRows, deductionRows, roundUpAtMonthEnd(gross), roundUpAtMonthEnd(workerStatutory),
-                roundUpAtMonthEnd(companyStatutory), roundUpAtMonthEnd(deductions), roundUpAtMonthEnd(toFunds),
-                roundUpAtMonthEnd(net), roundUpAtMonthEnd(pendingNet), roundUpAtMonthEnd(releasedNet),
-                roundUpAtMonthEnd(recoverableNet).negate(), correctionRows,
-                credits.stream().map(PayrollCreditView::from).toList());
+        BigDecimal pendingOut = roundUpAtMonthEnd(pendingNet);
+        BigDecimal releasedOut = roundUpAtMonthEnd(releasedNet);
+        BigDecimal toRecover = roundUpAtMonthEnd(recoverableNet).negate();
+        List<PayrollCreditView> lineItems = credits.stream().map(PayrollCreditView::from).toList();
+        if (creditIds.isEmpty()) {
+            return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth, List.of(), List.of(),
+                    List.of(), List.of(), ZERO_MONEY, ZERO_MONEY, ZERO_MONEY, ZERO_MONEY, ZERO_MONEY, ZERO_MONEY,
+                    pendingOut, releasedOut, toRecover, List.of(), lineItems, MonthFiguresStatus.PROVISIONAL,
+                    ZERO_MONEY, ZERO_MONEY, List.of());
+        }
+        Map<UUID, LocalDate> dateByCredit = credits.stream()
+                .collect(Collectors.toMap(PayrollCredit::getId, PayrollCredit::getCreditDate));
+        List<PayrollCreditEarning> earningRows = earningLines.findByPayrollCreditIdIn(creditIds);
+        List<PayrollCreditStatutory> statutoryRows = statutoryLines.findByPayrollCreditIdIn(creditIds);
+        PayComponentNameReader.Names names = componentNames.read(credits.stream()
+                .map(PayrollCredit::getPayStructureVersionId).distinct().toList());
+        Map<EarningKey, EarningTotal> earningTotals = payslipEarnings(earningRows, dateByCredit);
+        Map<StatutoryKey, StatutoryTotal> statutory = payslipStatutory(statutoryRows, dateByCredit);
+        List<DeductionBreakdownResolver.DeductionTotal> deductionTotals = deductionBreakdown.totalsForCredits(creditIds);
+        List<PayslipView.Correction> correctionRows = payslipCorrections(credits);
+
+        boolean allClosedBeforeRounding = credits.stream().map(PayrollCredit::getCompanyId).distinct()
+                .allMatch(companyId -> monthFigures.status(companyId, yearMonth)
+                        == MonthFiguresStatus.CLOSED_BEFORE_ROUNDING);
+        if (allClosedBeforeRounding) {
+            return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth,
+                    earningAmounts(earningTotals, names, ComponentName::payslipLabel, PayrollReportService::roundUpAtMonthEnd),
+                    statutoryAmounts(statutory, PaidBy.WORKER, PayrollReportService::roundUpAtMonthEnd),
+                    statutoryAmounts(statutory, PaidBy.COMPANY, PayrollReportService::roundUpAtMonthEnd),
+                    deductionTotals.stream().map(d -> new PayslipView.Deduction(d.deductionId(), d.deductionTypeId(),
+                            d.payslipName(), d.reason(), roundUpAtMonthEnd(d.amount()))).toList(),
+                    roundUpAtMonthEnd(gross), roundUpAtMonthEnd(workerStatutory), roundUpAtMonthEnd(companyStatutory),
+                    roundUpAtMonthEnd(deductions), roundUpAtMonthEnd(toFunds), roundUpAtMonthEnd(net), pendingOut,
+                    releasedOut, toRecover, correctionRows, lineItems, MonthFiguresStatus.CLOSED_BEFORE_ROUNDING, null,
+                    null, List.of());
+        }
+
+        // Rule P (step 2c): each company's month rounded on its own, then added up.
+        List<WorkerMonthFigures> perCompany = monthFigures.forWorker(workerId, yearMonth, credits, earningRows,
+                statutoryRows, deductionBreakdown.resolveForCredits(creditIds));
+        Map<EarningKey, BigDecimal> roundedEarnings = new HashMap<>();
+        Map<EarningKey, PaySection> sections = new HashMap<>();
+        Map<StatutoryKey, BigDecimal> roundedStatutory = new HashMap<>();
+        Map<UUID, BigDecimal> roundedDeductions = new HashMap<>();
+        BigDecimal totalGross = ZERO_MONEY;
+        BigDecimal totalWorker = ZERO_MONEY;
+        BigDecimal totalCompany = ZERO_MONEY;
+        BigDecimal totalDeductions = ZERO_MONEY;
+        BigDecimal totalFunds = ZERO_MONEY;
+        BigDecimal totalNet = ZERO_MONEY;
+        BigDecimal totalBeforeRounding = ZERO_MONEY;
+        BigDecimal totalRoundOff = ZERO_MONEY;
+        for (WorkerMonthFigures f : perCompany) {
+            for (WorkerMonthFigures.EarningRow e : f.earnings()) {
+                EarningKey key = e.monthEndAdjustment() ? EarningKey.ofAdjustment(e.workMonth(), e.goesTo())
+                        : EarningKey.ofComponent(e.payComponentId(), e.goesTo());
+                roundedEarnings.merge(key, e.amount(), BigDecimal::add);
+                sections.putIfAbsent(key, e.section());
+            }
+            for (WorkerMonthFigures.StatutoryRow r : f.statutory()) {
+                roundedStatutory.merge(new StatutoryKey(r.statutoryComponentId(), r.paidBy()), r.amount(),
+                        BigDecimal::add);
+            }
+            for (WorkerMonthFigures.DeductionRow d : f.deductions()) {
+                roundedDeductions.merge(d.deductionId(), d.amount(), BigDecimal::add);
+            }
+            totalGross = totalGross.add(f.gross());
+            totalWorker = totalWorker.add(f.workerStatutory());
+            totalCompany = totalCompany.add(f.companyStatutory());
+            totalDeductions = totalDeductions.add(f.deductionTotal());
+            totalFunds = totalFunds.add(f.toFunds());
+            totalNet = totalNet.add(f.net());
+            totalBeforeRounding = totalBeforeRounding.add(f.netBeforeRounding());
+            totalRoundOff = totalRoundOff.add(f.roundOff());
+        }
+        Map<EarningKey, EarningTotal> earningsRounded = new LinkedHashMap<>();
+        earningTotals.forEach((key, total) -> earningsRounded.put(key, new EarningTotal(total.section(),
+                roundedEarnings.getOrDefault(key, ZERO_MONEY))));
+        roundedEarnings.forEach((key, amount) -> earningsRounded.putIfAbsent(key, new EarningTotal(sections.get(key),
+                amount)));
+        Map<StatutoryKey, StatutoryTotal> statutoryRounded = new LinkedHashMap<>();
+        statutory.forEach((key, total) -> statutoryRounded.put(key, new StatutoryTotal(total.rate(), total.lastUsed(),
+                roundedStatutory.getOrDefault(key, ZERO_MONEY))));
+        roundedStatutory.forEach((key, amount) -> statutoryRounded.putIfAbsent(key, new StatutoryTotal(null, null,
+                amount)));
+        Map<UUID, String> companyNames = resolveCompanyNames(perCompany.stream().map(WorkerMonthFigures::companyId)
+                .toList());
+        List<PayslipView.CompanyFigures> companies = perCompany.stream()
+                .map(f -> {
+                    boolean legacy = f.status() == MonthFiguresStatus.CLOSED_BEFORE_ROUNDING;
+                    return new PayslipView.CompanyFigures(f.companyId(), companyNames.get(f.companyId()), f.status(),
+                            legacy ? null : f.netRounding(), f.gross(), legacy ? null : f.netBeforeRounding(),
+                            legacy ? null : f.roundOff(), f.net());
+                })
+                .toList();
+        return new PayslipView(workerId, worker.workerCode(), worker.fullName(), yearMonth,
+                earningAmounts(earningsRounded, names, ComponentName::payslipLabel, Function.identity()),
+                statutoryAmounts(statutoryRounded, PaidBy.WORKER, Function.identity()),
+                statutoryAmounts(statutoryRounded, PaidBy.COMPANY, Function.identity()),
+                deductionTotals.stream().map(d -> new PayslipView.Deduction(d.deductionId(), d.deductionTypeId(),
+                        d.payslipName(), d.reason(), roundedDeductions.getOrDefault(d.deductionId(),
+                                roundUpAtMonthEnd(d.amount())))).toList(),
+                totalGross, totalWorker, totalCompany, totalDeductions, totalFunds, totalNet, pendingOut, releasedOut,
+                toRecover, correctionRows, lineItems,
+                MonthFiguresStatus.combine(perCompany.stream().map(WorkerMonthFigures::status).toList()),
+                totalBeforeRounding, totalRoundOff, companies);
     }
 
     /**
@@ -290,19 +391,17 @@ public class PayrollReportService {
      *
      * @param dateByCredit each credit's date, by credit id
      */
-    private List<EarningAmountView> payslipEarnings(List<PayrollCredit> credits, List<UUID> creditIds,
-                                                    Map<UUID, LocalDate> dateByCredit) {
-        PayComponentNameReader.Names names = componentNames.read(credits.stream()
-                .map(PayrollCredit::getPayStructureVersionId).distinct().toList());
+    private static Map<EarningKey, EarningTotal> payslipEarnings(List<PayrollCreditEarning> lines,
+                                                                 Map<UUID, LocalDate> dateByCredit) {
         Map<EarningKey, EarningTotal> totals = new LinkedHashMap<>();
-        for (PayrollCreditEarning line : earningLines.findByPayrollCreditIdIn(creditIds)) {
+        for (PayrollCreditEarning line : lines) {
             EarningKey key = line.getLineKind() == EarningLineKind.MONTH_END_ADJUSTMENT
                     ? EarningKey.ofAdjustment(YearMonth.from(dateByCredit.get(line.getPayrollCreditId())),
                             line.getGoesTo())
                     : EarningKey.ofComponent(line.getPayComponentId(), line.getGoesTo());
             totals.merge(key, new EarningTotal(line.getSection(), line.getAmount()), EarningTotal::plus);
         }
-        return earningAmounts(totals, names, ComponentName::payslipLabel);
+        return totals;
     }
 
     /**
@@ -311,9 +410,8 @@ public class PayrollReportService {
      *
      * @param dateByCredit each credit's date, by credit id
      */
-    private Map<StatutoryKey, StatutoryTotal> payslipStatutory(List<UUID> creditIds,
+    private Map<StatutoryKey, StatutoryTotal> payslipStatutory(List<PayrollCreditStatutory> lines,
                                                                Map<UUID, LocalDate> dateByCredit) {
-        List<PayrollCreditStatutory> lines = statutoryLines.findByPayrollCreditIdIn(creditIds);
         Map<UUID, RateDetail> rates = statutoryRates.details(lines.stream()
                 .map(PayrollCreditStatutory::getStatutoryComponentRateId).distinct().toList());
         Map<StatutoryKey, StatutoryTotal> totals = new LinkedHashMap<>();
@@ -326,11 +424,13 @@ public class PayrollReportService {
         return totals;
     }
 
-    private static List<StatutoryAmountView> statutoryAmounts(Map<StatutoryKey, StatutoryTotal> totals, PaidBy paidBy) {
+    /** One payer's statutory rows, each amount passed through {@code rounding} (rounded up, or already rounded). */
+    private static List<StatutoryAmountView> statutoryAmounts(Map<StatutoryKey, StatutoryTotal> totals, PaidBy paidBy,
+                                                              Function<BigDecimal, BigDecimal> rounding) {
         return totals.entrySet().stream()
                 .filter(e -> e.getKey().paidBy() == paidBy)
                 .map(e -> new StatutoryAmountView(e.getKey().statutoryComponentId(), e.getValue().categoryCode(),
-                        e.getValue().name(), roundUpAtMonthEnd(e.getValue().amount())))
+                        e.getValue().name(), rounding.apply(e.getValue().amount())))
                 .sorted(STATUTORY_AMOUNT_ORDER)
                 .toList();
     }
@@ -409,6 +509,9 @@ public class PayrollReportService {
      * row, after the component rows, adding up every adjustment paid this month whatever month it adjusts (the pay slip
      * shows them per month). It never changes the days.</p>
      *
+     * <p>The money figures are rule P's ({@link MonthFiguresService}, step 2c): live while the month isn't fully closed,
+     * frozen once it is. A month fully closed before step 2c is shown as before (the four aggregate queries above).</p>
+     *
      * @throws ResourceNotFoundException when the company doesn't exist
      */
     public List<SalarySheetRowView> salarySheet(UUID companyId, YearMonth yearMonth) {
@@ -422,7 +525,41 @@ public class PayrollReportService {
         for (WorkerDays d : payrollCredits.countSalarySheetDays(companyId, payrollMonth)) {
             daysByWorker.put(d.getWorkerId(), d.getCreditDays());
         }
+        Map<UUID, WorkerSummary> workers = workerLookup.getAll(totals.stream().map(WorkerTotals::getWorkerId).toList());
+        MonthFiguresService.CompanyMonthFigures figures = monthFigures.forCompany(companyId, yearMonth);
+        List<WorkerTotals> asBefore = figures.status() == MonthFiguresStatus.CLOSED_BEFORE_ROUNDING ? totals
+                : totals.stream().filter(t -> !figures.byWorker().containsKey(t.getWorkerId())).toList();
+        PayComponentNameReader.Names names = componentNames.read(
+                payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE));
+        List<SalarySheetRowView> rows = new ArrayList<>(totals.size());
+        if (!asBefore.isEmpty()) {
+            rows.addAll(salarySheetRowsAsBefore(companyId, payrollMonth, asBefore, daysByWorker, workers, names));
+        }
+        if (figures.status() != MonthFiguresStatus.CLOSED_BEFORE_ROUNDING && !figures.byWorker().isEmpty()) {
+            Map<UUID, RateDetail> rates = statutoryRates.details(figures.byWorker().values().stream()
+                    .flatMap(f -> f.statutory().stream()).map(WorkerMonthFigures.StatutoryRow::rateId).distinct()
+                    .toList());
+            for (WorkerTotals t : totals) {
+                WorkerMonthFigures f = figures.byWorker().get(t.getWorkerId());
+                if (f != null) {
+                    rows.add(salarySheetRow(t, daysByWorker.get(t.getWorkerId()), workers.get(t.getWorkerId()), f,
+                            names, rates));
+                }
+            }
+        }
+        rows.sort(Comparator.comparing(SalarySheetRowView::workerCode, Comparator.nullsLast(Comparator.naturalOrder())));
+        return List.copyOf(rows);
+    }
 
+    /**
+     * The rows of workers shown as before step 2c (a month fully closed before it; or, defensively, a worker of a
+     * frozen month without frozen figures): the interim rule, each figure rounded up to the paisa on its own, summed by
+     * the database per worker and component, and per worker, statutory row, rate row and payer.
+     */
+    private List<SalarySheetRowView> salarySheetRowsAsBefore(UUID companyId, LocalDate payrollMonth,
+                                                             List<WorkerTotals> totals, Map<UUID, Long> daysByWorker,
+                                                             Map<UUID, WorkerSummary> workers,
+                                                             PayComponentNameReader.Names names) {
         Map<UUID, Map<EarningKey, EarningTotal>> earningsByWorker = new HashMap<>();
         for (WorkerComponentTotal t : earningLines.sumByWorkerAndComponent(companyId, payrollMonth, PAYABLE)) {
             // Only the month-end adjustment's line has no component (step 2b; the database's CHECKs hold it): one row
@@ -432,8 +569,6 @@ public class PayrollReportService {
             earningsByWorker.computeIfAbsent(t.getWorkerId(), k -> new LinkedHashMap<>())
                     .merge(key, new EarningTotal(t.getSection(), t.getAmount()), EarningTotal::plus);
         }
-        PayComponentNameReader.Names names = componentNames.read(
-                payrollCredits.findPayStructureVersionIds(companyId, payrollMonth, PAYABLE));
 
         List<WorkerRateTotal> rateTotals = statutoryLines.sumByWorkerAndRate(companyId, payrollMonth, PAYABLE);
         Map<UUID, RateDetail> rates = statutoryRates.details(rateTotals.stream()
@@ -447,38 +582,66 @@ public class PayrollReportService {
                             StatutoryTotal::plus);
         }
 
-        Map<UUID, WorkerSummary> workers = workerLookup.getAll(totals.stream().map(WorkerTotals::getWorkerId).toList());
         return totals.stream()
-                .map(t -> salarySheetRow(t, daysByWorker.get(t.getWorkerId()), workers.get(t.getWorkerId()),
+                .map(t -> salarySheetRowAsBefore(t, daysByWorker.get(t.getWorkerId()), workers.get(t.getWorkerId()),
                         earningsByWorker.getOrDefault(t.getWorkerId(), Map.of()),
                         statutoryByWorker.getOrDefault(t.getWorkerId(), Map.of()), names))
-                .sorted(Comparator.comparing(SalarySheetRowView::workerCode,
-                        Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
     }
 
-    /** One worker's sheet row; {@code days} is the worker's AS-64 day count, {@code null} when no date counted. */
+    /**
+     * One worker's sheet row by rule P (step 2c): the rounded figures of {@code f}; the Pending and Released parts
+     * from the credits, rounded up as before (AZ-13). The adjustment rows of every work month add up into one.
+     */
     private static SalarySheetRowView salarySheetRow(WorkerTotals t, Long days, WorkerSummary worker,
-                                                     Map<EarningKey, EarningTotal> earnings,
-                                                     Map<StatutoryKey, StatutoryTotal> statutory,
-                                                     PayComponentNameReader.Names names) {
+                                                     WorkerMonthFigures f, PayComponentNameReader.Names names,
+                                                     Map<UUID, RateDetail> rates) {
+        Map<EarningKey, EarningTotal> earnings = new LinkedHashMap<>();
+        for (WorkerMonthFigures.EarningRow e : f.earnings()) {
+            EarningKey key = e.monthEndAdjustment() ? EarningKey.ofAdjustment(null, e.goesTo())
+                    : EarningKey.ofComponent(e.payComponentId(), e.goesTo());
+            earnings.merge(key, new EarningTotal(e.section(), e.amount()), EarningTotal::plus);
+        }
+        List<SalarySheetRowView.Statutory> statutoryRows = f.statutory().stream()
+                .map(r -> {
+                    RateDetail rate = rates.get(r.rateId());
+                    return new SalarySheetRowView.Statutory(r.statutoryComponentId(),
+                            rate == null ? null : rate.categoryCode(), rate == null ? null : rate.name(), r.paidBy(),
+                            r.amount());
+                })
+                .sorted(SALARY_SHEET_STATUTORY_ORDER)
+                .toList();
+        return new SalarySheetRowView(t.getWorkerId(), worker != null ? worker.workerCode() : UNKNOWN_CODE,
+                worker != null ? worker.fullName() : UNKNOWN_WORKER, days == null ? 0 : days.intValue(), f.gross(),
+                earningAmounts(earnings, names, ComponentName::name, Function.identity()), f.toFunds(),
+                f.workerStatutory(), f.companyStatutory(), statutoryRows, f.deductionTotal(), f.net(),
+                roundUpAtMonthEnd(t.getPendingNet()), roundUpAtMonthEnd(t.getReleasedNet()), f.status(),
+                f.netBeforeRounding(), f.roundOff());
+    }
+
+    /**
+     * One worker's sheet row by the interim rule (before step 2c); {@code days} is the worker's AS-64 day count,
+     * {@code null} when no date counted.
+     */
+    private static SalarySheetRowView salarySheetRowAsBefore(WorkerTotals t, Long days, WorkerSummary worker,
+                                                             Map<EarningKey, EarningTotal> earnings,
+                                                             Map<StatutoryKey, StatutoryTotal> statutory,
+                                                             PayComponentNameReader.Names names) {
         List<SalarySheetRowView.Statutory> statutoryRows = statutory.entrySet().stream()
                 .map(e -> new SalarySheetRowView.Statutory(e.getKey().statutoryComponentId(),
                         e.getValue().categoryCode(), e.getValue().name(), e.getKey().paidBy(),
                         roundUpAtMonthEnd(e.getValue().amount())))
-                .sorted(Comparator.comparing(SalarySheetRowView.Statutory::categoryCode,
-                                Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(s -> s.paidBy() == PaidBy.WORKER ? 0 : 1)
-                        .thenComparing(SalarySheetRowView.Statutory::name,
-                                Comparator.nullsLast(Comparator.naturalOrder())))
+                .sorted(SALARY_SHEET_STATUTORY_ORDER)
                 .toList();
         return new SalarySheetRowView(t.getWorkerId(), worker != null ? worker.workerCode() : UNKNOWN_CODE,
                 worker != null ? worker.fullName() : UNKNOWN_WORKER,
                 days == null ? 0 : days.intValue(), roundUpAtMonthEnd(t.getGross()),
-                earningAmounts(earnings, names, ComponentName::name), roundUpAtMonthEnd(t.getFundTotal()),
+                earningAmounts(earnings, names, ComponentName::name, PayrollReportService::roundUpAtMonthEnd),
+                roundUpAtMonthEnd(t.getFundTotal()),
                 roundUpAtMonthEnd(t.getWorkerStatutory()), roundUpAtMonthEnd(t.getCompanyStatutory()), statutoryRows,
                 roundUpAtMonthEnd(t.getDeductions()), roundUpAtMonthEnd(t.getNet()),
-                roundUpAtMonthEnd(t.getPendingNet()), roundUpAtMonthEnd(t.getReleasedNet()));
+                roundUpAtMonthEnd(t.getPendingNet()), roundUpAtMonthEnd(t.getReleasedNet()),
+                MonthFiguresStatus.CLOSED_BEFORE_ROUNDING, null, null);
     }
 
     // =================================================================================================================
@@ -491,6 +654,10 @@ public class PayrollReportService {
      * their amounts), ordered by worker code. UAN and ESIC numbers come from one batched worker lookup (see
      * {@link EcrEsicRowView}).
      *
+     * <p>By rule P (step 2c, AZ-14) each field's amount is the sum of the worker's rounded statutory rows with that
+     * category, report field and payer ({@link MonthFiguresService}), and the wages round half-up to the paisa. In a
+     * month fully closed before step 2c, both are the database sums rounded up to the paisa, as before.</p>
+     *
      * @throws ResourceNotFoundException when the company doesn't exist
      */
     public List<EcrEsicRowView> ecrEsicFile(UUID companyId, YearMonth yearMonth) {
@@ -500,14 +667,43 @@ public class PayrollReportService {
         if (sums.isEmpty()) {
             return List.of();
         }
+        MonthFiguresService.CompanyMonthFigures figures = monthFigures.forCompany(companyId, yearMonth);
+        Map<EcrKey, BigDecimal> roundedAmounts = new HashMap<>();
+        if (figures.status() != MonthFiguresStatus.CLOSED_BEFORE_ROUNDING) {
+            Map<UUID, RateDetail> rates = statutoryRates.details(figures.byWorker().values().stream()
+                    .flatMap(f -> f.statutory().stream()).map(WorkerMonthFigures.StatutoryRow::rateId).distinct()
+                    .toList());
+            for (WorkerMonthFigures f : figures.byWorker().values()) {
+                for (WorkerMonthFigures.StatutoryRow r : f.statutory()) {
+                    RateDetail rate = rates.get(r.rateId());
+                    if (rate != null && ECR_CATEGORY_CODES.contains(rate.categoryCode())) {
+                        roundedAmounts.merge(new EcrKey(f.workerId(), rate.categoryCode(), rate.reportField(),
+                                r.paidBy()), r.amount(), BigDecimal::add);
+                    }
+                }
+            }
+        }
         sums.sort(Comparator.comparingInt((WorkerReportFieldTotal t) -> ECR_CATEGORY_CODES.indexOf(t.getCategoryCode()))
                 .thenComparingInt(t -> t.getPaidBy() == PaidBy.WORKER ? 0 : 1)
                 .thenComparing(WorkerReportFieldTotal::getReportField, Comparator.nullsLast(Comparator.naturalOrder())));
         Map<UUID, List<EcrEsicRowView.Field>> fieldsByWorker = new LinkedHashMap<>();
+        Map<UUID, MonthFiguresStatus> statusByWorker = new HashMap<>();
         for (WorkerReportFieldTotal t : sums) {
-            fieldsByWorker.computeIfAbsent(t.getWorkerId(), k -> new ArrayList<>())
-                    .add(new EcrEsicRowView.Field(t.getReportField(), t.getCategoryCode(), t.getPaidBy(),
-                            roundUpAtMonthEnd(t.getWages()), roundUpAtMonthEnd(t.getAmount())));
+            WorkerMonthFigures f = figures.byWorker().get(t.getWorkerId());
+            EcrEsicRowView.Field field;
+            if (f == null) {
+                // A month fully closed before step 2c (or, defensively, a worker without frozen figures): as before.
+                field = new EcrEsicRowView.Field(t.getReportField(), t.getCategoryCode(), t.getPaidBy(),
+                        roundUpAtMonthEnd(t.getWages()), roundUpAtMonthEnd(t.getAmount()));
+                statusByWorker.put(t.getWorkerId(), MonthFiguresStatus.CLOSED_BEFORE_ROUNDING);
+            } else {
+                field = new EcrEsicRowView.Field(t.getReportField(), t.getCategoryCode(), t.getPaidBy(),
+                        (t.getWages() == null ? ZERO : t.getWages()).setScale(2, RoundingMode.HALF_UP),
+                        roundedAmounts.getOrDefault(new EcrKey(t.getWorkerId(), t.getCategoryCode(),
+                                t.getReportField(), t.getPaidBy()), ZERO_MONEY));
+                statusByWorker.putIfAbsent(t.getWorkerId(), f.status());
+            }
+            fieldsByWorker.computeIfAbsent(t.getWorkerId(), k -> new ArrayList<>()).add(field);
         }
         List<UUID> workerIds = List.copyOf(fieldsByWorker.keySet());
         Map<UUID, WorkerSummary> workers = workerLookup.getAll(workerIds);
@@ -519,7 +715,8 @@ public class PayrollReportService {
                     return new EcrEsicRowView(e.getKey(), worker != null ? worker.workerCode() : UNKNOWN_CODE,
                             worker != null ? worker.fullName() : UNKNOWN_WORKER,
                             statutory != null ? statutory.uanNumber() : null,
-                            statutory != null ? statutory.esicNumber() : null, List.copyOf(e.getValue()));
+                            statutory != null ? statutory.esicNumber() : null, List.copyOf(e.getValue()),
+                            statusByWorker.get(e.getKey()));
                 })
                 .sorted(Comparator.comparing(EcrEsicRowView::workerCode, Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
@@ -534,11 +731,13 @@ public class PayrollReportService {
      * newest version, then wallet before fund; each named (with {@code label}) and given its kind from the newest
      * version used. The month-end adjustment rows follow (step 2b): oldest work month first, then wallet before fund;
      * named "Month-end adjustment" with the month it adjusts when the row has one (the pay slip), plain otherwise (the
-     * salary sheet). Every amount is rounded up like any month figure.
+     * salary sheet). Every amount passes through {@code rounding}: rounded up like any month figure before step 2c, or
+     * already rounded by rule P.
      */
     private static List<EarningAmountView> earningAmounts(Map<EarningKey, EarningTotal> totals,
                                                           PayComponentNameReader.Names names,
-                                                          Function<ComponentName, String> label) {
+                                                          Function<ComponentName, String> label,
+                                                          Function<BigDecimal, BigDecimal> rounding) {
         Stream<EarningAmountView> components = totals.entrySet().stream()
                 .filter(e -> !e.getKey().monthEndAdjustment())
                 .sorted(Comparator.comparingInt((Map.Entry<EarningKey, EarningTotal> e) -> e.getValue().section().ordinal())
@@ -550,7 +749,7 @@ public class PayrollReportService {
                     Optional<ComponentName> name = names.newest(e.getKey().payComponentId());
                     return new EarningAmountView(e.getKey().payComponentId(), name.map(label).orElse(null),
                             name.map(ComponentName::kind).orElse(null), e.getValue().section(), e.getKey().goesTo(),
-                            roundUpAtMonthEnd(e.getValue().amount()));
+                            rounding.apply(e.getValue().amount()));
                 });
         Stream<EarningAmountView> adjustments = totals.entrySet().stream()
                 .filter(e -> e.getKey().monthEndAdjustment())
@@ -558,7 +757,7 @@ public class PayrollReportService {
                                 Comparator.nullsFirst(Comparator.<YearMonth>naturalOrder()))
                         .thenComparingInt(e -> e.getKey().goesTo().ordinal()))
                 .map(e -> new EarningAmountView(null, monthEndAdjustmentName(e.getKey().workMonth()), null,
-                        e.getValue().section(), e.getKey().goesTo(), roundUpAtMonthEnd(e.getValue().amount()),
+                        e.getValue().section(), e.getKey().goesTo(), rounding.apply(e.getValue().amount()),
                         EarningLineKind.MONTH_END_ADJUSTMENT, e.getKey().workMonth()));
         return Stream.concat(components, adjustments).toList();
     }
@@ -636,6 +835,10 @@ public class PayrollReportService {
 
     /** One statutory group: a statutory row and who pays it. */
     private record StatutoryKey(UUID statutoryComponentId, PaidBy paidBy) {
+    }
+
+    /** One ECR / ESIC field of one worker: category, report field and payer (step 2c). */
+    private record EcrKey(UUID workerId, String categoryCode, String reportField, PaidBy paidBy) {
     }
 
     /**

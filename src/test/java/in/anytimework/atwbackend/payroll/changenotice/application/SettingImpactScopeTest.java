@@ -27,6 +27,7 @@ import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKe
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.MAX_TOTAL_DEDUCTION_PERCENT;
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.MIN_WAGE_WALL;
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.MONTH_DAYS;
+import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.MONTH_END_NET_ROUNDING;
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.NIGHT_SHIFT_WINDOW;
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.NORMAL_WORKING_DAY_HOURS;
 import static in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey.PIECE_RATE_MIN_WAGE_TOP_UP;
@@ -61,7 +62,7 @@ class SettingImpactScopeTest {
                 BONUS_BASE_CEILING, MAX_TOTAL_DEDUCTION_PERCENT, MIN_WAGE_WALL, CANCELLATION_WINDOWS,
                 GRACE_PERIOD_DEFAULT_MINUTES, GRACE_PERIOD_MIN_MINUTES, GRACE_PERIOD_MAX_MINUTES,
                 EARLIEST_CHECK_IN_HOURS, FORGOTTEN_CHECKOUT_CUTOFF_HOURS, AUTO_EXIT_ABSENCE_DAYS, GST_PERCENT,
-                BILLING_DAY);
+                BILLING_DAY, MONTH_END_NET_ROUNDING);
         assertThat(byScope.get(SettingImpactScope.SALARY)).containsExactlyInAnyOrder(MONTH_DAYS,
                 BONUS_EL_PAYOUT_SALARY);
         assertThat(byScope.get(SettingImpactScope.NON_SALARY)).containsExactly(BONUS_EL_PAYOUT_OTHER);

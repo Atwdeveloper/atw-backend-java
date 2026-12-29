@@ -68,6 +68,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.Types;
 import java.time.Clock;
@@ -121,9 +122,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p><b>The figures</b>, worked out again outside Java:</p>
  * <ul>
  *   <li>Example 4: the 29 credited days pay 29 × 645.161290 = 18,709.677410 of salary; the month is 20,000 − 2 ×
- *       20,000 ÷ 26 = 18,461.538462; the adjustment is −248.138958, shown −248.13 (rounded like every month figure;
- *       the plan's −248.14 is known limit 3), and the Pay Rate Breakup with it is 18,461.538452, shown 18,461.54.</li>
- *   <li>A third unpaid absence moves October to −372.208437, so its difference row is −124.069479 (−124.06).</li>
+ *       20,000 ÷ 26 = 18,461.538462; the adjustment is −248.138958, shown −248.14 (rule P since step 2c: each row
+ *       half-up to the paisa, as the plan's §6 says), and the Pay Rate Breakup with it is 18,461.538452, shown
+ *       18,461.54.</li>
+ *   <li>A third unpaid absence moves October to −372.208437, so its difference row is −124.069479 (−124.07).</li>
  *   <li>November (30 days) with one unpaid absence: −102.564103 (−102.56). November's salary sheet adds both rows paid
  *       in it into one: −226.633582 (−226.63).</li>
  * </ul>
@@ -281,26 +283,37 @@ class MonthEndAdjustmentReportsIntegrationTest {
             assertThat(row.kind()).isNull();
             assertThat(row.section()).isEqualTo(PaySection.PAY_RATE_BREAKUP);
             assertThat(row.goesTo()).isEqualTo(PayDestination.WALLET);
-            assertThat(row.amount()).as("−248.138958 rounded like a month figure").isEqualByComparingTo("-248.13");
+            assertThat(row.amount()).as("−248.138958 half-up to the paisa (rule P)").isEqualByComparingTo("-248.14");
         });
         Map<String, BigDecimal> stored = storedComponentSums(a, OCTOBER);
-        assertThat(earnings.subList(0, earnings.size() - 1)).as("one row per component and destination, first")
+        List<EarningAmountView> componentRows = earnings.subList(0, earnings.size() - 1);
+        assertThat(componentRows).as("one row per component and destination, first")
                 .hasSize(stored.size())
                 .allSatisfy(row -> {
                     assertThat(row.lineKind()).isEqualTo(EarningLineKind.COMPONENT);
                     assertThat(row.workMonth()).isNull();
-                    assertThat(row.amount()).as("%s", row.name())
-                            .isEqualByComparingTo(monthFigure(stored.get(row.payComponentId() + "|" + row.goesTo())));
                 });
+        // Rule P: each row half-up to the paisa, but one wallet row takes the leftover paisa so the rows add up.
+        assertThat(componentRows).as("only the row taking the leftover paisa can differ from its own half-up")
+                .filteredOn(row -> row.amount().compareTo(stored.get(row.payComponentId() + "|" + row.goesTo())
+                        .setScale(2, RoundingMode.HALF_UP)) != 0)
+                .hasSizeLessThanOrEqualTo(1);
+        assertThat(earnings.stream().map(EarningAmountView::amount).reduce(ZERO, BigDecimal::add))
+                .as("the rows add up to the gross").isEqualByComparingTo(slip.totalGross());
 
         assertThat(monthFigure(storedSection(a, OCTOBER, PaySection.PAY_RATE_BREAKUP)))
                 .as("Example 4's month: the Pay Rate Breakup of the 29 Salary days with the adjustment")
                 .isEqualByComparingTo("18461.54");
         assertThat(slip.totalGross()).as("the 29 Salary days' gross with the adjustment")
-                .isEqualByComparingTo(monthFigure(storedGross(a, OCTOBER, CreditType.SALARY_DAY).add(EXAMPLE_4)));
-        assertThat(slip.totalNet()).as("no statutory or fund on the adjustment: its net is its gross")
-                .isEqualByComparingTo(monthFigure(storedNet(a, OCTOBER, CreditType.SALARY_DAY).add(EXAMPLE_4)));
-        assertThat(slip.totalPendingNet()).isEqualByComparingTo(slip.totalNet());
+                .isEqualByComparingTo(storedGross(a, OCTOBER, CreditType.SALARY_DAY).add(EXAMPLE_4)
+                        .setScale(2, RoundingMode.HALF_UP));
+        RulePFigures figures = RulePFigures.of(jdbc, a.workerId(), a.companyId(), OCT_1);
+        assertThat(slip.totalGross()).isEqualByComparingTo(figures.gross());
+        assertThat(slip.totalNet()).as("rule P: up to the rupee").isEqualByComparingTo(figures.net());
+        assertThat(figures.exactNet()).as("no statutory or fund on the adjustment: its net is its gross")
+                .isEqualByComparingTo(storedNet(a, OCTOBER, CreditType.SALARY_DAY).add(EXAMPLE_4));
+        assertThat(slip.totalPendingNet()).as("the money credited, before the round off (AZ-13)")
+                .isEqualByComparingTo(monthFigure(storedNet(a, OCTOBER)));
         assertThat(slip.toRecover()).as("nothing released yet").isEqualByComparingTo(ZERO);
         assertThat(slip.lineItems()).extracting(PayrollCreditView::id).hasSize(30).contains(adjustment);
 
@@ -313,7 +326,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
         assertThat(text(shownRow, "workMonth")).isEqualTo("2026-10");
         assertThat(text(shownRow, "section")).isEqualTo("PAY_RATE_BREAKUP");
         assertThat(text(shownRow, "goesTo")).isEqualTo("WALLET");
-        assertThat(decimal(shownRow, "amount")).isEqualByComparingTo("-248.13");
+        assertThat(decimal(shownRow, "amount")).isEqualByComparingTo("-248.14");
         assertAbsent(shownRow, "payComponentId", "kind");
     }
 
@@ -321,7 +334,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
 
     /**
      * Example 4's salary sheet: the days stay the 29 Salary days paid in October (the adjustment is dated 31 Oct, a day
-     * with no Salary day, and is never a day), and one plain "Month-end adjustment" row of −248.13 follows the
+     * with no Salary day, and is never a day), and one plain "Month-end adjustment" row of −248.14 follows the
      * component rows, which don't change. The totals are the saved credits', the adjustment's included.
      */
     @Test
@@ -348,13 +361,15 @@ class MonthEndAdjustmentReportsIntegrationTest {
             assertThat(row.kind()).isNull();
             assertThat(row.section()).isEqualTo(PaySection.PAY_RATE_BREAKUP);
             assertThat(row.goesTo()).isEqualTo(PayDestination.WALLET);
-            assertThat(row.amount()).isEqualByComparingTo("-248.13");
+            assertThat(row.amount()).isEqualByComparingTo("-248.14");
         });
-        assertThat(after.totalGross()).isEqualByComparingTo(monthFigure(storedGross(a, OCTOBER)));
-        assertThat(after.totalGross()).isEqualByComparingTo(monthFigure(storedGross(a, OCTOBER, CreditType.SALARY_DAY)
-                .add(EXAMPLE_4)));
-        assertThat(after.totalNet()).isEqualByComparingTo(monthFigure(storedNet(a, OCTOBER)));
-        assertThat(after.pendingNet()).as("nothing released yet").isEqualByComparingTo(after.totalNet());
+        RulePFigures figures = RulePFigures.of(jdbc, a.workerId(), a.companyId(), OCT_1);
+        assertThat(after.totalGross()).isEqualByComparingTo(figures.gross());
+        assertThat(after.totalGross()).isEqualByComparingTo(storedGross(a, OCTOBER, CreditType.SALARY_DAY)
+                .add(EXAMPLE_4).setScale(2, RoundingMode.HALF_UP));
+        assertThat(after.totalNet()).isEqualByComparingTo(figures.net());
+        assertThat(after.pendingNet()).as("nothing released yet: all the money credited, before the round off")
+                .isEqualByComparingTo(monthFigure(storedNet(a, OCTOBER)));
     }
 
     // ===================================================================================== credit detail and list
@@ -490,9 +505,9 @@ class MonthEndAdjustmentReportsIntegrationTest {
      * posted dated 31 Oct but paid in November, the first month not released. November's own adjustment follows.
      *
      * <ul>
-     *   <li>November's pay slip: after the component rows, "Month-end adjustment (Oct 2026)" −124.06, then "Month-end
+     *   <li>November's pay slip: after the component rows, "Month-end adjustment (Oct 2026)" −124.07, then "Month-end
      *       adjustment (Nov 2026)" −102.56, oldest work month first (also over HTTP, with each row's work month).</li>
-     *   <li>October's pay slip keeps only its own row (−248.13). Released with its month, that negative row is not
+     *   <li>October's pay slip keeps only its own row (−248.14). Released with its month, that negative row is not
      *       "to recover": the release netted it (rule R14 covers an adjustment released at the exit or paid in a later
      *       month).</li>
      *   <li>The salary sheets: October 28 days, November 29 (the late row dated 31 Oct adds no day); November's one
@@ -553,7 +568,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
                 .containsOnly(EarningLineKind.COMPONENT);
         assertThat(rows.subList(n - 2, n))
                 .extracting(EarningAmountView::name, EarningAmountView::workMonth, row -> row.amount().toPlainString())
-                .containsExactly(tuple("Month-end adjustment (Oct 2026)", OCTOBER, "-124.06"),
+                .containsExactly(tuple("Month-end adjustment (Oct 2026)", OCTOBER, "-124.07"),
                         tuple("Month-end adjustment (Nov 2026)", NOVEMBER, "-102.56"));
         assertThat(rows.subList(n - 2, n)).allSatisfy(row -> {
             assertThat(row.lineKind()).isEqualTo(EarningLineKind.MONTH_END_ADJUSTMENT);
@@ -561,8 +576,9 @@ class MonthEndAdjustmentReportsIntegrationTest {
             assertThat(row.section()).isEqualTo(PaySection.PAY_RATE_BREAKUP);
             assertThat(row.goesTo()).isEqualTo(PayDestination.WALLET);
         });
-        assertThat(novemberSlip.totalGross()).isEqualByComparingTo(monthFigure(storedGross(a, NOVEMBER)));
-        assertThat(novemberSlip.totalNet()).isEqualByComparingTo(monthFigure(storedNet(a, NOVEMBER)));
+        RulePFigures novemberFigures = RulePFigures.of(jdbc, a.workerId(), a.companyId(), NOVEMBER.atDay(1));
+        assertThat(novemberSlip.totalGross()).isEqualByComparingTo(novemberFigures.gross());
+        assertThat(novemberSlip.totalNet()).isEqualByComparingTo(novemberFigures.net());
         assertThat(novemberSlip.toRecover()).isEqualByComparingTo(ZERO);
         assertThat(novemberSlip.lineItems()).extracting(PayrollCreditView::id).as("29 Salary days and two adjustments")
                 .hasSize(31).contains(late, november);
@@ -572,7 +588,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
         JsonNode shownLate = shownRows.path(shownRows.size() - 2);
         assertThat(text(shownLate, "name")).isEqualTo("Month-end adjustment (Oct 2026)");
         assertThat(text(shownLate, "workMonth")).isEqualTo("2026-10");
-        assertThat(decimal(shownLate, "amount")).isEqualByComparingTo("-124.06");
+        assertThat(decimal(shownLate, "amount")).isEqualByComparingTo("-124.07");
         JsonNode shownNovember = shownRows.path(shownRows.size() - 1);
         assertThat(text(shownNovember, "workMonth")).isEqualTo("2026-11");
         assertThat(decimal(shownNovember, "amount")).isEqualByComparingTo("-102.56");
@@ -581,7 +597,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
         PayslipView octoberSlip = reports.payslip(a.workerId(), OCTOBER);
         assertThat(octoberSlip.earnings()).filteredOn(row -> row.lineKind() == EarningLineKind.MONTH_END_ADJUSTMENT)
                 .extracting(EarningAmountView::name, row -> row.amount().toPlainString())
-                .containsExactly(tuple("Month-end adjustment (Oct 2026)", "-248.13"));
+                .containsExactly(tuple("Month-end adjustment (Oct 2026)", "-248.14"));
         assertThat(octoberSlip.lineItems()).extracting(PayrollCreditView::id).as("28 Salary days and one adjustment")
                 .hasSize(29).contains(first).doesNotContain(late);
         // Rule R14: released with its own month, the negative row was netted in that release, so nothing is owed back.
@@ -592,7 +608,7 @@ class MonthEndAdjustmentReportsIntegrationTest {
         assertThat(octoberSheet.creditDaysCount()).as("the 28 Salary days paid in October").isEqualTo(28);
         assertThat(octoberSheet.earnings()).last().satisfies(row -> {
             assertThat(row.name()).isEqualTo("Month-end adjustment");
-            assertThat(row.amount()).isEqualByComparingTo("-248.13");
+            assertThat(row.amount()).isEqualByComparingTo("-248.14");
         });
         SalarySheetRowView novemberSheet = sheetRow(company, NOVEMBER, a.workerId());
         assertThat(novemberSheet.creditDaysCount()).as("November's 29 Salary days; the late row adds no day")

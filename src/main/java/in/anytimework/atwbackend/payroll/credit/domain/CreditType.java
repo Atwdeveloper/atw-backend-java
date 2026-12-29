@@ -28,6 +28,11 @@ import in.anytimework.atwbackend.payroll.engine.CreditKind;
  *       only by {@link PayrollCredit#monthEndAdjustment}. A month line, not a day: it is dated on the month's last
  *       employed day, has no attendance row, and every day-level read leaves it out. A later change posts a new one
  *       for the difference.</li>
+ *   <li>{@link #ROUNDING} - the month-end rounding of one worker's month at one company (step 2c, plan §18 AZ): the
+ *       pay slip's net minus the exact net of the month's credits, either sign, made only by
+ *       {@link PayrollCredit#rounding} when the company's month is fully closed. A month line, not a day: dated on the
+ *       payroll month's last day, no attendance row, no lines, RELEASED at once, and every day-level read leaves it
+ *       out. One per worker, company and payroll month ({@code uq_payroll_credit_rounding_worker_company_month}).</li>
  * </ul>
  * A trial is not a type: a trial day is a normal credit with {@link PayrollCredit#isTrial()} set (a correction keeps
  * its original's label). The constants are in the order a day's credits are listed (the earning calendar), so a new
@@ -40,7 +45,8 @@ public enum CreditType {
     WEEK_OFF_WORK(CreditKind.WEEK_OFF_WORK),
     FESTIVAL_WORK(CreditKind.FESTIVAL_WORK),
     CORRECTION(null),
-    MONTH_END_ADJUSTMENT(null);
+    MONTH_END_ADJUSTMENT(null),
+    ROUNDING(null);
 
     private final CreditKind engineKind;
 
@@ -51,10 +57,19 @@ public enum CreditType {
     /**
      * The engine's credit kind for this type ({@code null} for a correction: the engine works out the original's kind
      * again for the corrected facts, and the correction carries the difference; {@code null} for a month-end
-     * adjustment too, which the engine's Salary month formula works out, never a day's run).
+     * adjustment too, which the engine's Salary month formula works out, never a day's run; and for a rounding, which
+     * the month-end figures work out).
      */
     public CreditKind engineKind() {
         return engineKind;
+    }
+
+    /**
+     * Whether this is a month line, never a day of its own: a {@link #MONTH_END_ADJUSTMENT} or a {@link #ROUNDING}. The
+     * day-level reads leave these out.
+     */
+    public boolean monthLine() {
+        return this == MONTH_END_ADJUSTMENT || this == ROUNDING;
     }
 
     /** Whether this is an Extra Pay credit (paid on top of the day's own credit). */
