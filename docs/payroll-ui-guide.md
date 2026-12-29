@@ -20,7 +20,9 @@ previews, the change notices to companies and their screen, and the minimum-wage
 26 Dec 2026 (V87, V88) and runs on Azure dev since 27 Dec 2026 (revision 0000087): build its parts against Azure dev
 too, or a local backend on V88. **Step 2e** (V89 and V90: Move to a newer version and Break a lock on the vacancy
 pay terms, their previews, a saved change and its cancel; P6) is on Azure dev since 27 Dec 2026, revision 0000089:
-build its parts against Azure dev too, or a local backend on V90.
+build its parts against Azure dev too, or a local backend on V90. **Step 2f** (V97: each company's festival calendar,
+`FESTIVAL_WORK` credits, Festival Pay leaves the vacancy form; P9) is built and tested 29 Dec 2026 and is **not yet on
+Azure dev**: build its parts against a local backend on V97 until it is deployed.
 
 **Start here:** [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) is the entry point of the frontend handover. This
 guide is the UI part of it.
@@ -28,9 +30,9 @@ guide is the UI part of it.
 | Document | What it gives you |
 |---|---|
 | [`FRONTEND_HANDOVER.md`](../FRONTEND_HANDOVER.md) | Entry point: environments, login, order of work |
-| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12 and step 2e (V89) in its §1.13 |
+| [`docs/frontend-api-changes.md`](frontend-api-changes.md) | Every API change from the old Azure API (V66) to V80, plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13 and step 2f (V97) in its §1.15 |
 | [`docs/frontend-atw-admin-changes.md`](frontend-atw-admin-changes.md) | File-by-file change list for the `atw-admin` code (dev-test branch) |
-| [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits and the corrections list, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms, the change notices (step 2d), and the pay terms changes of running vacancies (step 2e, §6.12.1 to §6.12.6) |
+| [`docs/payroll-api.md`](payroll-api.md) | Payroll contract: credits and the corrections list, reports, month close, Pay Structures, Statutory, Settings, Deduction Types, pay terms, the change notices (step 2d), the pay terms changes of running vacancies (step 2e, §6.12.1 to §6.12.6) and the festivals (step 2f, §6.16) |
 | [`docs/attendance-api.md`](attendance-api.md) | Attendance contract: approvals, manual entry, the credited lock, correction requests, reports, the sweep |
 | [`docs/vacancy-api.md`](vacancy-api.md) | Vacancy contract: create, update, publish, type rules, `payValues` |
 | [`docs/payroll-redesign-mockup.html`](payroll-redesign-mockup.html) | Setup mockup (Pay Structures and the other setup screens) |
@@ -206,6 +208,12 @@ since 27 Dec 2026, revision 0000089.
   their previews, which reuse the impact box (P8a); the change view with its cancel (P6); one more sentence in the
   Activate message (P1); and a fourth change notice source (P8c). It adds no permission code: the pay terms screen
   stays `vacancy.view`, and every step 2e action, the change view included, is Super Admin only.
+- Step 2f (company festivals, 29 Dec 2026) is built and tested (V97, plan `docs/payroll-redesign-plan.md` §18 AY), **not
+  yet on Azure dev**. **No mockup shows it**: the mockups' "Coming later (Phase 2: festival calendar)" marks are out of
+  date, and the Festivals screen has no mockup. Where they differ, this guide wins. What it changes on screen: a new
+  Festivals screen (P9) with two new permission codes, `FESTIVAL_WORK` credits in the credits list and detail (S5,
+  2.6), one more anomaly type (section 7), a fifth change notice source (P8c), and the vacancy form's Festival Pay
+  note (P5).
 
 ### 1.6 Mock-only: never copy these
 
@@ -506,7 +514,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Credit type | `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` | neutral | Day, Salary day, Overtime, Week-off work |
 | | `CORRECTION` (since step 2a-2: the signed change an approved attendance correction made to one of the day's credits) | info | Correction |
 | | `MONTH_END_ADJUSTMENT` (since step 2b: a Salary month's Fixed-mode month-end adjustment, either sign; a month line, not a day) | info | Month-end adjustment |
-| | `FESTIVAL_WORK` | - | Nothing produces it yet (Phase 2) |
+| | `FESTIVAL_WORK` (since step 2f: Festival Pay for working on a company festival, on top of the day's own credit) | neutral | Festival work |
 | Credit flags | `trial` | neutral | Trial |
 | | `belowMinimumWage` | warning | Below minimum wage |
 | | payroll month differs from the work date's month | warning | Paid later |
@@ -920,7 +928,7 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | Approval status | `PENDING`, `APPROVED`, `SELF_APPROVED`, `SYSTEM_APPROVED`, `REJECTED`, `CANCELLED` (2.6) |
 | Attendance status | `PRESENT`, `ON_LEAVE_PAID`, `ABSENT_EXCUSED`, `ABSENT_UNEXCUSED`, `WEEK_OFF` (2.6) |
 | Entry method | `ONLINE_PUNCH` Punch, `MANUAL` Manual, `SYSTEM_DERIVED` System |
-| Credit type | `DAY` Day, `SALARY_DAY` Salary day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `CORRECTION` Correction (made by an approved attendance correction since step 2a-2), `MONTH_END_ADJUSTMENT` Month-end adjustment (Month days Fixed only, since step 2b); `FESTIVAL_WORK` exists, but nothing produces it yet (2.6) |
+| Credit type | `DAY` Day, `SALARY_DAY` Salary day, `OVERTIME` Overtime, `WEEK_OFF_WORK` Week-off work, `CORRECTION` Correction (made by an approved attendance correction since step 2a-2), `MONTH_END_ADJUSTMENT` Month-end adjustment (Month days Fixed only, since step 2b), `FESTIVAL_WORK` Festival work (since step 2f) (2.6) |
 | Credit status | `HELD` Held (trial), `PENDING` Pending, `RELEASED` Released, `FORFEITED` Forfeited (2.6; step 1i) |
 | Release kind | `AT_ONCE` At once, `MONTH_RELEASE` With the month, `EXIT` At exit (only on a `RELEASED` credit) |
 | Vacancy type on a credit | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` (`vacancyType`: only Salary pay waits as Pending) |
@@ -932,7 +940,7 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | Correction source (credit detail `correction.source`, corrections list `source`; new in step 2a-3) | `ATTENDANCE` Attendance (an approved correction request), `LATE_NOTICE` Late notice (arrears posted by payroll) |
 | Late-notice status (S5c; new in step 2a-3) | `NOT_STARTED` Not started, `PENDING` In progress, `DONE` Done, `NOT_AUTOMATIC` Settle by hand |
 | Month-end adjustment trigger (credit detail `monthEndAdjustment.trigger`; new in step 2b) | `WALK` Payroll walk at the month's end, `CHECK` Payroll walk, check before settling, `CORRECTION` Attendance correction approved, `EL_DRAW` Earned Leave drawn for a past day, `DAY_CREDITED` A day of the month credited late. Left out when the saved name is one the backend doesn't know: show nothing |
-| Change source (change notice `sourceKind`, also a list filter; new in step 2d) | `STATUTORY_VERSION` Statutory, `PAYROLL_SETTING` Payroll setting, `MINIMUM_WAGE_RATE` Minimum wage (P8); since step 2e also `VACANCY_PAY_CHANGE` Vacancy pay terms (P6, P8c) |
+| Change source (change notice `sourceKind`, also a list filter; new in step 2d) | `STATUTORY_VERSION` Statutory, `PAYROLL_SETTING` Payroll setting, `MINIMUM_WAGE_RATE` Minimum wage (P8); since step 2e also `VACANCY_PAY_CHANGE` Vacancy pay terms (P6, P8c); since step 2f also `FESTIVAL` Festival (P9, P8c) |
 | Notice kind (change notice `noticeKind`, also a list filter; new in step 2d) | `CHANGE` Change (sent when the change was saved), `REMINDER` Reminder (sent a few days before it starts), `WITHDRAWN` Withdrawn (the change was cancelled before its date) (P8) |
 | Change notice status (change notice `status`; new in step 2d) | `PENDING` In progress, `DONE` Done (2.6, P8) |
 | Pay terms period status (`periods[].status`; new in step 2e) | `IN_FORCE` In force, `SCHEDULED` Scheduled, `ENDED` Ended (2.6, P6) |
@@ -942,7 +950,10 @@ order. Limits are inclusive unless noted; "whole" means a whole number.
 | Pay terms change row (`outcome`; new in step 2e) | `CHANGE` Changes, `SKIP` Skipped (2.6, P6) |
 | Skip reason (a row's `skipReason`, `skippedByReason[].reason` and a saved change's `details.skipped[].reason`; new in step 2e; the API lists them in this order) | `NOT_RUNNING` Not running, `NO_PAY_TERMS` No pay terms, `ALREADY_ON_VERSION` Already on the version, `OTHER_STRUCTURE` Another Pay Structure, `DATE_NOT_AFTER_CURRENT` Terms start on or after the date, `CHANGE_ALREADY_SCHEDULED` Change already saved, `BLOCKED` Blocked by a check, `QUOTE_REFUSED` Can't be quoted, `CHANGED_WHILE_SAVING` Changed while saving. Always show the row's `skipText` (P6) |
 | Value change reason (`valueChanges[].reason`; new in step 2e) | `NEW_DEFAULT` New default, `OUT_OF_LIMITS` Outside the new limits: new default, `UNIT_CHANGED` Unit changed: new default, `NOW_FIXED` Now fixed, `FIXED_VALUE_CHANGED` Fixed value changed, `NEW_COMPONENT` New component, `DROPPED` Dropped, `BROKEN` Lock break (P6) |
-| Anomaly type (section 7) | `MISSING_UAN` Missing UAN, `MISSING_ESIC` Missing ESIC number, `MISSING_DOB` Missing date of birth, `NEGATIVE_NET` Negative net, `DEDUCTION_CAPPED` Deduction capped, `CORRECTION_LIMITED` Correction cut by the ceiling, `DEDUCTION_OVER_WALL` Deductions over the wall, `MONTH_NET_NEGATIVE` Month net below zero, `RELEASE_SHORTFALL` Release shortfall, `ARREARS_NOT_AUTOMATIC` Arrears to settle by hand (the last five are new since step 2a; the last one in step 2a-3) |
+| Anomaly type (section 7) | `MISSING_UAN` Missing UAN, `MISSING_ESIC` Missing ESIC number, `MISSING_DOB` Missing date of birth, `NEGATIVE_NET` Negative net, `DEDUCTION_CAPPED` Deduction capped, `CORRECTION_LIMITED` Correction cut by the ceiling, `DEDUCTION_OVER_WALL` Deductions over the wall, `MONTH_NET_NEGATIVE` Month net below zero, `RELEASE_SHORTFALL` Release shortfall, `ARREARS_NOT_AUTOMATIC` Arrears to settle by hand, `FESTIVAL_OUTSIDE_LIMITS` Festival Pay outside the limits (`MONTH_NET_NEGATIVE` to `ARREARS_NOT_AUTOMATIC` are new since step 2a, the last but one in step 2a-3; the last one in step 2f) |
+| Festival scope (`scope`; new in step 2f) | `ALL` All vacancies, `SITE` Vacancies at chosen addresses, `VACANCY` Chosen vacancies (P9) |
+| Festival status (`status`; new in step 2f) | `ACTIVE` Active, `DELETED` Deleted (P9) |
+| Festival history action (`history[].action`; new in step 2f) | `ADDED` Added, `CHANGED` Changed, `DELETED` Deleted (P9) |
 
 `engineMeta.js` still has old lists: approval statuses `NOT_REQUIRED` and `PENDING_APPROVAL`, attendance statuses
 without `WEEK_OFF`, credit types `TRIAL` and `FESTIVAL` (a 400 now), and anomaly types without `MISSING_DOB`. Replace
@@ -974,6 +985,7 @@ Page and component names are suggestions **(recommendation)**. If
 | `slip` | P7 Payslip | `/admin/payroll/reports`, tab "Pay slip" (existing) | `payrollV1/PayrollReports.jsx` (existing) |
 | no mockup yet | P8 Change notices (step 2d) | `/admin/payroll-setup/change-notices` (new) **(recommendation)** | `payrollSetupV1/ChangeNotices.jsx` (new) |
 | no mockup yet | P8 Minimum wage form and list: late notice, preview, status rules (step 2d) | the existing masterdata minimum wage rates page (its route isn't in these docs) | the existing page, plus a shared `components/payrollSetupV1/ImpactBox.jsx` (new) for the impact box of P2, P4 and P8 **(recommendation)** |
+| no mockup yet | P9 Festivals (step 2f) | `/admin/payroll/festivals` (new) **(recommendation)** | `payrollV1/Festivals.jsx` (new), with `components/payrollV1/FestivalDialog.jsx` (new) **(recommendation)** |
 | `aq` | S1 Approvals queue | `/admin/attendance/approvals` (new) | `attendanceV1/AttendanceApprovals.jsx` (new) |
 | `day` | S2 Attendance day | `/admin/attendance/day/[attendanceId]` (new), or a drawer over S1 and S3 | `attendanceV1/AttendanceDay.jsx` (new) |
 | `day` | S2 "Correct this day" dialog (step 2a-2; `?shot=day-correct`) | a dialog from S2, also from S3a, S3b and the S5 detail **(recommendation)** | `components/attendanceV1/CorrectDayDialog.jsx` (new) |
@@ -998,6 +1010,7 @@ All page paths are under `src/modules/admin/pages/` and all routes under `src/ap
   section id to `ADMIN_V1_SECTIONS` and `PREFIX_SECTIONS` in `Sidebar.jsx`. Step 2d (on Azure dev since 27 Dec 2026, revision 0000087) adds
   **"Change notices"** at the end of this section, also with `payroll.setup_view` (its detail drawer also needs
   `company.view`: P8c).
+- Payroll gets **"Festivals"** (step 2f), shown with `payroll.view_festivals` or `payroll.manage_festivals` (P9).
 - Attendance gets **"Approvals"** (`attendance.view`) with a pending-count badge from
   `GET /api/v1/admin/attendance/approvals/summary` (`pending`).
 - Remove Payroll → "Configuration" (`/admin/payroll/configuration`) and the vacancy "Field Config" page
@@ -1559,11 +1572,13 @@ follows the mockup: a `.grid2` with the **"Vacancy"** card on the left and **"Co
 | 14 | Trial | Salary: `trialPeriodDays`; other types: `trialPeriodHours`; `trialPeriodPaid` | The maximums come from Payroll Settings; the server checks them |
 | 15 | Save, Publish | `POST /api/v1/admin/vacancies`, `PUT /{id}`; then `POST /{id}/publish` | Publish answers `warnings` (the locked quote's warnings and a gross pay cap warning): show them after success |
 
-**Festival Pay (decided 23 Dec: hide it):** the API lists Festival Pay as an editable option (seed 2×, limits 1× to
-3×), but the plan sets the festival multiplier per festival in the company's festival calendar (Phase 2). Hide it and
-leave it out of `payValues`, so the server uses the default. The setup mockup v3.5 does the same: no input, one note
-with a "Coming later (Phase 2: festival calendar)" badge. Cancellation Compensation has no value, so the API never
-lists it.
+**Festival Pay (decided 23 Dec: hide it; since step 2f the API agrees):** each company festival sets its own
+multiplier (P9). Since step 2f the pay options answer Festival Pay with `editable: false` and a `note` ("Set per
+festival: each company festival sets its own multiplier, 1× to 3×; shown at the default 2×."): show no input, only
+that note as read-only text, and never send it in `payValues` (the server refuses it: "Festival Pay isn't set on a
+vacancy: each company festival sets its own multiplier (Payroll → Festivals)."). The setup mockup v3.5 shows the
+note with a "Coming later (Phase 2: festival calendar)" badge: drop the badge, show the server's note. Cancellation
+Compensation has no value, so the API never lists it.
 
 #### The "Cost (live)" card (right)
 
@@ -1854,7 +1869,8 @@ Each text as sent: a field error under its input, one without a field in the red
   - component: `{componentId} is not on this vacancy's Pay Structure.`, `{name} can't be set for one vacancy: only
     company choices outside the Pay Rate Breakup can (see "breakable" in the vacancy's pay terms).`, `{name} is
     switched off in this vacancy's Pay Structure version, so it can't be set.`, `{name} is sent twice.`, `Festival
-    Pay isn't set per vacancy yet: it comes with the festival calendar.` and `{name} is fixed by the Pay Structure,
+    Pay isn't set on a vacancy: each company festival sets its own multiplier (Payroll → Festivals).` (since step 2f)
+    and `{name} is fixed by the Pay Structure,
     so it can't be changed for one vacancy.`
   - value: `{name} can have at most 4 decimals.`, `{name} is fixed at {value}.` (for example `Overtime Pay is fixed
     at 2×.`), `{name} must be between {min} and {max}. To go outside them, activate a new Pay Structure version and
@@ -1902,7 +1918,8 @@ Each text as sent: a field error under its input, one without a field in the red
 - Workers are recorded, not messaged (there is no worker app or SMS template yet), and no endpoint lists the workers
   recorded to tell: show only the counts (`workersToNotify`, and `workers` per vacancy).
 - Pay that goes down for a vacancy's current workers is only warned about (plan §17 item 45 waits for the lawyer).
-- Festival Pay can't be set per vacancy until the festival calendar (step 2f): it is never `breakable`.
+- Festival Pay is never set per vacancy: each company festival sets its own multiplier (step 2f, P9). It is never
+  `breakable`.
 - A vacancy shortened or cancelled after a change keeps its future period, unused.
 - The money is per day only (how many days each vacancy still runs isn't worked out), for at most 200 vacancies.
   A per-event pay (Overtime Pay, Week-off Work Pay, Festival Pay, Cancellation Compensation, or an Other Extra Pay
@@ -2291,6 +2308,77 @@ such as "Who was told needs the company view permission" **(recommendation)**. S
   toasts' "are emailed" sentence would be wrong, but the Change notices list gets no row. It is on by default (Azure
   dev needs no setting for it). Step 2e's saves (P6) do follow it: their first note then reads `Company owners aren't
   emailed: change notices are switched off.`, while their previews still say `companiesNotified: true`.
+
+---
+
+### P9. Festivals (no mockup yet; new in step 2f)
+
+**Badge:** New in step 2f, built and tested 29 Dec 2026 (V97), **not yet on Azure dev**: build against a local backend
+on V97 until it is deployed. **No mockup**: build it with the design kit (section 2).
+**Route:** `/admin/payroll/festivals` **(recommendation)**.
+**Permissions:** `payroll.view_festivals` to see the list and a festival; `payroll.manage_festivals` to add, change
+and delete (it reads too). Neither is given to any role by the migration: a Super Admin grants them in Roles. Without
+`payroll.manage_festivals`, hide Add, Change and Delete.
+**Purpose:** each company's festival days. A worked festival pays the day plus Festival Pay; a Salary worker is paid
+it whether or not they come; other workers have a day off (no absence). The company owner is emailed on every add,
+change and delete (contract [`docs/payroll-api.md`](payroll-api.md) §6.16; plan §18 AY).
+
+#### Layout
+
+1. **Company picker** at the top (required: a calendar is per company), then filters: From and To dates, Status
+   (Active by default **(recommendation)**, Deleted, All).
+2. **Table** (`GET /api/v1/admin/payroll/festivals?companyId=&from=&to=&status=&page=&size=&sort=festivalDate,asc`):
+
+| Column | Field |
+|---|---|
+| Date | `date`, `dd-MMM-yyyy` with the weekday (3.3) |
+| Festival | `name` |
+| Festival Pay | `multiplier` + "×" (up to 4 decimals, trailing zeros dropped: `2×`, `2.5×`) |
+| Covers | `scope`: "All vacancies"; "{n} addresses" (`siteIds.length`); "{n} vacancies" (`vacancyIds.length`) |
+| Status | `status` (Deleted in the danger colour, with `deletedBy.name` and `deletedAt` in the tooltip) |
+| Added by | `createdBy.name`, `createdAt` |
+| Actions | Change and Delete, only when `editable` is `true` and the admin has `payroll.manage_festivals` |
+
+3. **Row click** opens the detail drawer (`GET /{id}`): the festival, **Covered vacancies** (`coveredVacancies`: code,
+   dates, `activeWorkers`, the Festival Pay limits "1× to 2×", or "No Festival Pay" when `festivalPayActive` is
+   `false`) and **History** (`history`, oldest first: action, date, `title`, each of `lines` as a bullet, who and
+   when; this is what the owner's email said).
+
+#### The Add / Change dialog
+
+| Field | Request field | Notes |
+|---|---|---|
+| Company | `companyId` | Preset from the picker; read-only on Change (a festival can't move to another company) |
+| Date | `date` | A date picker that starts tomorrow (India time); earlier dates disabled |
+| Name | `name` | 1 to 80 characters |
+| Festival Pay | `multiplier` | A number, at least 1, up to 4 decimals, suffix "×". Help text: "Work that day pays the day × this. 1× means no extra." **(recommendation)** |
+| Covers | `scope` | Radio: All vacancies (`ALL`), Vacancies at chosen addresses (`SITE`), Chosen vacancies (`VACANCY`) |
+| Addresses | `siteIds` | `SITE` only: multi-select of the company's addresses (the company's address list). Send `[]` otherwise |
+| Vacancies | `vacancyIds` | `VACANCY` only: multi-select of the company's published vacancies that run on the date. Send `[]` otherwise |
+
+- **Save:** `POST /` (Add) or `PUT /{id}` (Change). On success show a toast, then the answer's `coveredVacancies`
+  (how many vacancies and active workers it covers) and each of `warnings` as a warning line (for example a covered
+  vacancy whose Festival Pay is switched off: Salary workers are still paid the day, but nobody gets the extra).
+  `changed: false` on a Change means nothing differed: toast "No change" **(recommendation)**, no email went out.
+- **Refusals** (422): put each `fieldErrors[]` entry on its field (`multiplier`, `date`, `scope`, `siteIds[0]`,
+  `vacancyIds[1]`, …) and show `message` at the top. Show the server's text as it is (3.4): it names the vacancies
+  whose limits the multiplier is outside, or the festival it overlaps.
+- **Delete:** a confirm dialog "Delete {name} on {date}? That day becomes an ordinary working day, and the company
+  owner is emailed." **(recommendation)**, then `DELETE /{id}`.
+
+#### States
+
+- A festival dated today or earlier is locked: no Change or Delete (`editable` is `false`). A 422 "… is locked from its
+  date (India time)." can still come if the date passed while the dialog was open: show it and reload.
+- The email goes out a moment later in the background; the Change notices screen (P8c) lists it with source
+  `FESTIVAL`. On a server where change notices are switched off, no email or notice is made.
+- Empty list: "No festivals for this company yet." **(recommendation)**.
+
+#### Do not
+
+- Compute Festival Pay amounts on the screen: payroll works them out per day (S5).
+- Let the admin set a multiplier "for a vacancy": the festival is the only place.
+- Offer festivals for a past date or edit a deleted one.
 
 ---
 
@@ -2839,7 +2927,7 @@ not a day (only with Month days Fixed, P4).
 | Company | `companyId` |
 | Worker | `workerId` |
 | Assignment | `vacancyApplicationId` |
-| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (step 2a-2), `MONTH_END_ADJUSTMENT` (step 2b; label "Month-end adjustment"). Hide `FESTIVAL_WORK`: nothing produces it yet |
+| Type (multi-select) | `creditTypes`: `DAY`, `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK`, `CORRECTION` (step 2a-2), `MONTH_END_ADJUSTMENT` (step 2b; label "Month-end adjustment"), `FESTIVAL_WORK` (step 2f; label "Festival work") |
 | Status (multi-select) | `statuses`: `HELD`, `PENDING`, `RELEASED`, `FORFEITED` (step 1i; any other value is a 400) |
 | Trial | `trial`: any, yes, no |
 | Work date | `creditDateFrom`, `creditDateTo` (each works on its own) |
@@ -2960,7 +3048,9 @@ Sort: default `creditDate,desc`; allowed `creditDate`, `payrollMonth`, `creditTy
 - Offer "Correct this day" or any edit on a `MONTH_END_ADJUSTMENT`, link it to S2, or count it as a day.
 - Work out "To recover" from the status and the sign: show `toRecover` as sent.
 
-**Coming later (Phase 2):** `FESTIVAL_WORK` credits.
+**Since step 2f:** `FESTIVAL_WORK` credits (label "Festival work") come from a worked company festival. Show them
+like a `WEEK_OFF_WORK` credit: their own row, `creditDate` the festival. Their saved calculation has a `festival`
+block (the festival's name and multiplier): show "Festival: {name}, {multiplier}×" on the detail **(recommendation)**.
 
 ---
 
@@ -3522,7 +3612,6 @@ build").
 | Payslip month-end rounding lines and rupee rounding per row | P7 | step 2c |
 | Automatic arrears for a late minimum wage (today staff settle the credits already made by hand) | P8 | a later step, after the CA answers |
 | Cancellation Compensation calculator and charge | P1, P4 | Phase 2 |
-| Festival calendar, `FESTIVAL_WORK` credits | P5, S5 | Phase 2 |
 | Minimum-wage top-up billing and alerts; invoice data | S5 | Phase 2 |
 | Government file templates | S8 | Phase 3 |
 | Company decisions, owner approval of a forgotten check-out, reminder e-mails, the company vacancy form, the worker payslip and overtime line | S1, P5, P7 | portal |
@@ -3531,8 +3620,10 @@ The statutory impact counts and notices to companies (P2) left this list: they a
 27 Dec 2026, revision 0000087 (P8).
 
 Pay terms "Move to a newer version…" and "Break a lock…" (P6) left this list too: they are built and tested in step
-2e on 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089. Only setting Festival Pay per vacancy
-waits, for the festival calendar.
+2e on 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089.
+
+The festival calendar and `FESTIVAL_WORK` credits left this list: they are built and tested in step 2f on 29 Dec 2026
+(V97, P9). Festival Pay is never set per vacancy: each festival sets its own multiplier.
 
 ---
 
@@ -3632,7 +3723,7 @@ Build the workaround until each one is decided.
 
 | # | Question | Workaround now |
 |---|---|---|
-| 1 | Festival Pay is an editable pay option in the API, but its festival days come only with the festival calendar (Phase 2). Show it or hide it on the vacancy form? | **Decided 23 Dec: hide it.** The plan sets the festival multiplier per festival in the company's festival calendar (plan §16 Phase 2), so leave it out of `payValues` (the server uses the default) |
+| 1 | Festival Pay is an editable pay option in the API, but its festival days come only with the festival calendar (Phase 2). Show it or hide it on the vacancy form? | **Decided 23 Dec: hide it.** The plan sets the festival multiplier per festival in the company's festival calendar (plan §16 Phase 2), so leave it out of `payValues` (the server uses the default). **Since step 2f** the API answers it `editable: false` with a `note` and refuses it in `payValues` (P5) |
 | 2 | The Activate toast told admins to use "Vacancy pay terms → Move", but Move is Phase 2 | **Resolved 23 Dec:** the message ended "Running vacancies keep their version." Since step 2e (on Azure dev since 27 Dec 2026, revision 0000089) Move is built, and the message ends "Running vacancies keep their version. Use Move to a newer version on a vacancy's pay terms to move them." (P1, P6). Show it as sent |
 | 3 | Show `companyStatutory` on the admin payslip? | **Decided 24 Dec: show it** in a separate "for information" block, as the setup mockup v3.5 does (it is never part of the worker's totals) |
 | 4 | Worker and company names on the credits list | Resolve each distinct id once per page (`useEntityNames`) |

@@ -160,6 +160,8 @@ public class PayrollCreditSweepService {
     /** Checks a Salary month's month-end adjustment at its last employed day (payroll redesign step 2b, R7a). */
     private final SalaryMonthPoster salaryMonthPoster;
     private final AttendancePayProgressRepository payProgress;
+    /** The company festivals (step 2f): a festival is a day off like a week-off. */
+    private final FestivalCalendar festivalCalendar;
     private final Clock clock;
     /**
      * Reads one page of walked days and their decisions from ONE snapshot (read-only, REPEATABLE READ): approve and
@@ -172,8 +174,8 @@ public class PayrollCreditSweepService {
                               AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
                               VacancyAssignmentEndingService assignmentEnding, PayrollCreditIngestionService payroll,
                               AttendanceDayCreditor creditor, SalaryMonthPoster salaryMonthPoster,
-                              AttendancePayProgressRepository payProgress, Clock clock,
-                              PlatformTransactionManager transactionManager) {
+                              AttendancePayProgressRepository payProgress, FestivalCalendar festivalCalendar,
+                              Clock clock, PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
         this.attendanceService = attendanceService;
@@ -183,6 +185,7 @@ public class PayrollCreditSweepService {
         this.creditor = creditor;
         this.salaryMonthPoster = salaryMonthPoster;
         this.payProgress = payProgress;
+        this.festivalCalendar = festivalCalendar;
         this.clock = clock;
         this.snapshotRead = new TransactionTemplate(transactionManager);
         this.snapshotRead.setReadOnly(true);
@@ -288,7 +291,7 @@ public class PayrollCreditSweepService {
         // the query leaves it out). Without a working day in the window (every day a week-off, or none before the
         // vacancy's end) there is no day-1 no-show to wait for.
         boolean beforeDayOne = ctx.salary() && !ctx.ended()
-                && assignment.firstWorkingDay(clock.getZone()) != null
+                && festivalCalendar.firstWorkingDay(assignment) != null
                 && attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
 
         Waiting waiting = from.isAfter(walkEnd) ? null
@@ -371,7 +374,7 @@ public class PayrollCreditSweepService {
                         // the month.
                         salaryMonthPoster.post(ctx, YearMonth.from(date), pass.monthCheck());
                     }
-                    if (openWorkingDay == null && day.holdsTheDay() && !ctx.weekOff(date)) {
+                    if (openWorkingDay == null && day.holdsTheDay() && !ctx.dayOff(date)) {
                         openWorkingDay = day.waiting();
                     }
                     if (firstWaiting == null) {
@@ -408,13 +411,13 @@ public class PayrollCreditSweepService {
                               WaitingReason paidDayOffWaitsFor, Progress progress) {
         Attendance row = page.rows().get(date);
         if (row == null) {
-            if (!ctx.weekOff(date)) {
+            if (!ctx.dayOff(date)) {
                 // An active assignment's missing working day is genuinely missing (the close-out records absences up
                 // to the same last ended shift); an ended one's is an unpaid absence (AI-19).
                 return ctx.ended() ? DayCredit.NOTHING : new DayCredit(0, WaitingReason.ATTENDANCE_MISSING);
             }
             if (!ctx.salary()) {
-                return DayCredit.NOTHING; // only a Salary vacancy pays a week-off nobody worked
+                return DayCredit.NOTHING; // only a Salary vacancy pays a week-off or festival nobody worked (AY-7)
             }
             if (paidDayOffWaitsFor != null) {
                 return new DayCredit(0, paidDayOffWaitsFor);

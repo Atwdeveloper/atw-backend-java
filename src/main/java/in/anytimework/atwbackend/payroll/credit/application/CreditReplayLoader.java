@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.payroll.credit.application;
 
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayQuote;
+import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCredit;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutory;
@@ -328,7 +329,7 @@ class CreditReplayLoader {
                     facts.units(), facts.daysInMonth(), facts.workedShifts(), facts.minimumDailyWage(),
                     facts.workerAge(), notEligible(snapshot), facts.nightShift(), facts.alreadyThisMonth(),
                     facts.overtimeHours(), facts.share());
-            return input(snapshot, credit, lawsOf(original).original());
+            return input(original, snapshot, credit, lawsOf(original).original());
         }
 
         /**
@@ -356,11 +357,11 @@ class CreditReplayLoader {
             BigDecimal overtimeHours = kind == CreditKind.OVERTIME
                     ? CreditRulesLoader.overtimeHours(day.overtimeMinutes()) : null;
             int workedShifts = kind == CreditKind.SALARY_DAY ? CreditRulesLoader.workedShifts(day) : 1;
-            BigDecimal share = CreditRulesLoader.shareOf(kind, day.weekOff(), CreditRulesLoader.dayShare(corrected));
+            BigDecimal share = CreditRulesLoader.shareOf(kind, day.dayOff(), CreditRulesLoader.dayShare(corrected));
             PayInput.Credit credit = new PayInput.Credit(kind, facts.payRate(), facts.hours(), units,
                     facts.daysInMonth(), workedShifts, facts.minimumDailyWage(), facts.workerAge(),
                     notEligible(snapshot), facts.nightShift(), facts.alreadyThisMonth(), overtimeHours, share);
-            return input(snapshot, credit, lawsOf(original).target());
+            return input(original, snapshot, credit, lawsOf(original).target());
         }
 
         /**
@@ -440,9 +441,33 @@ class CreditReplayLoader {
             return lawsOf(original).target();
         }
 
-        private PayInput input(CreditSnapshot snapshot, PayInput.Credit credit, PreparedLaw law) {
-            return new PayInput(law.forEngine(), credit, terms.companyValues(), law.law(), snapshot.settings(),
-                    snapshot.structureNotes());
+        private PayInput input(PayrollCredit original, CreditSnapshot snapshot, PayInput.Credit credit,
+                               PreparedLaw law) {
+            return new PayInput(law.forEngine(), credit, companyValues(original, snapshot), law.law(),
+                    snapshot.settings(), snapshot.structureNotes());
+        }
+
+        /**
+         * The company values a re-run uses: the pay terms' own, and for a Festival Work credit the festival's multiplier
+         * it pinned on the Festival Pay component (step 2f, plan §18 AY-3), so a correction pays the festival exactly
+         * as the day did.
+         */
+        private Map<UUID, BigDecimal> companyValues(PayrollCredit original, CreditSnapshot snapshot) {
+            if (original.getCreditType() != CreditType.FESTIVAL_WORK) {
+                return terms.companyValues();
+            }
+            CreditSnapshot.Festival festival = snapshot.festival();
+            if (festival == null || festival.multiplier() == null) {
+                log.error("Festival work credit {} has a snapshot without its festival, so it can't be corrected",
+                        original.getId());
+                throw cannotReproduce(original);
+            }
+            if (festival.componentId() == null) {
+                return terms.companyValues();
+            }
+            Map<UUID, BigDecimal> values = new HashMap<>(terms.companyValues());
+            values.put(festival.componentId(), festival.multiplier());
+            return Map.copyOf(values);
         }
 
         private CreditSnapshot snapshotOf(PayrollCredit original) {

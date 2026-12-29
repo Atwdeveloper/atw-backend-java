@@ -232,7 +232,7 @@ public class AttendanceCorrectionService {
                 .orElse(null);
         requireCredited(assignmentId, date);
         AssignmentPayContext ctx = creditor.correctionContextFor(assignment);
-        if (row == null && ctx.salary() && ctx.weekOff(date)) {
+        if (row == null && ctx.salary() && ctx.dayOff(date)) {
             // AS-53: the row a credited Salary week-off's paid day off stands for, so the request has a day to belong
             // to. A refusal below rolls it back with everything else.
             row = attendances.saveAndFlush(new Attendance(assignmentId, date, AttendanceStatus.WEEK_OFF));
@@ -388,7 +388,7 @@ public class AttendanceCorrectionService {
         if (row != null) {
             return new DayState(assignment, ctx, settings, row, row.getId(), approvals.current(row.getId()));
         }
-        if (ctx.salary() && ctx.weekOff(date)) {
+        if (ctx.salary() && ctx.dayOff(date)) {
             Attendance unworkedWeekOff = new Attendance(assignment.vacancyApplicationId(), date, AttendanceStatus.WEEK_OFF);
             return new DayState(assignment, ctx, settings, unworkedWeekOff, NO_ROW_YET, List.of());
         }
@@ -535,7 +535,8 @@ public class AttendanceCorrectionService {
         Facts facts = new Facts(absent, absent ? notWorkedStatus(day) : AttendanceStatus.PRESENT, checkIn, checkOut,
                 absent ? null : attendanceService.recordedOvertimeMinutes(checkIn, checkOut, date, assignment),
                 overtimeManual, approvedOvertime, wanted.units(), unitsChange,
-                newlyWorked && ManualEntryRules.opensWeekOffWork(assignment, date, day.settings(), day.current()),
+                newlyWorked && ManualEntryRules.opensWeekOffWork(assignment, date, day.settings(), day.current())
+                        && creditor.weekOffWorkNeedsApproval(day.ctx(), date, day.attendanceId(), checkIn),
                 wanted.reason());
 
         // 11. A request that changes nothing (AS-48).
@@ -547,7 +548,7 @@ public class AttendanceCorrectionService {
 
     /** A day not worked: an unworked week-off on a week-off date (never an absence, AP-3), else an absence (AS-52). */
     private AttendanceStatus notWorkedStatus(DayState day) {
-        return day.ctx().weekOff(day.date())
+        return day.ctx().dayOff(day.date())
                 ? AttendanceStatus.WEEK_OFF
                 : attendanceService.absenceStatus(day.assignment().vacancyApplicationId(), day.date());
     }

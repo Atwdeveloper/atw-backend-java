@@ -1,6 +1,6 @@
 # ATW Backend: Frontend Handover (start here)
 
-**Updated 27 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2b, 2d and 2e.
+**Updated 29 Dec 2026** for the payroll redesign: Phase 1 (steps 1a to 1i) and Phase 2 steps 2a-1 to 2b, 2d, 2e and 2f.
 Phase 1 has been on Azure dev since the deploy of 24 Dec 2026 (database version V80), and step 1h-4, the background jobs
 (V81), since the same day. Step 1i, Salary money Pending and Released (V82), and step 2a-1, the correction engine
 (V83, nothing visible on its own), followed with their deploys; step 1i **broke the credits and month close
@@ -10,7 +10,9 @@ screens** of the deployed `atw-admin` (1.2). Step 2a-2, attendance correction re
 (1.5). Step 2d, the impact previews, the change notices to companies and the minimum-wage date rules, is built and
 tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (1.6). Step 2e, a Super Admin's tool
 to move running vacancies to a newer Pay Structure version or break a vacancy's lock (V89), is built and tested 27 Dec
-2026, on Azure dev since 27 Dec 2026, revision 0000089 (1.7). Step 2c, the month-end rounding, is not built yet.
+2026, on Azure dev since 27 Dec 2026, revision 0000089 (1.7). Step 2f, each company's festival calendar and Festival
+Pay (V97), is built and tested 29 Dec 2026, not yet on Azure dev (1.8). Step 2c, the month-end rounding, is not built
+yet.
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -80,6 +82,11 @@ Azure dev since 27 Dec 2026, revision 0000087) and step 2e (V89; on Azure dev si
   values of one vacancy, inside its version's limits. Each has a preview (who it touches, the money per day, the
   vacancies changed or skipped and why), and a saved change can be cancelled before its date. Saving emails the
   company owners as in step 2d; workers are only recorded, not messaged (1.7).
+- **Company festivals (step 2f, V97, built and tested 29 Dec 2026, not yet on Azure dev).** Each company gets a
+  festival calendar: a new Festivals screen with two new permission codes. A worked festival pays the day plus
+  Festival Pay (`FESTIVAL_WORK` credits, now produced); a Salary worker is paid it whether or not they come; other
+  workers have a day off, never an absence. The company owner is emailed on every add, change and delete. Festival
+  Pay leaves the vacancy form: the server now refuses it there (1.8).
 
 **On Azure dev since 24 Dec 2026.** These changes reached Azure dev with the payroll redesign deploy of 24 Dec
 2026 (database version V80; before it, Azure dev ran the old API, V66), and step 1h-4 (V81) has run there since
@@ -112,7 +119,8 @@ on Azure dev since 27 Dec 2026, revision 0000087, adds 3 (276 operations): the m
 also changes the minimum wage create and status rules and answers, and the statutory and Payroll Settings previews
 (1.6). Step 2e, on Azure dev since 27 Dec 2026 (V89, revision 0000089), adds 6 (282 operations), all Super Admin
 only: the move preview and save, the lock break preview and save, one saved change and its cancel. It also adds fields
-to the vacancy pay terms and a sentence to the Activate message (1.7).
+to the vacancy pay terms and a sentence to the Activate message (1.7). The deduction fix (V96) adds 2 (the deduction
+preview and stop) and step 2f (V97) adds 5 (the festivals list, one festival, add, change and delete; 1.8).
 
 Some endpoints whose shape did not change behave differently too; for example, a credited attendance day refuses
 edits (since step 2a-2 the refusal points to a correction request). Every removed, added and changed endpoint, with
@@ -813,6 +821,34 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.13,
 [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P6 (vacancy pay terms) and P1 (Pay Structures). The decisions:
 [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) D11 and §18 AW.
 
+### 1.8 What changes with step 2f: company festivals and Festival Pay (V97)
+
+Step 2f (database version V97) is **built and tested 29 Dec 2026, not yet on Azure dev**. Until it is deployed, try it
+on a local backend. It removes and renames nothing; the only break is that the vacancy form must stop sending Festival
+Pay.
+
+- **A new Festivals screen** (UI guide P9; `atw-admin` P1-20): per company, a list of festivals with Add, Change and
+  Delete (only before the festival's date). A festival is a date tomorrow or later (India time), a name, a Festival Pay
+  multiplier (at least 1) and what it covers: all the company's vacancies, those at chosen addresses, or chosen
+  vacancies. The save is refused when the multiplier is outside a covered vacancy's Festival Pay limits, or when a
+  vacancy would have two festivals on one day; the message names them.
+- **Two new permission codes**, granted to no role: `payroll.view_festivals` and `payroll.manage_festivals`. A Super
+  Admin grants them in Roles.
+- **Pay:** a worked festival gets a `FESTIVAL_WORK` credit of (multiplier − 1) × the day's pay on top of the day's own
+  credit (label "Festival work"). On a festival that is also a week-off, only the higher of the two extras is paid.
+- **Attendance:** a festival is a day off. No absence, no auto-exit count, no Earned Leave drawn; a Salary worker is
+  paid the day. No attendance endpoint changed.
+- **One more anomaly type** (`FESTIVAL_OUTSIDE_LIMITS`) and **one more change notice source** (`FESTIVAL`): every add,
+  change and delete emails the company owner. On Azure dev, once deployed, these emails are real (ZeptoMail).
+- **Vacancy form:** the pay options answer Festival Pay with `editable: false` and a `note`; show the note and never
+  send Festival Pay in `payValues` (it is refused with 422).
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.15,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.10 and P1-20,
+[docs/payroll-api.md](docs/payroll-api.md) ("Changes in step 2f" and §6.16), and
+[docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P9. The decisions:
+[docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 AY.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -886,7 +922,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12 and step 2e (V89) in its §1.13, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13, the deduction fix (V96) in its §1.14 and step 2f (V97) in its §1.15, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.5) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |

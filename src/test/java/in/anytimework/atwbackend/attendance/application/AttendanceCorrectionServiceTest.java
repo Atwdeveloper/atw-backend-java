@@ -106,8 +106,8 @@ class AttendanceCorrectionServiceTest {
     private final PayrollCorrectionService payrollCorrections = mock(PayrollCorrectionService.class);
     private final Clock clock = Clock.fixed(NOW, IST);
     private final AttendanceDayCreditor creditor = new AttendanceDayCreditor(attendances, approvals,
-            attendanceService, assignmentLookup, payroll, creditedDayLock, mock(SalaryMonthPoster.class), clock,
-            mock(PlatformTransactionManager.class));
+            attendanceService, assignmentLookup, payroll, creditedDayLock, mock(SalaryMonthPoster.class),
+            FestivalCalendarFixtures.none(clock), clock, mock(PlatformTransactionManager.class));
     private final AttendanceCorrectionService service = new AttendanceCorrectionService(attendances,
             approvalRepository, adjustments, approvals, approvalService, attendanceService, creditor,
             creditedDayLock, settingService, assignmentLookup, payrollCorrections,

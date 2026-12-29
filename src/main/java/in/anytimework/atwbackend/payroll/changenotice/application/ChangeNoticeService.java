@@ -374,6 +374,13 @@ public class ChangeNoticeService {
     /** Tells the companies with a running vacancy the change touches; those without an active owner are counted. */
     private Delivery deliverToAffected(UUID noticeId, UUID changeNoticeId, ChangeNoticeKind kind, ChangeFacts facts) {
         Map<UUID, List<String>> codesByCompany = vacancyCodesByCompany(facts.affected());
+        if (facts.ownCompanyId() != null) {
+            // A company's own change (a festival, step 2f): that company is told, even with no vacancy affected, and
+            // no other company is.
+            List<String> own = codesByCompany.getOrDefault(facts.ownCompanyId(), new ArrayList<>());
+            codesByCompany = new LinkedHashMap<>();
+            codesByCompany.put(facts.ownCompanyId(), own);
+        }
         Map<UUID, CompanyNoticeContact> contacts = codesByCompany.isEmpty() ? Map.of()
                 : companies.noticeContacts(codesByCompany.keySet());
         List<Target> targets = new ArrayList<>(contacts.size());
@@ -406,9 +413,9 @@ public class ChangeNoticeService {
         boolean withdrawn = false;
         RuntimeException firstFailure = null;
         for (Target target : ordered) {
-            Map<String, Object> variables = ChangeNoticeEmail.variables(kind, facts.title(), facts.effectiveFrom(), late,
-                    target.ownerName(), target.recipient().companyName(), facts.changes(), facts.reason(),
-                    target.vacancyCodes());
+            Map<String, Object> variables = ChangeNoticeEmail.variables(facts.kind(), kind, facts.title(),
+                    facts.effectiveFrom(), late, target.ownerName(), target.recipient().companyName(), facts.changes(),
+                    facts.reason(), target.vacancyCodes());
             try {
                 Outcome outcome = writer.queue(noticeId, changeNoticeId, target.recipient(), variables);
                 switch (outcome) {

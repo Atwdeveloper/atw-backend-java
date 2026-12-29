@@ -35,8 +35,8 @@ import java.util.UUID;
  * left to the quote, which then shows it as not chosen, exactly like a value the company left alone at publish.</p>
  *
  * <p><strong>Lock break.</strong> A Super Admin sets company-choice values of the vacancy's current version, inside its
- * company limits: going outside them means activating a new version and moving the vacancy. Festival Pay can't be set
- * per vacancy until the festival calendar (step 2f), and a break must change something. Every other value stays as it
+ * company limits: going outside them means activating a new version and moving the vacancy. Festival Pay is never set
+ * per vacancy: each company festival sets its own multiplier (step 2f, plan §18 AY-3). A break must change something. Every other value stays as it
  * is: each current real choice stays a pick, and the requested values replace theirs.</p>
  *
  * <p>Only the latest period's values are read, never the vacancy's draft picks ({@code vacancy_pay_value}): the period
@@ -44,9 +44,6 @@ import java.util.UUID;
  * against the version once more ({@link VacancyPayQuoter#valueProblems}) before anything is saved.</p>
  */
 final class VacancyPayValueCarry {
-
-    private static final String FESTIVAL_PAY_NOT_PER_VACANCY =
-            "Festival Pay isn't set per vacancy yet: it comes with the festival calendar.";
 
     private VacancyPayValueCarry() {
     }
@@ -105,8 +102,8 @@ final class VacancyPayValueCarry {
         List<VacancyPayValue> picks = new ArrayList<>();
         List<PayValueChange> changes = new ArrayList<>();
         for (ComponentSpec c : to.calculationOrder()) {
-            if (!valued(c)) {
-                continue;
+            if (!valued(c) || c.kind() == ComponentKind.FESTIVAL_PAY) {
+                continue; // Festival Pay is set per festival (AY-3): a vacancy's value of it means nothing to carry
             }
             ComponentSpec old = from.byId(c.componentId()).filter(VacancyPayValueCarry::valued).orElse(null);
             if (old == null) {
@@ -236,7 +233,7 @@ final class VacancyPayValueCarry {
                 continue;
             }
             if (c.kind() == ComponentKind.FESTIVAL_PAY) {
-                problems.add(new ApiError.FieldError(field + ".componentId", FESTIVAL_PAY_NOT_PER_VACANCY));
+                problems.add(new ApiError.FieldError(field + ".componentId", VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL));
                 continue;
             }
             if (!VacancyPayQuoter.companyChoice(c)) {

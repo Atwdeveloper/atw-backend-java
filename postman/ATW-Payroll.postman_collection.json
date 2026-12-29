@@ -1070,6 +1070,525 @@
       ]
     },
     {
+      "name": "Festivals",
+      "description": "Each company's festival calendar (`AdminFestivalController`, `/api/v1/admin/payroll/festivals`, OpenAPI tag \"Payroll - Festivals\"; new in payroll redesign step 2f, `V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16). A festival is a date, a name, a Festival Pay multiplier and what it covers. A worked festival pays the day plus (multiplier − 1) × the day's pay (`FESTIVAL_WORK` credits); a Salary worker is paid it whether or not they come; other workers have a day off (no absence). Every add, change and delete emails the company owner (**Change Notices**, `sourceKind` FESTIVAL). Two new permission codes, granted to no role: `payroll.view_festivals` (list, get) and `payroll.manage_festivals` (add, change, delete, and read). Set `{{companyId}}` (and `{{addressId}}` for a SITE festival) first; run **List festivals** or **Add a festival** to save `{{festivalId}}`.",
+      "item": [
+        {
+          "name": "List festivals",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.content && d.content.length) { pm.environment.set('festivalId', d.content[0].id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals?companyId={{companyId}}&page=0&size=20&sort=festivalDate,asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "festivals"
+              ],
+              "query": [
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}",
+                  "description": "Optional: only this company's festivals."
+                },
+                {
+                  "key": "from",
+                  "value": "2027-01-01",
+                  "description": "Optional (yyyy-MM-dd): festivals on or after this date.",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2027-12-31",
+                  "description": "Optional (yyyy-MM-dd): festivals on or before this date.",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "ACTIVE",
+                  "description": "Optional: ACTIVE or DELETED. Leave it out (disabled) for both.",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Default 100, max 500."
+                },
+                {
+                  "key": "sort",
+                  "value": "festivalDate,asc",
+                  "description": "festivalDate (default, ascending), name, multiplier, createdAt or updatedAt. Another key is a 400."
+                }
+              ]
+            },
+            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16).\n\nThe festivals, by date. `editable` is true for an active festival dated tomorrow or later (India time): only then can it be changed or deleted. Saves the first row's id as `{{festivalId}}`."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals?companyId={{companyId}}&page=0&size=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals"
+                  ],
+                  "query": [
+                    {
+                      "key": "companyId",
+                      "value": "{{companyId}}"
+                    },
+                    {
+                      "key": "page",
+                      "value": "0"
+                    },
+                    {
+                      "key": "size",
+                      "value": "20"
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11\",\n        \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n        \"companyName\": \"Sunrise Logistics\",\n        \"date\": \"2027-11-08\",\n        \"name\": \"Diwali\",\n        \"multiplier\": 2.0,\n        \"scope\": \"ALL\",\n        \"siteIds\": [],\n        \"vacancyIds\": [],\n        \"status\": \"ACTIVE\",\n        \"editable\": true,\n        \"createdBy\": {\n          \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n          \"name\": \"A. Admin\",\n          \"userType\": \"ADMIN\"\n        },\n        \"createdAt\": \"2026-12-29T10:15:02Z\",\n        \"updatedBy\": {\n          \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n          \"name\": \"A. Admin\",\n          \"userType\": \"ADMIN\"\n        },\n        \"updatedAt\": \"2026-12-29T10:15:02Z\",\n        \"deletedBy\": null,\n        \"deletedAt\": null\n      }\n    ],\n    \"page\": 0,\n    \"size\": 20,\n    \"totalElements\": 1,\n    \"totalPages\": 1\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get a festival",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "festivals",
+                "{{festivalId}}"
+              ]
+            },
+            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16).\n\n`{festival, coveredVacancies, history}`. `coveredVacancies`: the company's published vacancies running on the date that it covers, worked out now, with their Festival Pay limits (`festivalPayActive: false` = no extra is paid there). `history`, oldest first: each add, change and delete with the lines the owner's email said. 404 when the id doesn't exist."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals",
+                    "{{festivalId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"festival\": {\n      \"id\": \"6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11\",\n      \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n      \"companyName\": \"Sunrise Logistics\",\n      \"date\": \"2027-11-08\",\n      \"name\": \"Diwali\",\n      \"multiplier\": 2.0,\n      \"scope\": \"ALL\",\n      \"siteIds\": [],\n      \"vacancyIds\": [],\n      \"status\": \"ACTIVE\",\n      \"editable\": true,\n      \"createdBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-29T10:15:02Z\",\n      \"updatedBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"updatedAt\": \"2026-12-29T10:15:02Z\",\n      \"deletedBy\": null,\n      \"deletedAt\": null\n    },\n    \"coveredVacancies\": [\n      {\n        \"vacancyId\": \"0f1e2d3c-4b5a-4968-8776-655443322110\",\n        \"vacancyCode\": \"VAC0000012\",\n        \"startDate\": \"2027-10-01\",\n        \"endDate\": \"2027-12-31\",\n        \"festivalPayActive\": true,\n        \"lowerLimit\": 1.0,\n        \"upperLimit\": 3.0,\n        \"activeWorkers\": 14\n      },\n      {\n        \"vacancyId\": \"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n        \"vacancyCode\": \"VAC0000014\",\n        \"startDate\": \"2027-11-01\",\n        \"endDate\": \"2028-03-31\",\n        \"festivalPayActive\": false,\n        \"lowerLimit\": null,\n        \"upperLimit\": null,\n        \"activeWorkers\": 3\n      }\n    ],\n    \"history\": [\n      {\n        \"id\": \"7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e\",\n        \"action\": \"ADDED\",\n        \"festivalDate\": \"2027-11-08\",\n        \"title\": \"Festival added: Diwali\",\n        \"lines\": [\n          \"Diwali on 8 Nov 2027: work that day is paid the day plus Festival Pay at 2×.\",\n          \"Covers: all your vacancies.\",\n          \"A Salary worker is paid the day whether or not they come; other workers are paid only if they work.\"\n        ],\n        \"changedBy\": {\n          \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n          \"name\": \"A. Admin\",\n          \"userType\": \"ADMIN\"\n        },\n        \"changedAt\": \"2026-12-29T10:15:02Z\"\n      }\n    ]\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Add a festival",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.festival && d.festival.id) { pm.environment.set('festivalId', d.festival.id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "festivals"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"date\": \"2027-11-08\",\n  \"name\": \"Diwali\",\n  \"multiplier\": 2,\n  \"scope\": \"ALL\",\n  \"siteIds\": [],\n  \"vacancyIds\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `payroll.manage_festivals`. **New in step 2f** (`docs/payroll-api.md` §6.16).\n\nA date tomorrow or later (India time), a name (1 to 80 characters), a multiplier (at least 1, at most 4 decimals) and `scope`: `ALL`, `SITE` (with `siteIds`: the company's addresses; also covers vacancies published there later) or `VACANCY` (with `vacancyIds`: published vacancies of the company that run on the date). Refused with 422 (one `fieldErrors` entry per problem) when the multiplier is outside the Festival Pay limits of a covered vacancy (named, never clamped) or a vacancy would have two active festivals that day. A covered vacancy with Festival Pay switched off only adds a `warnings` entry. **The company owner is emailed** (change notice `sourceKind` FESTIVAL; real emails on Azure dev once deployed). Saves the new id as `{{festivalId}}`."
+          },
+          "response": [
+            {
+              "name": "200 - OK (with a warning)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"date\": \"2027-11-08\",\n  \"name\": \"Diwali\",\n  \"multiplier\": 2,\n  \"scope\": \"ALL\",\n  \"siteIds\": [],\n  \"vacancyIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"festival\": {\n      \"id\": \"6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11\",\n      \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n      \"companyName\": \"Sunrise Logistics\",\n      \"date\": \"2027-11-08\",\n      \"name\": \"Diwali\",\n      \"multiplier\": 2.0,\n      \"scope\": \"ALL\",\n      \"siteIds\": [],\n      \"vacancyIds\": [],\n      \"status\": \"ACTIVE\",\n      \"editable\": true,\n      \"createdBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-29T10:15:02Z\",\n      \"updatedBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"updatedAt\": \"2026-12-29T10:15:02Z\",\n      \"deletedBy\": null,\n      \"deletedAt\": null\n    },\n    \"changed\": true,\n    \"coveredVacancies\": [\n      {\n        \"vacancyId\": \"0f1e2d3c-4b5a-4968-8776-655443322110\",\n        \"vacancyCode\": \"VAC0000012\",\n        \"startDate\": \"2027-10-01\",\n        \"endDate\": \"2027-12-31\",\n        \"festivalPayActive\": true,\n        \"lowerLimit\": 1.0,\n        \"upperLimit\": 3.0,\n        \"activeWorkers\": 14\n      },\n      {\n        \"vacancyId\": \"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\n        \"vacancyCode\": \"VAC0000014\",\n        \"startDate\": \"2027-11-01\",\n        \"endDate\": \"2028-03-31\",\n        \"festivalPayActive\": false,\n        \"lowerLimit\": null,\n        \"upperLimit\": null,\n        \"activeWorkers\": 3\n      }\n    ],\n    \"warnings\": [\n      \"VAC0000014 pays no Festival Pay: its pay terms on 08-Nov-2027 have Festival Pay switched off. A Salary worker is still paid the day.\"\n    ]\n  }\n}"
+            },
+            {
+              "name": "422 - Multiplier outside a covered vacancy's limits",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"date\": \"2027-11-08\",\n  \"name\": \"Diwali\",\n  \"multiplier\": 3.5,\n  \"scope\": \"ALL\",\n  \"siteIds\": [],\n  \"vacancyIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"3.5× is outside the Festival Pay limits of VAC0000012 (1× to 3×). Choose a multiplier every covered vacancy allows, or cover fewer vacancies.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"multiplier\",\n        \"message\": \"3.5× is outside the Festival Pay limits of VAC0000012 (1× to 3×). Choose a multiplier every covered vacancy allows, or cover fewer vacancies.\"\n      }\n    ]\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Change a festival",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "festivals",
+                "{{festivalId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"date\": \"2027-11-08\",\n  \"name\": \"Diwali\",\n  \"multiplier\": 2.5,\n  \"scope\": \"SITE\",\n  \"siteIds\": [\n    \"{{addressId}}\"\n  ],\n  \"vacancyIds\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `payroll.manage_festivals`. **New in step 2f.**\n\nThe same body and rules as Add; the company can't change. Only an active festival dated tomorrow or later (422 from its date: \"… can't be changed: a festival is locked from its date (India time).\"). Sending it exactly as it is answers `changed: false`, saves nothing and sends no email; otherwise one history row and one email with what changed (e.g. `Festival Pay: 2× → 2.5×`)."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals",
+                    "{{festivalId}}"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"date\": \"2027-11-08\",\n  \"name\": \"Diwali\",\n  \"multiplier\": 2.5,\n  \"scope\": \"SITE\",\n  \"siteIds\": [\n    \"{{addressId}}\"\n  ],\n  \"vacancyIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"festival\": {\n      \"id\": \"6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11\",\n      \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n      \"companyName\": \"Sunrise Logistics\",\n      \"date\": \"2027-11-08\",\n      \"name\": \"Diwali\",\n      \"multiplier\": 2.5,\n      \"scope\": \"SITE\",\n      \"siteIds\": [\n        \"9b8c7d6e-5f4a-4b3c-2d1e-0f9a8b7c6d5e\"\n      ],\n      \"vacancyIds\": [],\n      \"status\": \"ACTIVE\",\n      \"editable\": true,\n      \"createdBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-29T10:15:02Z\",\n      \"updatedBy\": {\n        \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n        \"name\": \"A. Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"updatedAt\": \"2026-12-29T11:02:40Z\",\n      \"deletedBy\": null,\n      \"deletedAt\": null\n    },\n    \"changed\": true,\n    \"coveredVacancies\": [\n      {\n        \"vacancyId\": \"0f1e2d3c-4b5a-4968-8776-655443322110\",\n        \"vacancyCode\": \"VAC0000012\",\n        \"startDate\": \"2027-10-01\",\n        \"endDate\": \"2027-12-31\",\n        \"festivalPayActive\": true,\n        \"lowerLimit\": 1.0,\n        \"upperLimit\": 3.0,\n        \"activeWorkers\": 14\n      }\n    ],\n    \"warnings\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete a festival",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "festivals",
+                "{{festivalId}}"
+              ]
+            },
+            "description": "**Permission:** `payroll.manage_festivals`. **New in step 2f.**\n\nOnly before its date (422 from its date, or when already deleted). The row stays (`status: DELETED`, who and when) with its history; the day becomes an ordinary working day. Earned Leave a Salary worker applied for on it is drawn again (unpaid when none is left). The company owner is emailed."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/payroll/festivals/{{festivalId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "payroll",
+                    "festivals",
+                    "{{festivalId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"6a1f0c2e-1b7d-4e55-9a3e-0c4d2f8b9a11\",\n    \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n    \"companyName\": \"Sunrise Logistics\",\n    \"date\": \"2027-11-08\",\n    \"name\": \"Diwali\",\n    \"multiplier\": 2.0,\n    \"scope\": \"ALL\",\n    \"siteIds\": [],\n    \"vacancyIds\": [],\n    \"status\": \"DELETED\",\n    \"editable\": false,\n    \"createdBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"A. Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"createdAt\": \"2026-12-29T10:15:02Z\",\n    \"updatedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"A. Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"updatedAt\": \"2026-12-29T10:15:02Z\",\n    \"deletedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"A. Admin\",\n      \"userType\": \"ADMIN\"\n    },\n    \"deletedAt\": \"2026-12-29T12:00:00Z\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Payroll Setup",
       "description": "**Payroll Setup → Pay Structures and Statutory Components** (payroll redesign steps 1a and 1b; `docs/payroll-api.md` §6.9 and §6.10; Swagger tags `Payroll Setup - Pay Structures` and `Payroll Setup - Statutory`). 17 Pay Structures requests and 6 Statutory requests, added for the frontend handover of 23 Dec 2026. The other three Payroll Setup screens are the top-level folders right below this one: **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches**.\n\n**Who:** in these two folders every read (and Pay Structures' Try It) needs `payroll.setup_view`; every write is **Super Admin only** - no permission code grants it, and anyone else gets `403 ACCESS_DENIED`. The migrations give `payroll.setup_view` to no role (`V68`): a Super Admin grants it through the roles screens (`ATW-RBAC-Staff`). A screen can tell a Super Admin by `GET /api/v1/admin/account/my-permissions` returning `[\"*\"]`.\n\n**Shared Azure dev:** each folder's run order leaves nothing behind (Pay Structures: ... Start a Draft → edits → Discard; Statutory: ... Change from a Date → Cancel a Future Change). The two permanent requests (Activate a Pay Structure draft, Create a Statutory Category) sit last, in sub-folders named *Permanent actions (run by hand only)*. A Collection Runner run of a folder includes its sub-folders, so untick them in the Runner, and never send them on Azure dev without agreement.\n\nNo saved example responses yet: the response shapes are in `docs/payroll-api.md` §6.9 and §6.10 and in Swagger UI. Every example value in these requests is illustrative dev test data, not a payroll or statutory rule.",
       "item": [

@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.changenotice.application;
 
 import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeNoticeKind;
+import in.anytimework.atwbackend.payroll.changenotice.domain.ChangeSourceKind;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 
 import java.math.BigDecimal;
@@ -127,6 +128,33 @@ final class ChangeNoticeEmail {
         variables.put("closing", closing(kind, effectiveFrom, lateNotice));
         return variables;
     }
+
+    /**
+     * {@link #variables(ChangeNoticeKind, String, LocalDate, boolean, String, String, List, String, List)} for a change
+     * of {@code source}: a festival's notice (step 2f) is about one day of the company's own calendar, so it has its own
+     * subject ({@code Anytime Work: {title} on {date}}), opening line ({@value #FESTIVAL_INTRO}) and closing
+     * ({@value #FESTIVAL_CLOSING}); every other kind is as above.
+     */
+    static Map<String, Object> variables(ChangeSourceKind source, ChangeNoticeKind kind, String title,
+                                         LocalDate effectiveFrom, boolean lateNotice, String ownerName,
+                                         String companyName, List<String> changes, String reason,
+                                         List<String> vacancyCodes) {
+        Map<String, Object> variables = variables(kind, title, effectiveFrom, lateNotice, ownerName, companyName,
+                changes, reason, vacancyCodes);
+        if (source == ChangeSourceKind.FESTIVAL) {
+            variables.put("subject", "Anytime Work: " + title + " on " + date(effectiveFrom));
+            variables.put("intro", FESTIVAL_INTRO);
+            variables.put("closing", FESTIVAL_CLOSING + " " + AUTOMATIC);
+        }
+        return variables;
+    }
+
+    /** A festival notice's opening line, before the change (step 2f). */
+    static final String FESTIVAL_INTRO = "Anytime Work has updated your company's festival calendar:";
+
+    /** A festival notice's closing, before {@value #AUTOMATIC} (step 2f). */
+    static final String FESTIVAL_CLOSING = "A festival can be changed or deleted until the day before its date. Pay for"
+            + " that day follows the calendar as it stands then.";
 
     private static String blankToNull(String text) {
         return text == null || text.isBlank() ? null : text.strip();

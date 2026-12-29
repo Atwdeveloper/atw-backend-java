@@ -58,7 +58,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  *       ends ({@code effectiveTo}: the day before the next one starts; none for the last), where it stands today
  *       ({@code IN_FORCE}, {@code SCHEDULED}) and the change that added it ({@code changeId}; none for the publish),
  *       and every value with its version's limits and whether a lock break may change it ({@code breakable}: a
- *       company choice, except Festival Pay, which waits for the festival calendar).</li>
+ *       company choice, except Festival Pay, which each company festival sets).</li>
  *   <li>{@link VacancyPayTermsServiceImpl#quoteChange}: the quote of new values on a version from a date, its blocks
  *       returned rather than thrown; a 422 naming each value the version doesn't allow, which leaves the caller's
  *       transaction usable; a 404 for an unknown version.</li>
@@ -218,7 +218,7 @@ class VacancyPayTermsChangeViewIntegrationTest {
                 VacancyPayTermsView.Value festival = value(period, festivalId);
                 assertThat(festival.companyMin()).as("Festival Pay has a range the company chooses in")
                         .isLessThan(festival.companyMax());
-                assertThat(festival.breakable()).as("but it waits for the festival calendar").isFalse();
+                assertThat(festival.breakable()).as("but each company festival sets it (step 2f)").isFalse();
                 period.values().forEach(v -> assertShowsTheVersionsLimits(v, byId(v1, v.componentId())));
             }
         });

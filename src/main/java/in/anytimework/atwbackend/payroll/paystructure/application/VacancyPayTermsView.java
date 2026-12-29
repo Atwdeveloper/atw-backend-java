@@ -66,8 +66,8 @@ public record VacancyPayTermsView(UUID vacancyId, List<Period> periods) {
      * @param startsAfterMin Overtime Pay's lowest "starts after" hours; {@code null} for every other component
      * @param startsAfterMax Overtime Pay's highest "starts after" hours; {@code null} for every other component
      * @param breakable      whether a Super Admin may break the lock on this value: a company choice of the version
-     *                       (its value, or Overtime Pay's hours, can move), except Festival Pay, which is not set per
-     *                       vacancy until the festival calendar comes. A lock break starts from the vacancy's last
+     *                       (its value, or Overtime Pay's hours, can move), except Festival Pay, which is never set per
+     *                       vacancy: each company festival sets its own multiplier (step 2f). A lock break starts from the vacancy's last
      *                       period and stays inside these limits, so read it there
      */
     public record Value(UUID componentId, String name, BigDecimal value, String unitLabel, Integer startsAfterHours,

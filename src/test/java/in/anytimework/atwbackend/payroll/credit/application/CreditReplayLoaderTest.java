@@ -485,6 +485,52 @@ class CreditReplayLoaderTest {
     }
 
     // =================================================================================================================
+    // A festival credit (step 2f): replayed at the multiplier it was paid at
+    // =================================================================================================================
+
+    /**
+     * A Festival Work credit pins its festival's multiplier in its snapshot (plan §18 AY-3); both re-runs use it in
+     * place of the terms' Festival Pay value, so a correction works the festival out at what it was paid at.
+     */
+    @Test
+    void aFestivalWorkCredit_isReplayedAtThePinnedMultiplier_onBothRuns() {
+        givenTheDaysTermsAndLaw();
+        when(statutoryLines.findByPayrollCreditIdIn(Set.of(ORIGINAL))).thenReturn(List.of(
+                statutoryLine(EMPLOYEE_PF, PaidBy.WORKER, "42", RATE_IDS.get(EMPLOYEE_PF)),
+                statutoryLine(EMPLOYER_EPF, PaidBy.COMPANY, "12.845", RATE_IDS.get(EMPLOYER_EPF))));
+        UUID festivalPay = id("Festival Pay");
+        CreditSnapshot plain = snapshot(VERSIONS);
+        CreditSnapshot pinned = new CreditSnapshot(plain.settings(), plain.monthDays(), plain.facts(),
+                plain.statutoryVersions(), plain.eligibility(), plain.structureNotes(),
+                new CreditSnapshot.Festival(id("festival"), "Diwali", new BigDecimal("2.5"), festivalPay));
+        PayrollCredit original = credit(ORIGINAL, CreditType.FESTIVAL_WORK, VACANCY_PAY_STRUCTURE,
+                PAY_STRUCTURE_VERSION, snapshotJson(pinned));
+
+        ReplayRules rules = loader.load(corrected(), List.of(original), Map.of());
+
+        Map<UUID, BigDecimal> expected = new java.util.HashMap<>(COMPANY_VALUES);
+        expected.put(festivalPay, new BigDecimal("2.5"));
+        assertThat(rules.originalInput(original).companyValues()).isEqualTo(expected);
+        assertThat(rules.correctedInput(original, corrected()).companyValues()).isEqualTo(expected);
+    }
+
+    /** A Festival Work credit whose snapshot lost its festival can't be worked out again, so it isn't corrected. */
+    @Test
+    void aFestivalWorkCreditWithoutItsPinnedFestival_isRefusedAsNotWorkedOutAgainExactly() {
+        givenTheDaysTermsAndLaw();
+        when(statutoryLines.findByPayrollCreditIdIn(Set.of(ORIGINAL))).thenReturn(List.of(
+                statutoryLine(EMPLOYEE_PF, PaidBy.WORKER, "42", RATE_IDS.get(EMPLOYEE_PF)),
+                statutoryLine(EMPLOYER_EPF, PaidBy.COMPANY, "12.845", RATE_IDS.get(EMPLOYER_EPF))));
+        PayrollCredit original = credit(ORIGINAL, CreditType.FESTIVAL_WORK, VACANCY_PAY_STRUCTURE,
+                PAY_STRUCTURE_VERSION, snapshotJson(snapshot(VERSIONS)));
+
+        ReplayRules rules = loader.load(corrected(), List.of(original), Map.of());
+
+        assertThatThrownBy(() -> rules.originalInput(original)).isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("can't be worked out again exactly");
+    }
+
+    // =================================================================================================================
     // Fixtures
     // =================================================================================================================
 

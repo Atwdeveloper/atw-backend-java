@@ -72,6 +72,16 @@ public interface PayrollCreditIngestionService {
     int ingestDay(PayrollIngestionRequest request);
 
     /**
+     * Whether a worked festival on a week-off pays more as Week-off Work than as Festival Work (payroll redesign step 2f,
+     * plan §18 AY-8): attendance asks it before opening a Week-off Work decision in the Manual week-off mode, and opens
+     * one only when this is true (a tie goes to the festival, as crediting pays). {@code request}'s day is the worked
+     * festival on a week-off as one whole shift (Piece Rate: one unit), both extras payable. Read-only, in its own
+     * transaction, so nothing it reads or fails on touches the caller's check-in; any failure (a missing rule, the
+     * festival no longer the date's) answers {@code true}, so the decision is asked as before.
+     */
+    boolean weekOffWorkPaysMoreThanFestival(PayrollIngestionRequest request);
+
+    /**
      * Releases the assignment's HELD credits (its unpaid trial passed): they become payable and are added to the
      * worker's running totals, month by month (plan §18 N). Each moves into the first month from its payroll month on
      * that isn't fully closed (plan §18 AJ-17). A Daily, Hourly or Piece Rate credit becomes RELEASED; a Salary one

@@ -23,6 +23,12 @@ endings feed.
 > payroll (§5.1), and the field config lost `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` (20 rows) — the
 > whole Field Config is gone since step 1g (below).
 
+> **Payroll redesign step 2f (29 Dec 2026).** Festival Pay is no longer set on a vacancy: each company festival sets
+> its own multiplier (`docs/payroll-api.md` §6.16). The pay options answer Festival Pay with `editable: false` and a
+> `note`; a `payValues` entry for it is refused with 422 on Create, Update and Publish; the cost preview shows it at the
+> default with the range. `V97` deleted the Festival Pay picks already saved on vacancies, so those drafts still
+> publish. Nothing else in this module changed.
+
 > **Payroll redesign step 1g (22 Dec 2026): breaking changes.**
 > - **Field Config removed** (`V76__vacancy_type_rules.sql`): `GET /type-field-config`,
 >   `PUT /type-field-config/{vacancyType}/{fieldKey}`, the permission `vacancy.manage_field_config`, the DTOs
@@ -555,10 +561,14 @@ from a dedicated Postgres sequence) and returned in the response.
    today: each pick must be a value the company may change, inside its limits, with at most 4 decimals, sent
    once; `startsAfterHours` only on Overtime Pay and inside its range; and (step 1g) `overtimeAllowed: true`
    needs an active Overtime Pay with a value in that version. Refused with `422`, one `fieldErrors` entry per
-   problem, all in the same response (`payValues[0].value`: *"Festival Pay must be between 1× and 3×."*;
+   problem, all in the same response (`payValues[0].value`: *"Bonus must be between 8.33% and 20%."*;
    `overtimeAllowed`: *"Overtime can’t be allowed: the Piece Rate Pay Structure in force has no active Overtime
    Pay. Turn overtime off."* — the label is the type's: Salary, Daily, Hourly or Piece Rate). With no picks and
    overtime off nothing is read here, so a draft can be saved before any Pay Structure version is in force.
+   **Since step 2f** a Festival Pay pick is refused (`payValues[i].componentId`: *"Festival Pay isn't set on a
+   vacancy: each company festival sets its own multiplier (Payroll → Festivals)."*): the pay options mark it
+   `editable: false` with a `note`, so the form never sends it. `V97` deleted the Festival Pay picks saved on
+   vacancies (`docs/payroll-api.md` §6.16).
    **Deliberately does not check** the minimum wage, the legal limits or any statutory value here — those are
    Publish-only (§5.1 `POST /{id}/publish`), so an admin can start a draft before every value is configured.
 3. Service-layer checks beyond the table above: `companyId` active, `companyAddressId` belongs to that

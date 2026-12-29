@@ -61,6 +61,21 @@ public interface VacancyRepository extends JpaRepository<Vacancy, UUID>, JpaSpec
     List<RunningVacancyRow> findPublishedEndingOnOrAfter(@Param("date") LocalDate date);
 
     /**
+     * {@link #findPublishedEndingOnOrAfter} narrowed to one company's vacancies, by code: backs payroll's
+     * {@code RunningVacancyLookup#findPublishedRunningOfCompany} (payroll redesign step 2f: the vacancies a company
+     * festival covers on its date).
+     */
+    @Query("select v.id as id, v.vacancyCode as vacancyCode, v.companyId as companyId, "
+            + "v.companyAddressId as companyAddressId, v.designationId as designationId, "
+            + "v.vacancyType as vacancyType, v.startDate as startDate, v.endDate as endDate, "
+            + "v.shiftStartTime as shiftStartTime, v.shiftEndTime as shiftEndTime from Vacancy v "
+            + "where v.companyId = :companyId "
+            + "and v.status = in.anytimework.atwbackend.vacancy.domain.VacancyStatus.PUBLISHED "
+            + "and v.endDate >= :date order by v.vacancyCode asc")
+    List<RunningVacancyRow> findPublishedEndingOnOrAfterByCompanyId(@Param("companyId") UUID companyId,
+                                                                    @Param("date") LocalDate date);
+
+    /**
      * {@link #findPublishedEndingOnOrAfter} narrowed to the vacancies among {@code ids}, by code: backs payroll's
      * {@code RunningVacancyLookup#findRunning} (payroll redesign step 2e: the vacancies a pay terms move or lock break
      * can still change on its date). An id that matches no published vacancy ending on or after {@code date} is left

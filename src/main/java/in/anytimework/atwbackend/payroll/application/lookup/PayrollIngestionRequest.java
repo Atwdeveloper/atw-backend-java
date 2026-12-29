@@ -203,10 +203,27 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
      *                          week-off mode is Auto); false while that decision waits (the day is sent again once it
      *                          is decided) or when it was rejected (the day's hours are still paid, the Week-off Work
      *                          credit isn't), and always false for any other day
+     * @param festivalId        the company festival that covers the vacancy on this date (step 2f, plan §18 AY), or
+     *                          {@code null}. A festival is a day off like a week-off: a Salary worker is paid the day
+     *                          whether or not they come (a {@link DayKind#PAID_DAY_OFF paid day off} when they don't);
+     *                          any other worker who skips it has an unpaid day off, which is never sent. Payroll checks
+     *                          that it is still the date's festival for the vacancy and pays its multiplier
+     * @param festivalWorkPayable whether to make the day's Festival Work credit now (AY-8): true for a worked festival
+     *                          unless a week-off decision on the same day still waits (the day is sent again once it is
+     *                          decided); always false for any other day. When the day's Week-off Work is payable too,
+     *                          payroll pays the higher of the two, never both
      */
     public record Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
                       Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift,
-                      boolean weekOffWorkPayable) {
+                      boolean weekOffWorkPayable, UUID festivalId, boolean festivalWorkPayable) {
+
+        /** A day that is no festival (every day before step 2f). */
+        public Day(LocalDate date, DayKind kind, boolean weekOff, UUID attendanceId, Instant checkInAt,
+                   Instant checkOutAt, Integer overtimeMinutes, BigDecimal unitsCompleted, Integer minutesInShift,
+                   boolean weekOffWorkPayable) {
+            this(date, kind, weekOff, attendanceId, checkInAt, checkOutAt, overtimeMinutes, unitsCompleted,
+                    minutesInShift, weekOffWorkPayable, null, false);
+        }
 
         public Day {
             Objects.requireNonNull(date, "date");
@@ -219,6 +236,12 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
             }
             if (weekOffWorkPayable && (kind != DayKind.WORKED || !weekOff)) {
                 throw new IllegalArgumentException("Only a worked week-off can have Week-off Work pay");
+            }
+            if (festivalWorkPayable && (kind != DayKind.WORKED || festivalId == null)) {
+                throw new IllegalArgumentException("Only a worked festival can have Festival Work pay");
+            }
+            if (kind == DayKind.PAID_DAY_OFF && !weekOff && festivalId == null) {
+                throw new IllegalArgumentException("A paid day off is a week-off or a festival");
             }
             // An absence pays nothing, so it carries nothing that could be paid: a time, minutes, overtime or units
             // would contradict it (and a correction that reverses the day must not quietly keep one of them).
@@ -245,7 +268,18 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
          * @param attendanceId the attendance row if the date still has one, else {@code null}
          */
         public static Day absent(LocalDate date, boolean weekOff, UUID attendanceId) {
-            return new Day(date, DayKind.ABSENT, weekOff, attendanceId, null, null, null, null, null, false);
+            return absent(date, weekOff, null, attendanceId);
+        }
+
+        /**
+         * {@link #absent(LocalDate, boolean, UUID)} on a date that may be a festival (step 2f): a Salary festival is
+         * never absent either, so payroll refuses it.
+         *
+         * @param festivalId the date's festival for the vacancy, or {@code null}
+         */
+        public static Day absent(LocalDate date, boolean weekOff, UUID festivalId, UUID attendanceId) {
+            return new Day(date, DayKind.ABSENT, weekOff, attendanceId, null, null, null, null, null, false, festivalId,
+                    false);
         }
 
         /**
@@ -257,7 +291,32 @@ public record PayrollIngestionRequest(UUID vacancyApplicationId, UUID vacancyId,
          *                     {@link #paidDayOff(LocalDate)})
          */
         public static Day paidDayOff(LocalDate date, UUID attendanceId) {
-            return new Day(date, DayKind.PAID_DAY_OFF, true, attendanceId, null, null, null, null, null, false);
+            return paidDayOff(date, attendanceId, true, null);
+        }
+
+        /**
+         * A Salary day off the worker didn't work: a week-off, a festival (step 2f, plan §18 AY-5), or both.
+         *
+         * @param attendanceId the day's row (a rejected manual entry), or {@code null} for a date with none
+         * @param festivalId   the date's festival for the vacancy, or {@code null} for a plain week-off
+         * @throws IllegalArgumentException when it is neither a week-off nor a festival
+         */
+        public static Day paidDayOff(LocalDate date, UUID attendanceId, boolean weekOff, UUID festivalId) {
+            return new Day(date, DayKind.PAID_DAY_OFF, weekOff, attendanceId, null, null, null, null, null, false,
+                    festivalId, false);
+        }
+
+        /** Whether the date is a company festival for the vacancy (step 2f). */
+        public boolean festival() {
+            return festivalId != null;
+        }
+
+        /**
+         * Whether the date is a day off for the vacancy, a week-off or a festival (step 2f): a Salary worker is paid it
+         * whole whether or not they come (AI-3, AY-5).
+         */
+        public boolean dayOff() {
+            return weekOff || festivalId != null;
         }
 
         /**

@@ -190,7 +190,7 @@ class VacancyPayQuoterTest {
                 tuple("payValues[2].componentId", id(PayStructureType.SALARY, NIGHT_ALLOWANCE)
                         + " is not a company choice in the Salary Pay Structure in force."),
                 tuple("payValues[3].componentId", "Bonus is sent twice."),
-                tuple("payValues[4].value", "Festival Pay can have at most 4 decimals."),
+                tuple("payValues[4].componentId", VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL),
                 tuple("payValues[5].value", "Enter a value for Earned Leave."),
                 tuple("payValues[6].startsAfterHours", "Overtime must start after 0 to 4 hours."),
                 tuple("payValues[7].componentId", "Choose a component."));
@@ -594,6 +594,23 @@ class VacancyPayQuoterTest {
 
     @Test
     void valuesUsed_reportTheCompanysPick() {
+        UUID overtime = id(PayStructureType.DAILY, OVERTIME_PAY);
+
+        VacancyPayQuote q = quote(shift(PayStructureType.DAILY, "1000", 8, List.of(
+                new VacancyPayValue(overtime, new BigDecimal("3"), null))), MIN_DAY_283_04);
+
+        assertThat(q.valuesUsed()).filteredOn(v -> v.componentId().equals(overtime)).singleElement()
+                .satisfies(v -> {
+                    assertThat(v.value()).isEqualByComparingTo("3");
+                    assertThat(v.chosen()).isTrue();
+                });
+        assertThat(q.valuesUsed()).filteredOn(v -> !v.componentId().equals(overtime))
+                .allSatisfy(v -> assertThat(v.chosen()).isFalse());
+    }
+
+    @Test
+    void valuesUsed_ignoreAnOldFestivalPayPick_andShowTheDefault() {
+        // Step 2f: each company festival sets its own multiplier, so a period's old Festival Pay value is not used.
         UUID festival = id(PayStructureType.DAILY, FESTIVAL_PAY);
 
         VacancyPayQuote q = quote(shift(PayStructureType.DAILY, "1000", 8, List.of(
@@ -601,11 +618,20 @@ class VacancyPayQuoterTest {
 
         assertThat(q.valuesUsed()).filteredOn(v -> v.componentId().equals(festival)).singleElement()
                 .satisfies(v -> {
-                    assertThat(v.value()).isEqualByComparingTo("3");
-                    assertThat(v.chosen()).isTrue();
+                    assertThat(v.value()).isEqualByComparingTo("2");
+                    assertThat(v.chosen()).isFalse();
                 });
-        assertThat(q.valuesUsed()).filteredOn(v -> !v.componentId().equals(festival))
-                .allSatisfy(v -> assertThat(v.chosen()).isFalse());
+    }
+
+    @Test
+    void festivalPay_isNotACompanyChoice_andItsNoteSaysItIsSetPerFestival() {
+        ComponentSpec festival = PayStructureSeedSpecs.daily().components().stream()
+                .filter(c -> c.kind() == FESTIVAL_PAY).findFirst().orElseThrow();
+
+        assertThat(VacancyPayQuoter.companyChoice(festival)).isFalse();
+        assertThat(VacancyPayQuoter.festivalPayNote(festival))
+                .isEqualTo("Set per festival: each company festival sets its own multiplier, 1× to 3×; shown at the"
+                        + " default 2×.");
     }
 
     // ---- the shift ----------------------------------------------------------------------------------------------

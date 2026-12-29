@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
@@ -64,9 +66,19 @@ class LeaveApplicationServiceTest {
     private final UUID companyId = UUID.randomUUID();
     private final UUID decidedByAdminId = UUID.randomUUID();
 
+    /** The company festival calendar's lookup: no festival unless a test gives one ({@link #festivalOn}). */
+    private final FestivalLookup festivalLookup = mock(FestivalLookup.class);
+
     private LeaveApplicationService service() {
         return new LeaveApplicationService(leaveApplications, elBalances, attendances, vacancyApplicationLookup, workerLookup,
-                adminActorLookup, mock(ApplicationEventPublisher.class), clock, transactionManager);
+                adminActorLookup, mock(ApplicationEventPublisher.class),
+                new FestivalCalendar(festivalLookup, mock(PayrollCreditIngestionService.class), clock), clock,
+                transactionManager);
+    }
+
+    private void festivalOn(LocalDate date) {
+        when(festivalLookup.festivals(any(), any(), any(), any(), any())).thenReturn(Map.of(date,
+                new FestivalLookup.FestivalDay(UUID.randomUUID(), companyId, date, "Diwali", new BigDecimal("2"))));
     }
 
     private VacancyAssignmentSummary summary(VacancyType vacancyType) {
@@ -439,5 +451,164 @@ class LeaveApplicationServiceTest {
         when(leaveApplications.findByVacancyApplicationIdAndLeaveDate(any(), any())).thenReturn(Optional.empty());
 
         assertThat(service().isElCovered(vacancyApplicationId, LocalDate.of(2026, 12, 10))).isFalse();
+    }
+
+    // =================================================================================================
+    // Festivals (payroll redesign step 2f, plan §18 AY-6)
+    // =================================================================================================
+
+    /** An approved Salary leave application on {@code date}, its Earned Leave drawn or not. */
+    private LeaveApplication approvedLeave(UUID id, LocalDate date, boolean elApplied) {
+        LeaveApplication application = new LeaveApplication(vacancyApplicationId, date, clock.instant());
+        application.approve(decidedByAdminId, clock.instant());
+        if (elApplied) {
+            application.markElApplied();
+        }
+        when(leaveApplications.findByIdForUpdate(id)).thenReturn(Optional.of(application));
+        return application;
+    }
+
+    @Test
+    void applyEl_onAFestival_drawsNoEl_becauseTheFestivalPaysTheDay() {
+        stubCommonLookups();
+        UUID dueId = UUID.randomUUID();
+        LocalDate diwali = LocalDate.of(2026, 11, 30);
+        festivalOn(diwali);
+        LeaveApplication due = new LeaveApplication(vacancyApplicationId, diwali, clock.instant());
+        when(leaveApplications.findPendingIdsDatedOnOrBefore(diwali)).thenReturn(List.of(dueId));
+        when(leaveApplications.findByIdForUpdate(dueId)).thenReturn(Optional.of(due));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+
+        assertThat(service().resolveSilentApprovals(diwali)).isEqualTo(1);
+
+        assertThat(due.isElApplied()).isFalse();
+        assertThat(due.isElWithheldForFestival()).as("drawn if the day stops being a festival").isTrue();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
+    }
+
+    @Test
+    void recheck_aLeaveDayThatBecameAFestival_givesItsEarnedLeaveBack() {
+        stubCommonLookups();
+        LocalDate diwali = LocalDate.of(2026, 12, 10);
+        festivalOn(diwali);
+        UUID id = UUID.randomUUID();
+        LeaveApplication application = approvedLeave(id, diwali, true);
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(diwali))).thenReturn(List.of(id));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("2"));
+        balance.consume(BigDecimal.ONE);
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(diwali))).isEqualTo(1);
+
+        assertThat(application.isElApplied()).isFalse();
+        assertThat(application.isElWithheldForFestival()).isTrue();
+        assertThat(balance.availableDays()).isEqualByComparingTo("2");
+        verify(elBalances).save(balance);
+        verify(leaveApplications).save(application);
+
+        // Run again: nothing left to give back.
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(diwali))).isZero();
+        assertThat(balance.availableDays()).isEqualByComparingTo("2");
+    }
+
+    @Test
+    void recheck_aLeaveDayWhoseFestivalWasDeleted_drawsItsEarnedLeaveAgain_whenTheBalanceAllows() {
+        stubCommonLookups();
+        LocalDate formerFestival = LocalDate.of(2026, 12, 10);
+        UUID id = UUID.randomUUID();
+        LeaveApplication application = approvedLeave(id, formerFestival, false);
+        application.withholdElForFestival();
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(formerFestival))).thenReturn(List.of(id));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("1"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(formerFestival))).isEqualTo(1);
+
+        assertThat(application.isElApplied()).isTrue();
+        assertThat(application.isElWithheldForFestival()).isFalse();
+        assertThat(balance.availableDays()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void recheck_withNoBalance_leavesTheDayUnpaidLeave_andSettlesTheHold() {
+        stubCommonLookups();
+        LocalDate formerFestival = LocalDate.of(2026, 12, 10);
+        UUID id = UUID.randomUUID();
+        LeaveApplication application = approvedLeave(id, formerFestival, false);
+        application.withholdElForFestival();
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(formerFestival))).thenReturn(List.of(id));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(formerFestival))).isEqualTo(1);
+        assertThat(application.isElApplied()).isFalse();
+        assertThat(application.isElWithheldForFestival()).as("stays unpaid (excused) leave, AY-6").isFalse();
+
+        // Run again, now with balance: the hold was settled, so nothing is drawn.
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("3"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(formerFestival))).isZero();
+        assertThat(application.isElApplied()).isFalse();
+    }
+
+    @Test
+    void recheck_neverDrawsForLeaveLeftUnpaidForWantOfBalance_thatNoFestivalHeldBack() {
+        // Review finding M2/D1 (AY-26): a festival change on the date must not draw EL for leave it never touched.
+        stubCommonLookups();
+        LocalDate date = LocalDate.of(2026, 12, 10);
+        UUID id = UUID.randomUUID();
+        LeaveApplication application = approvedLeave(id, date, false);
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(date))).thenReturn(List.of(id));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+        WorkerElBalance balance = new WorkerElBalance(workerId, companyId);
+        balance.setAccruedDays(new BigDecimal("3"));
+        when(elBalances.findByWorkerIdAndCompanyIdForUpdate(workerId, companyId)).thenReturn(Optional.of(balance));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(date))).isZero();
+
+        assertThat(application.isElApplied()).isFalse();
+        assertThat(balance.availableDays()).isEqualByComparingTo("3");
+        verify(leaveApplications, never()).save(application);
+    }
+
+    @Test
+    void recheck_locksAPendingApplicationToo_andLeavesItAloneWhileItIsStillPending() {
+        // Review finding D2 (AY-26): pending ones are listed and locked, so a decision being made while the festival was
+        // saved is waited for; one still pending once locked has drawn nothing and is left alone.
+        stubCommonLookups();
+        LocalDate diwali = LocalDate.of(2026, 12, 10);
+        festivalOn(diwali);
+        UUID id = UUID.randomUUID();
+        LeaveApplication pending = new LeaveApplication(vacancyApplicationId, diwali, clock.instant());
+        when(leaveApplications.findByIdForUpdate(id)).thenReturn(Optional.of(pending));
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(diwali))).thenReturn(List.of(id));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(diwali))).isZero();
+
+        verify(leaveApplications).findByIdForUpdate(id);
+        assertThat(pending.isElApplied()).isFalse();
+        verify(leaveApplications, never()).save(pending);
+    }
+
+    @Test
+    void recheck_leavesOtherCompaniesAndNonSalaryLeaveAlone() {
+        stubCommonLookups();
+        LocalDate diwali = LocalDate.of(2026, 12, 10);
+        festivalOn(diwali);
+        UUID id = UUID.randomUUID();
+        LeaveApplication application = approvedLeave(id, diwali, true);
+        when(leaveApplications.findIdsOnDatesForFestivalCheck(Set.of(diwali))).thenReturn(List.of(id));
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.SALARY));
+
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(UUID.randomUUID(), Set.of(diwali))).isZero();
+        when(vacancyApplicationLookup.get(vacancyApplicationId)).thenReturn(summary(VacancyType.DAILY));
+        assertThat(service().recheckEarnedLeaveOnFestivalDates(companyId, Set.of(diwali))).isZero();
+
+        assertThat(application.isElApplied()).isTrue();
+        verify(elBalances, never()).findByWorkerIdAndCompanyIdForUpdate(any(), any());
     }
 }

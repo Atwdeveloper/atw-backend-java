@@ -236,13 +236,14 @@ class AdminVacancyControllerIntegrationTest {
     }
 
     /**
-     * A Daily Pay Structure option the company may change today (payroll's pay options): Festival Pay when the version
-     * in force lets the company pick it, otherwise the first editable option.
+     * A Daily Pay Structure option the company may change today (payroll's pay options): the first editable option
+     * other than Overtime Pay, else Overtime Pay. Since step 2f Festival Pay is never editable (each festival sets its
+     * own multiplier), so with the seeds this is Overtime Pay.
      */
     private VacancyPayOptionsView.Option editableDailyOption() {
         List<VacancyPayOptionsView.Option> editable = payTermsController.payOptions(PayStructureType.DAILY).data()
                 .options().stream().filter(VacancyPayOptionsView.Option::editable).toList();
-        return editable.stream().filter(o -> o.kind() == ComponentKind.FESTIVAL_PAY).findFirst()
+        return editable.stream().filter(o -> o.kind() != ComponentKind.OVERTIME_PAY).findFirst()
                 .orElseGet(() -> editable.stream().findFirst().orElseThrow(
                         () -> new IllegalStateException("The Daily Pay Structure in force has no company choice")));
     }
@@ -473,31 +474,33 @@ class AdminVacancyControllerIntegrationTest {
     @Test
     void update_whileDraft_changingAPicksValue_thenOvertimeHours_thenClearingAll_isSaved() {
         // vacancy_pay_value's key is (vacancy_id, pay_component_id) and starts_after_hours is nullable: changing a
-        // pick must delete the old row before inserting the new one, with or without starts-after hours.
-        VacancyPayOptionsView.Option option = editableDailyOption();
+        // pick must delete the old row before inserting the new one, with or without starts-after hours. Since step 2f
+        // Overtime Pay is the Daily seed's only company choice (Festival Pay is set per festival), so it is the pick.
         VacancyPayOptionsView.Option overtime = payTermsController.payOptions(PayStructureType.DAILY).data().options()
                 .stream().filter(o -> o.kind() == ComponentKind.OVERTIME_PAY).findFirst().orElseThrow();
         CompanyFixture company = createActiveCompanyWithAddress();
         UUID designationId = createDesignation(null);
         VacancyResponse draft = controller.create(draftRequest(company.companyId(), company.addressId(), designationId,
-                VacancyType.DAILY, new BigDecimal("650.00"), List.of(
-                        new VacancyPayValueRequest(option.componentId(), option.lowerLimit(), null),
-                        new VacancyPayValueRequest(overtime.componentId(), overtime.defaultValue(),
-                                overtime.startsAfter().lowerLimit())))).data();
+                VacancyType.DAILY, new BigDecimal("650.00"), List.of(new VacancyPayValueRequest(overtime.componentId(),
+                        overtime.lowerLimit(), overtime.startsAfter().lowerLimit())))).data();
         UpdateVacancyRequest base = updateRequest(draft, designationId, draft.companyAddressId(), draft.vacancyType(),
                 draft.payRate(), draft.headcountRequired(), draft.endDate());
 
+        VacancyResponse withoutHours = controller.update(draft.id(), withPayValues(base, List.of(
+                new VacancyPayValueRequest(overtime.componentId(), overtime.upperLimit(), null)))).data();
+
+        assertThat(withoutHours.payValues()).extracting(VacancyResponse.PayValue::componentId,
+                VacancyResponse.PayValue::startsAfterHours).containsExactly(tuple(overtime.componentId(), null));
+        assertThat(controller.get(draft.id()).data().payValues()).singleElement()
+                .satisfies(v -> assertThat(v.value()).isEqualByComparingTo(overtime.upperLimit()));
+
         VacancyResponse changed = controller.update(draft.id(), withPayValues(base, List.of(
-                new VacancyPayValueRequest(option.componentId(), option.upperLimit(), null),
-                new VacancyPayValueRequest(overtime.componentId(), overtime.defaultValue(),
+                new VacancyPayValueRequest(overtime.componentId(), overtime.upperLimit(),
                         overtime.startsAfter().upperLimit())))).data();
 
         assertThat(changed.payValues()).extracting(VacancyResponse.PayValue::componentId,
-                VacancyResponse.PayValue::startsAfterHours).containsExactlyInAnyOrder(
-                tuple(option.componentId(), null), tuple(overtime.componentId(), overtime.startsAfter().upperLimit()));
-        assertThat(controller.get(draft.id()).data().payValues())
-                .filteredOn(v -> v.componentId().equals(option.componentId())).singleElement()
-                .satisfies(v -> assertThat(v.value()).isEqualByComparingTo(option.upperLimit()));
+                VacancyResponse.PayValue::startsAfterHours).containsExactly(
+                tuple(overtime.componentId(), overtime.startsAfter().upperLimit()));
 
         VacancyResponse cleared = controller.update(draft.id(), withPayValues(base, List.of())).data();
 

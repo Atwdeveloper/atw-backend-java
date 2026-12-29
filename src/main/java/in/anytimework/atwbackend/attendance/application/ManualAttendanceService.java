@@ -90,6 +90,8 @@ public class ManualAttendanceService {
     private final AttendanceApprovals approvals;
     private final AttendanceService attendanceService;
     private final CreditedDayLock creditedDayLock;
+    /** The company festivals (step 2f): a festival is a day off like a week-off. */
+    private final FestivalCalendar festivalCalendar;
     private final AttendanceSettingService settingService;
     private final VacancyAssignmentLookupService vacancyApplicationLookup;
     private final WorkerLookupService workerLookup;
@@ -103,13 +105,14 @@ public class ManualAttendanceService {
                                    AttendanceApprovals approvals, AttendanceService attendanceService,
                                    CreditedDayLock creditedDayLock, AttendanceSettingService settingService,
                                    VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
-                                   AdminActorLookupService adminActorLookup, Clock clock,
-                                   PlatformTransactionManager transactionManager) {
+                                   AdminActorLookupService adminActorLookup, FestivalCalendar festivalCalendar,
+                                   Clock clock, PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.adjustments = adjustments;
         this.approvals = approvals;
         this.attendanceService = attendanceService;
         this.creditedDayLock = creditedDayLock;
+        this.festivalCalendar = festivalCalendar;
         this.settingService = settingService;
         this.vacancyApplicationLookup = vacancyApplicationLookup;
         this.workerLookup = workerLookup;
@@ -237,9 +240,10 @@ public class ManualAttendanceService {
         Attendance attendance = attendances
                 .findByVacancyApplicationIdAndAttendanceDateForUpdate(vacancyApplicationId, attendanceDate)
                 .orElse(null);
-        boolean weekOffDate = summary.weekOffDays().contains(attendanceDate.getDayOfWeek());
+        // A festival is a day off like a week-off (step 2f): a Salary one is credited as a paid day off.
+        boolean dayOffDate = festivalCalendar.dayOff(summary, attendanceDate);
         creditedDayLock.requireNotCredited(vacancyApplicationId, attendanceDate,
-                weekOffDate && (attendance == null || attendance.getStatus() == AttendanceStatus.WEEK_OFF)
+                dayOffDate && (attendance == null || attendance.getStatus() == AttendanceStatus.WEEK_OFF)
                         ? LockedEdit.ENTRY_PAID_DAY_OFF : LockedEdit.ENTRY);
         // The time rules a correction of a credited day passes too (ManualEntryRules, plan §18 AS-47), in this order.
         rules.requireCheckInBeforeTheEnding(summary, checkInAt);
@@ -337,7 +341,9 @@ public class ManualAttendanceService {
         } else {
             approvals.supersede(id, List.of(ApprovalSubject.OVERTIME), now);
         }
-        if (ManualEntryRules.opensWeekOffWork(summary, attendance.getAttendanceDate(), settings, current)) {
+        if (ManualEntryRules.opensWeekOffWork(summary, attendance.getAttendanceDate(), settings, current)
+                && festivalCalendar.weekOffWorkNeedsApproval(summary, attendance.getAttendanceDate(), id,
+                attendance.getCheckInAt())) {
             approvals.open(AttendanceApproval.request(id, ApprovalSubject.WEEK_OFF_WORK, recordedByAdminId, now),
                     selfApprove);
         }

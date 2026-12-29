@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup.FestivalDay;
 import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
@@ -27,10 +28,12 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -114,6 +117,8 @@ class AttendanceDayCreditor {
     private final CreditedDayLock creditedDayLock;
     /** The month-end adjustment check (step 2b, R7d); it never depends on this class, so there is no cycle. */
     private final SalaryMonthPoster salaryMonthPoster;
+    /** The company festivals (step 2f): a festival is a day off like a week-off. */
+    private final FestivalCalendar festivalCalendar;
     private final Clock clock;
     /**
      * One day's transaction: REQUIRES_NEW at the default isolation (READ COMMITTED), so a day commits or rolls back on
@@ -124,7 +129,7 @@ class AttendanceDayCreditor {
     AttendanceDayCreditor(AttendanceRepository attendances, AttendanceApprovals approvals,
                           AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
                           PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock,
-                          SalaryMonthPoster salaryMonthPoster, Clock clock,
+                          SalaryMonthPoster salaryMonthPoster, FestivalCalendar festivalCalendar, Clock clock,
                           PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -133,6 +138,7 @@ class AttendanceDayCreditor {
         this.payroll = payroll;
         this.creditedDayLock = creditedDayLock;
         this.salaryMonthPoster = salaryMonthPoster;
+        this.festivalCalendar = festivalCalendar;
         this.clock = clock;
         this.dayTransaction = new TransactionTemplate(transactionManager);
         this.dayTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -212,7 +218,17 @@ class AttendanceDayCreditor {
         boolean trialPassed = !trialOn || attendanceService.isTrialPassed(id);
         return new AssignmentPayContext(assignment, PayStructureType.valueOf(assignment.vacancyType().name()),
                 AttendanceService.shiftOf(assignment), first, last, assignment.assignmentEndedAt() != null, trialOn,
-                trialPassed, trialOn ? trialWindowEnd(assignment, first) : null);
+                trialPassed, trialOn ? trialWindowEnd(assignment, first) : null,
+                festivalCalendar.forCrediting(assignment, first, last));
+    }
+
+    /**
+     * Whether a day that a correction makes worked on a week-off needs its Week-off Work decision opened (step 2f, plan
+     * §18 AY-8): on a festival only when the week-off extra pays more ({@link FestivalCalendar#weekOffWorkNeedsApproval}).
+     */
+    boolean weekOffWorkNeedsApproval(AssignmentPayContext ctx, LocalDate date, UUID attendanceId, Instant checkInAt) {
+        return ctx.festivalId(date) == null
+                || festivalCalendar.weekOffWorkNeedsApproval(ctx.assignment(), date, attendanceId, checkInAt);
     }
 
     /**
@@ -267,9 +283,9 @@ class AttendanceDayCreditor {
      *                                  days: only those are paid days off
      */
     DayCredit creditPaidDayOff(LocalDate date, AssignmentPayContext ctx) {
-        if (!ctx.salary() || !ctx.weekOff(date)) {
-            throw new IllegalArgumentException("Only a Salary assignment's week-off is a paid day off, not " + date
-                    + " (" + date.getDayOfWeek() + ") of a " + ctx.type() + " assignment");
+        if (!ctx.salary() || !ctx.dayOff(date)) {
+            throw new IllegalArgumentException("Only a Salary assignment's week-off or festival is a paid day off, not "
+                    + date + " (" + date.getDayOfWeek() + ") of a " + ctx.type() + " assignment");
         }
         return inDayTransaction(() -> {
             UUID id = ctx.vacancyApplicationId();
@@ -281,7 +297,7 @@ class AttendanceDayCreditor {
             if (!ctx.employs(date)) {
                 return DayCredit.NOTHING;
             }
-            return new DayCredit(payroll.ingestDay(ctx.request(Day.paidDayOff(date))), null);
+            return new DayCredit(payroll.ingestDay(ctx.request(ctx.paidDayOff(date, null))), null);
         });
     }
 
@@ -340,7 +356,7 @@ class AttendanceDayCreditor {
                 return DayCredit.NOTHING; // the walk pays it, after its waits (day 1, an earlier missing working day)
             }
             // An unworked week-off with a row (AP-3) pays like one without: a Salary paid day off, keeping the row.
-            return new DayCredit(payroll.ingestDay(ctx.request(Day.paidDayOff(date, row.getId()))), null);
+            return new DayCredit(payroll.ingestDay(ctx.request(ctx.paidDayOff(date, row.getId()))), null);
         }
         if (!status.creditable()) {
             return DayCredit.NOTHING; // an absence, a paid leave day, another type's unworked week-off: no credit
@@ -369,11 +385,23 @@ class AttendanceDayCreditor {
                   DayPayStatus status) {
         LocalDate date = facts.getAttendanceDate();
         boolean weekOff = ctx.weekOff(date);
+        UUID festivalId = ctx.festivalId(date);
+        boolean weekOffWorkPayable = weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected();
+        // Manual week-off mode on a festival with no Week-off Work decision: none was opened because Festival Work pays
+        // at least as much on a whole shift (AY-8, AY-21), and that choice stands whatever share is worked, so only
+        // Festival Work is planned (AY-26). An approved decision makes both payable: payroll pays the higher.
+        if (weekOffWorkPayable && festivalId != null
+                && AttendanceApprovals.currentOf(current, ApprovalSubject.WEEK_OFF_WORK).isEmpty()
+                && attendanceService.weekOffWorkManual(ctx.assignment().companyId(), date)) {
+            weekOffWorkPayable = false;
+        }
+        // A worked festival's Festival Work pays unless a week-off decision on the day still waits (AY-8): once that is
+        // decided the day is sent again, and payroll pays the higher of the payable extras, never both.
         return new Day(date, DayKind.WORKED, weekOff, attendanceId, facts.getCheckInAt(), facts.getCheckOutAt(),
                 status.overtimePending() ? null : paidOvertimeMinutes(ctx.assignment(), facts, current),
                 ctx.pieceRate() ? AttendanceApprovals.paidUnits(current) : null,
                 Math.toIntExact(attendanceService.minutesInShift(ctx.assignment(), facts)),
-                weekOff && !status.weekOffWorkPending() && !status.weekOffWorkRejected());
+                weekOffWorkPayable, festivalId, festivalId != null && !status.weekOffWorkPending());
     }
 
     /**
@@ -398,11 +426,11 @@ class AttendanceDayCreditor {
     PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, UUID attendanceId, Attendance facts,
                                              List<AttendanceApproval> current) {
         LocalDate date = facts.getAttendanceDate();
-        boolean weekOff = ctx.weekOff(date);
         if (facts.getStatus() != AttendanceStatus.PRESENT) {
-            return ctx.request(ctx.salary() && weekOff
-                    ? Day.paidDayOff(date, attendanceId)
-                    : Day.absent(date, weekOff, attendanceId));
+            // A Salary week-off or festival is paid whether or not the worker came (AI-3, AY-5).
+            return ctx.request(ctx.salary() && ctx.dayOff(date)
+                    ? ctx.paidDayOff(date, attendanceId)
+                    : ctx.absent(date, attendanceId));
         }
         DayPayStatus status = DayPayStatus.of(facts, current, ctx.pieceRate(), ctx.salary());
         if (!status.creditable()) {
@@ -535,10 +563,12 @@ class AttendanceDayCreditor {
      * @param trialPassed      whether the trial was passed when the context was made ({@code true} without a trial);
      *                         an unpaid trial not passed yet makes payroll save the credits HELD
      * @param trialWindowEnd   the last day of the trial window, a label on each credit; {@code null} without a trial
+     * @param festivals        the company festivals that cover the vacancy, by date (step 2f), from day 1 to the last
+     *                         employed day or tomorrow ({@link FestivalCalendar#forCrediting})
      */
     record AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
                                 LocalDate firstEmployedDay, LocalDate lastEmployedDay, boolean ended, boolean trialOn,
-                                boolean trialPassed, LocalDate trialWindowEnd) {
+                                boolean trialPassed, LocalDate trialWindowEnd, Map<LocalDate, FestivalDay> festivals) {
 
         AssignmentPayContext {
             Objects.requireNonNull(assignment, "assignment");
@@ -548,6 +578,36 @@ class AttendanceDayCreditor {
             if (trialOn && trialWindowEnd == null) {
                 throw new IllegalArgumentException("A trial needs the last day of its window");
             }
+            festivals = festivals == null ? Map.of() : Map.copyOf(festivals);
+        }
+
+        /** A context with no festival. */
+        AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
+                             LocalDate firstEmployedDay, LocalDate lastEmployedDay, boolean ended, boolean trialOn,
+                             boolean trialPassed, LocalDate trialWindowEnd) {
+            this(assignment, type, shift, firstEmployedDay, lastEmployedDay, ended, trialOn, trialPassed,
+                    trialWindowEnd, Map.of());
+        }
+
+        /** The festival that covers the vacancy on {@code date} (step 2f), or {@code null}. */
+        UUID festivalId(LocalDate date) {
+            FestivalDay festival = festivals.get(date);
+            return festival == null ? null : festival.festivalId();
+        }
+
+        /** Whether {@code date} is a day off: one of the vacancy's week-off days, or a festival (step 2f). */
+        boolean dayOff(LocalDate date) {
+            return weekOff(date) || festivals.containsKey(date);
+        }
+
+        /** A Salary day off the worker didn't work: a week-off, a festival or both, with its row if it has one. */
+        Day paidDayOff(LocalDate date, UUID attendanceId) {
+            return Day.paidDayOff(date, attendanceId, weekOff(date), festivalId(date));
+        }
+
+        /** An absence (only a correction sends one), naming the date's festival if it has one. */
+        Day absent(LocalDate date, UUID attendanceId) {
+            return Day.absent(date, weekOff(date), festivalId(date), attendanceId);
         }
 
         UUID vacancyApplicationId() {

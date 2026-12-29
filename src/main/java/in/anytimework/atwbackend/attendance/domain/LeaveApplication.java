@@ -54,6 +54,14 @@ public class LeaveApplication extends BaseEntity {
     @Column(name = "el_applied", nullable = false)
     private boolean elApplied;
 
+    /**
+     * A festival held this leave day's Earned Leave back (payroll redesign step 2f, plan §18 AY-6): not drawn at approval
+     * because the day was a festival, or given back when it became one. Only such a day draws EL again when it stops
+     * being a festival. Never true together with {@link #elApplied} (V97's CHECK).
+     */
+    @Column(name = "el_withheld_for_festival", nullable = false)
+    private boolean elWithheldForFestival;
+
     protected LeaveApplication() {
         // required by JPA
     }
@@ -89,5 +97,26 @@ public class LeaveApplication extends BaseEntity {
     /** This leave day was confirmed EL-covered (drew down the worker's balance, so it is PAID) - the service must only call this once {@link #status} is {@code APPROVED} or {@code SILENTLY_APPROVED} (the DB CHECK {@code chk_leave_application_el_applied_requires_approval} backstops this). */
     public void markElApplied() {
         this.elApplied = true;
+        this.elWithheldForFestival = false;
+    }
+
+    /**
+     * The leave day no longer draws Earned Leave (payroll redesign step 2f, plan §18 AY-6): it became a festival, which
+     * pays the day, so the drawn day goes back to the balance and the day is marked held back by the festival. The
+     * application stays approved.
+     */
+    public void returnElForFestival() {
+        this.elApplied = false;
+        this.elWithheldForFestival = true;
+    }
+
+    /** No Earned Leave drawn because the leave day is a festival (AY-6): it draws EL if the day stops being one. */
+    public void withholdElForFestival() {
+        this.elWithheldForFestival = true;
+    }
+
+    /** The festival hold is settled: the day drew EL again, or stays unpaid (excused) leave for want of balance. */
+    public void clearElWithheldForFestival() {
+        this.elWithheldForFestival = false;
     }
 }

@@ -44,6 +44,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -111,6 +112,8 @@ public class AttendanceService {
     private final VacancyPayTermsService vacancyPayTerms;
     private final AttendancePayProgressRepository payProgress;
     private final CreditedDayLock creditedDayLock;
+    /** The company festivals (step 2f): a festival is a day off like a week-off. */
+    private final FestivalCalendar festivalCalendar;
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
@@ -121,7 +124,7 @@ public class AttendanceService {
                              FaceAuthService faceAuthService, LeaveLookup leaveLookup,
                              PayrollSettingLookup payrollSettingLookup, VacancyPayTermsService vacancyPayTerms,
                              AttendancePayProgressRepository payProgress, CreditedDayLock creditedDayLock,
-                             ApplicationEventPublisher events, Clock clock,
+                             FestivalCalendar festivalCalendar, ApplicationEventPublisher events, Clock clock,
                              PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
@@ -134,6 +137,7 @@ public class AttendanceService {
         this.vacancyPayTerms = vacancyPayTerms;
         this.payProgress = payProgress;
         this.creditedDayLock = creditedDayLock;
+        this.festivalCalendar = festivalCalendar;
         this.events = events;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
@@ -216,11 +220,62 @@ public class AttendanceService {
         } else if (settings.normalDayApprovalMode() == ApprovalMode.MANUAL) {
             approvals.open(AttendanceApproval.request(fact.getId(), ApprovalSubject.NORMAL_DAY, null, now));
         }
+        // On a festival the decision is asked only when the week-off extra pays more (step 2f, plan §18 AY-8).
         if (assignment.weekOffDays().contains(attendanceDate.getDayOfWeek())
-                && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL) {
+                && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL
+                && festivalCalendar.weekOffWorkNeedsApproval(assignment, attendanceDate, fact.getId(), now)) {
             approvals.open(AttendanceApproval.request(fact.getId(), ApprovalSubject.WEEK_OFF_WORK, null, now));
         }
         return toView(fact);
+    }
+
+    /**
+     * Whether the company's week-off work is approved by hand (Manual week-off mode) on {@code date} (step 2f, plan §18
+     * AY-8, AY-26): on a festival in that mode, a worked week-off with no Week-off Work decision was settled when its
+     * decision would have been opened, in Festival Work's favour.
+     */
+    boolean weekOffWorkManual(UUID companyId, LocalDate date) {
+        return settingService.getEffective(companyId, date).weekOffWorkApprovalMode() == ApprovalMode.MANUAL;
+    }
+
+    /**
+     * After the company's festival calendar changed on {@code dates} (step 2f, plan §18 AY-27): an open day there (checked
+     * in, not yet out), on a week-off of its vacancy, in the Manual week-off mode, with no Week-off Work decision, gets
+     * that decision opened when it now needs one ({@link FestivalCalendar#weekOffWorkNeedsApproval}). That happens when
+     * the worker checked in early, before the festival's date began, while the festival paid at least the week-off
+     * extra, and the festival was then deleted or its multiplier lowered: without it the day would pay Week-off Work
+     * nobody approved. A day whose decision is already open is left as it is. Each day is locked first.
+     *
+     * @return how many decisions were opened
+     */
+    @Transactional
+    public int recheckWeekOffWorkOnFestivalDates(UUID companyId, Set<LocalDate> dates) {
+        Objects.requireNonNull(companyId, "companyId");
+        if (dates == null || dates.isEmpty()) {
+            return 0;
+        }
+        int opened = 0;
+        for (UUID id : attendances.findOpenDayIdsOn(dates)) {
+            Attendance row = attendances.findByIdForUpdate(id).orElse(null);
+            if (row == null || row.getCheckInAt() == null || row.getCheckOutAt() != null) {
+                continue;
+            }
+            VacancyAssignmentSummary assignment = scheduleLookup.getAll(List.of(row.getVacancyApplicationId()))
+                    .get(row.getVacancyApplicationId());
+            LocalDate date = row.getAttendanceDate();
+            if (assignment == null || !companyId.equals(assignment.companyId())
+                    || !assignment.weekOffDays().contains(date.getDayOfWeek()) || !weekOffWorkManual(companyId, date)
+                    || AttendanceApprovals.currentOf(approvals.current(row.getId()), ApprovalSubject.WEEK_OFF_WORK)
+                            .isPresent()
+                    || !festivalCalendar.weekOffWorkNeedsApproval(assignment, date, row.getId(), row.getCheckInAt())) {
+                continue;
+            }
+            approvals.open(AttendanceApproval.request(row.getId(), ApprovalSubject.WEEK_OFF_WORK, null, clock.instant()));
+            log.info("Festival calendar of company {} changed: the Week-off Work decision of day {} ({}) is now asked",
+                    companyId, row.getId(), date);
+            opened++;
+        }
+        return opened;
     }
 
     /**
@@ -509,12 +564,16 @@ public class AttendanceService {
         // absence. Auto-exit reads the newest rows, so filling
         // a day behind a later check-in never ends the assignment either. Null (no working day: every day is a
         // week-off) never matches, so such an assignment is never a day-1 no-show.
+        // A festival is a day off like a week-off (step 2f, plan §18 AY-5, AY-7): no absence is recorded for it, and the
+        // day-1 check waits for the first day that is neither.
         boolean hadNoRowsAtAll = attendances.findLatestAttendanceDate(vacancyApplicationId).isEmpty();
-        LocalDate firstExpectedWorkingDay = hadNoRowsAtAll ? assignment.firstWorkingDay(clock.getZone()) : null;
+        LocalDate firstExpectedWorkingDay = hadNoRowsAtAll ? festivalCalendar.firstWorkingDay(assignment) : null;
+        Set<LocalDate> festivals = festivalCalendar.between(assignment, resumeFrom, boundary).keySet();
 
         int created = 0;
         for (LocalDate cursor = resumeFrom; !cursor.isAfter(boundary); cursor = cursor.plusDays(1)) {
-            if (assignment.weekOffDays().contains(cursor.getDayOfWeek()) || recorded.contains(cursor)) {
+            if (assignment.weekOffDays().contains(cursor.getDayOfWeek()) || festivals.contains(cursor)
+                    || recorded.contains(cursor)) {
                 continue;
             }
             boolean isFirstExpectedDay = cursor.equals(firstExpectedWorkingDay);

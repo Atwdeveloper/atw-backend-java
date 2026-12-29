@@ -587,12 +587,6 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
                 notCorrected.add("The " + PayrollCreditService.label(original.getCreditType()) + " credit of "
                         + PayText.date(date) + " was forfeited (the unpaid trial wasn't passed), so it isn't"
                         + " corrected.");
-            } else if (original.getCreditType() == CreditType.FESTIVAL_WORK) {
-                // Payroll doesn't work festival pay out yet (no festival calendar), so the corrected facts never plan
-                // it and "what the day should pay" would wrongly be nothing. Refused until festival pay exists.
-                throw new BusinessRuleException("The festival work credit of " + PayText.date(date) + " can't be"
-                        + " corrected yet: payroll doesn't work out festival pay, so correcting the day would reverse"
-                        + " it. Nothing was changed.");
             } else {
                 toProcess.add(original);
             }
@@ -601,8 +595,12 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
         // 3. The types the corrected facts give the day that it has no original of: the normal crediting makes them.
         Set<CreditType> originalTypes = EnumSet.noneOf(CreditType.class);
         originals.forEach(original -> originalTypes.add(original.getCreditType()));
+        // A day pays one of Week-off Work and Festival Work, never both (plan §18 AY-8): with an original of one, the
+        // other is never new (normal crediting won't add it either), and the correction keeps the one the day was paid.
+        boolean extraPaid = originalTypes.stream().anyMatch(PayrollCreditService::dayOffExtra);
         List<String> newCreditTypes = planned.stream()
                 .filter(type -> !originalTypes.contains(type))
+                .filter(type -> !(extraPaid && PayrollCreditService.dayOffExtra(type)))
                 .map(Enum::name)
                 .toList();
         if (toProcess.isEmpty()) {

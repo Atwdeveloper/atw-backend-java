@@ -196,6 +196,33 @@ pending on billing day except correction requests (§2.5), and the **correction 
 > on Calendar (the default) nothing is posted or refused. The adjustment itself (the credits list filter, the credit
 > detail's `monthEndAdjustment` block, the pay slip and salary sheet rows) is in `docs/payroll-api.md`.
 
+> **Changed in payroll redesign step 2f (29 Dec 2026) — company festivals** (plan `docs/payroll-redesign-plan.md`
+> §18 AY; migration `V97`). **Built and tested 29 Dec 2026, not yet on Azure dev.** No endpoint, request or response
+> field, error code or permission of this module changes. Festivals are entered in payroll
+> (`docs/payroll-api.md` §6.16); attendance now treats a festival that covers the worker's vacancy as a **day off,
+> like a week-off**:
+> - **No absence:** the close-out (§2.5) records no absence on a festival, so it never counts toward the auto-exit run.
+>   When day 1 is a festival, the day-1 no-show check waits for the next day that is neither a festival nor a week-off.
+> - **Salary:** a festival nobody worked is paid as a day off (a `SALARY_DAY` credit) by the payroll walk, like a
+>   week-off, and it waits before the worker's first attendance like a week-off. A part day worked on it still pays the
+>   whole day, plus Festival Pay for the share worked.
+> - **Worked:** the day goes to payroll with its festival, so it also gets a `FESTIVAL_WORK` credit; overtime as usual.
+> - **A festival on a week-off, Manual week-off mode:** the `WEEK_OFF_WORK` decision (§2.2) is opened only when the
+>   week-off extra pays more than Festival Pay (worked out at check-in or when the manual entry is saved, on one whole
+>   shift; Piece Rate on one unit); otherwise no decision is opened and only Festival Pay is credited with the day,
+>   whatever share is worked (plan AY-26). When the decision is rejected, the day still gets Festival Pay. Approved,
+>   payroll pays the higher of the two extras. A day checked in before its date began (a shift just after midnight)
+>   whose festival is then deleted or lowered gets its `WEEK_OFF_WORK` decision opened then, if it now needs one
+>   (AY-27; in the background, with the Earned Leave recheck below).
+> - **A rejected manual entry** on a festival leaves an unworked `WEEK_OFF` row (a day off, §4.2), like on a week-off.
+> - **Earned Leave** (§4.5): leave on a festival draws no Earned Leave. When a festival is added on a date a Salary
+>   worker's approved leave already drew it, it is given back; when a festival is deleted, only leave the festival held
+>   back draws it again (unpaid excused leave when none is left; plan AY-26). Leave left unpaid for want of balance is
+>   never touched. Leave still pending is waited for and checked once decided. This runs in the background after the
+>   festival is saved (listener `attendance.festival-calendar-changed`).
+> - A correction request (§4.8) that makes a day a worked festival on a week-off uses the same week-off check, and a
+>   corrected festival day keeps the extra it was paid.
+
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module

@@ -78,6 +78,19 @@ public class WorkerElBalance extends BaseEntity {
     }
 
     /**
+     * Gives back {@code days} drawn before (payroll redesign step 2f, plan §18 AY-6: a leave day that became a festival is
+     * paid as the festival, so its Earned Leave returns to the balance). Never below zero used.
+     */
+    public void giveBack(BigDecimal days) {
+        BigDecimal newUsed = this.elDaysUsed.subtract(days);
+        if (newUsed.signum() < 0) {
+            throw new IllegalStateException("Cannot give back " + days + " EL day(s) for worker " + workerId
+                    + " at company " + companyId + ": only " + elDaysUsed + " used.");
+        }
+        this.elDaysUsed = newUsed;
+    }
+
+    /**
      * Sets the accrued balance DIRECTLY - an interim admin-facing stand-in for the real accrual engine
      * (not yet built; see this class's own Javadoc). Never goes below {@link #elDaysUsed} - self-validated
      * for the same "self-contained invariant" reason as {@link #consume}, backstopped by the same DB CHECK.

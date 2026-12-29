@@ -437,11 +437,11 @@ class VacancyPayValueCarryTest {
 
         Result result = VacancyPayValueCarry.breakLock(v1(), current, List.of(new Requested(NIGHT, dec("45"), null)));
 
+        // An old Festival Pay value isn't carried (step 2f): each company festival sets its own multiplier.
         assertThat(result.picks()).containsExactly(
                 new VacancyPayValue(BONUS, dec("12.0000"), null),
                 new VacancyPayValue(OVERTIME, dec("2.0000"), 3),
-                new VacancyPayValue(NIGHT, dec("45"), null),
-                new VacancyPayValue(FESTIVAL, dec("2.5000"), null));
+                new VacancyPayValue(NIGHT, dec("45"), null));
         assertThat(result.changes()).containsExactly(nightChange("30.0000", "45", BROKEN));
     }
 
@@ -485,7 +485,7 @@ class VacancyPayValueCarryTest {
                         tuple("values[0].componentId", "Choose a component."),
                         tuple("values[1].componentId", unknown + " is not on this vacancy's Pay Structure."),
                         tuple("values[2].componentId",
-                                "Festival Pay isn't set per vacancy yet: it comes with the festival calendar."),
+                                VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL),
                         tuple("values[3].componentId",
                                 "Earned Leave is fixed by the Pay Structure, so it can't be changed for one vacancy."),
                         tuple("values[4].value", "Bonus can have at most 4 decimals."),
@@ -521,9 +521,9 @@ class VacancyPayValueCarryTest {
         BusinessRuleException e = refused(() -> VacancyPayValueCarry.breakLock(v1(), defaults(),
                 List.of(new Requested(FESTIVAL, dec("2.5"), null))));
 
-        assertThat(e).hasMessage("Festival Pay isn't set per vacancy yet: it comes with the festival calendar.");
+        assertThat(e).hasMessage(VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL);
         assertThat(e.getFieldErrors()).containsExactly(new ApiError.FieldError("values[0].componentId",
-                "Festival Pay isn't set per vacancy yet: it comes with the festival calendar."));
+                VacancyPayQuoter.FESTIVAL_PAY_PER_FESTIVAL));
     }
 
     @Test

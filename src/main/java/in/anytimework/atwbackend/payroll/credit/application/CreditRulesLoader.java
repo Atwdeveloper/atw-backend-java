@@ -1,5 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup.FestivalDay;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.DayKind;
@@ -9,6 +11,7 @@ import in.anytimework.atwbackend.payroll.engine.PayInput;
 import in.anytimework.atwbackend.payroll.engine.PayText;
 import in.anytimework.atwbackend.payroll.engine.StatutoryAge;
 import in.anytimework.atwbackend.payroll.engine.StatutoryLaw;
+import in.anytimework.atwbackend.payroll.festival.application.FestivalPayLimits;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader.LockedTerms;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayRulesReader.MinimumWage;
@@ -27,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,15 +54,18 @@ class CreditRulesLoader {
     private final WorkerLookupService workers;
     private final StatutoryEligibilityService eligibility;
     private final ObjectMapper objectMapper;
+    private final FestivalLookup festivals;
 
     CreditRulesLoader(PayRulesReader payRules, PayStructureSettingsReader engineSettings, PayrollSettingReader settings,
-                      WorkerLookupService workers, StatutoryEligibilityService eligibility, ObjectMapper objectMapper) {
+                      WorkerLookupService workers, StatutoryEligibilityService eligibility, ObjectMapper objectMapper,
+                      FestivalLookup festivals) {
         this.payRules = payRules;
         this.engineSettings = engineSettings;
         this.settings = settings;
         this.workers = workers;
         this.eligibility = eligibility;
         this.objectMapper = objectMapper;
+        this.festivals = festivals;
     }
 
     /**
@@ -97,7 +104,67 @@ class CreditRulesLoader {
                 minimumWage.rate().minDailyRate(), profile, age, decided, hours, units,
                 overtimeHours(request.day().overtimeMinutes()),
                 window.overlaps(request.shift().start(), request.shift().end()), date.lengthOfMonth(),
-                workedShifts(request.day()), dayShare(request), objectMapper);
+                workedShifts(request.day()), dayShare(request), festival(request, terms), objectMapper);
+    }
+
+    /**
+     * The day's festival (step 2f, plan §18 AY), checked: it must still be the festival that covers the vacancy on the
+     * date (a festival is locked from its date, so a mismatch means the day was sent with stale facts), with the
+     * Festival Pay of the day's pay terms. {@code null} when the day is no festival.
+     *
+     * @throws BusinessRuleException when the day names a festival that no longer covers it
+     */
+    private FestivalPay festival(PayrollIngestionRequest request, LockedTerms terms) {
+        UUID festivalId = request.day().festivalId();
+        if (festivalId == null) {
+            return null;
+        }
+        LocalDate date = request.day().date();
+        FestivalDay day = festivals.festivals(request.companyId(), request.vacancyId(), request.companyAddressId(),
+                date, date).get(date);
+        if (day == null || !day.festivalId().equals(festivalId)) {
+            throw new BusinessRuleException("The festival of " + PayText.date(date) + " changed after the day was"
+                    + " sent, so the day can't be paid yet: it is sent again on its next event or by the nightly"
+                    + " payroll walk.");
+        }
+        return FestivalPay.of(day, FestivalPayLimits.of(terms.spec()).orElse(null));
+    }
+
+    /**
+     * A day's festival as crediting uses it (step 2f).
+     *
+     * @param componentId the pay terms' active Festival Pay component; {@code null} when they pay no Festival Pay (the
+     *                    festival then pays no extra: a Salary worker is still paid the day)
+     * @param lower       the terms' lowest allowed multiplier; {@code null} with {@code componentId}
+     * @param upper       the terms' highest allowed multiplier; {@code null} with {@code componentId}
+     */
+    record FestivalPay(UUID festivalId, String name, BigDecimal multiplier, UUID componentId, BigDecimal lower,
+                       BigDecimal upper) {
+
+        static FestivalPay of(FestivalDay day, FestivalPayLimits limits) {
+            return new FestivalPay(day.festivalId(), day.name(), day.multiplier(),
+                    limits == null ? null : limits.componentId(), limits == null ? null : limits.lower(),
+                    limits == null ? null : limits.upper());
+        }
+
+        /** Whether the terms pay Festival Pay but the multiplier is outside their limits (AY-3: nothing is clamped). */
+        boolean outsideLimits() {
+            return componentId != null && (multiplier.compareTo(lower) < 0 || multiplier.compareTo(upper) > 0);
+        }
+
+        /** The pay terms' company values with Festival Pay set to the festival's multiplier (AY-3). */
+        Map<UUID, BigDecimal> companyValues(Map<UUID, BigDecimal> termsValues) {
+            if (componentId == null) {
+                return termsValues;
+            }
+            Map<UUID, BigDecimal> values = new HashMap<>(termsValues);
+            values.put(componentId, multiplier);
+            return Map.copyOf(values);
+        }
+
+        CreditSnapshot.Festival pin() {
+            return new CreditSnapshot.Festival(festivalId, name, multiplier, componentId);
+        }
     }
 
     // ---- the day's facts as the engine takes them -------------------------------------------------------------------
@@ -145,8 +212,8 @@ class CreditRulesLoader {
      * working part of it never pays less than staying home; only its Week-off Work credit follows the share). Both
      * are 1.
      */
-    static BigDecimal shareOf(CreditKind kind, boolean weekOff, BigDecimal dayShare) {
-        if (kind == CreditKind.OVERTIME || (kind == CreditKind.SALARY_DAY && weekOff)) {
+    static BigDecimal shareOf(CreditKind kind, boolean dayOff, BigDecimal dayShare) {
+        if (kind == CreditKind.OVERTIME || (kind == CreditKind.SALARY_DAY && dayOff)) {
             return BigDecimal.ONE;
         }
         return dayShare;
@@ -180,7 +247,8 @@ class CreditRulesLoader {
                        MonthDays monthDays, UUID minimumWageRateId, BigDecimal minimumDailyWage,
                        WorkerPayrollProfile profile, int workerAge, StatutoryEligibilityService.Result eligibility,
                        BigDecimal hours, BigDecimal units, BigDecimal overtimeHours, boolean nightShift,
-                       int daysInMonth, int workedShifts, BigDecimal share, ObjectMapper objectMapper) {
+                       int daysInMonth, int workedShifts, BigDecimal share, FestivalPay festival,
+                       ObjectMapper objectMapper) {
 
         /** The engine input for one credit of this day. */
         PayInput input(CreditKind kind, Map<UUID, BigDecimal> alreadyThisMonth) {
@@ -188,8 +256,14 @@ class CreditRulesLoader {
                     kind == CreditKind.SALARY_DAY ? workedShifts : 1, minimumDailyWage, workerAge,
                     eligibility.notEligibleCategoryIds(), nightShift, alreadyThisMonth,
                     kind == CreditKind.OVERTIME ? overtimeHours : null, shareOf(kind));
-            return new PayInput(law.forEngine(), credit, terms.companyValues(), law.law(), engine.settings(),
+            return new PayInput(law.forEngine(), credit, companyValues(kind), law.law(), engine.settings(),
                     law.structureNotes());
+        }
+
+        /** The company values a credit uses: a festival's Festival Work credit pays the festival's multiplier. */
+        private Map<UUID, BigDecimal> companyValues(CreditKind kind) {
+            return kind == CreditKind.FESTIVAL_WORK && festival != null ? festival.companyValues(terms.companyValues())
+                    : terms.companyValues();
         }
 
         /**
@@ -217,7 +291,7 @@ class CreditRulesLoader {
 
         /** The share a credit of this day pays ({@link CreditRulesLoader#shareOf(CreditKind, boolean, BigDecimal)}). */
         BigDecimal shareOf(CreditKind kind) {
-            return CreditRulesLoader.shareOf(kind, request.day().weekOff(), share);
+            return CreditRulesLoader.shareOf(kind, request.day().dayOff(), share);
         }
 
         /** The credit's snapshot as JSON (plan §18 AI-20). */
@@ -229,7 +303,8 @@ class CreditRulesLoader {
                     Map.copyOf(alreadyThisMonth), trial.inTrialWindow(), trial.paid(), trial.passed(),
                     request.day().minutesInShift(), shareOf(kind));
             CreditSnapshot snapshot = new CreditSnapshot(engine.settings(), monthDays, facts, law.versionsUsed(),
-                    eligibility.decisions(), law.structureNotes());
+                    eligibility.decisions(), law.structureNotes(),
+                    kind == CreditKind.FESTIVAL_WORK && festival != null ? festival.pin() : null);
             return objectMapper.writeValueAsString(snapshot);
         }
     }

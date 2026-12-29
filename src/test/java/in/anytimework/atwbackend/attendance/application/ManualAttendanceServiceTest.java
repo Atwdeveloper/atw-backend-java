@@ -195,7 +195,8 @@ class ManualAttendanceServiceTest {
     private ManualAttendanceService serviceAt(Instant now) {
         return new ManualAttendanceService(attendances, adjustments, approvals, attendanceService,
                 new CreditedDayLock(payroll, attendances), settingService, vacancyApplicationLookup, workerLookup,
-                adminActorLookup, Clock.fixed(now, IST), transactionManager);
+                adminActorLookup, FestivalCalendarFixtures.none(Clock.fixed(now, IST)), Clock.fixed(now, IST),
+                transactionManager);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------

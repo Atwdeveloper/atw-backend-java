@@ -64,5 +64,11 @@ public enum PayrollAnomalyType {
     /** A trial release couldn't take part of its lines off a month's running totals (see the class Javadoc). */
     RELEASE_SHORTFALL,
     /** A late notice's arrears for this credit couldn't be worked out automatically; staff settle them by hand. */
-    ARREARS_NOT_AUTOMATIC
+    ARREARS_NOT_AUTOMATIC,
+    /**
+     * Step 2f (plan §18 AY-3): the day's festival multiplier is outside the Festival Pay limits of the vacancy's pay
+     * terms that day (a vacancy published or moved after the festival was saved), so no Festival Pay was credited. Raised
+     * once on the day's own credit.
+     */
+    FESTIVAL_OUTSIDE_LIMITS
 }

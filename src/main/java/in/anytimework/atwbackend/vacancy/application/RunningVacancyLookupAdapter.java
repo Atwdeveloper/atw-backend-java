@@ -70,6 +70,12 @@ class RunningVacancyLookupAdapter implements RunningVacancyLookup {
     }
 
     @Override
+    public List<RunningVacancy> findPublishedRunningOfCompany(UUID companyId, LocalDate date) {
+        return running(vacancies.findPublishedEndingOnOrAfterByCompanyId(Objects.requireNonNull(companyId, "companyId"),
+                Objects.requireNonNull(date, "date")));
+    }
+
+    @Override
     public Map<UUID, VacancyPayFacts> payFacts(Collection<UUID> vacancyIds) {
         List<UUID> ids = Objects.requireNonNull(vacancyIds, "vacancyIds").stream()
                 .filter(Objects::nonNull).distinct().toList();

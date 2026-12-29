@@ -37,11 +37,13 @@ public record VacancyPayOptionsView(PayStructureType vacancyType, UUID payStruct
      * @param startsAfter Overtime Pay only
      * @param legalMinimum the legal minimum in force today for Bonus (%), Salary EL (days) and Overtime (×);
      *                    {@code null} otherwise. A Bonus below it blocks publish; an Overtime below it only warns
+     * @param note        a line to show under the option, or {@code null}. Festival Pay (step 2f, plan §18 AY-3): never
+     *                    {@code editable}; each company festival sets its own multiplier, inside these limits
      */
     public record Option(UUID componentId, ComponentKind kind, PaySection section, String name,
                          CalculationMethod method, String unitLabel, String paidWhen, String baseText,
                          BigDecimal defaultValue, BigDecimal lowerLimit, BigDecimal upperLimit, boolean editable,
-                         StartsAfterOption startsAfter, BigDecimal legalMinimum) {
+                         StartsAfterOption startsAfter, BigDecimal legalMinimum, String note) {
     }
 
     /** Overtime's "starts after" hours: shown only when {@code editable} (lower below upper). */

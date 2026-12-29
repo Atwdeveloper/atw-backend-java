@@ -363,7 +363,7 @@ class RunningVacancyLookupAdapterIntegrationTest {
             VacancyView v = vacancyService.get(id);
             assertThat(facts.get(id)).as("the vacancy's own facts").isEqualTo(new VacancyPayFacts(
                     PayStructureType.DAILY, companyId, addressId, designationId, v.payRate(), SHIFT_START, SHIFT_END,
-                    LUNCH_MINUTES, false, Set.of(DayOfWeek.SUNDAY), false, v.payValues(), null, null));
+                    LUNCH_MINUTES, false, Set.of(DayOfWeek.SUNDAY), isOvertime(pick), v.payValues(), null, null));
             assertThat(facts.get(id).payValues()).as("the company's pick").extracting(VacancyPayValue::componentId)
                     .containsExactly(option.componentId());
         }
@@ -391,12 +391,13 @@ class RunningVacancyLookupAdapterIntegrationTest {
         return id;
     }
 
-    /** A DRAFT vacancy of the class's company and designation, no trial, no overtime. */
+    /** A DRAFT vacancy of the class's company and designation, no trial; overtime allowed only for an Overtime Pay pick. */
     private UUID draft(VacancyType type, BigDecimal payRate, LocalDate start, LocalDate end, int headcount,
                        List<VacancyPayValue> picks) {
         VacancyView draft = vacancyService.create(new CreateVacancyCommand(companyId, addressId, designationId, type,
                 headcount, payRate, start, end, SHIFT_START, SHIFT_END, LUNCH_MINUTES, false, false,
-                List.of(DayOfWeek.SUNDAY.name()), false, picks, false, null, null, false, false, null));
+                List.of(DayOfWeek.SUNDAY.name()), type == VacancyType.DAILY && isOvertime(picks), picks, false, null,
+                null, false, false, null));
         vacancyIds.add(draft.id());
         return draft.id();
     }
@@ -421,18 +422,24 @@ class RunningVacancyLookupAdapterIntegrationTest {
     }
 
     /**
-     * A Daily Pay Structure value the company may pick today (payroll's pay options): Festival Pay when the version in
-     * force lets the company change it, otherwise the first other choice except Overtime Pay (a pick of it needs
-     * overtime allowed). The choice {@code AdminVacancyControllerIntegrationTest} makes, Overtime Pay left out; the
-     * midpoint of its range is the pick that test publishes with.
+     * A Daily Pay Structure value the company may pick today (payroll's pay options): the first editable option other
+     * than Overtime Pay, else Overtime Pay. Since step 2f Festival Pay is never editable (each festival sets its own
+     * multiplier), so with the seeds this is Overtime Pay, and a vacancy picking it allows overtime ({@link #isOvertime}).
      */
     private VacancyPayOptionsView.Option editableDailyOption() {
         List<VacancyPayOptionsView.Option> editable = vacancyPayOptions.payOptions(PayStructureType.DAILY).options()
-                .stream().filter(VacancyPayOptionsView.Option::editable)
-                .filter(o -> o.kind() != ComponentKind.OVERTIME_PAY).toList();
-        return editable.stream().filter(o -> o.kind() == ComponentKind.FESTIVAL_PAY).findFirst()
+                .stream().filter(VacancyPayOptionsView.Option::editable).toList();
+        return editable.stream().filter(o -> o.kind() != ComponentKind.OVERTIME_PAY).findFirst()
                 .orElseGet(() -> editable.stream().findFirst().orElseThrow(
                         () -> new IllegalStateException("The Daily Pay Structure in force has no company choice")));
+    }
+
+    /** Whether one of {@code picks} is Overtime Pay's (a pick of it needs overtime allowed). */
+    private boolean isOvertime(List<VacancyPayValue> picks) {
+        Set<UUID> overtime = vacancyPayOptions.payOptions(PayStructureType.DAILY).options().stream()
+                .filter(o -> o.kind() == ComponentKind.OVERTIME_PAY).map(VacancyPayOptionsView.Option::componentId)
+                .collect(Collectors.toSet());
+        return picks.stream().anyMatch(p -> overtime.contains(p.componentId()));
     }
 
     /** This test's own vacancies among the running ones, in the order the lookup returned them. */

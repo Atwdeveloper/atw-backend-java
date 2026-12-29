@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
@@ -173,7 +174,8 @@ class AttendanceApprovalServiceTest {
         return new AttendanceApprovalService(approvalRepository,
                 new AttendanceApprovals(approvalRepository, adminActorLookup), attendances, adjustments,
                 attendanceService, new CreditedDayLock(payroll, attendances), assignmentLookup, workerLookup,
-                adminActorLookup, payrollCorrections, correctionServiceProvider, clock, transactionManager);
+                adminActorLookup, payrollCorrections, correctionServiceProvider,
+                new FestivalCalendar(festivalLookup, payroll, clock), clock, transactionManager);
     }
 
     @BeforeEach
@@ -964,6 +966,28 @@ class AttendanceApprovalServiceTest {
         assertThat(day.getStatus()).isEqualTo(AttendanceStatus.ABSENT_EXCUSED);
         assertThat(day.getCheckInAt()).isNull();
         verify(attendances).save(day);
+        verify(attendanceService, never()).endIfAbsenceStreak(any(), any());
+    }
+
+    /** The company festival calendar's lookup: no festival unless a test gives one (step 2f). */
+    private final FestivalLookup festivalLookup = mock(FestivalLookup.class);
+
+    /** Step 2f, plan §18 AY-5/AY-7: a festival is a day off like a week-off, so a rejected entry on one is no absence. */
+    @Test
+    void reject_aManualEntryOnAFestival_makesItAnUnworkedDayOff_notAnAbsence() {
+        LocalDate tuesday = SUNDAY.plusDays(2);
+        when(festivalLookup.festivals(any(), any(), any(), any(), any())).thenReturn(Map.of(tuesday,
+                new FestivalLookup.FestivalDay(UUID.randomUUID(), companyId, tuesday, "Diwali", new BigDecimal("2"))));
+        Attendance day = withId(new Attendance(vacancyApplicationId, tuesday, ist(tuesday, 9, 0),
+                ist(tuesday, 18, 0), null, makerAdminId, false));
+        AttendanceApproval entry = pending(ApprovalSubject.MANUAL_ENTRY, day, makerAdminId);
+        UUID id = stored(entry, day);
+        when(approvalRepository.findByAttendanceIdAndSupersededAtIsNull(day.getId())).thenReturn(List.of(entry));
+
+        service().reject(id, approverAdminId, "The worker was not on site that day.");
+
+        assertThat(day.getStatus()).isEqualTo(AttendanceStatus.WEEK_OFF);
+        verify(attendanceService, never()).absenceStatus(any(), any());
         verify(attendanceService, never()).endIfAbsenceStreak(any(), any());
     }
 

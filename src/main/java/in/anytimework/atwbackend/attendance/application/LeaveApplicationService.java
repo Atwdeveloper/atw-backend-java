@@ -86,6 +86,8 @@ public class LeaveApplicationService implements LeaveLookup {
     private final AdminActorLookupService adminActorLookup;
     /** Announces an EL draw for a past day ({@link SalaryMonthChangedEvent}, step 2b) in the deciding transaction. */
     private final ApplicationEventPublisher events;
+    /** The company festivals (step 2f): a festival pays the day, so it never draws Earned Leave (AY-5, AY-6). */
+    private final FestivalCalendar festivalCalendar;
     private final Clock clock;
     private final TransactionTemplate requiresNewTransaction;
 
@@ -93,7 +95,8 @@ public class LeaveApplicationService implements LeaveLookup {
                                    AttendanceRepository attendances,
                                    VacancyAssignmentLookupService vacancyApplicationLookup, WorkerLookupService workerLookup,
                                    AdminActorLookupService adminActorLookup, ApplicationEventPublisher events,
-                                   Clock clock, PlatformTransactionManager transactionManager) {
+                                   FestivalCalendar festivalCalendar, Clock clock,
+                                   PlatformTransactionManager transactionManager) {
         this.leaveApplications = leaveApplications;
         this.elBalances = elBalances;
         this.attendances = attendances;
@@ -101,6 +104,7 @@ public class LeaveApplicationService implements LeaveLookup {
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
         this.events = events;
+        this.festivalCalendar = festivalCalendar;
         this.clock = clock;
         this.requiresNewTransaction = new TransactionTemplate(transactionManager);
         this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -274,6 +278,12 @@ public class LeaveApplicationService implements LeaveLookup {
                     application.getId(), leaveDate);
             return;
         }
+        if (festivalCalendar.on(summary, leaveDate).isPresent()) {
+            application.withholdElForFestival(); // drawn if the day stops being a festival (AY-6)
+            log.info("Leave application {}: no Earned Leave drawn, {} is a festival (paid as a day off anyway)",
+                    application.getId(), leaveDate);
+            return;
+        }
         if (workedOn(summary.vacancyApplicationId(), leaveDate)) {
             log.info("Leave application {}: no Earned Leave drawn, the worker worked on {}", application.getId(),
                     leaveDate);
@@ -288,6 +298,72 @@ public class LeaveApplicationService implements LeaveLookup {
         application.markElApplied();
         if (leaveDate.isBefore(LocalDate.now(clock))) {
             // R7c: the month's adjustment may already count this day as an unpaid absence; check it after the commit.
+            events.publishEvent(SalaryMonthChangedEvent.of(summary.vacancyApplicationId(), YearMonth.from(leaveDate),
+                    MonthEndAdjustmentTrigger.EL_DRAW));
+        }
+    }
+
+    /**
+     * Checks the approved leave on {@code dates} again after the company's festival calendar changed (payroll redesign
+     * step 2f, plan §18 AY-6), each application locked: a Salary leave day that is now a festival gives back the Earned
+     * Leave it drew (the festival pays the day) and is marked held back by the festival; a day held back that is no
+     * longer a festival draws it again when the balance allows, else it stays unpaid (excused) leave, and the mark is
+     * cleared either way. Only a day a festival held back draws again: a leave left unpaid at approval for want of
+     * balance is never drawn by a festival change (plan §18 AY-26). Pending applications on those dates are locked too,
+     * so a decision made while the festival was saved is waited for and checked once it commits. Other companies' leave
+     * on those dates is left alone. Safe to run more than once.
+     *
+     * @return how many applications changed
+     */
+    @Transactional
+    public int recheckEarnedLeaveOnFestivalDates(UUID companyId, Set<LocalDate> dates) {
+        Objects.requireNonNull(companyId, "companyId");
+        if (dates == null || dates.isEmpty()) {
+            return 0;
+        }
+        int changed = 0;
+        for (UUID id : leaveApplications.findIdsOnDatesForFestivalCheck(dates)) {
+            LeaveApplication application = leaveApplications.findByIdForUpdate(id).orElse(null);
+            if (application == null || (application.getStatus() != LeaveApplicationStatus.APPROVED
+                    && application.getStatus() != LeaveApplicationStatus.SILENTLY_APPROVED)) {
+                continue;
+            }
+            VacancyAssignmentSummary summary;
+            try {
+                summary = vacancyApplicationLookup.get(application.getVacancyApplicationId());
+            } catch (ResourceNotFoundException e) {
+                continue;
+            }
+            if (!companyId.equals(summary.companyId()) || summary.vacancyType() != VacancyType.SALARY) {
+                continue;
+            }
+            boolean festival = festivalCalendar.on(summary, application.getLeaveDate()).isPresent();
+            if (festival && application.isElApplied()) {
+                giveBackEarnedLeave(application, summary);
+                changed++;
+            } else if (!festival && application.isElWithheldForFestival()) {
+                application.clearElWithheldForFestival();
+                applyElIfEligible(application);
+                leaveApplications.save(application);
+                changed++;
+            }
+        }
+        return changed;
+    }
+
+    /** A leave day that became a festival: its Earned Leave goes back to the balance (AY-6). */
+    private void giveBackEarnedLeave(LeaveApplication application, VacancyAssignmentSummary summary) {
+        elBalances.findByWorkerIdAndCompanyIdForUpdate(summary.workerId(), summary.companyId()).ifPresent(balance -> {
+            balance.giveBack(ONE_DAY);
+            elBalances.save(balance);
+        });
+        application.returnElForFestival();
+        leaveApplications.save(application);
+        LocalDate leaveDate = application.getLeaveDate();
+        log.info("Leave application {}: Earned Leave given back, {} is now a festival (paid as a day off)",
+                application.getId(), leaveDate);
+        if (leaveDate.isBefore(LocalDate.now(clock))) {
+            // A festival is entered for tomorrow or later, so only a late run gets here; the month is checked again.
             events.publishEvent(SalaryMonthChangedEvent.of(summary.vacancyApplicationId(), YearMonth.from(leaveDate),
                     MonthEndAdjustmentTrigger.EL_DRAW));
         }
