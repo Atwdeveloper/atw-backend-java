@@ -1071,7 +1071,7 @@
     },
     {
       "name": "Festivals",
-      "description": "Each company's festival calendar (`AdminFestivalController`, `/api/v1/admin/payroll/festivals`, OpenAPI tag \"Payroll - Festivals\"; new in payroll redesign step 2f, `V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16). A festival is a date, a name, a Festival Pay multiplier and what it covers. A worked festival pays the day plus (multiplier − 1) × the day's pay (`FESTIVAL_WORK` credits); a Salary worker is paid it whether or not they come; other workers have a day off (no absence). Every add, change and delete emails the company owner (**Change Notices**, `sourceKind` FESTIVAL). Two new permission codes, granted to no role: `payroll.view_festivals` (list, get) and `payroll.manage_festivals` (add, change, delete, and read). Set `{{companyId}}` (and `{{addressId}}` for a SITE festival) first; run **List festivals** or **Add a festival** to save `{{festivalId}}`.",
+      "description": "Each company's festival calendar (`AdminFestivalController`, `/api/v1/admin/payroll/festivals`, OpenAPI tag \"Payroll - Festivals\"; new in payroll redesign step 2f, `V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094; `docs/payroll-api.md` §6.16). A festival is a date, a name, a Festival Pay multiplier and what it covers. A worked festival pays the day plus (multiplier − 1) × the day's pay (`FESTIVAL_WORK` credits); a Salary worker is paid it whether or not they come; other workers have a day off (no absence). Every add, change and delete emails the company owner (**Change Notices**, `sourceKind` FESTIVAL). Two new permission codes, granted to no role: `payroll.view_festivals` (list, get) and `payroll.manage_festivals` (add, change, delete, and read). Set `{{companyId}}` (and `{{addressId}}` for a SITE festival) first; run **List festivals** or **Add a festival** to save `{{festivalId}}`.",
       "item": [
         {
           "name": "List festivals",
@@ -1149,7 +1149,7 @@
                 }
               ]
             },
-            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16).\n\nThe festivals, by date. `editable` is true for an active festival dated tomorrow or later (India time): only then can it be changed or deleted. Saves the first row's id as `{{festivalId}}`."
+            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094; `docs/payroll-api.md` §6.16).\n\nThe festivals, by date. `editable` is true for an active festival dated tomorrow or later (India time): only then can it be changed or deleted. Saves the first row's id as `{{festivalId}}`."
           },
           "response": [
             {
@@ -1234,7 +1234,7 @@
                 "{{festivalId}}"
               ]
             },
-            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, not yet on Azure dev; `docs/payroll-api.md` §6.16).\n\n`{festival, coveredVacancies, history}`. `coveredVacancies`: the company's published vacancies running on the date that it covers, worked out now, with their Festival Pay limits (`festivalPayActive: false` = no extra is paid there). `history`, oldest first: each add, change and delete with the lines the owner's email said. 404 when the id doesn't exist."
+            "description": "**Permission:** `payroll.view_festivals` or `payroll.manage_festivals`. **New in payroll redesign step 2f** (`V97`, `docs/payroll-redesign-plan.md` §18 AY; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094; `docs/payroll-api.md` §6.16).\n\n`{festival, coveredVacancies, history}`. `coveredVacancies`: the company's published vacancies running on the date that it covers, worked out now, with their Festival Pay limits (`festivalPayActive: false` = no extra is paid there). `history`, oldest first: each add, change and delete with the lines the owner's email said. 404 when the id doesn't exist."
           },
           "response": [
             {

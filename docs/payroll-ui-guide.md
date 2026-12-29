@@ -2313,8 +2313,8 @@ such as "Who was told needs the company view permission" **(recommendation)**. S
 
 ### P9. Festivals (no mockup yet; new in step 2f)
 
-**Badge:** New in step 2f, built and tested 29 Dec 2026 (V97), **not yet on Azure dev**: build against a local backend
-on V97 until it is deployed. **No mockup**: build it with the design kit (section 2).
+**Badge:** New in step 2f, built and tested 29 Dec 2026 (V97), **on Azure dev since 30 Dec 2026, revision 0000094**.
+**No mockup**: build it with the design kit (section 2).
 **Route:** `/admin/payroll/festivals` **(recommendation)**.
 **Permissions:** `payroll.view_festivals` to see the list and a festival; `payroll.manage_festivals` to add, change
 and delete (it reads too). Neither is given to any role by the migration: a Super Admin grants them in Roles. Without

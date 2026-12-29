@@ -368,7 +368,7 @@ vacancies). A worked festival then pays the day plus (multiplier − 1) × the d
 Salary worker is paid it whether or not they come; the other workers have a day off (no absence). The company owner
 is emailed on every add, change and delete. `docs/frontend-api-changes.md` §1.15 has every field, rule and server
 text; `docs/payroll-api.md` §6.16 the full contract; the UI guide P9 the screen.
-**Built and tested 29 Dec 2026, not yet on Azure dev.** **Nothing is removed or renamed, and no current screen
+**Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.** **Nothing is removed or renamed, and no current screen
 breaks**, but the vacancy form must stop offering Festival Pay (the server now refuses it).
 
 | Screen | What changes | Item |
@@ -424,7 +424,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-17 | Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d; **breaks at its deploy**) | the existing minimum wage pages and their API wrappers (not analysed at `8a28662`) | no mockup yet | [ ] |
 | P1-18 | Change notices: list and detail (step 2d), with step 2e's `VACANCY_PAY_CHANGE` notices | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
 | P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; on Azure dev since 27 Dec 2026, revision 0000089) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
-| P1-20 | Festivals: list, detail, add, change, delete (step 2f; not yet on Azure dev) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
+| P1-20 | Festivals: list, detail, add, change, delete (step 2f; on Azure dev since 30 Dec 2026, revision 0000094) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -732,7 +732,7 @@ so nothing changes in that file.
   - The cap is the dated Payroll Setting `MAX_TOTAL_DEDUCTION_PERCENT` (plus `MIN_WAGE_WALL`). Don't hard-code 50%.
 - Remove the `DEDUCTION_TYPES` and `DEDUCTION_TYPE_META` imports (:6, :9).
 
-**Since the deduction fix (V96, built and tested 29 Dec 2026, not yet on Azure dev; [frontend-api-changes.md](frontend-api-changes.md) §1.14, [payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions"):**
+**Since the deduction fix (V96, on Azure dev since 29 Dec 2026, revision 0000093; [frontend-api-changes.md](frontend-api-changes.md) §1.14, [payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions"):**
 
 - The body sends **`vacancyApplicationId`** (required) and no longer `companyId`/`workerId`. From
   `VacancyWorkers.jsx` the `preset` already carries the assignment: send it as `vacancyApplicationId`. From the
@@ -1797,7 +1797,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 
 ### P1-20. Festivals (step 2f)
 
-**Built and tested 29 Dec 2026 (V97), not yet on Azure dev.** No mockup. Contract: `docs/payroll-api.md` §6.16;
+**Built and tested 29 Dec 2026 (V97), on Azure dev since 30 Dec 2026, revision 0000094.** No mockup. Contract: `docs/payroll-api.md` §6.16;
 screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
 
 - **Route and menu:** `/admin/payroll/festivals` (a recommendation), Payroll → "Festivals", shown with
