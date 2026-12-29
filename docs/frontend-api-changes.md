@@ -10,8 +10,9 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 26 Dec 2026 for step 2b, the Fixed-mode month-end adjustment (V86). What it changes for the frontend is in §1.11: **in Fixed Month days mode each Salary month gets a signed month-end adjustment credit**, with no new endpoint, one more credit type (`MONTH_END_ADJUSTMENT`), a `monthEndAdjustment` block on the credit detail, `lineKind` and `workMonth` on the pay slip's and salary sheet's earning rows, and a new Month days preview note. Built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085.
 - Updated on 26 Dec 2026 for step 2d, impact previews, change notices and the minimum-wage date rules (V87, V88). What it changes for the frontend is in §1.12: **the statutory and Payroll Settings previews say who a change touches, saving a change emails the owners of the affected companies, and a minimum wage takes future dates only (a date already started is a Super Admin's late government notice)**, with 3 new endpoints (the minimum-wage preview, and the change-notices list and detail), an `impact` block on the two previews, new fields on the minimum wage rates, and new 422s on the minimum wage create and status calls. Built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087.
 - Updated on 27 Dec 2026 for step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (V89). What it changes for the frontend is in §1.13: **a Super Admin can change the locked pay terms of running vacancies from a future date**, by moving one vacancy, or every running vacancy of a type, to a newer ACTIVE Pay Structure version, or by breaking the lock on 1 to 20 company values of one vacancy, and can cancel such a change before its date. It adds 6 Super Admin-only endpoints (the move preview and save, the lock break preview and save, one saved change and its cancel), new fields on the vacancy pay terms (A-10), a new sentence in the Activate message (A-40) and the change notice `sourceKind` `VACANCY_PAY_CHANGE`. It breaks no current screen. On Azure dev since 27 Dec 2026 (V89, revision 0000089).
-- Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, not yet on Azure dev.
-- Updated on 29 Dec 2026 for step 2f, company festivals (V97). What it changes for the frontend is in §1.15: **each company gets a festival calendar** (5 new endpoints, 2 new permission codes, a new Festivals screen), `FESTIVAL_WORK` credits are produced, one anomaly type and one change-notice source are new, and **Festival Pay leaves the vacancy form** (the pay options mark it not editable; a `payValues` entry for it is refused). Built and tested, not yet on Azure dev.
+- Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, on Azure dev since 29 Dec 2026, revision 0000093: ship the §1.14 changes now.
+- Updated on 29 Dec 2026 for step 2f, company festivals (V97). What it changes for the frontend is in §1.15: **each company gets a festival calendar** (5 new endpoints, 2 new permission codes, a new Festivals screen), `FESTIVAL_WORK` credits are produced, one anomaly type and one change-notice source are new, and **Festival Pay leaves the vacancy form** (the pay options mark it not editable; a `payValues` entry for it is refused). Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.
+- Updated on 30 Dec 2026 for step 2c, month-end rounding (V98). What it changes for the frontend is in §1.16: **every report rounds each worker's month once, by rule P**, with a Round off line, a `figuresStatus` on every row, `companies[]` on the pay slip and a `ROUNDING` credit per worker at "Close fully"; no new endpoint; on Azure dev since 30 Dec 2026, revision 0000096.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
 
@@ -61,7 +62,9 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 2b, the Fixed-mode month-end adjustment (§1.11; built, on Azure dev since 26 Dec 2026, revision 0000085) | `feature-rahul` | Flyway V86 |
 | Then: step 2d, impact previews, change notices and the minimum-wage date rules (§1.12; built, on Azure dev since 27 Dec 2026, revision 0000087) | `feature-rahul` | Flyway V87, V88 |
 | Then: step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (§1.13; on Azure dev since 27 Dec 2026, revision 0000089) | `feature-rahul` | Flyway V89, V90 |
-| Then: the deduction fix (§1.14; built and tested 29 Dec 2026, not yet on Azure dev). The partner module (V91 to V95) came in between from `develop` | `feature-rahul` | Flyway V96 |
+| Then: the deduction fix (§1.14; on Azure dev since 29 Dec 2026, revision 0000093). The partner module (V91 to V95) came in between from `develop` | `feature-rahul` | Flyway V96 |
+| Then: step 2f, company festivals and Festival Pay (§1.15; on Azure dev since 30 Dec 2026, revision 0000094) | `feature-rahul` | Flyway V97 |
+| Then: step 2c, month-end rounding (§1.16; on Azure dev since 30 Dec 2026, revision 0000096) | `feature-rahul` | Flyway V98 |
 
 - **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11). Step 2d (V87, V88) is built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087: it adds 3 endpoints, the `impact` block of the statutory and Payroll Settings previews and new fields on the minimum wage rates, and its minimum-wage date and status rules refuse calls the current minimum wage screen can make (§1.12). Step 2e (V89) is on Azure dev since 27 Dec 2026, revision 0000089: it adds 6 Super Admin-only endpoints and new fields on the vacancy pay terms, adds a sentence to the Activate message and a fourth change notice `sourceKind` (§1.13).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
@@ -100,7 +103,7 @@ Step 2d (V87, V88) adds 3 more, so the admin API has 276: the minimum-wage previ
 
 Step 2e (V89) adds 6 more, so the admin API has 282: the move preview and save, the lock break preview and save, one saved change and its cancel, all Super Admin only; see §1.13. On Azure dev since 27 Dec 2026, revision 0000089.
 
-The deduction fix (V96) adds 2 more (preview and stop; see §1.14) and step 2f (V97) adds 5 more (the festivals list, one festival, add, change and delete; see §1.15).
+The deduction fix (V96) adds 2 more (preview and stop; see §1.14); on Azure dev since 29 Dec 2026, revision 0000093. Step 2f (V97) adds 5 more (the festivals list, one festival, add, change and delete; see §1.15); on Azure dev since 30 Dec 2026, revision 0000094.
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -150,11 +153,9 @@ Since the deploy, Swagger on Azure dev shows the new API. Three long-standing ca
 
 These don't exist yet. Build none of them: no button, menu item or placeholder (decided 24 Dec). The mockups mark them "Coming later".
 - **The wallet:** paying Released pay into the worker's wallet. Since step 1i a credit can be Released (§1.8), but no money moves yet.
-- **Phase 2:**
-  - payslip rounding lines (step 2c, with the month-end rounding).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13). The festival calendar and `FESTIVAL_WORK` credits left it with step 2f: built and tested 29 Dec 2026 (V97), not yet on Azure dev (§1.15).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13). The festival calendar and `FESTIVAL_WORK` credits left it with step 2f: built and tested 29 Dec 2026 (V97), on Azure dev since 30 Dec 2026, revision 0000094 (§1.15). Payslip rounding lines left it with step 2c: built and tested 30 Dec 2026 (V98), on Azure dev since 30 Dec 2026, revision 0000096 (§1.16).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -820,7 +821,7 @@ A type move's result (trimmed: its 11 CHANGE rows, listed first, are left out):
 
 ### 1.14 The deduction fix (V96): a deduction belongs to one vacancy assignment, with dates, preview and stop
 
-Built and tested 29 Dec 2026 (V96), **not yet on Azure dev**. Plan §18 AX. Contract: [docs/payroll-api.md](payroll-api.md)
+Built and tested 29 Dec 2026 (V96), **on Azure dev since 29 Dec 2026, revision 0000093**. Plan §18 AX. Contract: [docs/payroll-api.md](payroll-api.md)
 §6.2; screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions".
 
 Why: deductions used to be the worker's at a company, with no dates. A canteen charge made on one vacancy kept being
@@ -868,7 +869,7 @@ It adds 2 admin operations (preview and stop) and removes none.
 
 ### 1.15 Step 2f (V97): company festivals and Festival Pay
 
-Built and tested 29 Dec 2026 (V97), **not yet on Azure dev**. Plan §18 AY. Contract: [docs/payroll-api.md](payroll-api.md)
+Built and tested 29 Dec 2026 (V97), **on Azure dev since 30 Dec 2026, revision 0000094**. Plan §18 AY. Contract: [docs/payroll-api.md](payroll-api.md)
 §6.16 (and "Changes in step 2f"); screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) P9.
 
 Why: Festival Pay used to be a pay option on each vacancy, but nothing knew which days were festivals, so it was never
@@ -919,6 +920,55 @@ Festival Pay editable.
 
 It adds 5 admin operations and removes none.
 
+### 1.16 Step 2c (V98): month-end rounding
+
+Built and tested 30 Dec 2026 (V98), **on Azure dev since 30 Dec 2026, revision 0000096**. Plan §18 AZ. Contract: [docs/payroll-api.md](payroll-api.md) §3, §5, §6.4, §6.5
+(and "Changes in step 2c"); screen guidance: [docs/payroll-ui-guide.md](payroll-ui-guide.md) P10.
+
+Why: the reports rounded every month figure up to the paisa on its own, so a pay slip's rows could miss its gross by a
+paisa and its net was never a whole rupee. Now each worker's month at each company is rounded once (plan rule P), the
+net goes up to the next rupee as its own Round off line, and "Close fully" freezes the figures and posts a `ROUNDING`
+credit so the month's credits add up to the net (ATW pays the paise).
+
+**It removes and renames nothing, and no request changes.** Responses only gain fields; the month totals' amounts
+change. Add the new codes to every label map (atw-admin P0-4): the credit type `ROUNDING` (label "Rounding"), the
+figures status (`PROVISIONAL` "Provisional", `FINAL` "Final", `CLOSED_BEFORE_ROUNDING` "Closed before rounding") and
+the setting's choices (`UP_TO_RUPEE`, `PAISA`).
+
+**New fields:**
+
+| Response | New fields |
+|---|---|
+| Pay slip (C-40) | `figuresStatus`, `netBeforeRounding`, `roundOff`, `companies[]` = `{companyId, companyName, figuresStatus, netRounding, gross, netBeforeRounding, roundOff, net}` |
+| Salary sheet row (C-41) | `figuresStatus`, `netBeforeRounding`, `roundOff` |
+| ECR / ESIC row (C-42) | `figuresStatus` |
+| Month close view, every action's answer (§6.4) | `figuresStatus`, and once frozen `rounding` = `{workers, roundOff, roundingCredits, roundingTotal}` |
+| Payroll Settings | the 28th key `MONTH_END_NET_ROUNDING` ("Month-end net rounding", group Billing, CHOICE `UP_TO_RUPEE` / `PAISA`, changes only from a 1st) |
+
+`netBeforeRounding` and `roundOff` are left out (`null`) on a salary sheet row that is `CLOSED_BEFORE_ROUNDING` (a
+month fully closed before step 2c, which keeps its old figures), and on a pay slip only when **every** company's month
+closed before step 2c: a slip mixing such a company with a `FINAL` one is `CLOSED_BEFORE_ROUNDING` yet sends them.
+Hide the rows when the fields are absent, not by reading `figuresStatus`.
+
+**Behaviour changes the screens should reflect:**
+- **Pay slip and salary sheet:** under the earnings and deductions, show "Net before rounding", then "Round off", then
+  the net (`totalNet`), and a "Provisional" badge while `figuresStatus` is `PROVISIONAL` (the figures can still
+  change until the month is fully closed). The earnings rows now add up to `totalGross` exactly. Plan Example 4's
+  adjustment row shows −248.14 (it was −248.13).
+- **Pending and Released stay the money credited:** until "Close fully" they don't hold the round off, so with each
+  other they can differ from `totalNet` by up to a rupee. Show them as sent.
+- **Month close:** "Close fully" now also freezes the figures and posts the `ROUNDING` credits, in one go. After it,
+  show the `rounding` summary ("42 workers rounded, round off ₹21.37, paid by ATW") **(recommendation)**.
+- **Credits list, pay slip `lineItems`, earning calendar:** `ROUNDING` credits appear (dated the month's last day,
+  `RELEASED`, no lines; `jobType` `ROUNDING` in the calendar, after the day's other rows). A negative one is "to
+  recover".
+- **Statutory components:** every rate row's rounding now reads "No rounding (to the paisa)" (`NONE`).
+
+On a server before V98 none of these fields come and `ROUNDING` never appears: treat a missing `figuresStatus` as the
+old behaviour (no Round off line).
+
+It adds no admin operation and removes none.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -954,7 +1004,9 @@ Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026,
 
 Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) removes and renames nothing and breaks no current screen: the vacancy pay terms answer only gains fields, and the Activate message gains a sentence. Since the V89 deploy, a change-notices screen built for step 2d can get rows with the new `sourceKind` `VACANCY_PAY_CHANGE`: add it to the label map first (§1.13).
 
-The deduction fix (V96; built and tested 29 Dec 2026, not yet on Azure dev) **breaks the deduction create and bulk calls**: without `vacancyApplicationId` they get 400 `VALIDATION_ERROR`, and a screen reading `appliedAt` shows nothing (it is `fullyRecoveredAt` now). Ship the §1.14 changes with that deploy.
+Step 2c (V98) removes and renames nothing and breaks no current screen: the reports' totals only change amount (nets are whole rupees now) and gain fields; add `ROUNDING` and the figures statuses to the label maps (§1.16).
+
+The deduction fix (V96; on Azure dev since 29 Dec 2026, revision 0000093) **breaks the current deduction create and bulk calls**: without `vacancyApplicationId` they get 400 `VALIDATION_ERROR`, and a screen reading `appliedAt` shows nothing (it is `fullyRecoveredAt` now). Ship the §1.14 changes now.
 
 ---
 
@@ -2382,7 +2434,7 @@ Label the month pickers "Payroll month" or "Work month" to match.
   - After them comes one row per (month adjusted, destination) for the Fixed-mode month-end adjustments paid this month: `lineKind` MONTH_END_ADJUSTMENT, `workMonth` the month it adjusts (`yyyy-MM`; earlier than `yearMonth` when a difference was posted after its month's release), `name` like "Month-end adjustment (Oct 2026)", section PAY_RATE_BREAKUP, no `payComponentId` or `kind`, either sign, rounded like every month figure. Oldest work month first. Two assignments adjusted for the same month share one row. The UI guide (P7) recommends showing them after the last section's rows, just above the gross, not inside the Pay Rate Breakup group.
   - The totals and `lineItems[]` include the adjustments (`creditType` MONTH_END_ADJUSTMENT). The `corrections[]` block lists corrections only.
   - `toRecover` also counts a RELEASED adjustment below zero, but only one that is to recover (§1.11): released after some of its month's Salary day pay, for example a leaver's adjustment posted after the exit. One released in the same batch as its month's Salary days (the month's release, an exit or a trial's release) was netted there and isn't counted.
-  - Example 4's row shows −248.13: −248.138958 rounded by the interim rule, which moves a negative figure toward zero. The plan's Example 4 says −248.14; the month-end rounding is settled in step 2c. Show the row as sent.
+  - Example 4's row shows −248.14 since step 2c (rule P rounds each row half-up to the paisa; −248.13 before it). Show the row as sent.
 - **Show `companyStatutory[]` and `totalCompanyStatutory` in a separate "Paid by the company, for information" block** (decided 24 Dec, as in the setup mockup v3.4). The company pays them, so they never reduce the worker's `totalNet`.
 
 **C-41 `GET /admin/payroll/reports/salary-sheet`** (`companyId`, `month`)

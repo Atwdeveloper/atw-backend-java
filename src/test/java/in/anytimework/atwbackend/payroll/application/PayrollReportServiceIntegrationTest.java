@@ -1,9 +1,12 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditDeductionRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditEarningRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatutoryRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
+import in.anytimework.atwbackend.payroll.monthend.domain.PayrollWorkerMonthLineRepository;
+import in.anytimework.atwbackend.payroll.monthend.domain.PayrollWorkerMonthRepository;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader;
 import in.anytimework.atwbackend.payroll.paystructure.application.PayComponentNameReader.ComponentName;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
@@ -58,6 +61,12 @@ class PayrollReportServiceIntegrationTest {
     private PayrollMonthCloseRepository monthCloses;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private PayrollCreditDeductionRepository deductionLines;
+    @Autowired
+    private PayrollWorkerMonthRepository workerMonths;
+    @Autowired
+    private PayrollWorkerMonthLineRepository workerMonthLines;
 
     @Test
     void theReportQueries_runOnTheRealSchema() {
@@ -75,6 +84,33 @@ class PayrollReportServiceIntegrationTest {
         assertThat(statutoryLines.sumByWorkerAndReportField(company, OCTOBER, PayrollReportService.PAYABLE,
                 PayrollReportService.ECR_CATEGORY_CODES)).isEmpty();
         assertThat(statutoryLines.findByPayrollCreditIdInAndPaidBy(List.of(UUID.randomUUID()), PaidBy.WORKER))
+                .isEmpty();
+    }
+
+    /**
+     * Step 2c's month-end rounding queries (the native earnings rows by work month, the deduction rows, each worker's
+     * latest payable credit, the frozen months and their summary) are valid SQL on PostgreSQL and map back; random ids
+     * match nothing.
+     */
+    @Test
+    void theMonthEndRoundingQueries_runOnTheRealSchema() {
+        UUID company = UUID.randomUUID();
+        UUID worker = UUID.randomUUID();
+        UUID close = UUID.randomUUID();
+
+        assertThat(earningLines.sumPayableForMonthEnd(company, OCTOBER)).isEmpty();
+        assertThat(deductionLines.sumPayableByWorkerAndDeduction(company, OCTOBER)).isEmpty();
+        assertThat(payrollCredits.findLatestPayableCreditIdPerWorker(company, OCTOBER)).isEmpty();
+        assertThat(workerMonths.findByCompanyIdAndPayrollMonth(company, OCTOBER)).isEmpty();
+        assertThat(workerMonths.findByWorkerIdAndPayrollMonthAndCompanyIdIn(worker, OCTOBER, List.of(company)))
+                .isEmpty();
+        assertThat(workerMonths.existsByPayrollMonthCloseId(close)).isFalse();
+        PayrollWorkerMonthRepository.RoundingSummary summary = workerMonths.summarize(close);
+        assertThat(summary.getWorkers()).isZero();
+        assertThat(summary.getRoundOff()).isEqualByComparingTo("0");
+        assertThat(summary.getRoundingCredits()).isEqualByComparingTo("0");
+        assertThat(summary.getCreditsPosted()).isZero();
+        assertThat(workerMonthLines.findByPayrollWorkerMonthIdInOrderByDisplayOrderAsc(List.of(UUID.randomUUID())))
                 .isEmpty();
     }
 

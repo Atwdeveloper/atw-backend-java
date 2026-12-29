@@ -1,6 +1,7 @@
 package in.anytimework.atwbackend.payroll.api.admin.dto;
 
 import in.anytimework.atwbackend.payroll.application.EcrEsicRowView;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
@@ -21,11 +22,16 @@ public record EcrEsicRowResponse(
                 nullable = true)
         String esicNumber,
         @Schema(description = "One per (category, report field, payer), EPF first then ESIC: wages = the bases the "
-                + "rates were applied to, amount = the contributions, both month totals rounded up to the paisa.")
-        List<EcrEsicRowView.Field> fields
+                + "rates were applied to (half-up to the paisa), amount = the rounded statutory rows with that report "
+                + "field (month-end rounding). In a month closed before month-end rounding existed, both are month "
+                + "totals rounded up to the paisa.")
+        List<EcrEsicRowView.Field> fields,
+        @Schema(description = "Where the amounts come from (month-end rounding, step 2c): PROVISIONAL, FINAL or "
+                + "CLOSED_BEFORE_ROUNDING, as on the salary sheet.")
+        MonthFiguresStatus figuresStatus
 ) {
     public static EcrEsicRowResponse from(EcrEsicRowView v) {
         return new EcrEsicRowResponse(v.workerId(), v.workerCode(), v.workerName(), v.uanNumber(), v.esicNumber(),
-                v.fields());
+                v.fields(), v.figuresStatus());
     }
 }

@@ -226,12 +226,15 @@ class CreditedDayLockConcurrencyIntegrationTest {
                 jdbc.update("DELETE FROM payroll_credit_statutory WHERE payroll_credit_id IN " + credits, workerId);
                 jdbc.update("DELETE FROM payroll_credit_deduction WHERE payroll_credit_id IN " + credits, workerId);
                 jdbc.update("DELETE FROM payroll_anomaly WHERE worker_id = ?", workerId);
+                // Frozen months (step 2c, V98; their rows go with them) point at the credits and the close rows.
+                jdbc.update("DELETE FROM payroll_worker_month WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM payroll_credit WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM payroll_running_total WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM statutory_eligibility WHERE worker_id = ?", workerId);
                 jdbc.update("DELETE FROM worker_el_balance WHERE worker_id = ?", workerId);
             }
             for (UUID companyId : companyIds) {
+                jdbc.update("DELETE FROM payroll_worker_month WHERE company_id = ?", companyId);
                 jdbc.update("DELETE FROM payroll_month_close WHERE company_id = ?", companyId);
             }
             for (UUID assignmentId : assignmentIds) {

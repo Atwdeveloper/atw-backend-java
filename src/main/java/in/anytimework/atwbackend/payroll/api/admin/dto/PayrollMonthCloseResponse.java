@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.payroll.api.admin.dto;
 
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseView;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.shared.kernel.ActorRef;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -51,12 +52,40 @@ public record PayrollMonthCloseResponse(
         boolean changed,
         @Schema(description = "How many PENDING credits this call made RELEASED (0 on a read, a repeat and a full "
                 + "close).")
-        int creditsReleased
+        int creditsReleased,
+        @Schema(description = "Where the month's report figures come from (month-end rounding, step 2c): PROVISIONAL "
+                + "until the month is fully closed (worked out live, can still change), FINAL once \"Close fully\" "
+                + "froze them, CLOSED_BEFORE_ROUNDING for a month fully closed before month-end rounding existed "
+                + "(shown as before, no round off).")
+        MonthFiguresStatus figuresStatus,
+        @Schema(description = "What \"Close fully\" froze and paid as month-end rounding. Left out unless "
+                + "figuresStatus is FINAL.", nullable = true)
+        Rounding rounding
 ) {
+
+    /** The month-end rounding of a fully closed month (step 2c). */
+    public record Rounding(
+            @Schema(description = "How many workers' months were frozen.", example = "42")
+            int workers,
+            @Schema(description = "The total of their Round off lines (each worker's net minus net before "
+                    + "rounding).", example = "21.37")
+            BigDecimal roundOff,
+            @Schema(description = "How many ROUNDING credits were posted (none for a worker whose rounding was "
+                    + "zero).", example = "41")
+            int roundingCredits,
+            @Schema(description = "The total of those credits, 6 decimals like every credit: what the round off "
+                    + "added to the month's released money. Can differ from roundOff by a few paise fractions.",
+                    example = "21.364219")
+            BigDecimal roundingTotal
+    ) {
+    }
+
     public static PayrollMonthCloseResponse from(PayrollMonthCloseView v) {
+        PayrollMonthCloseView.Rounding r = v.rounding();
         return new PayrollMonthCloseResponse(v.id(), v.companyId(), v.yearMonth(), v.state(), v.earningsClosedAt(),
                 v.earningsClosedBy(), v.fullyClosedAt(), v.fullyClosedBy(), v.trrn(), v.challanNumber(),
                 v.challanFiledAt(), v.pendingNet(), v.releasedNet(), v.pendingCredits(), v.changed(),
-                v.creditsReleased());
+                v.creditsReleased(), v.figuresStatus(),
+                r == null ? null : new Rounding(r.workers(), r.roundOff(), r.roundingCredits(), r.roundingTotal()));
     }
 }

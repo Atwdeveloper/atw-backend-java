@@ -12,6 +12,10 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository.W
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthEndRounder;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresService;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
+import in.anytimework.atwbackend.payroll.monthend.domain.PayrollWorkerMonthRepository;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.api.BulkActionFailure;
 import in.anytimework.atwbackend.shared.api.PageResponse;
@@ -101,17 +105,22 @@ public class PayrollMonthCloseService {
     private final CompanyLookupService companyLookup;
     private final AdminActorLookupService adminActors;
     private final PayrollSettingLookup settings;
+    private final MonthEndRounder rounder;
+    private final PayrollWorkerMonthRepository workerMonths;
     private final Clock clock;
 
     PayrollMonthCloseService(PayrollMonthCloseRepository monthCloses, PayrollCreditRepository payrollCredits,
                              MonthReleaser releaser, CompanyLookupService companyLookup,
-                             AdminActorLookupService adminActors, PayrollSettingLookup settings, Clock clock) {
+                             AdminActorLookupService adminActors, PayrollSettingLookup settings,
+                             MonthEndRounder rounder, PayrollWorkerMonthRepository workerMonths, Clock clock) {
         this.monthCloses = monthCloses;
         this.payrollCredits = payrollCredits;
         this.releaser = releaser;
         this.companyLookup = companyLookup;
         this.adminActors = adminActors;
         this.settings = settings;
+        this.rounder = rounder;
+        this.workerMonths = workerMonths;
         this.clock = clock;
     }
 
@@ -226,9 +235,11 @@ public class PayrollMonthCloseService {
 
     /**
      * Spec §9.2 stage 2, "Full close": marks a released month FULLY_CLOSED, recording {@code adminIdOrNull}. No credit
-     * is touched (the release already released the month's Salary pay); after this, a credit made for one of its days
-     * counts in the next month that isn't fully closed. The checks, in this order: the company exists, the month has
-     * ended, then under the month's lock: already FULLY_CLOSED answers {@code changed = false} (even before billing
+     * is changed (the release already released the month's Salary pay); after this, a credit made for one of its days
+     * counts in the next month that isn't fully closed. First, in the same transaction and under the same lock, it
+     * freezes every worker's month figures by rule P and posts the ROUNDING credits ({@link MonthEndRounder}; step 2c,
+     * plan §18 AZ-12): the month is fully closed with its round off paid, or not at all. The checks, in this order: the
+     * company exists, the month has ended, then under the month's lock: already FULLY_CLOSED answers {@code changed = false} (even before billing
      * day), a date before the month's billing day is refused, and so is a month not released yet. The close row is
      * never created here.
      *
@@ -257,10 +268,13 @@ public class PayrollMonthCloseService {
                     + "released. Release it first (\"Release last month\"): that closes its earnings and releases "
                     + "its Salary pay.");
         }
-        close.closeFully(clock.instant(), adminIdOrNull);
+        Instant at = clock.instant();
+        MonthEndRounder.Result rounding = rounder.freeze(close, at);
+        close.closeFully(at, adminIdOrNull);
         close = monthCloses.save(close);
-        log.info("Fully closed {} for company {} ({})", month, companyId,
-                adminIdOrNull == null ? "automatic" : "by admin " + adminIdOrNull);
+        log.info("Fully closed {} for company {} ({}): {} workers' figures frozen, {} ROUNDING credits", month,
+                companyId, adminIdOrNull == null ? "automatic" : "by admin " + adminIdOrNull, rounding.workers(),
+                rounding.roundingCredits());
         return view(companyId, month, close, true, 0);
     }
 
@@ -335,7 +349,7 @@ public class PayrollMonthCloseService {
         if (close == null) {
             return new PayrollMonthCloseView(null, companyId, month, PayrollMonthCloseState.OPEN, null, null, null,
                     null, null, null, null, pendingNet, releasedNet, Math.toIntExact(pendingCredits), changed,
-                    creditsReleased);
+                    creditsReleased, MonthFiguresStatus.PROVISIONAL, null);
         }
         Set<UUID> adminIds = new HashSet<>();
         if (close.getEarningsClosedAt() != null && close.getEarningsClosedByAdminId() != null) {
@@ -350,7 +364,24 @@ public class PayrollMonthCloseService {
                 names),
                 close.getFullyClosedAt(), actorOf(close.getFullyClosedAt(), close.getFullyClosedByAdminId(), names),
                 close.getTrrn(), close.getChallanNumber(), close.getChallanFiledAt(), pendingNet, releasedNet,
-                Math.toIntExact(pendingCredits), changed, creditsReleased);
+                Math.toIntExact(pendingCredits), changed, creditsReleased, MonthFiguresService.statusOf(close),
+                roundingSummary(close));
+    }
+
+    /** The rounding Close fully froze (step 2c, AZ-12); {@code null} until then, and for a month closed before 2c. */
+    private PayrollMonthCloseView.Rounding roundingSummary(PayrollMonthClose close) {
+        if (!close.isFiguresFrozen()) {
+            return null;
+        }
+        PayrollWorkerMonthRepository.RoundingSummary s = workerMonths.summarize(close.getId());
+        if (s == null) {
+            return new PayrollMonthCloseView.Rounding(0, ZERO_MONEY, 0, BigDecimal.ZERO.setScale(6));
+        }
+        return new PayrollMonthCloseView.Rounding(s.getWorkers() == null ? 0 : Math.toIntExact(s.getWorkers()),
+                s.getRoundOff() == null ? ZERO_MONEY : s.getRoundOff().setScale(2, RoundingMode.UNNECESSARY),
+                s.getCreditsPosted() == null ? 0 : Math.toIntExact(s.getCreditsPosted()),
+                s.getRoundingCredits() == null ? BigDecimal.ZERO.setScale(6) : s.getRoundingCredits().setScale(6,
+                        RoundingMode.UNNECESSARY));
     }
 
     /** Who did a step: only when it happened ({@code at} set); a step done without an admin was the System. */

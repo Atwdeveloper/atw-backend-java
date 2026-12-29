@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
 
 import java.math.BigDecimal;
@@ -15,6 +16,8 @@ import java.util.UUID;
  * @param uanNumber  empty when no UAN is on file (payroll also raises a MISSING_UAN worklist item)
  * @param esicNumber empty when no ESIC number is on file (payroll also raises a MISSING_ESIC worklist item)
  * @param fields     one per (category, report field, payer), EPF first then ESIC
+ * @param figuresStatus where the amounts come from (step 2c, plan §18 AZ-13, AZ-14): PROVISIONAL or FINAL (the
+ *                   rounded statutory rows of rule P), or CLOSED_BEFORE_ROUNDING (each total rounded up, as before)
  */
 public record EcrEsicRowView(
         UUID workerId,
@@ -22,11 +25,13 @@ public record EcrEsicRowView(
         String workerName,
         String uanNumber,
         String esicNumber,
-        List<Field> fields
+        List<Field> fields,
+        MonthFiguresStatus figuresStatus
 ) {
 
     /**
-     * One report field's month totals, rounded up to the paisa.
+     * One report field's month totals: the wages half-up to the paisa and the amount the sum of the rounded statutory
+     * rows with this report field (rule P); both rounded up to the paisa in a month closed before step 2c.
      *
      * @param reportField where the amount goes in the file, e.g. {@code ECR: employee share}, {@code ESIC file: IP
      *                    share} (the rate row's report field)

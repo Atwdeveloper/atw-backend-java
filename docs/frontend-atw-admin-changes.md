@@ -368,7 +368,7 @@ vacancies). A worked festival then pays the day plus (multiplier − 1) × the d
 Salary worker is paid it whether or not they come; the other workers have a day off (no absence). The company owner
 is emailed on every add, change and delete. `docs/frontend-api-changes.md` §1.15 has every field, rule and server
 text; `docs/payroll-api.md` §6.16 the full contract; the UI guide P9 the screen.
-**Built and tested 29 Dec 2026, not yet on Azure dev.** **Nothing is removed or renamed, and no current screen
+**Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.** **Nothing is removed or renamed, and no current screen
 breaks**, but the vacancy form must stop offering Festival Pay (the server now refuses it).
 
 | Screen | What changes | Item |
@@ -382,6 +382,26 @@ breaks**, but the vacancy form must stop offering Festival Pay (the server now r
 | Sidebar | Payroll → **"Festivals"** | section 7 |
 
 Two new permission codes, granted to no role: `payroll.view_festivals` and `payroll.manage_festivals` (section 6.2).
+
+### 1.11 Step 2c: month-end rounding (V98)
+
+Step 2c (Flyway V98) rounds each worker's month at each company once, at month end: every earnings row to the paisa
+(the rows add up to the gross), every statutory row to the paisa for now, and the net up to the next rupee as its own
+Round off line. "Close fully" freezes those figures and posts one `ROUNDING` credit per worker so the month's credits
+add up to the net (ATW pays it). `docs/frontend-api-changes.md` §1.16 lists every new field; `docs/payroll-api.md` §3
+and §6.4–§6.5 the full contract; the UI guide P10 the screens. **Built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096.** **Nothing is removed
+or renamed, and no current screen breaks**; the report totals change amount.
+
+| Screen | What changes | Item |
+|---|---|---|
+| Pay slip, salary sheet | "Net before rounding" and "Round off" rows above the net; a "Provisional" badge until the month is fully closed; the pay slip's per-company block | P1-21 |
+| ECR / ESIC file | A "Provisional" badge per row (`figuresStatus`) | P1-21 |
+| Month close | The `rounding` summary after "Close fully" | P1-21 |
+| Enum and label maps | Credit type `ROUNDING` ("Rounding"); figures status `PROVISIONAL`, `FINAL`, `CLOSED_BEFORE_ROUNDING`; setting choices `UP_TO_RUPEE`, `PAISA` | P0-4 |
+| Payroll credits, earning calendar | `ROUNDING` rows (type filter and rows) | P1-9 |
+| Payroll Settings | The new key "Month-end net rounding" shows on its own (the screen lists what the server sends) | — |
+
+No new permission code.
 
 ---
 
@@ -424,7 +444,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-17 | Minimum wage: future dates, the late-notice option, the preview and the status rules (step 2d; **breaks at its deploy**) | the existing minimum wage pages and their API wrappers (not analysed at `8a28662`) | no mockup yet | [ ] |
 | P1-18 | Change notices: list and detail (step 2d), with step 2e's `VACANCY_PAY_CHANGE` notices | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
 | P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; on Azure dev since 27 Dec 2026, revision 0000089) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
-| P1-20 | Festivals: list, detail, add, change, delete (step 2f; not yet on Azure dev) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
+| P1-20 | Festivals: list, detail, add, change, delete (step 2f; on Azure dev since 30 Dec 2026, revision 0000094) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -732,7 +752,7 @@ so nothing changes in that file.
   - The cap is the dated Payroll Setting `MAX_TOTAL_DEDUCTION_PERCENT` (plus `MIN_WAGE_WALL`). Don't hard-code 50%.
 - Remove the `DEDUCTION_TYPES` and `DEDUCTION_TYPE_META` imports (:6, :9).
 
-**Since the deduction fix (V96, built and tested 29 Dec 2026, not yet on Azure dev; [frontend-api-changes.md](frontend-api-changes.md) §1.14, [payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions"):**
+**Since the deduction fix (V96, on Azure dev since 29 Dec 2026, revision 0000093; [frontend-api-changes.md](frontend-api-changes.md) §1.14, [payroll-ui-guide.md](payroll-ui-guide.md) §7 "Deductions"):**
 
 - The body sends **`vacancyApplicationId`** (required) and no longer `companyId`/`workerId`. From
   `VacancyWorkers.jsx` the `preset` already carries the assignment: send it as `vacancyApplicationId`. From the
@@ -1450,7 +1470,8 @@ prepares the ground is named where there is one.
     - a collapsible "Credits in this payslip" table from `lineItems`;
     - `companyStatutory` (Gratuity included) in a separate "Paid by the company, for information" block, with
       `totalCompanyStatutory` (decided 24 Dec, as in the setup mockup v3.4). It is never part of the worker's totals;
-    - no rounding lines (step 2c, the month-end rounding);
+    - since step 2c, "Net before rounding" (`netBeforeRounding`) and "Round off" (`roundOff`) above the net when
+      the fields are present (P1-21);
     - **a "Corrections" block (step 2a-2)** from `corrections[]`: for each correction, the corrected day
       (`workDate`), the type corrected (`correctedCreditType`), what changed (`changeSummary`), the reason, and the
       signed changes in gross, worker statutory and net, with the status. The totals above already include them:
@@ -1464,8 +1485,8 @@ prepares the ground is named where there is one.
       adjustment (Oct 2026)"; `workMonth` can be an earlier month) and the amount with its sign. They have no
       `payComponentId` or `kind`, so key the rows by `lineKind`, `workMonth` and `goesTo`, and read a row with no
       `lineKind` (a server before V86) as `COMPONENT`. The totals and `lineItems` already include them, and the
-      Corrections block never lists them. Example 4 shows −248.13 (the interim rounding moves a negative month figure
-      toward zero) while its credit shows −248.14: show both as sent.
+      Corrections block never lists them. Example 4 shows −248.14 since step 2c (−248.13 before it), the same as its
+      credit's 2 decimals: show both as sent.
   - **Earning calendar:** one row per credit; `creditId` opens the credit detail (P0-9) for admins with
     `payroll.view_credits`. Since step 2a-2, a correction is a row of its own after the day's own rows
     (`correction: true`, `correctsCreditId`, signed amounts): mark it. Since step 2b, a month-end adjustment is a row
@@ -1484,8 +1505,10 @@ prepares the ground is named where there is one.
       :325) and the operations mockup does. Show the full numbers only on this tab. Never log them and never put
       them in a URL.
     - Show a "missing" badge when a number is absent.
-  - **Never cross-foot or fix totals.** Each month figure is rounded up to the paisa on its own, so a total may
-    differ from the sum of its rounded lines by a paisa or two.
+  - **Never cross-foot or fix totals.** Since step 2c the rows add up to the gross and the net is net before
+    rounding plus the round off, but Pending / Released (and every figure of a month fully closed before step 2c)
+    are rounded up to the paisa on their own, so they may differ from the net by a paisa, or by the round off before
+    "Close fully".
 
 ### P1-13. Correct a credited day: the correction dialog (step 2a-2)
 
@@ -1797,7 +1820,7 @@ export const getAttendanceCorrectionPreviewAPI = (approvalId) =>
 
 ### P1-20. Festivals (step 2f)
 
-**Built and tested 29 Dec 2026 (V97), not yet on Azure dev.** No mockup. Contract: `docs/payroll-api.md` §6.16;
+**Built and tested 29 Dec 2026 (V97), on Azure dev since 30 Dec 2026, revision 0000094.** No mockup. Contract: `docs/payroll-api.md` §6.16;
 screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
 
 - **Route and menu:** `/admin/payroll/festivals` (a recommendation), Payroll → "Festivals", shown with
@@ -1817,6 +1840,28 @@ screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
   its date; moving a festival to another company (delete it and add it there); a Festival Pay value on a vacancy;
   national or state holiday lists (company festivals only).
 - **States:** a server before V97 answers 404 "No such endpoint": hide the menu item there.
+
+### P1-21. Month-end rounding on the reports and month close (step 2c)
+
+**Built and tested 30 Dec 2026 (V98), on Azure dev since 30 Dec 2026, revision 0000096.** No new mockup. Contract: `docs/payroll-api.md` §3, §6.4, §6.5; screen: UI
+guide P10; changes: `docs/frontend-api-changes.md` §1.16.
+
+- **Pay slip and salary sheet:** after "Total deductions" (and "Into the Bonus and EL funds"), show "Net before
+  rounding" = `netBeforeRounding`, "Round off" = `roundOff` (signed, e.g. `+0.38`), then "Net to wallet" =
+  `totalNet`. Hide both rows when they are absent (a month fully closed before step 2c, or a server before V98).
+- **Badge:** `figuresStatus` `PROVISIONAL` → a "Provisional" badge with the tooltip "The month isn't fully closed yet:
+  these figures can still change." `FINAL` → nothing, or "Final". `CLOSED_BEFORE_ROUNDING` → "Closed before
+  rounding" in grey **(recommendations)**.
+- **Pay slip per company:** when `companies` has more than one entry, a small table under the totals: Company, Gross,
+  Net before rounding, Round off, Net, each company's badge.
+- **Pending / Released:** keep showing them as sent; until "Close fully" they don't include the round off, so they
+  don't add up to the net. Never recompute.
+- **Month close:** after "Close fully" (and on the view of a `FINAL` month) show `rounding`: "{workers} workers'
+  months frozen · round off ₹{roundOff} · {roundingCredits} rounding credits (₹{roundingTotal}, paid by ATW)".
+- **Credits and calendar:** label `ROUNDING` "Rounding"; it has no lines, so the detail's earnings, statutory and
+  deductions blocks are empty; its saved calculation (`rule` `MONTH_END_ROUNDING`) can be shown as key-value pairs.
+- **Not provided by the backend** (don't build): rounding a month again, or rounding a month fully closed before
+  step 2c; per-company or per-vacancy rounding settings; billing the round off to the company.
 
 ---
 
@@ -2006,7 +2051,6 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 | Item | Arrives in |
 |---|---|
 | Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
-| Payslip rounding lines ("Net before rounding", the per-line rupee rounding) | Step 2c (the month-end rounding) |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
 | Minimum-wage top-up billing and alerts | Phase 2 (`minWageTopUp` already shows on credits) |
 | Company and worker portals: owner approval of forgotten check-outs, overdue reminder e-mails, the worker's own payslip, the company's own vacancy form | Portals |

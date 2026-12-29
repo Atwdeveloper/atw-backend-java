@@ -67,6 +67,12 @@ import java.util.UUID;
  * ({@link #getAdjustmentSeq()}). For now it carries no statutory, fund, deduction or minimum-wage top-up, so its net is
  * its gross.</p>
  *
+ * <p><b>Rounding</b> (step 2c, plan §18 AZ). When a company's month is fully closed, each worker with payable credits in
+ * it gets one {@link CreditType#ROUNDING} credit ({@link #rounding}) when the month's rounded net differs from the
+ * exact net of its credits: the difference, either sign, so the month's credits add up to the pay slip's net. A month
+ * line dated on the payroll month's last day, with no lines; its net is its gross; it starts RELEASED and is never
+ * corrected.</p>
+ *
  * <p>Written once; afterwards only the status, its release time and kind, and (on release from HELD) the payroll month
  * change. The vacancy type it was paid under never changes.</p>
  */
@@ -407,6 +413,70 @@ public class PayrollCredit extends BaseEntity {
         return new PayrollCredit(draft, null, null, adjustmentSeq);
     }
 
+    /**
+     * The month-end rounding of one worker's month at one company (step 2c, plan §18 AZ-11): the pay slip's net minus
+     * the exact net of the month's payable credits, posted when the company's month is fully closed. It copies the
+     * assignment, worker, company, vacancy type and versions (the lock period, the Pay Structure version and the
+     * minimum wage rate) from {@code source}, the worker's latest payable credit in that company and month, so it
+     * always points at real terms; it has no attendance row and no lines (a month line, not a day).
+     *
+     * <ul>
+     *   <li><b>Amounts</b>: the gross is the rounding, either sign, kept to 6 decimals; every statutory, fund,
+     *       deduction and top-up amount is 0, so the net is the gross.</li>
+     *   <li><b>Money state</b>: RELEASED at {@code at} (the month is released before it can be fully closed), by the
+     *       start rule for a released month: {@link ReleaseKind#MONTH_RELEASE} under Salary, {@link ReleaseKind#AT_ONCE}
+     *       under Daily, Hourly and Piece Rate. Never HELD, never a trial.</li>
+     * </ul>
+     *
+     * @param source           the worker's latest payable credit (PENDING or RELEASED) paid in {@code payrollMonth} at
+     *                         the company; never a rounding itself
+     * @param payrollMonth     the month being fully closed: the credit is paid in it and dated on its last day
+     * @param amount           the rounding: the month's rounded net minus the exact net of its credits
+     * @param settingsSnapshot the rounding's snapshot (JSON): the month's figures it was worked out from
+     * @param at               when the month is fully closed
+     * @throws NullPointerException     when a required value is missing (its name is the message)
+     * @throws IllegalArgumentException when the amount is zero at 6 decimals; when {@code source} isn't saved, is a
+     *                                  rounding, isn't payable, or isn't paid in {@code payrollMonth}
+     */
+    public static PayrollCredit rounding(PayrollCredit source, YearMonth payrollMonth, BigDecimal amount,
+                                         String settingsSnapshot, Instant at) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(payrollMonth, "payrollMonth");
+        Objects.requireNonNull(at, "at");
+        BigDecimal change = money(amount, "amount");
+        if (change.signum() == 0) {
+            throw new IllegalArgumentException("A rounding credit carries a difference, so it can't be zero");
+        }
+        if (source.getId() == null) {
+            throw new IllegalArgumentException("A rounding credit is read from a saved credit: the credit has no id yet");
+        }
+        // Read through the getters, never the fields: a lazily loaded credit is a proxy whose fields stay empty.
+        if (source.getCreditType() == CreditType.ROUNDING) {
+            throw new IllegalArgumentException("A rounding credit is never read from another rounding credit: credit "
+                    + source.getId());
+        }
+        if (source.getStatus() != PayrollCreditStatus.PENDING && source.getStatus() != PayrollCreditStatus.RELEASED) {
+            throw new IllegalArgumentException("A rounding credit is read from a payable credit: credit "
+                    + source.getId() + " is " + source.getStatus());
+        }
+        if (!payrollMonth.equals(source.getPayrollYearMonth())) {
+            throw new IllegalArgumentException("A rounding credit is read from a credit paid in its month: credit "
+                    + source.getId() + " is paid in " + source.getPayrollYearMonth() + ", not " + payrollMonth);
+        }
+        Draft draft = new Draft(source.getVacancyApplicationId(), source.getWorkerId(), source.getCompanyId(), null,
+                payrollMonth.atEndOfMonth(), payrollMonth, CreditType.ROUNDING, false,
+                source.getVacancyPayStructureId(), source.getPayStructureVersionId(), source.getMinimumWageRateId(),
+                settingsSnapshot, change, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, false, null, source.getVacancyType(), false, true, false, at);
+        // The month's earnings are closed (monthEarningsClosed = true), so the start rule always releases it.
+        return new PayrollCredit(draft, null, null, null);
+    }
+
+    /** Whether this is a {@link CreditType#ROUNDING} credit: a worker's month-end rounding at one company. */
+    public boolean isRounding() {
+        return getCreditType() == CreditType.ROUNDING;
+    }
+
     /** Whether this is a {@link CreditType#CORRECTION} credit, linked to the credit it corrects and to its header. */
     public boolean isCorrection() {
         return getCreditType() == CreditType.CORRECTION;
@@ -430,6 +500,10 @@ public class PayrollCredit extends BaseEntity {
         if (d.creditType() == CreditType.MONTH_END_ADJUSTMENT) {
             throw new IllegalArgumentException("A month-end adjustment credit is made with "
                     + "PayrollCredit.monthEndAdjustment, which numbers it within its assignment and work month");
+        }
+        if (d.creditType() == CreditType.ROUNDING) {
+            throw new IllegalArgumentException("A rounding credit is made with PayrollCredit.rounding, when its month is "
+                    + "fully closed");
         }
         return d;
     }

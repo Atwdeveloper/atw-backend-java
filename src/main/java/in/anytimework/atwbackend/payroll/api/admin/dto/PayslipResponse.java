@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.payroll.application.EarningAmountView;
 import in.anytimework.atwbackend.payroll.application.PayslipView;
 import in.anytimework.atwbackend.payroll.application.StatutoryAmountView;
 import in.anytimework.atwbackend.payroll.credit.api.admin.dto.PayrollCreditResponse;
+import in.anytimework.atwbackend.payroll.monthend.application.MonthFiguresStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -66,14 +67,32 @@ public record PayslipResponse(
                 + "only shows them on their own. An empty list when none.")
         List<PayslipView.Correction> corrections,
         @Schema(description = "The payable credits of the month (PENDING and RELEASED), oldest first, unrounded "
-                + "(6 decimals).")
-        List<PayrollCreditResponse> lineItems
+                + "(6 decimals). After a company's month is fully closed, its ROUNDING credit (creditType ROUNDING) is "
+                + "one of them.")
+        List<PayrollCreditResponse> lineItems,
+        @Schema(description = "Where the figures come from (month-end rounding, step 2c): PROVISIONAL while any "
+                + "company's month isn't fully closed (worked out live, can still change; also a slip with no credit), "
+                + "else CLOSED_BEFORE_ROUNDING when any company's month was fully closed before month-end rounding "
+                + "existed, else FINAL (frozen at Close fully).")
+        MonthFiguresStatus figuresStatus,
+        @Schema(description = "Gross − worker statutory − to funds − deductions, before the net is rounded. Left out "
+                + "when every company's month was fully closed before month-end rounding existed.",
+                nullable = true, example = "2340.62")
+        BigDecimal netBeforeRounding,
+        @Schema(description = "The Round off line: totalNet − netBeforeRounding (up to the next rupee by default). "
+                + "Left out like netBeforeRounding.", nullable = true, example = "0.38")
+        BigDecimal roundOff,
+        @Schema(description = "Each company's own rounded month (the slip adds them up): its status, how its net was "
+                + "rounded, gross, net before rounding, round off and net. Empty when every company's month was fully "
+                + "closed before month-end rounding existed.")
+        List<PayslipView.CompanyFigures> companies
 ) {
     public static PayslipResponse from(PayslipView v) {
         return new PayslipResponse(v.workerId(), v.workerCode(), v.workerName(), v.yearMonth(), v.earnings(),
                 v.workerStatutory(), v.companyStatutory(), v.deductions(), v.totalGross(), v.totalWorkerStatutory(),
                 v.totalCompanyStatutory(), v.totalDeductions(), v.totalToFunds(), v.totalNet(), v.totalPendingNet(),
                 v.totalReleasedNet(), v.toRecover(), v.corrections(),
-                v.lineItems().stream().map(PayrollCreditResponse::from).toList());
+                v.lineItems().stream().map(PayrollCreditResponse::from).toList(), v.figuresStatus(),
+                v.netBeforeRounding(), v.roundOff(), v.companies());
     }
 }

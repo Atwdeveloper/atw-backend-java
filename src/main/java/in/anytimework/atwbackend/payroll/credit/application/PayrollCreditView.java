@@ -86,9 +86,11 @@ public record PayrollCreditView(
     /**
      * Whether a credit is "to recover" (plan §18 AS-10, AS-65): a RELEASED credit whose net is below zero and that
      * lowers pay released before it, so that pay is owed back. It is already inside the released totals, and no money
-     * moves until the wallet exists. Only a correction and a month-end adjustment can have a negative net.
+     * moves until the wallet exists. Only a correction, a month-end adjustment and a rounding can have a negative net.
      * <ul>
      *   <li>A correction always lowers pay released before it (its original's).</li>
+     *   <li>A rounding (step 2c, plan §18 AZ-11) always does too: it is posted at Close fully, when the whole month was
+     *       already released.</li>
      *   <li>A month-end adjustment (step 2b) only when some of its month's Salary day pay was released before it
      *       was ({@code monthSalaryFirstReleasedAt} before its own release): a leaver's adjustment posted after the
      *       exit released the month's days, or a difference posted after its month's release and paid in a later
@@ -107,7 +109,8 @@ public record PayrollCreditView(
         if (c.getStatus() != PayrollCreditStatus.RELEASED || c.getNetAmount().signum() >= 0) {
             return false;
         }
-        if (c.isCorrection()) {
+        if (c.isCorrection() || c.isRounding()) {
+            // A rounding below zero (step 2c, AZ-11) is posted at Close fully, after the whole month was released.
             return true;
         }
         if (!c.isMonthEndAdjustment()) {

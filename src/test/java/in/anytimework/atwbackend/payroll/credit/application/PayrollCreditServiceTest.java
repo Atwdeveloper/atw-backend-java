@@ -1651,7 +1651,7 @@ class PayrollCreditServiceTest {
         when(statutoryRates.ceilingComponentIds(any())).thenReturn(List.of(EMPLOYEE_PF));
         UUID pfRate = RATE_IDS.get(EMPLOYEE_PF);
         when(statutoryRates.details(any())).thenReturn(Map.of(pfRate, new StatutoryRateReader.RateDetail(pfRate,
-                EMPLOYEE_PF, null, null, null, "Employee PF", PaidBy.WORKER, null, null, null)));
+                EMPLOYEE_PF, null, null, null, "Employee PF", PaidBy.WORKER, null, null, null, null)));
         PayrollRunningTotal novemberPf = runningTotal(EMPLOYEE_PF, FIRST_OF_NOVEMBER, "0", "0");
         when(totalsRepository.lockAll(WORKER, FIRST_OF_NOVEMBER, List.of(EMPLOYEE_PF))).thenReturn(List.of(novemberPf));
 

@@ -1451,7 +1451,7 @@ For the month-end adjustment:
 - Billing day 5. An admin can release December 2026 from 00:00 IST on 1 Jan 2027. At 01:00 on 5 Jan 2027 the nightly job releases December, as "System", for every company nobody released. Close fully for December works from 5 Jan 2027.
 - Release all result (recommended wording): "1 company released. 9 Pending credits are now Released. 2 companies had already released it."
 - Salary: a worker on ₹1,000 a day works June with 2 unpaid absences and earns ₹28,000, Pending through June. On 2 July an admin presses Release, so every June credit becomes RELEASED "With the month". A June day approved on 3 July starts Released.
-- Fixed 26: salary ₹20,000, a 31-day month, 2 unpaid absences. The 29 paid days pay 18,709.677410. The adjustment is 2 × 20,000 × (1 ÷ 31 − 1 ÷ 26) = −248.138958, so the month comes to ₹18,461.54 (Calendar stays at ₹18,709.68). The credit shows −₹248.14 and the payslip −₹248.13 until step 2c. Both are correct.
+- Fixed 26: salary ₹20,000, a 31-day month, 2 unpaid absences. The 29 paid days pay 18,709.677410. The adjustment is 2 × 20,000 × (1 ÷ 31 − 1 ÷ 26) = −248.138958, so the month comes to ₹18,461.54 (Calendar stays at ₹18,709.68). The credit and, since step 2c, the payslip both show −₹248.14 (the payslip showed −₹248.13 before step 2c).
 
 **Test it**
 
@@ -1495,7 +1495,7 @@ For the month-end adjustment:
 - **Known limit:** closing fully on billing day before that night's 01:00 run pushes the requests approved that night into the next month.
 - One overview call per page, never one call per company. Never add up totals in the browser.
 - Don't call Released pay "paid". Say "officially credited, no money moves yet".
-- Show −248.13 on the payslip and −248.14 on the credit, each as sent. One month can have several adjustment rows: never add them up; the latest detail's target is the month's figure.
+- Show −248.14 on the payslip and on the credit, each as sent (a month fully closed before step 2c keeps −248.13). One month can have several adjustment rows: never add them up; the latest detail's target is the month's figure.
 - Don't build the mockup's Month days calculator card. There is no mockup for step 2b.
 
 ### 4.17 Late notices (S5c)
@@ -1642,7 +1642,7 @@ For the other reports:
 - Never add Corrections rows or adjustment rows to the totals: the server's totals already include them.
 - Key earnings and salary-sheet rows by `lineKind` + `workMonth` + `goesTo`: adjustment rows have no `payComponentId`. Treat a row with no `lineKind` as COMPONENT.
 - Mask UAN and ESIC on screen. Never log them or put them in a URL.
-- Never "fix" totals. Example: −248.13 on the payslip and −248.14 on the credit are both correct.
+- Never "fix" totals. Example: "of which Released" leaves out the Round off until Close fully, so it doesn't add up to the net yet; that is correct.
 - ECR/ESIC is filing data, not a file to upload. Don't build government file templates (Phase 3).
 
 ## 5. The APIs
@@ -2198,7 +2198,7 @@ Each row below is a **Known limit**: the feature works, with a limit we know abo
 
 | Limit | What users will see | Workaround |
 |---|---|---|
-| There is no month-end rounding yet (step 2c). | Example 4's adjustment shows −248.13 where the plan says −248.14. Payslip rows can miss the gross by a paisa. Totals can differ by paise from the raw sum. | Show every figure exactly as sent. Never re-add in the browser. |
+| Month-end rounding is built on interim answers (step 2c, 30 Dec 2026). | Each worker's month is rounded once: rows to the paisa, net up to the rupee with a Round off line, ATW pays the paise; all statutory rows round to the paisa until the CA answers. Figures are "Provisional" until Close fully. | Show every figure exactly as sent. Never re-add in the browser. Change the rule later through the setting or the statutory rows, not code. |
 | The salary sheet's day count is an interim rule (CA §17 item 28). | Late extra pay alone, or a ₹0 day credit, no longer counts as a day. Counts may change after the CA answers. | Show `creditDaysCount` as sent. |
 | ECR/ESIC: arrears count in the month they are paid, with a base of 0. The file's wages are the uncapped sum of the line bases (CA §17 items 28 and 37). | No arrear wages in the file. The government file may need changes. | None until the CA answers. |
 | The late-notices view and the step 2b and 2d screens have no mockup. | The frontend designs them from the UI guide. | Follow `docs/payroll-ui-guide.md` S5c, S5, P7, S8 and P8, with the design kit. |
@@ -2420,7 +2420,7 @@ All 45 questions in plan §17 are still open: 30 for the CA, 12 for the lawyer a
 
 | Who | Question (plan §17) | Why it matters |
 |---|---|---|
-| CA | Items 7 and 40: month-end rounding. To the rupee or to the paisa? Which figure is rounded? Per worker or per establishment? Which way does a line round? | Step 2c is blocked. Until then the payslip uses interim rounding (−248.13 instead of −248.14). |
+| CA | Items 7 and 40: month-end rounding. To the rupee or to the paisa? Which figure is rounded? Per worker or per establishment? Which way does a line round? | Step 2c is built on your interim answers (C1 to C9, plan §18 AZ). The CA's answers can change the setting "Month-end net rounding" and each statutory row's rounding; item 40 also asks about the EPF/EPS ₹1,801 split. |
 | CA | Items 38 and 39: in Fixed month-days mode, should PF, ESIC, Bonus, EL and the ECR wages follow the adjusted month pay? Is Fixed N lawful when it takes a worked month to ₹0, or when N is above the month's days? | Production must stay on Calendar until this is answered. |
 | CA | Item 15: the minimum-wage top-up formula (how Basic and Benefits are recalculated). | Automatic arrears for a late minimum wage wait for it. Today staff settle them by hand. |
 | CA | Item 8: the 50% deduction rule. Per credit (as today) or per month? Which pay parts count? | It decides when deductions are cut. Corrections already raise DEDUCTION_OVER_WALL for hand settling. |
