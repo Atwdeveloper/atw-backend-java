@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.worker.domain.AddressType;
 import in.anytimework.atwbackend.worker.domain.Worker;
 import in.anytimework.atwbackend.worker.domain.WorkerAddress;
 import in.anytimework.atwbackend.worker.domain.WorkerAddressRepository;
+import in.anytimework.atwbackend.worker.domain.WorkerBankDetailRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetail;
@@ -34,13 +35,16 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
     private final WorkerStatutoryDetailRepository statutoryDetails;
     private final WorkerAddressRepository addresses;
     private final GeographyLookupService geography;
+    private final WorkerBankDetailRepository bankDetails;
 
     WorkerLookupServiceImpl(WorkerRepository workers, WorkerStatutoryDetailRepository statutoryDetails,
-                            WorkerAddressRepository addresses, GeographyLookupService geography) {
+                            WorkerAddressRepository addresses, GeographyLookupService geography,
+                            WorkerBankDetailRepository bankDetails) {
         this.workers = workers;
         this.statutoryDetails = statutoryDetails;
         this.addresses = addresses;
         this.geography = geography;
+        this.bankDetails = bankDetails;
     }
 
     @Override
@@ -120,6 +124,18 @@ class WorkerLookupServiceImpl implements WorkerLookupService {
                     addressOfType(rows, AddressType.CURRENT, cityNameById, stateNameById),
                     addressOfType(rows, AddressType.PERMANENT, cityNameById, stateNameById));
         });
+    }
+
+    @Override
+    public Optional<WorkerPayoutAccount> payoutAccount(UUID workerId) {
+        if (workerId == null) {
+            return Optional.empty();
+        }
+        // A soft-deleted worker's row is still found: worker_bank_detail has no soft-delete filter of its own, this
+        // query never joins worker (whose filter hides deleted workers), and deleting a worker keeps the row.
+        return bankDetails.findByWorkerId(workerId).map(d -> new WorkerPayoutAccount(workerId,
+                d.getAccountHolderName(), d.getBankName(), d.getAccountNumber(), d.getIfscCode(), d.isVerified(),
+                d.getVerifiedAt()));
     }
 
     private Map<UUID, String> cityNames(List<WorkerAddress> rows) {

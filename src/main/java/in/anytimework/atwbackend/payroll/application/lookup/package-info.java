@@ -45,6 +45,9 @@
  *   <li><b>Designation statutory switches</b> ({@link DesignationStatutoryLookup},
  *       {@link DesignationStatutorySwitches}): the statutory categories a designation has switched off on a
  *       date.</li>
+ *   <li><b>Worker earnings</b> ({@link WorkerEarningsLookup}): one worker's Released, Pending and Held totals, each
+ *       rounded per payroll month as the pay slip rounds it, and their credits page by page, for the wallet, which
+ *       never stores or rounds pay itself.</li>
  * </ul>
  *
  * <p>This is its own sub-package, rather than the whole {@code application} package being the named interface, for
