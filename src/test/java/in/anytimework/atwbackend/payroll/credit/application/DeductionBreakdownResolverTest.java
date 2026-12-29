@@ -46,8 +46,9 @@ class DeductionBreakdownResolverTest {
     }
 
     private WorkerDeduction workerDeduction(UUID id, UUID type, boolean recurring, String reason) {
-        WorkerDeduction deduction = new WorkerDeduction(UUID.randomUUID(), UUID.randomUUID(), null, type, false,
-                new BigDecimal("50.00"), recurring, UUID.randomUUID(), reason);
+        WorkerDeduction deduction = new WorkerDeduction(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), type,
+                false, new BigDecimal("50.00"), recurring, java.time.LocalDate.of(2026, 11, 1), null, UUID.randomUUID(),
+                reason);
         ReflectionTestUtils.setField(deduction, "id", id);
         return deduction;
     }

@@ -3540,10 +3540,46 @@ waits, for the festival calendar.
 
 Use the design kit for these too.
 
-- **Deductions** (`/admin/payroll/deductions`, existing). The type is now `deductionTypeId`, picked from
-  `GET /api/v1/admin/payroll/deduction-types?status=ACTIVE` (show `name`); the old `DEDUCTION_TYPES` list (FOOD,
-  ACCOMMODATION, TRAVEL, CUSTOM) is gone. List filters include `deductionTypeIds` and `approvalStatuses`. The
-  deduction's own `approvalStatus` is unchanged. Contract: [`docs/payroll-api.md`](payroll-api.md) §6.2.
+- **Deductions** (`/admin/payroll/deductions`, existing; reworked by the deduction fix, 29 Dec 2026, `V96`, plan §18
+  AX). Contract: [`docs/payroll-api.md`](payroll-api.md) §6.2. **Breaking:** create and bulk no longer take
+  `companyId`/`workerId` but a required `vacancyApplicationId` (the worker's row on the vacancy); bulk `targets` are
+  `[{vacancyApplicationId}]` and a failure's `id` is that `vacancyApplicationId`; the response's `appliedAt` is now
+  `fullyRecoveredAt`. The type is still `deductionTypeId` from `GET /api/v1/admin/payroll/deduction-types?status=ACTIVE`
+  (show `name`).
+  - **Two ways in.** (1) The vacancy worker row menu "Add deduction" (the easy one): the row's `id` *is* the
+    `vacancyApplicationId`; show the worker's name and the vacancy code as fixed text. Offer it only on an active row
+    (`status` `ACCEPTED`, no `assignmentEndedAt`). (2) "+ Add deduction" on the Deductions page: pick the company, then
+    one of its vacancies, then a worker row from `GET /api/v1/admin/vacancies/{vacancyId}/applications` (active rows
+    only). "Whole vacancy" = bulk with every active row.
+  - **The dialog fields:** Deduction type; One-time / Recurring (always send `recurring`); Amount, labelled "Amount to
+    recover" for one-time and "Amount per worked day" for recurring; **"Cut from (date)"** (`deductFrom`, a date
+    picker with no day before today, pre-filled with today or the vacancy's first day when it starts later, none
+    after the vacancy's last day); **"Until (optional)"** (`deductUntil`, recurring only: hide it for one-time;
+    empty = until the worker leaves; none after the vacancy's last day); Reason, with the hint "Name what it is for,
+    e.g. Canteen, December or Advance of 20 Dec". The date can't be in the past because pay already credited can't be
+    cut: for money owed for an earlier day, start today and name the day in the reason.
+  - **Preview before Save** **(recommendation)**: when the type, amount, kind and dates are filled, call
+    `POST /api/v1/admin/deductions/preview` with the same body (debounced, drop late answers, 3.8) and show its
+    `notes` as sent in an info box above Save. Its notes say, for example, that today's pay is already credited (the
+    worker checked out), so the deduction starts with the next worked day, or that a different admin must approve it.
+    A preview answers with the same errors as Save would.
+  - **Date errors:** 422 "The deduction's dates don't fit." carries one `fieldErrors` entry per problem, field
+    `deductFrom` or `deductUntil`: show each message under its field (3.5). An ended assignment answers 422 "This
+    worker's assignment to VAC… has ended, so there is no pay left to deduct from."
+  - **The list columns** **(recommendation)**: Worker, Vacancy (`vacancyCode`), Type (`deductionTypeName`), Amount
+    (one-time: `amount`; recurring: "`amount` / worked day"), Dates (`deductFrom` – `deductUntil`, or "until the
+    worker leaves"), Deducted (`totalDeducted`), Remaining (`amountRemaining`, one-time only; "—" for recurring),
+    Status (`status`, below), Approval (`approvalStatus`), Actions. Filters: company, worker, vacancy (`vacancyId`),
+    type, approval status, created dates. A vacancy worker row can link to the list with `vacancyApplicationId`.
+  - **Status labels** **(recommendation)**: `PENDING_APPROVAL` "Waiting for approval" (warning), `SCHEDULED`
+    "Starts {deductFrom}" (info), `ACTIVE` "Active" (success), `RECOVERED` "Fully recovered" (neutral), `ENDED`
+    "Ended" (neutral), `NOT_RECOVERED` "Not recovered: {amountRemaining}" (danger; the worker left first; it never
+    blocks their exit), `STOPPED` "Stopped" (neutral, `stopReason` in a tooltip), `REJECTED` "Rejected" (neutral).
+  - **Stop button**: show it for `PENDING_APPROVAL`, `SCHEDULED` and `ACTIVE`, to admins with `deduction.create`. It
+    opens a dialog with a required Reason (up to 500) and the text "Nothing more will be cut. What was already cut
+    stays cut." Call `POST /api/v1/admin/deductions/{id}/stop` `{reason}`; on 422 show the message as sent.
+  - **Approve / Reject** (`deduction.approve`): unchanged, only on `PENDING_APPROVAL`; a stopped deduction can't be
+    decided.
 - **Anomalies** (`/admin/payroll/anomalies`, existing, `payroll.manage_anomalies`). Types: `MISSING_UAN`,
   `MISSING_ESIC`, `MISSING_DOB` (new), `NEGATIVE_NET`, `DEDUCTION_CAPPED`, and five types new in step 2a (labels in
   4.3). Show each row's `details` as sent. Contract: §6.3.

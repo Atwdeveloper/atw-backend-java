@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.payroll.domain.WorkerDeduction;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Set;
 import java.util.UUID;
 
@@ -28,6 +29,12 @@ final class DeductionSpecifications {
 
     static Specification<WorkerDeduction> hasApprovalStatuses(Set<DeductionApprovalStatus> statuses) {
         return (root, query, cb) -> root.get("approvalStatus").in(statuses);
+    }
+
+    static Specification<WorkerDeduction> hasAssignmentIdIn(Collection<UUID> assignmentIds) {
+        return (root, query, cb) -> assignmentIds.isEmpty()
+                ? cb.disjunction()
+                : root.get("vacancyApplicationId").in(assignmentIds);
     }
 
     static Specification<WorkerDeduction> createdBetween(Instant from, Instant to) {

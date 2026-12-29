@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,17 +27,19 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link CreditDeductions}: the worker's deductions on one credit (spec §9.1 step 3; plan §18 AI-9, AI-32). The two
+ * {@link CreditDeductions}: the worker's deductions on one credit (spec §9.1 step 3; plan §18 AI-9, AI-32, AX). The two
  * walls (at most {@code MAX_TOTAL_DEDUCTION_PERCENT} of the wages, and never below the minimum wage while
  * {@code MIN_WAGE_WALL} is On) are measured on the wages that reach the wallet, i.e. the gross less the part sent to
  * the funds. When the walls cut the deductions down, each line is cut in proportion and the last one takes the
- * rounding remainder. The deduction lookup, the settings and the line repository are Mockito mocks.
+ * rounding remainder. Since the deduction fix (AX) the deductions are the assignment's, a one-time deduction asks for
+ * what it still owes and is marked fully recovered only by the credit that takes the last of it (carry forward). The
+ * deduction lookup, the settings and the line repository are Mockito mocks.
  */
 class CreditDeductionsTest {
 
     private static final LocalDate DATE = LocalDate.of(2026, 11, 10);
+    private static final UUID ASSIGNMENT = id("assignment");
     private static final UUID WORKER = id("worker");
-    private static final UUID COMPANY = id("company");
     private static final UUID CREDIT = id("credit");
     /**
      * The Salary ₹9,000 case: ₹9,000 a month is ₹300.00 a day in a 30-day month. The day's gross is ₹336.07, of which
@@ -73,16 +76,17 @@ class CreditDeductionsTest {
         return new DeductionAmount(id(type + " deduction"), id(type), type, new BigDecimal(amount), true, type);
     }
 
-    private static DeductionAmount oneTime(String type, String amount) {
-        return new DeductionAmount(id(type + " deduction"), id(type), type, new BigDecimal(amount), false, type);
+    /** A one-time deduction that still owes {@code owed} (what the lookup hands over). */
+    private static DeductionAmount oneTime(String type, String owed) {
+        return new DeductionAmount(id(type + " deduction"), id(type), type, new BigDecimal(owed), false, type);
     }
 
-    private void active(DeductionAmount... deductions) {
-        when(deductionLookup.activeDeductionsFor(WORKER, COMPANY, DATE)).thenReturn(List.of(deductions));
+    private void due(DeductionAmount... deductions) {
+        when(deductionLookup.dueFor(ASSIGNMENT, WORKER, DATE)).thenReturn(List.of(deductions));
     }
 
     private CreditDeductions.Applied take() {
-        return creditDeductions.take(WORKER, COMPANY, DATE, WAGES, FLOOR);
+        return creditDeductions.take(ASSIGNMENT, WORKER, DATE, WAGES, FLOOR);
     }
 
     // ---- the walls ----------------------------------------------------------------------------------------------
@@ -90,7 +94,7 @@ class CreditDeductionsTest {
     @Test
     @DisplayName("Salary ₹9,000: ₹300.00 to the wallet, floor ₹283 -> at most ₹17.00 (the 50% wall would allow ₹150)")
     void salary9000_theMinimumWageWallLeaves17() {
-        active(recurring("Canteen", "200"));
+        due(recurring("Canteen", "200"));
 
         CreditDeductions.Applied applied = take();
 
@@ -103,7 +107,7 @@ class CreditDeductionsTest {
     @Test
     void minimumWageWallOff_onlyTheFiftyPercentWallApplies() {
         when(settings.getChoice(PayrollSettingKey.MIN_WAGE_WALL, DATE)).thenReturn("OFF");
-        active(recurring("Canteen", "200"));
+        due(recurring("Canteen", "200"));
 
         CreditDeductions.Applied applied = take();
 
@@ -117,7 +121,7 @@ class CreditDeductionsTest {
     void underBothWalls_everythingAskedIsTaken() {
         DeductionAmount canteen = recurring("Canteen", "10");
         DeductionAmount transport = recurring("Transport", "5");
-        active(canteen, transport);
+        due(canteen, transport);
 
         CreditDeductions.Applied applied = take();
 
@@ -128,19 +132,18 @@ class CreditDeductionsTest {
     }
 
     @Test
-    void wagesBelowTheMinimumWage_leaveNothingToDeduct() {
+    void wagesBelowTheMinimumWage_leaveNothingToDeduct_andTheOneTimeDeductionStaysOwed() {
         DeductionAmount advance = oneTime("Advance", "500");
-        active(advance);
-        when(deductionLookup.claimOneTime(advance.deductionId())).thenReturn(true);
+        due(advance);
 
-        CreditDeductions.Applied applied = creditDeductions.take(WORKER, COMPANY, DATE, new BigDecimal("280"), FLOOR);
+        CreditDeductions.Applied applied = creditDeductions.take(ASSIGNMENT, WORKER, DATE, new BigDecimal("280"), FLOOR);
         creditDeductions.save(CREDIT, applied);
 
         assertThat(applied.applied()).isEqualByComparingTo("0");
         assertThat(applied.capped()).isTrue();
         assertThat(savedLines).isEmpty();
-        // Counted, so used up even though nothing could be taken (no partial use, as before step 1f).
-        verify(deductionLookup).claimOneTime(advance.deductionId());
+        // Not used up any more (plan §18 AX): the whole ₹500 is still owed and the next credit asks for it.
+        verify(deductionLookup, never()).markFullyRecovered(any());
     }
 
     // ---- how far the walls reach, for a correction (plan §18 AS, Q13) -------------------------------------------
@@ -172,9 +175,9 @@ class CreditDeductionsTest {
         // The same arithmetic: what take applies is what was asked, cut to maxAllowedOn.
         BigDecimal[][] cases = {{new BigDecimal("300.00"), FLOOR}, {new BigDecimal("1000"), FLOOR},
                 {new BigDecimal("123.456789"), new BigDecimal("100")}, {new BigDecimal("50"), FLOOR}};
-        active(recurring("Canteen", "200"));
+        due(recurring("Canteen", "200"));
         for (BigDecimal[] c : cases) {
-            CreditDeductions.Applied applied = creditDeductions.take(WORKER, COMPANY, DATE, c[0], c[1]);
+            CreditDeductions.Applied applied = creditDeductions.take(ASSIGNMENT, WORKER, DATE, c[0], c[1]);
 
             assertThat(applied.applied()).as("wages %s, floor %s", c[0], c[1])
                     .isEqualByComparingTo(applied.requested().min(creditDeductions.maxAllowedOn(DATE, c[0], c[1])));
@@ -185,48 +188,52 @@ class CreditDeductionsTest {
     // ---- which deductions count ---------------------------------------------------------------------------------
 
     @Test
+    void theAssignmentsDeductionsAreAskedFor_withTheWorkerAsASecondGuard() {
+        due();
+
+        take();
+
+        verify(deductionLookup).dueFor(ASSIGNMENT, WORKER, DATE);
+    }
+
+    @Test
     void aRecurringDeductionAlreadyChargedOnTheDate_isSkipped() {
         DeductionAmount canteen = recurring("Canteen", "10");
         DeductionAmount transport = recurring("Transport", "5");
-        active(canteen, transport);
-        // Charged on the worker's other assignment at this company the same day.
+        due(canteen, transport);
+        // A credit saved earlier the same day already charged it.
         when(lines.existsRecurringOn(canteen.deductionId(), DATE)).thenReturn(true);
 
         CreditDeductions.Applied applied = take();
 
         assertThat(applied.deductions()).containsExactly(transport);
         assertThat(applied.requested()).isEqualByComparingTo("5");
-        verify(deductionLookup, never()).claimOneTime(any());
     }
 
     @Test
-    void aOneTimeDeductionAnotherCreditClaimedFirst_isSkipped() {
+    void aOneTimeDeduction_isNotCheckedForAChargeThatDay_itIsSimplyOwedUntilRecovered() {
         DeductionAmount uniform = oneTime("Uniform", "12");
-        DeductionAmount advance = oneTime("Advance", "8");
-        active(uniform, advance);
-        when(deductionLookup.claimOneTime(uniform.deductionId())).thenReturn(false);
-        when(deductionLookup.claimOneTime(advance.deductionId())).thenReturn(true);
+        due(uniform);
 
         CreditDeductions.Applied applied = take();
 
-        assertThat(applied.deductions()).containsExactly(advance);
-        assertThat(applied.requested()).isEqualByComparingTo("8");
+        assertThat(applied.deductions()).containsExactly(uniform);
         verify(lines, never()).existsRecurringOn(any(), any());
     }
 
     @Test
     void whenEveryDeductionIsSkipped_nothingIsApplied_andTheWallsAreNotRead() {
-        DeductionAmount uniform = oneTime("Uniform", "12");
-        active(uniform);
-        when(deductionLookup.claimOneTime(uniform.deductionId())).thenReturn(false);
+        DeductionAmount canteen = recurring("Canteen", "10");
+        due(canteen);
+        when(lines.existsRecurringOn(canteen.deductionId(), DATE)).thenReturn(true);
 
         assertThat(take()).isSameAs(CreditDeductions.Applied.NONE);
         verifyNoInteractions(settings);
     }
 
     @Test
-    void noActiveDeductions_isNone() {
-        active();
+    void noDeductionsDue_isNone() {
+        due();
 
         CreditDeductions.Applied applied = take();
         creditDeductions.save(CREDIT, applied);
@@ -237,15 +244,14 @@ class CreditDeductionsTest {
         verifyNoInteractions(settings);
     }
 
-    // ---- the lines ----------------------------------------------------------------------------------------------
+    // ---- the lines and carry forward ----------------------------------------------------------------------------
 
     @Test
     void capped_eachLineIsCutInProportion_andTheLastTakesTheRemainder() {
         DeductionAmount canteen = recurring("Canteen", "100");
         DeductionAmount transport = recurring("Transport", "50");
         DeductionAmount uniform = oneTime("Uniform", "30");
-        active(canteen, transport, uniform);
-        when(deductionLookup.claimOneTime(uniform.deductionId())).thenReturn(true);
+        due(canteen, transport, uniform);
 
         CreditDeductions.Applied applied = take();     // ₹180 asked, ₹17.00 allowed
         creditDeductions.save(CREDIT, applied);
@@ -258,13 +264,47 @@ class CreditDeductionsTest {
         assertThat(savedLines).allSatisfy(line -> assertThat(line.getPayrollCreditId()).isEqualTo(CREDIT));
         assertThat(savedLines.stream().map(PayrollCreditDeduction::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add))
                 .isEqualByComparingTo(applied.applied());
+        // The uniform got ₹2.833334 of the ₹30 it owed: the rest stays owed for the next credit.
+        verify(deductionLookup, never()).markFullyRecovered(any());
+    }
+
+    @Test
+    @DisplayName("One-time ₹200 on a ₹17.00 day: ₹17.00 taken, ₹183.00 still owed (carry forward), not marked")
+    void aOneTimeDeductionCutByTheWalls_staysOwed() {
+        DeductionAmount advance = oneTime("Advance", "200");
+        due(advance);
+
+        CreditDeductions.Applied applied = take();
+        creditDeductions.save(CREDIT, applied);
+
+        assertThat(savedLines).singleElement().satisfies(line -> {
+            assertThat(line.getWorkerDeductionId()).isEqualTo(advance.deductionId());
+            assertThat(line.getAmount()).isEqualByComparingTo("17.00");
+        });
+        verify(deductionLookup, never()).markFullyRecovered(any());
+    }
+
+    @Test
+    @DisplayName("The rest of a one-time deduction that fits is taken in full, and the deduction is marked recovered")
+    void theCreditThatTakesTheLastOfAOneTimeDeduction_marksItFullyRecovered() {
+        DeductionAmount canteen = recurring("Canteen", "10");
+        DeductionAmount advance = oneTime("Advance", "6.50");   // what is left of an earlier, larger amount
+        due(canteen, advance);
+
+        creditDeductions.save(CREDIT, take());
+
+        assertThat(savedLines).extracting(PayrollCreditDeduction::getAmount)
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("10"), new BigDecimal("6.50"));
+        verify(deductionLookup).markFullyRecovered(advance.deductionId());
+        verify(deductionLookup, never()).markFullyRecovered(canteen.deductionId());
     }
 
     @Test
     void notCapped_eachLineIsItsWholeAmount() {
         DeductionAmount canteen = recurring("Canteen", "10");
         DeductionAmount transport = recurring("Transport", "5");
-        active(canteen, transport);
+        due(canteen, transport);
 
         creditDeductions.save(CREDIT, take());
 
@@ -287,5 +327,59 @@ class CreditDeductionsTest {
             assertThat(line.getWorkerDeductionId()).isEqualTo(big.deductionId());
             assertThat(line.getAmount()).isEqualByComparingTo("0.000004");
         });
+    }
+
+    @Test
+    @DisplayName("Four ₹0.000001 lines, ₹0.000002 allowed: shares that round up never push the last below zero")
+    void allocate_sharesThatRoundUp_areTakenBackFromTheEarlierLines() {
+        List<DeductionAmount> four = List.of(recurring("A", "0.000001"), recurring("B", "0.000001"),
+                recurring("C", "0.000001"), recurring("D", "0.000001"));
+        CreditDeductions.Applied applied = new CreditDeductions.Applied(four, new BigDecimal("0.000004"),
+                new BigDecimal("0.000002"), "50%-of-wages wall");
+
+        List<BigDecimal> shares = CreditDeductions.allocate(applied);
+
+        assertThat(shares).allSatisfy(s -> assertThat(s.signum()).isGreaterThanOrEqualTo(0));
+        assertThat(shares.stream().reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo("0.000002");
+    }
+
+    @Test
+    void allocate_alwaysAddsUpToTheApplied_andNoShareLeavesZeroToItsAmount() {
+        Random random = new Random(20261229L);
+        for (int run = 0; run < 2_000; run++) {
+            int n = 1 + random.nextInt(5);
+            List<DeductionAmount> list = new ArrayList<>();
+            BigDecimal requested = BigDecimal.ZERO;
+            for (int i = 0; i < n; i++) {
+                // Amounts in micro-rupees from 1 to 50,000,000 (₹50), some tiny, so the rounding shows.
+                long micros = random.nextBoolean() ? 1 + random.nextInt(20) : 1 + random.nextInt(50_000_000);
+                BigDecimal amount = BigDecimal.valueOf(micros, 6);
+                list.add(i % 2 == 0 ? recurring("R" + i, amount.toPlainString()) : oneTime("O" + i, amount.toPlainString()));
+                requested = requested.add(amount);
+            }
+            long requestedMicros = requested.movePointRight(6).longValueExact();
+            BigDecimal appliedAmount = BigDecimal.valueOf((long) (random.nextDouble() * requestedMicros), 6);
+            CreditDeductions.Applied applied = new CreditDeductions.Applied(list, requested, appliedAmount, "wall");
+
+            List<BigDecimal> shares = CreditDeductions.allocate(applied);
+
+            assertThat(shares.stream().reduce(BigDecimal.ZERO, BigDecimal::add)).as("run %d", run)
+                    .isEqualByComparingTo(appliedAmount);
+            for (int i = 0; i < n; i++) {
+                assertThat(shares.get(i)).as("run %d, line %d", run, i)
+                        .isBetween(BigDecimal.ZERO, list.get(i).amount());
+            }
+        }
+    }
+
+    // ---- forfeit --------------------------------------------------------------------------------------------------
+
+    @Test
+    void reopenAfterForfeit_handsTheForfeitedCreditsToTheLookup() {
+        List<UUID> forfeited = List.of(id("held 1"), id("held 2"));
+
+        creditDeductions.reopenAfterForfeit(forfeited);
+
+        verify(deductionLookup).reopenAfterForfeit(forfeited);
     }
 }

@@ -1,56 +1,50 @@
 package in.anytimework.atwbackend.payroll.application.lookup;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * The single, cross-module-safe seam the payroll-credit engine depends on to read which worker deductions
- * apply to one specific day's payroll credit (governing spec Sec 5.6) - mirrors {@code
- * VacancyAssignmentLookupService}/{@code WorkerLookupService}'s "narrow lookup interface, never a JPA
- * relationship or direct repository access across the module boundary" convention, even though the caller
- * here happens to be a sibling module built on this same codebase rather than a genuinely different team's
- * service.
+ * The worker deductions one credit takes (governing spec Sec 5.6; reworked by the deduction fix, plan §18 AX). A
+ * deduction belongs to one vacancy assignment and is read only when that assignment is credited.
  *
- * <p><strong>Exactly ONE Spring bean implements this interface</strong> ({@code
- * DeductionLookupServiceImpl}, backed by the real {@code WorkerDeductionRepository}) - a deliberate,
- * learned fix from an integration gap in the immediately-prior Attendance phase, where a similar seam was
- * left as an always-false placeholder bean and never actually wired to its real implementation until a
- * later fix pass caught it. There is no placeholder/stub step to remember later for this one.</p>
+ * <p><strong>Exactly ONE Spring bean implements this interface</strong> ({@code DeductionLookupServiceImpl}, backed
+ * by the real repositories): no placeholder bean, a lesson from an earlier phase.</p>
  */
 public interface DeductionLookupService {
 
     /**
-     * Every deduction that should be applied against ONE specific day's payroll credit for {@code
-     * workerId} at {@code companyId}:
+     * The deductions a credit of {@code vacancyApplicationId} dated {@code creditDate} may take, oldest first, each
+     * row locked until the caller's transaction ends (so a stop or a decision waits for the credit):
      * <ul>
-     *   <li>every ONE_TIME ({@code recurring = false}) deduction not yet consumed by an earlier credit
-     *       (see {@link #claimOneTime}) - at most ONCE, ever, across this worker's whole history at this
-     *       company;</li>
-     *   <li>every RECURRING deduction - applied again on EVERY eligible credit, for as long as the worker
-     *       keeps generating attendance-driven credits at this company (see {@code WorkerDeduction}'s own
-     *       class Javadoc for why no separate "still active" flag exists - the assignment simply ending is
-     *       what stops this).</li>
+     *   <li>only {@code NOT_REQUIRED} or {@code APPROVED} ones (an unapproved deduction never reduces pay), not
+     *       stopped, with {@code deductFrom} on or before {@code creditDate};</li>
+     *   <li>a recurring one whose {@code deductUntil} is empty or on or after {@code creditDate}, with its per-day
+     *       amount;</li>
+     *   <li>a one-time one not fully recovered, with what it still owes as its amount: the amount less its lines on
+     *       credits that aren't FORFEITED (carry forward).</li>
      * </ul>
-     * Both groups are additionally restricted to {@code NOT_REQUIRED}/{@code APPROVED} {@code
-     * approvalStatus} - never {@code PENDING_APPROVAL}/{@code REJECTED} (an unapproved deduction
-     * must never silently reduce anyone's pay), and to a deduction created on or before {@code
-     * creditDate} (a deduction must never apply retroactively to a credit that happened before it even
-     * existed, if the caller ever reprocesses a past date).
+     * Whether a recurring one was already charged on the date is the caller's check. Empty, never throws, when there
+     * is nothing due.
      *
-     * <p>{@code creditDate} defaults to today (the caller's clock) if {@code null}, same convention as
-     * every other {@code *LookupServiceImpl.resolve}-style method in this codebase.</p>
-     *
-     * <p>Empty, never throws, for a worker+company pair with no deductions on file at all.</p>
+     * @param workerId the credited worker: a second guard, the assignment already names one worker
      */
-    List<DeductionAmount> activeDeductionsFor(UUID workerId, UUID companyId, LocalDate creditDate);
+    List<DeductionAmount> dueFor(UUID vacancyApplicationId, UUID workerId, LocalDate creditDate);
 
     /**
-     * Uses up a ONE_TIME deduction for the credit being made, atomically: one conditional update
-     * ({@code applied_at IS NULL}), so two credits made at the same moment can never both take it. The caller
-     * applies the deduction only when this returns {@code true}; {@code false} means another credit took it
-     * first (or it is recurring, which has no "used up" state). Runs in the caller's transaction: if the
-     * credit fails, the deduction is unused again.
+     * Marks a one-time deduction fully recovered, once the credit being made takes the last of what it owed. The caller
+     * holds its row lock ({@link #dueFor}) and runs in the credit's transaction: if the credit fails, the mark rolls
+     * back with it.
      */
-    boolean claimOneTime(UUID deductionId);
+    void markFullyRecovered(UUID deductionId);
+
+    /**
+     * After an unpaid trial's HELD credits are forfeited: the one-time deductions they took part of are owed again
+     * (a forfeited credit is never paid), so "fully recovered" is cleared on them. Recurring charges on a forfeited day
+     * are simply not recovered.
+     *
+     * @return how many deductions were reopened
+     */
+    int reopenAfterForfeit(Collection<UUID> forfeitedCreditIds);
 }

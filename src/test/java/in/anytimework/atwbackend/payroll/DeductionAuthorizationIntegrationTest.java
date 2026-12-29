@@ -11,6 +11,7 @@ import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.payroll.api.admin.AdminDeductionController;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreateDeductionRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.DecideDeductionRequest;
+import in.anytimework.atwbackend.payroll.api.admin.dto.StopDeductionRequest;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -117,7 +118,7 @@ class DeductionAuthorizationIntegrationTest {
     @Test
     void create_withoutCreatePermission_isRejected() {
         UUID noPerms = createStaffWithPermissions();
-        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), new BigDecimal("10.00"), false, null);
+        var request = aRequest();
 
         actingAs(noPerms, () -> assertThatThrownBy(() -> deductionController.create(request))
                 .isInstanceOf(AccessDeniedException.class));
@@ -126,11 +127,52 @@ class DeductionAuthorizationIntegrationTest {
     @Test
     void create_withCreatePermission_passesAuthorization() {
         UUID withPerm = createStaffWithPermissions("deduction.create");
-        var request = new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), new BigDecimal("10.00"), false, null);
+        var request = aRequest();
 
         // Proves authorization passed (never AccessDeniedException) - unknown deduction type, so the service's
         // own existence check rejects it (404), a BUSINESS rejection, not a permission one.
         actingAs(withPerm, () -> assertThatThrownBy(() -> deductionController.create(request))
+                .isInstanceOf(ResourceNotFoundException.class));
+    }
+
+    /** A request for an unknown type on an unknown assignment: past authorization, the service answers 404. */
+    private static CreateDeductionRequest aRequest() {
+        return new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), new BigDecimal("10.00"), false, null,
+                null, null);
+    }
+
+    @Test
+    void preview_withoutCreatePermission_isRejected() {
+        UUID noPerms = createStaffWithPermissions("deduction.view");
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> deductionController.preview(aRequest()))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void preview_withCreatePermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("deduction.create");
+
+        actingAs(withPerm, () -> assertThatThrownBy(() -> deductionController.preview(aRequest()))
+                .isInstanceOf(ResourceNotFoundException.class));
+    }
+
+    @Test
+    void stop_withoutCreatePermission_isRejected() {
+        // Approving is a different duty: an approver alone can't stop a deduction.
+        UUID approverOnly = createStaffWithPermissions("deduction.view", "deduction.approve");
+
+        actingAs(approverOnly, () -> assertThatThrownBy(() -> deductionController.stop(UUID.randomUUID(),
+                new StopDeductionRequest("Worker moved to another canteen")))
+                .isInstanceOf(AccessDeniedException.class));
+    }
+
+    @Test
+    void stop_withCreatePermission_passesAuthorization() {
+        UUID withPerm = createStaffWithPermissions("deduction.create");
+
+        actingAs(withPerm, () -> assertThatThrownBy(() -> deductionController.stop(UUID.randomUUID(),
+                new StopDeductionRequest("Worker moved to another canteen")))
                 .isInstanceOf(ResourceNotFoundException.class));
     }
 
@@ -165,7 +207,7 @@ class DeductionAuthorizationIntegrationTest {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> deductionController.list(null, null, null, null, null, null, PageRequest.of(0, 20)))
+                () -> deductionController.list(null, null, null, null, null, null, null, null, PageRequest.of(0, 20)))
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -182,7 +224,7 @@ class DeductionAuthorizationIntegrationTest {
         UUID withPerm = createStaffWithPermissions("deduction.view");
 
         assertThatCode(() -> actingAs(withPerm, () ->
-                deductionController.list(null, null, null, null, null, null, PageRequest.of(0, 20))))
+                deductionController.list(null, null, null, null, null, null, null, null, PageRequest.of(0, 20))))
                 .doesNotThrowAnyException();
     }
 
@@ -193,15 +235,14 @@ class DeductionAuthorizationIntegrationTest {
         UUID superAdmin = createSuperAdminActor();
 
         assertThatCode(() -> actingAs(superAdmin, () -> {
-            deductionController.list(null, null, null, null, null, null, PageRequest.of(0, 20));
+            deductionController.list(null, null, null, null, null, null, null, null, PageRequest.of(0, 20));
             try {
                 deductionController.get(UUID.randomUUID());
             } catch (ResourceNotFoundException expected) {
                 // Expected business rejection for a random id - proves authorization passed, not denied.
             }
             try {
-                deductionController.create(new CreateDeductionRequest(UUID.randomUUID(), UUID.randomUUID(), null,
-                        UUID.randomUUID(), new BigDecimal("10.00"), false, null));
+                deductionController.create(aRequest());
             } catch (ResourceNotFoundException expected) {
                 // Expected business rejection for an unknown type - proves authorization passed, not denied.
             }

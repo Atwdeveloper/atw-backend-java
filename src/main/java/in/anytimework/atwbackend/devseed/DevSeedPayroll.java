@@ -75,47 +75,48 @@ public class DevSeedPayroll {
         // The V71 seed types, by name (their ids are random per database).
         Map<String, UUID> type = deductionTypeService.list(null).stream()
                 .collect(Collectors.toMap(DeductionTypeView::name, DeductionTypeView::id));
-        createDeduction(ctx, "blueoak", "housekeeping_a", type.get("Accommodation"), "30.00", true,
+        createDeduction(ctx, "housekeeping_a", type.get("Accommodation"), "30.00", true,
                 ctx.superAdminId, "Staff accommodation facility");
 
-        createDeduction(ctx, "blueoak", "housekeeping_b", type.get("Food"), "50.00", false,
+        createDeduction(ctx, "housekeeping_b", type.get("Food"), "50.00", false,
                 ctx.superAdminId, "Canteen meal");
 
         // Deliberately larger than this worker's per-day deduction cap (his day's pay to the wallet less the
         // semi-skilled minimum-wage floor, roughly 850 - 720 = 130, and never more than half the day's pay), so his
-        // first credit takes only part of it and raises DEDUCTION_CAPPED automatically.
-        createDeduction(ctx, "blueoak", "security_guard_a", type.get("Travel"), "150.00", false,
+        // first credit takes only part of it and raises DEDUCTION_CAPPED automatically; the rest comes out of his next
+        // credits (carry forward, plan §18 AX).
+        createDeduction(ctx, "security_guard_a", type.get("Travel"), "150.00", false,
                 ctx.superAdminId, "One-time relocation travel cost");
 
-        UUID customApproved = createDeduction(ctx, "shreeram", "mason_a", type.get("Custom"), "200.00", false,
+        UUID customApproved = createDeduction(ctx, "mason_a", type.get("Custom"), "200.00", false,
                 ctx.secondAdminId, "Tool replacement cost");
         deductionService.decide(customApproved, true, ctx.superAdminId);
 
         // Left PENDING_APPROVAL on purpose - a live "awaiting decision" worklist example.
-        createDeduction(ctx, "shreeram", "mason_b", type.get("Custom"), "150.00", false,
+        createDeduction(ctx, "mason_b", type.get("Custom"), "150.00", false,
                 ctx.superAdminId, "Uniform replacement cost");
     }
 
-    private UUID createDeduction(SeedContext ctx, String companyKey, String workerKey, UUID deductionTypeId,
+    private UUID createDeduction(SeedContext ctx, String workerKey, UUID deductionTypeId,
                                  String amount, boolean recurring, UUID requestedByAdminId, String reason) {
         UUID assignmentId = ctx.assignments.get(workerKey);
-        UUID deductionId = deductionService.create(new CreateDeductionCommand(ctx.companies.get(companyKey),
-                ctx.workers.get(workerKey), assignmentId, deductionTypeId, new BigDecimal(amount), recurring,
-                requestedByAdminId, reason)).id();
+        UUID deductionId = deductionService.create(new CreateDeductionCommand(assignmentId, deductionTypeId,
+                new BigDecimal(amount), recurring, null, null, requestedByAdminId, reason)).id();
         backDateToAssignmentStart(deductionId, assignmentId);
         return deductionId;
     }
 
     /**
-     * DEV-ONLY BACK-DATING (a direct SQL update; the real app never does this). Payroll takes a deduction only into
-     * credits dated on or after the day the deduction was created ({@code DeductionLookupService} ignores newer ones,
-     * so a deduction never applies retroactively). The seeder creates its deductions today for work done weeks ago,
-     * so this moves {@code worker_deduction.created_at} back to the moment the worker's assignment started, as if the
-     * deduction had been set up on their first day.
+     * DEV-ONLY BACK-DATING (a direct SQL update; the real app never does this, and refuses a start before today).
+     * Payroll takes a deduction only into credits dated on or after its {@code deduct_from} (plan §18 AX). The seeder
+     * creates its deductions today for work done weeks ago, so this moves {@code worker_deduction.created_at} back to
+     * the moment the worker's assignment started and {@code deduct_from} to that India date, as if the deduction had
+     * been set up on their first day.
      */
     private void backDateToAssignmentStart(UUID deductionId, UUID vacancyApplicationId) {
-        int updated = jdbc.update("UPDATE worker_deduction SET created_at = "
-                + "(SELECT responded_at FROM vacancy_application WHERE id = ?) WHERE id = ?", vacancyApplicationId, deductionId);
+        int updated = jdbc.update("UPDATE worker_deduction wd SET created_at = va.responded_at, "
+                + "deduct_from = (va.responded_at AT TIME ZONE 'Asia/Kolkata')::date "
+                + "FROM vacancy_application va WHERE va.id = ? AND wd.id = ?", vacancyApplicationId, deductionId);
         if (updated != 1) {
             throw new IllegalStateException("Could not back-date deduction " + deductionId);
         }

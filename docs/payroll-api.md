@@ -1595,13 +1595,35 @@ Statutory values (PF/ESIC/gratuity) are **not** represented here at all — the 
 them from the Statutory screen (§6.9), never as a `WorkerDeduction` row. TDS/income tax is explicitly out of
 scope and not implemented anywhere in this codebase.
 
+> **Changed by the deduction fix (29 Dec 2026, `V96`, plan §18 AX) — breaking for the frontend.**
+> - A deduction now belongs to **one vacancy assignment** (`vacancyApplicationId`, required). `companyId` and
+>   `workerId` are **no longer request fields** (create and bulk): they come from the assignment. Payroll takes the
+>   deduction only from that assignment's pay, never from the worker's other vacancies at the same company.
+> - New request fields `deductFrom` / `deductUntil` (dates); new endpoints `POST /preview` and `POST /{id}/stop`.
+> - Response: `appliedAt` is renamed **`fullyRecoveredAt`**; new fields `vacancyId`, `vacancyCode`, `deductFrom`,
+>   `deductUntil`, `status`, `totalDeducted`, `amountRemaining`, `stoppedAt`, `stoppedByAdminId`, `stopReason`.
+> - Bulk: `targets` items are `{vacancyApplicationId}` only; a failure's `id` is now the **`vacancyApplicationId`**.
+> - List: new filters `vacancyApplicationId`, `vacancyId`; new sort field `deductFrom`; default sort `createdAt,desc`.
+> - A one-time deduction the walls cut short is now **carried forward** to the next worked days (it used to be
+>   "used up" by the first day, losing the rest).
+>
+> **Existing rows (`V96`):** each one was linked to its assignment (the one already named on it if it is the same
+> worker's at the same company, else the assignment of the latest credit that took it, else the worker's latest
+> assignment at that company) and given `deductFrom` = the India date it was made. A row no assignment could be
+> found for, and a one-time row the old code marked used although the walls had cut it (its rest is **not**
+> collected now), were **stopped** with a `stopReason` saying so.
+
 > **Changed in step 1c (`V71`).** The old `deductionType` enum (`FOOD`/`ACCOMMODATION`/`TRAVEL`/`CUSTOM`) is
 > gone: requests send `deductionTypeId`, responses return `deductionTypeId` + `deductionTypeName`, the list
-> filter `types` became `deductionTypeIds`, and `deductionType` is no longer a sort field. Existing deductions
-> were mapped to the seeded type of the same name.
+> filter `types` became `deductionTypeIds`, and `deductionType` is no longer a sort field.
 
-**List, get, create, and decide all share one DTO** (`DeductionResponse`) — a flat read of one row; the page's
-type names are read in one query, never one per row.
+**List, get, create, stop and decide all share one DTO** (`DeductionResponse`). The page's type names,
+assignments and amounts taken are read in one query each, never one per row.
+
+**Why the dates matter.** Pay is credited at check-out (or when the day is approved): a Daily, Hourly or Piece
+Rate day goes to the wallet at once, so a deduction can only come out of pay that is credited **after** it is
+made. That is why `deductFrom` can't be in the past: to recover money for an earlier day (a meal on 20 Dec, an
+advance), start today and name that day in the `reason`.
 
 #### `POST /`
 **Permission:** `deduction.create`
@@ -1610,103 +1632,167 @@ Request (`CreateDeductionRequest`):
 
 | Field | Type | Validation |
 |---|---|---|
-| `companyId` | UUID | required |
-| `workerId` | UUID | required |
-| `vacancyApplicationId` | UUID | optional — **audit/display only**, never ownership-validated against `workerId`/`companyId` |
+| `vacancyApplicationId` | UUID | required — the worker's row on the vacancy (the assignment). It must still be active (accepted, not ended) |
 | `deductionTypeId` | UUID | required; an **Active** deduction type (`GET /api/v1/admin/payroll/deduction-types?status=ACTIVE`) |
-| `amount` | BigDecimal | required, `>= 0.01`, up to 8 integer + 2 fraction digits |
-| `recurring` | boolean | **always send it**, `false` included: a plain (primitive) `boolean`, so leaving it out gives `400 MALFORMED_REQUEST` "Request body is missing or malformed", naming no field (it doesn't default to `false`) |
-| `reason` | string | optional, max 500 chars |
+| `amount` | BigDecimal | required, `>= 0.01`, up to 8 integer + 2 fraction digits. One-time: the whole amount to recover. Recurring: the amount taken on each worked day |
+| `recurring` | boolean | **always send it**, `false` included: a plain (primitive) `boolean`, so leaving it out gives `400 MALFORMED_REQUEST` "Request body is missing or malformed", naming no field |
+| `deductFrom` | date (`yyyy-MM-dd`) | optional. Left out: today, or the vacancy's first day when it starts later. Must be today or later, on or after the vacancy's first day and on or before its last day |
+| `deductUntil` | date | optional, **recurring only**: on or after `deductFrom`, on or before the vacancy's last day. Left out: until the worker leaves the vacancy |
+| `reason` | string | optional, max 500 chars. Name what the deduction is for (e.g. "Canteen, December", "Advance of 20 Dec") |
 
 `requestedByAdminId` is **not** a request field — the controller fills it server-side from the caller's own
-JWT subject (`CurrentAdmin.id()`).
+JWT subject (`CurrentAdmin.id()`). Dates are India dates.
 
-Response: `ApiResponse<DeductionResponse>` — `{id, companyId, workerId, vacancyApplicationId, deductionTypeId,
-deductionTypeName, amount, recurring, approvalStatus, requestedByAdminId, decidedByAdminId, decidedAt,
-appliedAt, reason, createdAt}`. `deductionTypeName` is the type's **current** name: a renamed type shows its
-new name on old deductions too.
+Response: `ApiResponse<DeductionResponse>`:
+
+| Field | Meaning |
+|---|---|
+| `id`, `companyId`, `workerId`, `vacancyApplicationId` | the deduction and its assignment (company and worker come from the assignment) |
+| `vacancyId`, `vacancyCode` | the assignment's vacancy, e.g. `VAC0000009` (null only if the assignment can no longer be read) |
+| `deductionTypeId`, `deductionTypeName` | the type; the name is the type's **current** name |
+| `amount`, `recurring` | as sent |
+| `deductFrom`, `deductUntil` | the dates the deduction got (`deductUntil` null = until the worker leaves; always null on a one-time deduction) |
+| `status` | where it stands today — see the table below |
+| `totalDeducted` | what credits have taken so far (forfeited trial credits don't count); 6 decimals |
+| `amountRemaining` | one-time: `amount − totalDeducted`, never below 0; **null** for recurring |
+| `approvalStatus` | `NOT_REQUIRED`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED` |
+| `requestedByAdminId`, `decidedByAdminId`, `decidedAt` | maker-checker trail |
+| `fullyRecoveredAt` | one-time: when the credit that took the last of it was saved (was `appliedAt`) |
+| `stoppedAt`, `stoppedByAdminId`, `stopReason` | set when it was stopped |
+| `reason`, `createdAt` | as sent; when it was made |
+
+`status` (`DeductionStatus`, worked out on each read, never stored):
+
+| Status | When | Show the Stop button? |
+|---|---|---|
+| `PENDING_APPROVAL` | waiting for a different admin's approval; nothing is taken | yes (withdraws it) |
+| `REJECTED` | rejected; never taken | no |
+| `STOPPED` | stopped by an admin; never taken again | no |
+| `SCHEDULED` | `deductFrom` is after today | yes |
+| `ACTIVE` | being taken (one-time: still owed; recurring: inside its dates) | yes |
+| `RECOVERED` | one-time, fully recovered | no |
+| `ENDED` | recurring, past `deductUntil`, or the assignment ended | no |
+| `NOT_RECOVERED` | one-time, the assignment ended before it was fully recovered: `amountRemaining` was never collected (it does **not** block the worker's exit) | no |
 
 Business rules:
-- A type with `needsApproval: true` (seeded: Custom) starts `approvalStatus: PENDING_APPROVAL`; a type with
-  `needsApproval: false` (seeded: Food, Accommodation, Travel) starts `NOT_REQUIRED` and is usable
-  **immediately** — no worker-consent step exists for any type.
-- The approval need is **fixed when the deduction is made**: switching the type's "needs approval" later never
-  strands a pending deduction or unlocks one that skipped approval.
+- A type with `needsApproval: true` (seeded: Custom) starts `PENDING_APPROVAL`; a type with `needsApproval: false`
+  (seeded: Food, Accommodation, Travel) starts `NOT_REQUIRED` and is usable at once. The approval need is
+  **fixed when the deduction is made**.
 - An Inactive type can't be used for new deductions (existing ones keep applying).
-- Both `companyId` and `workerId` must resolve to real rows, but there is **no check that the worker is
-  actually assigned to/employed by that company** — flagged in Open Questions.
+- The assignment must exist (404) and be active (422 "This worker's assignment to VAC0000009 has ended, so there is
+  no pay left to deduct from.").
+- The date checks are all reported together: `422 BUSINESS_RULE_VIOLATION` "The deduction's dates don't fit." with
+  one `fieldErrors` entry per problem (field `deductFrom` or `deductUntil`), e.g. "Pick today (29-Dec-2026) or later:
+  pay for an earlier day may already be credited. To recover money for an earlier day, start today and name that
+  day in the reason." Show each message under its date field.
 
-**How payroll takes a deduction (step 1f, plan §18 AI-9, AI-15, AI-32):**
-- Only a `NOT_REQUIRED` or `APPROVED` deduction is taken (never `PENDING_APPROVAL` / `REJECTED`), for the same
-  worker **and** company, and only from credits dated on or after the day the deduction was made.
+**How payroll takes a deduction (step 1f, plan §18 AI-9, AI-32, AX):**
+- Only a `NOT_REQUIRED` or `APPROVED`, not stopped deduction is taken, only by credits of **its own assignment**
+  (and the same worker), and only on days from `deductFrom` (and, when recurring, up to `deductUntil`).
 - It is taken **only from the day credit of a worked day** (`DAY`, or `SALARY_DAY` on a worked day) — never from
-  an Extra Pay credit (`OVERTIME`, `WEEK_OFF_WORK`) and never from a Salary week-off.
-- A **one-time** deduction is taken once, by the first worked day that can take it; `appliedAt` is set then. The
-  claim is atomic, so two sweeps running together can't both take it. A **recurring** deduction is taken on
-  every worked day, at most once per date.
+  an Extra Pay credit (`OVERTIME`, `WEEK_OFF_WORK`), never from a Salary week-off, and never by a correction.
+- A **one-time** deduction asks each worked day for what it **still owes**. When the walls let only part through,
+  the rest comes out of the next worked days (*carry forward*); the credit that takes the last of it sets
+  `fullyRecoveredAt`. *Example:* ₹1,200 on a ₹1,000-a-day Daily vacancy (50% wall = ₹500 a day): ₹500, ₹500, ₹200
+  over three days, then nothing.
+- A **recurring** deduction is taken on each worked day in its dates, at most once per date. A day not worked is
+  not charged, and a day the walls cut short is **not** made up later.
 - **Two walls** cap the total taken from one credit, both measured on the pay that goes to the wallet (gross
   minus the part sent to funds): at most `MAX_TOTAL_DEDUCTION_PERCENT` (seeded 50%) of it, and, while
   `MIN_WAGE_WALL` is On, never so much that it falls below the day's minimum-wage floor. When a wall bites, each
-  deduction is scaled down (the last one takes the rounding remainder) and a `DEDUCTION_CAPPED` anomaly is
-  raised (§6.3).
-- What each deduction actually took is stored per credit and shown in the credit detail (§6.1), the payslip
-  and the earning calendar (§6.5).
-- A forfeited trial credit leaves its one-time deductions used up (today's behaviour, AI-15).
+  deduction is cut in proportion (no line more than its deduction asked for; the last takes the rounding
+  remainder) and a `DEDUCTION_CAPPED` anomaly is raised (§6.3).
+- A deduction is taken while the credit is written, under the deduction's row lock, so a stop or a decision waits
+  for a credit that is taking it right now, and two credits can't both take the last of a one-time deduction.
+- What each deduction took is stored per credit and shown in the credit detail (§6.1), the payslip and the
+  earning calendar (§6.5).
+- A **forfeited** trial credit (an unpaid trial that failed) is never paid, so what it took no longer counts: a
+  one-time deduction it had fully recovered is owed again (`fullyRecoveredAt` cleared). The assignment has ended by
+  then, so the deduction shows `NOT_RECOVERED`.
 
 Errors: `VALIDATION_ERROR` (missing/invalid fields per the table above), `MALFORMED_REQUEST` (`recurring`
-left out, or a body that isn't valid JSON), `RESOURCE_NOT_FOUND` ("Deduction type not found", "Company not
-found" or "Worker not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is Inactive. Pick an active deduction
-type.`, field `deductionTypeId`).
+left out, or a body that isn't valid JSON), `RESOURCE_NOT_FOUND` ("Deduction type not found", "Vacancy assignment
+not found"), `BUSINESS_RULE_VIOLATION` (`“Travel” is Inactive. Pick an active deduction type.`; the assignment
+has ended; "The deduction's dates don't fit." with `fieldErrors`).
+
+#### `POST /preview`
+**Permission:** `deduction.create`
+
+Same body as `POST /`. Runs the same checks (and gives the same errors) **without saving**, and returns what the
+deduction would get, so the dialog can show it before the admin presses Save.
+
+Response: `ApiResponse<DeductionPreviewResponse>` — `{vacancyApplicationId, vacancyCode, deductFrom, deductUntil,
+needsApproval, fromDayAlreadyCredited, notes: [string]}`. `notes` are ready-to-show sentences, e.g.:
+- one-time: "₹800.00 comes out of the worker's pay on VAC0000009, starting with the first worked day on or after
+  29-Dec-2026. If the deduction limits let only part of it through on a day, the rest comes out of the next worked
+  days."
+- recurring: "₹50.00 comes out of each worked day's pay on VAC0000009 from 29-Dec-2026 until the worker leaves this
+  vacancy. Days not worked are not charged, and a day the deduction limits cut short is not made up later."
+- when `fromDayAlreadyCredited` (the worker already checked out on `deductFrom`): "Pay for 29-Dec-2026 is already
+  credited, so this comes out of the next worked day's pay." (recurring: "…so that day isn't charged: charging
+  starts with the next worked day.")
+- when `needsApproval`: "Custom needs approval by a different admin. Nothing is taken until it is approved."
 
 #### `POST /bulk`
 **Permission:** `deduction.create`
 
-Request (`CreateBulkDeductionRequest`): one shared `companyId`/`deductionTypeId`/`amount`/`recurring`/`reason`
-fanned out across `targets: [{workerId, vacancyApplicationId?}]` (`@NotEmpty`) — one `WorkerDeduction` row
-created per target. `recurring` is a plain `boolean` here too: always send it, `false` included (left out →
-`400 MALFORMED_REQUEST`, naming no field).
+Request (`CreateBulkDeductionRequest`): one shared `deductionTypeId`/`amount`/`recurring`/`deductFrom`/
+`deductUntil`/`reason` fanned out across `targets: [{vacancyApplicationId}]` (`@NotEmpty`) — one deduction per
+assignment. For "the whole vacancy", send its active assignments (the vacancy's worker rows). `recurring` is a
+plain `boolean` here too: always send it.
 
 Response: `ApiResponse<BulkActionResult>` — `{successCount: int, failures: [{id: UUID, reason: string}]}`
-(`id` here is the **failing target's `workerId`**, not a deduction id).
+(`id` is the **failing target's `vacancyApplicationId`**). A failure's `reason` is the message followed by each
+date problem, e.g. "The deduction's dates don't fit. VAC0000009 ends on 31-Dec-2026. Pick that day or earlier."
 
 Business rules:
 - The type is checked **once for the whole request**, before any row is made: an unknown (404) or Inactive
   (422) type fails the whole request.
-- The caller (admin frontend) must already have resolved a "whole vacancy" selection into its currently-
-  assigned worker list itself — `DeductionService` deliberately has no dependency on the vacancy module
-  (doing so would form a forbidden Spring Modulith cycle, since vacancy already depends on payroll).
-- Each target runs in its **own `REQUIRES_NEW` transaction** — a deliberate fix for a trap where one shared
-  transaction would silently roll back *every* row (not just the bad one) the instant one cross-module
-  lookup throws. Only `ResourceNotFoundException`/`ValidationException`-shaped per-item failures are caught
-  into `failures`; this is a genuine partial-success endpoint.
+- Each target is checked like `POST /` (its own assignment's dates) and runs in its **own `REQUIRES_NEW`
+  transaction**, so one bad target never rolls back the others: a genuine partial-success endpoint.
 
-Errors: `VALIDATION_ERROR` (request-level only — null `companyId`/`deductionTypeId`/`amount`, empty `targets`,
-or a target missing its own `workerId`; an individual bad `workerId` instead lands in `data.failures`, not a
-top-level error), `MALFORMED_REQUEST` (`recurring` left out, or a body that isn't valid JSON),
-`RESOURCE_NOT_FOUND`/`BUSINESS_RULE_VIOLATION` for the type, as above.
+Errors: `VALIDATION_ERROR` (request-level only — null `deductionTypeId`/`amount`, empty `targets`, or a target
+missing its `vacancyApplicationId`), `MALFORMED_REQUEST`, `RESOURCE_NOT_FOUND`/`BUSINESS_RULE_VIOLATION` for the
+type, as above.
+
+#### `POST /{id}/stop`
+**Permission:** `deduction.create` (the admins who make deductions also stop them; an approver alone can't)
+
+Body (`StopDeductionRequest`): `{reason: string}` — required, not blank, max 500 chars.
+
+Stops the deduction: no credit takes it again. What it already took **stays taken** (nothing is given back), and
+a one-time deduction's rest is not collected. Allowed while it is `PENDING_APPROVAL` (the request is withdrawn; it
+can then no longer be approved), `SCHEDULED` or `ACTIVE`.
+
+Response: `ApiResponse<DeductionResponse>` with `status: STOPPED`, `stoppedAt`, `stoppedByAdminId`, `stopReason`.
+
+Errors: `VALIDATION_ERROR` (`reason` missing/blank), `RESOURCE_NOT_FOUND` ("Worker deduction not found"),
+`BUSINESS_RULE_VIOLATION` — "This deduction was already stopped on 28-Dec-2026."; "A rejected deduction is never
+taken, so there is nothing to stop."; "This one-time deduction was fully recovered on 29-Dec-2026, so there is
+nothing left to stop."; "This recurring deduction already ended on 28-Dec-2026."
 
 #### `POST /{id}/decide`
 **Permission:** `deduction.approve`
 
 Request: path `id` (UUID). Body (`DecideDeductionRequest`): `{approved: Boolean}` — a **boxed** `Boolean`
-with `@NotNull`, so an omitted or null value is refused with `400 VALIDATION_ERROR` naming `approved` (unlike
-the plain `boolean` `recurring` on create, whose omission gives `400 MALFORMED_REQUEST`, naming no field).
+with `@NotNull`, so an omitted or null value is refused with `400 VALIDATION_ERROR` naming `approved`.
 
 Response: `ApiResponse<DeductionResponse>` — same shape as create.
 
 Business rules (maker-checker, all enforced in `DeductionService.decide`):
-- Only the deduction's **own** `approvalStatus` counts, never its type's current "needs approval". A deduction
-  made while its type needed no approval is `NOT_REQUIRED` for good: `This deduction needs no approval: its
-  type needed none when it was made.`
-- The deduction must currently be `approvalStatus == PENDING_APPROVAL`.
-- The deciding admin must **differ** from the deduction's own `requestedByAdminId` — the same admin who
-  requested it cannot also decide it.
+- A **stopped** deduction can't be decided: "This deduction was stopped on 29-Dec-2026, so it can't be approved or
+  rejected."
+- Only the deduction's **own** `approvalStatus` counts, never its type's current "needs approval": "This deduction
+  needs no approval: its type needed none when it was made."
+- The deduction must currently be `PENDING_APPROVAL`, and the deciding admin must **differ** from
+  `requestedByAdminId`.
 - The row is fetched with a pessimistic write lock, serializing two concurrent decide calls on the same row.
-- `approved: true` → `APPROVED`; `approved: false` → `REJECTED`. Both are terminal.
+- `approved: true` → `APPROVED`; `approved: false` → `REJECTED` (terminal). A recurring deduction approved late
+  charges only days credited after the approval.
 
 Errors: `VALIDATION_ERROR` (`approved` missing/null), `RESOURCE_NOT_FOUND` ("Worker deduction not found"),
-`BUSINESS_RULE_VIOLATION` (one of three distinct causes — needs no approval; status is not
-`PENDING_APPROVAL`; deciding admin == requesting admin — the message text names which one).
+`BUSINESS_RULE_VIOLATION` (stopped; needs no approval; not `PENDING_APPROVAL`; same admin — the message names
+which).
 
 #### `GET /{id}`
 **Permission:** `deduction.view`
@@ -1718,15 +1804,12 @@ Errors: `RESOURCE_NOT_FOUND` ("Worker deduction not found"), `VALIDATION_ERROR` 
 #### `GET /`
 **Permission:** `deduction.view`
 
-Request — all optional: `companyId`, `workerId` (UUID), `deductionTypeIds: Set<UUID>`,
-`approvalStatuses: Set<DeductionApprovalStatus>`, `createdFrom`/`createdTo` (ISO date, filters on
-`createdAt` — row creation time, **not** any business-effective date), plus standard Pageable. Allowed
-`sort` values: `amount`, `recurring`, `approvalStatus`, `createdAt`.
-
-> **No default sort:** the controller method's `Pageable` parameter carries **no `@SortDefault`
-> annotation**, and the service passes it straight through. Calling this endpoint with no `?sort=` returns
-> database-decided (effectively unsorted) order. (The endpoint description used to claim `createdAt,desc`;
-> it now says "no default sort".) Flagged in Open Questions.
+Request — all optional: `companyId`, `workerId`, `vacancyApplicationId` (one assignment's deductions, e.g. from
+the vacancy worker row), `vacancyId` (the deductions of every assignment of one vacancy), `deductionTypeIds:
+Set<UUID>`, `approvalStatuses: Set<DeductionApprovalStatus>`, `createdFrom`/`createdTo` (ISO date, filters on
+`createdAt` — when the row was made, not `deductFrom`), plus standard Pageable. Allowed `sort` values: `amount`,
+`recurring`, `approvalStatus`, `deductFrom`, `createdAt`. Default sort: `createdAt,desc` (newest first). There is
+no `status` filter (status is worked out on read).
 
 Response: `ApiResponse<PageResponse<DeductionResponse>>`.
 
@@ -5475,7 +5558,9 @@ date is an error, never a silent default. A designation's switch Off (§6.11) ma
 ### Deduction types / `DeductionApprovalStatus`
 
 Deduction types are a list in the database (§6.7), not an enum. `DeductionApprovalStatus`: `NOT_REQUIRED` /
-`PENDING_APPROVAL` / `APPROVED` / `REJECTED` (§6.2).
+`PENDING_APPROVAL` / `APPROVED` / `REJECTED` (§6.2). `DeductionStatus` (response only, worked out on each read; the
+deduction fix, `V96`): `PENDING_APPROVAL` / `REJECTED` / `STOPPED` / `SCHEDULED` / `ACTIVE` / `RECOVERED` / `ENDED` /
+`NOT_RECOVERED` (§6.2 has the table).
 
 ### `ActiveStatus`
 
@@ -5516,7 +5601,7 @@ earlier period (§6.12.1). It has no late-notice form: a date that has started c
 | `payroll.close_month` | All six month-close endpoints, **including the two reads** (§6.4): the month overview, one company's month, "Release last month" (close-earnings) for one company or for all companies, close fully and challan details. Since step 1i its label reads "Release a company's month (close its earnings) and fully close it; record challan details" (plan §18 AR-14; no new permission) |
 | `payroll.manage_anomalies` | List + resolve anomalies (§6.3) — one code for both read and the one write action |
 | `deduction.view` | Get/list deductions (§6.2); read the deduction types list (§6.7) |
-| `deduction.create` | Create single/bulk deductions (§6.2); read the deduction types list (§6.7) |
+| `deduction.create` | Create single/bulk deductions, preview one, stop one (§6.2); read the deduction types list (§6.7) |
 | `deduction.approve` | Decide a pending deduction (§6.2) |
 | `payroll.setup_view` | Read Payroll Setup: statutory categories (§6.9), Pay Structures incl. Try it (§6.10), Payroll Settings (§6.6), designation switches (§6.11); since step 2d also the change-notices list and, together with `company.view`, a notice's detail (§6.15). Seeded by `V68` |
 | `payroll.deduction_type_manage` | Deduction types (§6.7): add (with approval), rename, payslip name, Active/Inactive. Seeded by `V71` |
@@ -5592,10 +5677,8 @@ because it may not be what the business actually wants.
 5. **Resolved in step 1f: `GET /payroll/credits`'s date filters work on their own.** Only `creditDateFrom` = from
    that date on; only `creditDateTo` = up to that date; both = between them. (§6.1)
 
-6. **`GET /admin/deductions`'s own description claims a default sort of `createdAt,desc`, but the code has no
-   `@SortDefault` on this one endpoint** (every sibling list endpoint in this module does). Calling it
-   with no `?sort=` returns database-decided order, not `createdAt,desc`. This looks like a missing
-   annotation rather than intentional. (§6.2)
+6. **Resolved by the deduction fix (29 Dec 2026): `GET /admin/deductions` sorts by `createdAt,desc` when no
+   `?sort=` is sent** (`@SortDefault`, like its sibling list endpoints). (§6.2)
 
 7. **ECR/ESIC file data returns a worker's UAN/ESIC numbers fully decrypted and unmasked**, a deliberate
    departure from the worker module's own masking convention (which normally requires a separate

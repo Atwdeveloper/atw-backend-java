@@ -290,10 +290,10 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
             boolean dayCredit = type == CreditType.DAY || type == CreditType.SALARY_DAY;
             CreditDeductions.Applied applied = CreditDeductions.Applied.NONE;
             if (dayCredit && request.day().kind() == DayKind.WORKED) {
-                // One worker's deductions are taken one credit at a time across all their assignments, so a recurring
-                // deduction can't be charged twice on a date by two assignments credited at the same moment.
+                // A deduction belongs to this assignment (plan §18 AX), whose lock is held, and take() locks its rows.
+                // The worker lock is kept as before: one worker's deductions are taken one credit at a time.
                 credits.lockAssignment(workerLockKey(request.workerId()));
-                applied = deductions.take(request.workerId(), request.companyId(), date,
+                applied = deductions.take(assignmentId, request.workerId(), date,
                         lineTotals.gross().subtract(lineTotals.fund()), result.minimumWageFloor());
             }
 
@@ -457,13 +457,20 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         return released;
     }
 
-    /** Ends an assignment's HELD credits: its unpaid trial was not passed when it finished. Nothing is added anywhere. */
+    /**
+     * Ends an assignment's HELD credits: its unpaid trial was not passed when it finished. Nothing is added anywhere.
+     * A forfeited credit is never paid, so the one-time deductions it took part of are owed again (plan §18 AX).
+     */
     @Override
     @Transactional
     public void forfeitHeldCredits(UUID vacancyApplicationId) {
         credits.lockAssignment(lockKey(vacancyApplicationId));
-        credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(vacancyApplicationId, PayrollCreditStatus.HELD)
-                .forEach(PayrollCredit::forfeit);
+        List<PayrollCredit> held = credits.findByVacancyApplicationIdAndStatusOrderByCreditDateAsc(vacancyApplicationId,
+                PayrollCreditStatus.HELD);
+        held.forEach(PayrollCredit::forfeit);
+        if (!held.isEmpty()) {
+            deductions.reopenAfterForfeit(held.stream().map(PayrollCredit::getId).toList());
+        }
     }
 
     /**

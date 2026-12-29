@@ -474,7 +474,7 @@ Employee ESIC 0.75% → 1% from 01-Apr-2027, previewed with a sample base of ₹
 **What it is for**
 
 - Deduction Types (Payroll Setup → Deduction Types): the reasons money can be taken from a worker's pay, such as Food or Accommodation. A new type needs no code change.
-- The Deductions page (`/admin/payroll/deductions`): an admin records an amount to take from one worker's pay. Payroll takes it automatically from the day credit of a worked day.
+- The Deductions page (`/admin/payroll/deductions`): an admin records an amount to take from one worker's pay **on one vacancy** (since the deduction fix of 29 Dec 2026, V96, plan §18 AX). Payroll takes it automatically from the day credit of a worked day on that vacancy.
 
 Status: **Live**.
 
@@ -482,7 +482,7 @@ Status: **Live**.
 
 - Deduction Types: see with `payroll.deduction_type_manage`, `deduction.view` or `deduction.create`. Add, edit, make active or inactive: `payroll.deduction_type_manage`. A type that needs NO approval (on add, or when switching "needs approval" from Yes to No) also needs a Super Admin.
 - **Known limit:** the migrations give `payroll.deduction_type_manage` to no role, so only a Super Admin has it until a Super Admin gives it to a role.
-- Deductions: create (single and bulk) with `deduction.create`; see with `deduction.view`; approve or reject with `deduction.approve`, by an admin other than the maker.
+- Deductions: create (single and bulk), preview and stop with `deduction.create`; see with `deduction.view`; approve or reject with `deduction.approve`, by an admin other than the maker.
 
 **How it should work**
 
@@ -497,12 +497,12 @@ For deduction types:
 
 For deductions:
 
-- Create: `POST /api/v1/admin/deductions` with `{companyId, workerId, vacancyApplicationId (optional, display only), deductionTypeId, amount (0.01 or more, 2 decimals), recurring (always true or false), reason (optional, up to 500)}`. Bulk: `POST /api/v1/admin/deductions/bulk`; a partial success is normal.
+- Create: `POST /api/v1/admin/deductions` with `{vacancyApplicationId (required: the worker's row on the vacancy; company and worker come from it), deductionTypeId, amount (0.01 or more, 2 decimals), recurring (always true or false), deductFrom (optional; today or later, inside the vacancy's dates), deductUntil (optional, recurring only), reason (optional, up to 500)}`. **Since V96** `companyId`/`workerId` are no longer sent and `appliedAt` is `fullyRecoveredAt`. Bulk: `POST /api/v1/admin/deductions/bulk` with `targets: [{vacancyApplicationId}]`; a partial success is normal. Preview before Save: `POST /api/v1/admin/deductions/preview` (same body, saves nothing, answers ready-made `notes`). Stop: `POST /api/v1/admin/deductions/{id}/stop` with a reason; what was taken stays taken.
 - The type picker uses `GET /api/v1/admin/payroll/deduction-types?status=ACTIVE`. Uniform is not a deduction type, and there is no TDS.
 - A type that needs approval (seeded: Custom) starts `PENDING_APPROVAL`. Others start `NOT_REQUIRED` and apply at once.
-- Payroll takes only `NOT_REQUIRED` or `APPROVED` deductions, for the same worker and company, and only from credits dated on or after the day the deduction was made.
+- Payroll takes only `NOT_REQUIRED` or `APPROVED`, not stopped deductions, only from credits of **their own vacancy assignment**, and only on days from `deductFrom` (and up to `deductUntil` when recurring). Why the date can't be in the past: a Daily day goes to the wallet at check-out, so pay already credited can't be cut; for money owed for an earlier day, start today and name that day in the reason.
 - It is taken only from the day credit of a worked day (DAY, or SALARY_DAY on a worked day). Never from OVERTIME, WEEK_OFF_WORK or a Salary week-off.
-- One-time: taken once, by the first worked day that can take it; then `appliedAt` is set. Recurring: taken on every worked day, at most once per date.
+- One-time: each worked day takes what is still owed; when the walls let only part through, the rest comes out of the next worked days (carry forward) until `fullyRecoveredAt` is set. If the worker leaves first it shows `NOT_RECOVERED` (it never blocks the exit). Recurring: taken on every worked day in its dates, at most once per date; a day cut short is not made up.
 - Two walls (limits) per credit, measured on the wallet pay: at most `MAX_TOTAL_DEDUCTION_PERCENT` (seeded 50%), and while `MIN_WAGE_WALL` is On, never below the day's minimum-wage floor. When a wall bites, the deductions are scaled down and a DEDUCTION_CAPPED anomaly is raised.
 - What each deduction took shows in the credit detail (S5), the payslip and the earning calendar.
 
