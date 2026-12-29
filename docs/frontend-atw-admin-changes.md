@@ -389,7 +389,7 @@ Step 2c (Flyway V98) rounds each worker's month at each company once, at month e
 (the rows add up to the gross), every statutory row to the paisa for now, and the net up to the next rupee as its own
 Round off line. "Close fully" freezes those figures and posts one `ROUNDING` credit per worker so the month's credits
 add up to the net (ATW pays it). `docs/frontend-api-changes.md` §1.16 lists every new field; `docs/payroll-api.md` §3
-and §6.4–§6.5 the full contract; the UI guide P10 the screens. **Built and tested 30 Dec 2026.** **Nothing is removed
+and §6.4–§6.5 the full contract; the UI guide P10 the screens. **Built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096.** **Nothing is removed
 or renamed, and no current screen breaks**; the report totals change amount.
 
 | Screen | What changes | Item |
@@ -1470,7 +1470,8 @@ prepares the ground is named where there is one.
     - a collapsible "Credits in this payslip" table from `lineItems`;
     - `companyStatutory` (Gratuity included) in a separate "Paid by the company, for information" block, with
       `totalCompanyStatutory` (decided 24 Dec, as in the setup mockup v3.4). It is never part of the worker's totals;
-    - no rounding lines (step 2c, the month-end rounding);
+    - since step 2c, "Net before rounding" (`netBeforeRounding`) and "Round off" (`roundOff`) above the net when
+      the fields are present (P1-21);
     - **a "Corrections" block (step 2a-2)** from `corrections[]`: for each correction, the corrected day
       (`workDate`), the type corrected (`correctedCreditType`), what changed (`changeSummary`), the reason, and the
       signed changes in gross, worker statutory and net, with the status. The totals above already include them:
@@ -1842,7 +1843,7 @@ screen: UI guide P9; changes: `docs/frontend-api-changes.md` §1.15.
 
 ### P1-21. Month-end rounding on the reports and month close (step 2c)
 
-**Built and tested 30 Dec 2026 (V98).** No new mockup. Contract: `docs/payroll-api.md` §3, §6.4, §6.5; screen: UI
+**Built and tested 30 Dec 2026 (V98), on Azure dev since 30 Dec 2026, revision 0000096.** No new mockup. Contract: `docs/payroll-api.md` §3, §6.4, §6.5; screen: UI
 guide P10; changes: `docs/frontend-api-changes.md` §1.16.
 
 - **Pay slip and salary sheet:** after "Total deductions" (and "Into the Bonus and EL funds"), show "Net before
@@ -2050,7 +2051,6 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 | Item | Arrives in |
 |---|---|
 | Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
-| Payslip rounding lines ("Net before rounding", the per-line rupee rounding) | Step 2c (the month-end rounding) |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
 | Minimum-wage top-up billing and alerts | Phase 2 (`minWageTopUp` already shows on credits) |
 | Company and worker portals: owner approval of forgotten check-outs, overdue reminder e-mails, the worker's own payslip, the company's own vacancy form | Portals |

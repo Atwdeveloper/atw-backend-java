@@ -16,7 +16,7 @@ vacancy assignment with dates, a preview, a Stop button and carry-forward, is on
 0000093, and **breaks the Deductions screen's create and bulk calls** (1.9). Step 2f, each company's festival calendar
 and Festival Pay (V97), is built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094 (1.8). Step
 2c, the month-end rounding (V98: a Round off line, "Provisional" figures until "Close fully", and `ROUNDING` credits),
-is built and tested 30 Dec 2026 and breaks no screen (1.10).
+is built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096, and breaks no screen (1.10).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -903,7 +903,7 @@ Stop button). Postman: `ATW-Payroll` › Deductions (7 requests). The decisions:
 
 ### 1.10 What changes with step 2c: month-end rounding (V98)
 
-Step 2c (database version V98) is **built and tested 30 Dec 2026**. It removes and renames nothing and breaks no
+Step 2c (database version V98) is **built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096**. It removes and renames nothing and breaks no
 current screen; the report totals change amount and gain fields.
 
 - **Rounding once per worker per company per month** (plan rule P): every earnings row to the paisa (one row takes
@@ -1296,7 +1296,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 
 | Item | When |
 |---|---|
-| Payslip rounding lines | Phase 2, step 2c, the month-end rounding. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
+| Nothing left from Phase 2's payslip work | Payslip rounding lines are built since step 2c, on Azure dev since 30 Dec 2026, revision 0000096: 1.10. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |

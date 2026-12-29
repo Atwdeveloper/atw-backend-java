@@ -190,7 +190,7 @@ since 27 Dec 2026, revision 0000089.
   changes (P4). For a month with Month days Fixed it adds: a new credit type and its working on the credit detail
   (S5), adjustment rows on the pay slip (P7), the salary sheet and the earning calendar (S8), "To recover" on an
   adjustment (2.6), one more Retry now problem (S6) and one more cause of `MONTH_NET_NEGATIVE` (section 7). Month-end
-  rounding stays "Coming later" (step 2c).
+  rounding came with step 2c (P10).
 - Step 2d (impact previews, change notices and the minimum-wage date rules, 26 Dec 2026) is built and tested 26 Dec
   2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (plan `docs/payroll-redesign-plan.md` §18 AV). **No mockup shows it yet**:
   the setup mockup's "Coming later (Phase 2)" marks for the statutory impact counts and notices are out of date, and
@@ -2001,10 +2001,8 @@ has a month-end adjustment row (step 2b): add it as above. Keep these as the set
 - No UAN, vacancy type or Pay Structure version: a payslip spans every company and type the worker had credits under.
 - No "Days at each company" block: the API has no per-company summary, and summing in the browser is not allowed
   (open question 9). The salary sheet (S8) gives per-company totals.
-- One "Net to wallet" line. Worker statutory is rounded up to the paisa today, not to the rupee.
-
-**Coming later (Phase 2, step 2c):** month-end rounding lines, the "paise left over from rounding each line" note
-and rupee rounding per row.
+- One "Net to wallet" line, with "Net before rounding" and "Round off" above it since step 2c (P10). Each worker
+  statutory row is rounded by its own rule (all to the paisa, half-up, for now), not to the rupee.
 
 ---
 
@@ -2386,7 +2384,7 @@ change and delete (contract [`docs/payroll-api.md`](payroll-api.md) §6.16; plan
 
 ### P10. Month-end rounding on the reports and month close (no new mockup; new in step 2c)
 
-Plan §18 AZ; contract `docs/payroll-api.md` §3, §6.4, §6.5. Built and tested 30 Dec 2026 (V98).
+Plan §18 AZ; contract `docs/payroll-api.md` §3, §6.4, §6.5. Built and tested 30 Dec 2026 (V98), **on Azure dev since 30 Dec 2026, revision 0000096**.
 
 **What the admin sees, in plain words.** Each worker's month at each company is rounded once. The earnings rows are
 each rounded to the paisa, and one row (Balance of Pay Rate, else Basic) takes the leftover paisa so they add up to the
@@ -3666,7 +3664,6 @@ build").
 |---|---|---|
 | Paying Released pay into the worker's wallet | S7 | wallet |
 | Recovering "to recover" amounts (released pay owed back after a correction or a month-end adjustment) | P7, S5, S5b | wallet |
-| Payslip month-end rounding lines and rupee rounding per row | P7 | step 2c |
 | Automatic arrears for a late minimum wage (today staff settle the credits already made by hand) | P8 | a later step, after the CA answers |
 | Cancellation Compensation calculator and charge | P1, P4 | Phase 2 |
 | Minimum-wage top-up billing and alerts; invoice data | S5 | Phase 2 |
