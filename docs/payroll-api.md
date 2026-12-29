@@ -45,7 +45,10 @@ Azure dev since 27 Dec 2026, revision 0000089). **Step 2f (29 Dec 2026)** adds e
 admin adds a festival (a date tomorrow or later, a name, a Festival Pay multiplier and what it covers), a worker who
 works it is paid the day plus (multiplier − 1) × the day's pay (`FESTIVAL_WORK`, now produced), a Salary worker is paid
 it whether or not they come, the other workers have a day off, and the company owner is emailed on every add, change
-and delete (§6.16; `V97`; built and tested 29 Dec 2026, not yet on Azure dev). Read the "Changes in step 2f",
+and delete (§6.16; `V97`; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094). **The
+deduction fix (29 Dec 2026)** ties each worker deduction to one vacancy assignment, with the pay day it starts from, a
+preview, a Stop button and carry-forward; it **breaks the deduction create and bulk calls** (§6.2; `V96`; on Azure dev
+since 29 Dec 2026, revision 0000093). Read the "Changes in step 2f", "Changes in the deduction fix",
 "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
 step 1h-4", "Changes in step 1h-3", "Changes in the follow-up to step 1h-2", "Changes in step 1h-2", "Breaking changes
@@ -58,7 +61,8 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
   `V84`, since 25 Dec 2026; step 2a-3, migration `V85`, since 26 Dec 2026; step 2b, migration `V86`, is built
   and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085; step 2d is
   built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087; step 2e, migrations
-  `V89` and `V90`, is on Azure dev since 27 Dec 2026, revision 0000089).
+  `V89` and `V90`, is on Azure dev since 27 Dec 2026, revision 0000089; the deduction fix, migration `V96`, since 29
+  Dec 2026, revision 0000093; step 2f, migration `V97`, since 30 Dec 2026, revision 0000094).
   Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md).
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/payroll/credits`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`
@@ -71,7 +75,7 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > ## Changes in step 2f (29 Dec 2026)
 >
 > The company festival calendar and Festival Pay (plan `docs/payroll-redesign-plan.md` §18 AY; migration `V97`).
-> **Built and tested 29 Dec 2026, not yet on Azure dev.** Five endpoints are new: `GET`, `POST
+> **Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.** Five endpoints are new: `GET`, `POST
 > /api/v1/admin/payroll/festivals` and `GET`, `PUT`, `DELETE /api/v1/admin/payroll/festivals/{id}` (§6.16). Two permission codes are new: `payroll.view_festivals` and
 > `payroll.manage_festivals` (§8). No endpoint was removed or renamed and no request body of another endpoint changed.
 >
@@ -120,6 +124,30 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 > 11. **Roll forward only:** an image from before `V97` still starts, but it can't read `FESTIVAL` change notices or
 >     deliver festival calendar events, and its vacancy form takes Festival Pay again; fix forward instead of rolling
 >     back.
+>
+> ## Changes in the deduction fix (29 Dec 2026) — breaking
+>
+> Worker deductions (plan `docs/payroll-redesign-plan.md` §18 AX; migration `V96`). **Built and tested 29 Dec 2026, on
+> Azure dev since 29 Dec 2026, revision 0000093.** Two endpoints are new: `POST /api/v1/admin/deductions/preview` and
+> `POST /api/v1/admin/deductions/{id}/stop` (§6.2). No endpoint was removed. **The current create and bulk calls
+> break**; the screen changes are in `docs/frontend-api-changes.md` §1.14 and `docs/payroll-ui-guide.md` §7.
+>
+> 1. **One vacancy assignment.** Create and bulk send `vacancyApplicationId` (the worker's row on the vacancy;
+>    required) instead of `companyId` and `workerId`, which are gone from the requests. Without it: 400
+>    `VALIDATION_ERROR`; an assignment that has ended: 422. Payroll takes the deduction only from that assignment's pay.
+> 2. **Dates.** `deductFrom`: the pay day it is cut from, today or later and inside the vacancy's dates; left out, it
+>    is today (or the vacancy's first day when that is later). `deductUntil` (recurring only, optional): the last day
+>    charged.
+> 3. **Preview.** `POST /deductions/preview` takes the create body, saves nothing, and returns what will happen, as
+>    sentences ready to show (`notes`); a problem gives the same error, with the same field errors, that Save would.
+> 4. **Stop.** `POST /deductions/{id}/stop` with a `reason`; what was already taken stays taken.
+> 5. **Response.** `appliedAt` is renamed **`fullyRecoveredAt`**. New fields: `vacancyId`, `vacancyCode`,
+>    `deductFrom`, `deductUntil`, `status` (`DeductionStatus`, §6.2 and §7), `totalDeducted`, `amountRemaining`, `stoppedAt`,
+>    `stoppedByAdminId`, `stopReason`.
+> 6. **Carry forward.** A one-time deduction the 50% / minimum-wage walls cut short is taken on the next worked days
+>    until it is paid off. If the worker leaves first, it shows `NOT_RECOVERED`; the exit is never blocked.
+> 7. **Existing rows** were linked to their assignment by `V96`; a row it couldn't link, and an old one-time row that
+>    was "used up" although the walls cut it, are `STOPPED` with a `stopReason` saying why (§6.2).
 >
 > ## Changes in step 2e (27 Dec 2026)
 >
@@ -5592,7 +5620,7 @@ change notice not found" for `GET /{id}`.
 
 ### 6.16 Festivals (payroll redesign, step 2f) — `/api/v1/admin/payroll/festivals`
 
-Each company's festival calendar (plan §18 AY; `V97`; built and tested 29 Dec 2026, not yet on Azure dev). A festival
+Each company's festival calendar (plan §18 AY; `V97`; built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094). A festival
 is a date, a name, a Festival Pay multiplier and what it covers. What it does to pay and attendance:
 
 - **Worked:** the day's own credit plus a `FESTIVAL_WORK` credit of (multiplier − 1) × the day's pay, by the share of

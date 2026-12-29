@@ -197,7 +197,7 @@ pending on billing day except correction requests (§2.5), and the **correction 
 > detail's `monthEndAdjustment` block, the pay slip and salary sheet rows) is in `docs/payroll-api.md`.
 
 > **Changed in payroll redesign step 2f (29 Dec 2026) — company festivals** (plan `docs/payroll-redesign-plan.md`
-> §18 AY; migration `V97`). **Built and tested 29 Dec 2026, not yet on Azure dev.** No endpoint, request or response
+> §18 AY; migration `V97`). **Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.** No endpoint, request or response
 > field, error code or permission of this module changes. Festivals are entered in payroll
 > (`docs/payroll-api.md` §6.16); attendance now treats a festival that covers the worker's vacancy as a **day off,
 > like a week-off**:
