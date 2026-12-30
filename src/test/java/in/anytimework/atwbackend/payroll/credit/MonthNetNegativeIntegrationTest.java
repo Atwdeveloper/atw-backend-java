@@ -70,7 +70,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <p>The negative month is the 2a-1 deduction scenario: a whole ₹1,000 day took a ₹100 recurring deduction, and the day
  * is corrected to half an hour. A correction takes and refunds no deductions (Q13), so the month's net becomes the half
- * hour's net less ₹100: about −₹50. Every expected amount is added up here from the saved credits, never hardcoded;
+ * hour's net less ₹100: about −₹50. A released November day at another company keeps the worker's wallet above zero,
+ * so the wallet lets the correction through (only October goes below zero). Every expected amount is added up here from the saved credits, never hardcoded;
  * the texts are the exact ones staff read.</p>
  *
  * <p>The data comes from {@link CreditTestFixture} (October 2026, a fully past month), through
@@ -86,6 +87,8 @@ class MonthNetNegativeIntegrationTest {
 
     private static final YearMonth OCTOBER = YearMonth.of(2026, 10);
     private static final LocalDate NOV_1 = LocalDate.of(2026, 11, 1);
+    private static final LocalDate NOV_2 = LocalDate.of(2026, 11, 2);
+    private static final LocalDate NOV_30 = LocalDate.of(2026, 11, 30);
     /** A Monday (4 Oct 2026 is a Sunday, the test vacancies' week-off). */
     private static final LocalDate OCT_5 = LocalDate.of(2026, 10, 5);
     private static final LocalDate OCT_6 = LocalDate.of(2026, 10, 6);
@@ -451,10 +454,18 @@ class MonthNetNegativeIntegrationTest {
                 unpaidTrialHours, false);
     }
 
-    /** {@link #daily} at a new company, with a ₹100 recurring deduction a worked day. */
+    /**
+     * {@link #daily} at a new company, with a ₹100 recurring deduction a worked day. The worker also has a whole ₹1,000
+     * day released in November at another company: since the wallet (v1, slice 3) an admin's correction may not take a
+     * worker's whole balance below zero, so their other pay covers what October's correction takes back, while October
+     * itself still goes below zero. November's net stays above zero, so it raises nothing of its own.
+     */
     private Assignment dailyWithDeduction() {
         Assignment a = daily(fx.newCompany(), null);
         fx.recurringDeduction(a, DAILY_DEDUCTION);
+        Assignment cover = fx.assign(a.workerId(), fx.newCompany(), VacancyType.DAILY, DAILY_RATE, NOV_1, NOV_30,
+                false, null, null, false);
+        postings.credit(cover, NOV_2, SHIFT_END);
         return a;
     }
 

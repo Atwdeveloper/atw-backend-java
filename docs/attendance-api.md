@@ -223,6 +223,18 @@ pending on billing day except correction requests (§2.5), and the **correction 
 > - A correction request (§4.8) that makes a day a worked festival on a week-off uses the same week-off check, and a
 >   corrected festival day keeps the extra it was paid.
 
+> **Changed in wallet v1, slice 3 (30 Dec 2026) — corrections and the worker's wallet** (`docs/wallet-api.md` §9;
+> migration `V100`). **Additive: nothing that exists changes. On Azure dev since 30 Dec 2026.** Since wallet v1 a worker's
+> wallet shows what they can withdraw (Available = Released pay − their withdrawals), so a correction that takes back
+> pay already released lowers it:
+> - Both correction previews (§4.8) carry a new field, **`balanceImpact`** (§3.9): Available now, the change, and
+>   Available after. Left out when the correction doesn't lower Available.
+> - A correction that would take the worker's Available below zero (or further below it) is **refused when it is
+>   posted**: on approval (§4.7, item 7) and on a submit that approves itself (§4.8) → new **422
+>   `CORRECTION_MAKES_BALANCE_NEGATIVE`**, and nothing is saved. Only pay already `RELEASED` counts: a correction of a
+>   `PENDING` Salary month or of `HELD` trial pay is never refused, and neither is one that raises pay. Automatic
+>   payroll postings (late-notice arrears, say) are never refused.
+
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/attendance/approvals/{approvalId}/approve`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
@@ -283,14 +295,16 @@ login/OTP/password-reset endpoint set, none of which live here).
 
 Per-endpoint tables below list only the **endpoint-specific** codes layered on top of the above table:
 typically `VALIDATION_ERROR` (400), `RESOURCE_NOT_FOUND` (404), `BUSINESS_RULE_VIOLATION` (422), and
-`CONFLICT` (409). This module adds three 422 codes of its own, so the app can show a clear screen instead of a
-generic rule failure (show their `error.message` as it is: it names the dates and times):
+`CONFLICT` (409). This module adds three 422 codes of its own, and since wallet slice 3 a correction can also get
+the wallet's `CORRECTION_MAKES_BALANCE_NEGATIVE`, so the app can show a clear screen instead of a generic rule
+failure (show their `error.message` as it is: it names the dates, times and amounts):
 
 | Code | HTTP | When |
 |---|---|---|
 | `CHECK_IN_CLOSED` | 422 | A check-in outside every shift's check-in window (§2.1, §4.1). Nothing is saved. |
 | `CHECK_OUT_CLOSED` | 422 | A check-out after the day's closing time, or on an ended assignment (§2.1, §4.1). The forgotten check-out flag **is** saved: refresh the day. Since step 1h-4 also a late check-out when nothing is open but the assignment's latest day is already flagged (by the hourly job, say) and its `FORGOTTEN_CHECKOUT` request is still pending, once that day's closing time has passed (§4.1, rule 2); the flag is already there, so nothing new is saved. |
 | `DAY_CREDITED` | 422 | Since step 1h-3: the day is already credited to payroll, so its attendance is locked (§2.4) — a manual entry (single, or one bulk item), recording units, or approving or rejecting a request other than overtime, week-off work and (since step 2a-2) a correction. Nothing is saved. The bulk answers list the same message per item, without the code. Since step 2a-2 the messages point to a correction request, the way to change a credited day (§4.8). |
+| `CORRECTION_MAKES_BALANCE_NEGATIVE` | 422 | Since wallet slice 3 (the wallet's code): approving a correction (§4.7), or submitting one that approves itself (§4.8), would take back pay already released and leave the worker's wallet Available below zero (or further below it). Nothing is saved. The message names the amounts, for example "This correction takes back ₹1,000.00 of pay the worker already has, and their available balance is ₹850.50, so it would go to −₹149.50. It can't be approved until the worker's available balance covers it (for example after more pay is released, or an open withdrawal is cancelled or rejected)." The preview warns first (`balanceImpact`, §3.9). |
 
 **`409 CONFLICT` on a correction** (since step 2a-2, plan §18 AS-8, AS-56): submitting a correction (§4.8) or
 approving one (§4.7) works its amounts out again. When they differ from the preview the `fingerprint` came from,
@@ -1131,6 +1145,16 @@ to 6 decimals, as payroll stores it, and is signed: a negative change takes mone
   "paidInMonths": ["2026-12"],
   "selfApproval": { "willSelfApprove": false,
                     "waitsBecause": "Another admin with the approve permission will review it." }
+  // balanceImpact: left out here, because this correction raises pay (since wallet slice 3)
+}
+
+// balanceImpact of a correction that takes back ₹1,000.00 of released pay (since wallet slice 3)
+"balanceImpact": {
+  "availableNow": 850.50,
+  "change": -1000.00,
+  "availableAfter": -149.50,
+  "blocked": true,
+  "message": "This correction takes back ₹1,000.00 of pay the worker already has, and their available balance is ₹850.50, so it would go to −₹149.50. It can't be approved until the worker's available balance covers it (for example after more pay is released, or an open withdrawal is cancelled or rejected)."
 }
 ```
 
@@ -1147,6 +1171,7 @@ to 6 decimals, as payroll stores it, and is signed: a negative change takes mone
 | `fingerprint` | what would be posted, 64 lower-case hexadecimal characters: the maker submits with it, the checker approves with the one from their own preview. When the amounts change in between, that call answers `409 CONFLICT` (§1) |
 | `paidInMonths[]` | the payroll months the corrections are paid in (`yyyy-MM`), earliest first; empty when no pay changes |
 | `selfApproval` | `willSelfApprove`: whether submitting approves it at once (§2.3). `waitsBecause`: why it waits, in words (§2.3); left out when it self-approves, and on a checker's preview, where `willSelfApprove` is `false` (the checker approves it) |
+| `balanceImpact` | since wallet slice 3: what posting the correction does to the money the worker can withdraw (their wallet's Available, `docs/wallet-api.md` §9). **Left out** when the correction doesn't lower Available (it changes no released pay, or raises it). Otherwise `availableNow` (can already be below zero), `change` (= `availableAfter` − `availableNow`, below zero), `availableAfter` — rupees with 2 decimals, each payroll month rounded like the pay slip, so `change` can differ from `netChange` — `blocked` (`true`: posting it would be refused with 422 `CORRECTION_MAKES_BALANCE_NEGATIVE`) and `message` (in words: show it as sent). The preview never refuses, and it reads the balance without a lock, so the answer at posting time can differ. Not part of the `fingerprint`: a change in the balance alone never makes a `409` |
 
 ---
 
@@ -2306,7 +2331,10 @@ Refused, in this order:
    change, overtime minutes outside the limits, another request of the day waiting → 422; payroll's own
    refusals → 422; amounts that changed since your preview → `409 CONFLICT` "The amounts changed since they
    were reviewed (the month was released, or another change reached this day). Review the correction again."
-   Nothing is written: preview again and approve with the new `fingerprint`.
+   Nothing is written: preview again and approve with the new `fingerprint`. Last (since wallet slice 3), under
+   the worker's wallet lock: a correction that would take the worker's wallet Available below zero, or further
+   below it → 422 `CORRECTION_MAKES_BALANCE_NEGATIVE` (§1), and nothing is written. The request stays pending:
+   approve it later, once the worker's Available covers it. The preview's `balanceImpact` (§3.9) warns first.
 
 Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-.../approve` with
 `{ "approvedMinutes": 90 }` →
@@ -2335,6 +2363,7 @@ Example — approve 90 of 120 overtime minutes: `POST .../approvals/b1111111-...
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `approvalId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | No longer pending; your own request; a forgotten check-out time outside the range from the check-in to the day's limit; since step 2a-2, a `CORRECTION` the day no longer allows or that payroll refuses (item 7, §4.8). |
 | `DAY_CREDITED` | 422 | A request other than overtime, week-off work or a correction on a day already credited to payroll (item 3, since step 1h-3). |
+| `CORRECTION_MAKES_BALANCE_NEGATIVE` | 422 | Since wallet slice 3: a `CORRECTION` that would take the worker's wallet Available below zero, or further below it (item 7). Nothing is written. |
 | `CONFLICT` | 409 | Since step 2a-2: a `CORRECTION` whose amounts changed since your preview (item 7) — "The amounts changed since they were reviewed (the month was released, or another change reached this day). Review the correction again." Nothing is written: preview again and approve with the new `fingerprint`. Otherwise rare: a concurrent write hit the optimistic lock. Approve and reject lock the day, then the decision, so two admins deciding the same day normally just wait for each other; the second one then gets the 422 "no longer waiting" above (or, for a correction the first one approved, the 200 retry answer). |
 
 #### POST `/api/v1/admin/attendance/approvals/{approvalId}/reject`
@@ -2588,6 +2617,10 @@ Refused, in this order (every refusal writes nothing):
 3. The amounts changed since your preview (a month was released, or another change reached the day) →
    `409 CONFLICT` "The amounts changed since they were reviewed (the month was released, or another change
    reached this day). Review the correction again." Preview again and submit with the new `fingerprint`.
+4. Since wallet slice 3, only when the submit approves itself (§2.3): posting it would take the worker's wallet
+   Available below zero, or further below it → 422 `CORRECTION_MAKES_BALANCE_NEGATIVE` (§1). Nothing is saved, not
+   even the request. A submit that waits for a checker is not checked here: its approval is (§4.7, item 7). The
+   preview's `balanceImpact` (§3.9) warns first.
 
 What it saves:
 - A credited Salary week-off with no attendance row first gets the unworked `WEEK_OFF` row its paid day off
@@ -2638,6 +2671,7 @@ What it saves:
 | `MALFORMED_REQUEST` | 400 | No body, or not valid JSON. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `assignmentId`. |
 | `BUSINESS_RULE_VIOLATION` | 422 | As the preview. |
+| `CORRECTION_MAKES_BALANCE_NEGATIVE` | 422 | Since wallet slice 3: a self-approving submit that would take the worker's wallet Available below zero, or further below it (item 4). Nothing is saved. |
 | `CONFLICT` | 409 | The amounts changed since the preview whose `fingerprint` you sent. |
 
 #### GET `/api/v1/admin/attendance/approvals/{approvalId}/correction-preview`
@@ -2707,7 +2741,9 @@ AS-56, AS-59 to AS-61). A refusal on the way rolls everything back.
    unworked week-off (was 09:00–17:00)", "Worked 09:00–17:00 (was an unworked week-off)", "Units 40 → 44"
    (times in India time; "Facts unchanged" when nothing changed). Amounts that changed since the preview give
    `409 CONFLICT`, and nothing is written. A negative `RELEASED` correction is recorded "to recover"
-   (`toRecover`), never paid (AS-10). A day forfeited by a failed unpaid trial gets no correction credit: only
+   (`toRecover`, AS-10); since wallet v1 it lowers what the worker can withdraw (their wallet's Available,
+   `docs/wallet-api.md` §9), and one that would take Available below zero is refused with 422
+   `CORRECTION_MAKES_BALANCE_NEGATIVE`, checked after the `409`, before anything is written. A day forfeited by a failed unpaid trial gets no correction credit: only
    its attendance changes, and the preview lists it in `notCorrected` (AS-15, AS-54).
 5. One attendance adjustment per changed field (AS-59): `check_in_at`, `check_out_at` (times as ISO instants),
    `status`, `units_completed`, `overtime_minutes` (the units and minutes the day pays); a missing value is
@@ -2920,8 +2956,9 @@ different places — reported exactly as found, not assumed either way:
     - nobody is notified of a correction (AS-18): it is data only until the notifications work;
     - there is no age limit: any credited day can be corrected, however old (AS-19; a limit may come with the
       lawyer's answer on record keeping);
-    - a correction that lowers pay already released is recorded "to recover" (`toRecover`), and no money moves
-      until the wallet exists (AS-10);
+    - a correction that lowers pay already released is recorded "to recover" (`toRecover`, AS-10); since wallet
+      v1 it lowers what the worker can withdraw (`docs/wallet-api.md` §9), and since wallet slice 3 one that would
+      take that below zero is refused (422 `CORRECTION_MAKES_BALANCE_NEGATIVE`);
     - refused until a later step: a day with a festival work credit (AS-37, until festival pay exists). A day whose
       statutory rates a late notice changed after it was paid is no longer refused since step 2a-3 (AT-7; on Azure dev
       since 26 Dec 2026); a day for which a statutory category started or stopped applying since still is.

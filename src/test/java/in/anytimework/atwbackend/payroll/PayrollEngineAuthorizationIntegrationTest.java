@@ -155,7 +155,8 @@ class PayrollEngineAuthorizationIntegrationTest {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> creditController.list(null, null, null, null, null, null, null, null, null, PageRequest.of(0, 20)))
+                () -> creditController.list(null, null, null, null, null, null, null, null, null, null, null,
+                        PageRequest.of(0, 20)))
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -167,7 +168,7 @@ class PayrollEngineAuthorizationIntegrationTest {
         var response = actingAs(withPerm, () -> creditController.list(UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), Set.of(CreditType.SALARY_DAY, CreditType.WEEK_OFF_WORK),
                 Set.of(PayrollCreditStatus.HELD, PayrollCreditStatus.PENDING), true, LocalDate.of(2026, 10, 1),
-                LocalDate.of(2026, 10, 31), YearMonth.of(2026, 10), PageRequest.of(0, 20)));
+                LocalDate.of(2026, 10, 31), YearMonth.of(2026, 10), true, false, PageRequest.of(0, 20)));
 
         assertThat(response.success()).isTrue();
         assertThat(response.data().content()).isEmpty();

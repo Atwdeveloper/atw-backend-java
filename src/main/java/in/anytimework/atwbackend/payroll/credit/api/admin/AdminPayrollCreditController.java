@@ -71,7 +71,7 @@ public class AdminPayrollCreditController {
 
             `statuses` (multi-select) filters the money state: `HELD` (an unpaid trial's pay, not payable until the \
             trial is passed), `PENDING` (Salary pay waiting for its month's release or the worker's exit), \
-            `RELEASED` (officially credited; the future wallet reads these) and `FORFEITED` (the unpaid trial \
+            `RELEASED` (officially credited; the worker's wallet counts these) and `FORFEITED` (the unpaid trial \
             failed). **Breaking change in step 1i:** `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are \
             gone and now answer 400.
 
@@ -79,6 +79,11 @@ public class AdminPayrollCreditController {
             `creditDateFrom` / `creditDateTo` filter the work date and may be given together or on their own \
             (inclusive). `payrollMonth` (`yyyy-MM`) lists the credits paid in that month, whatever their work date; \
             it can be combined with the work-date bounds.
+
+            `toppedUp` (step 2g) = `true` lists only credits with a minimum-wage top-up above 0 (`minWageTopUp`), \
+            `false` only the others. `belowMinimumWage` = `true` lists only credits flagged below the minimum \
+            wage (a Piece Rate day not topped up, because the Piece Rate top-up switch is Off), `false` only the \
+            others. Leave either out for both. The minimum-wage report sums them by vacancy.
 
             Each credit has two dates: `creditDate`, the day worked, and `payrollMonth`, the month it is paid in \
             (its pay slip, salary sheet, ECR/ESIC file and month close). They are the same month unless the \
@@ -102,6 +107,10 @@ public class AdminPayrollCreditController {
     @Parameter(name = "statuses", description = "Money states to list (any of): `HELD`, `PENDING`, `RELEASED`, "
             + "`FORFEITED`. Any other value is a 400.")
     @Parameter(name = "payrollMonth", description = "Payroll month, `yyyy-MM`: only the credits paid in that month.")
+    @Parameter(name = "toppedUp", description = "`true`: only credits with a minimum-wage top-up above 0; `false`: "
+            + "only the others.")
+    @Parameter(name = "belowMinimumWage", description = "`true`: only credits flagged below the minimum wage (a Piece "
+            + "Rate day not topped up); `false`: only the others.")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.view_credits')")
     public ApiResponse<PageResponse<PayrollCreditResponse>> list(
@@ -114,9 +123,12 @@ public class AdminPayrollCreditController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateTo,
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM") YearMonth payrollMonth,
+            @RequestParam(required = false) Boolean toppedUp,
+            @RequestParam(required = false) Boolean belowMinimumWage,
             @SortDefault(sort = "creditDate", direction = Sort.Direction.DESC) Pageable pageable) {
         PayrollCreditSearchCriteria criteria = new PayrollCreditSearchCriteria(companyId, workerId,
-                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth);
+                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth,
+                toppedUp, belowMinimumWage);
         PageResponse<PayrollCreditView> page = creditQueryService.list(criteria, pageable);
         return ApiResponse.ok(new PageResponse<>(page.content().stream().map(PayrollCreditResponse::from).toList(),
                 page.page(), page.size(), page.totalElements(), page.totalPages(), page.first(), page.last()));
@@ -139,8 +151,8 @@ public class AdminPayrollCreditController {
             payroll month, status, gross and net). Every other credit has `corrections`: the corrections posted \
             against it, oldest first, each with its payroll month, status, signed gross and net, `toRecover` and \
             `createdAt` (an empty list when none). `toRecover` = `true` marks a `RELEASED` correction whose net is \
-            below zero: pay already released that is owed back, already inside the released totals; no money moves \
-            until the wallet exists. A statutory line's `lineKind` is `CALCULATED` (worked out by the engine), \
+            below zero: pay already released that is owed back, already inside the released totals, so it already \
+            lowers what the worker can withdraw (wallet v1). A statutory line's `lineKind` is `CALCULATED` (worked out by the engine), \
             `CORRECTION` (a correction's change on that row, either sign) or `ARREARS` (a late government notice's \
             rate change on the original's saved base, either sign; `baseAmount` 0, the note says the base and both \
             rates). A field that doesn't apply is left out.

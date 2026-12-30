@@ -34,11 +34,11 @@ import java.util.function.Supplier;
  *                              HELD while an unpaid trial is undecided, FORFEITED if it failed); a month-end adjustment
  *                              is labelled trial exactly when it was saved HELD, with the month's undecided trial days
  * @param status                the money state (plan §18 AR-1): HELD, PENDING (Salary pay waiting for its month's
- *                              release or the worker's exit), RELEASED (officially credited; the future wallet reads
- *                              these) or FORFEITED
+ *                              release or the worker's exit), RELEASED (officially credited; the worker's wallet
+ *                              counts these) or FORFEITED
  * @param fundTotal             the part of the gross paid into the funds (e.g. Salary Bonus and EL), not the wallet
  * @param minWageTopUp          what the engine added to reach the minimum wage (already inside the lines)
- * @param belowMinimumWage      the day earned less than the minimum wage before the top-up
+ * @param belowMinimumWage      a Piece Rate day below the minimum wage with no top-up (the switch is Off)
  * @param overtimeMinutes       the approved overtime minutes of an OVERTIME credit; empty for every other type
  * @param releaseKind           why a RELEASED credit was released: AT_ONCE (Daily, Hourly, Piece Rate), MONTH_RELEASE
  *                              (with its payroll month) or EXIT (at the worker's exit); empty unless RELEASED
@@ -85,8 +85,8 @@ public record PayrollCreditView(
 
     /**
      * Whether a credit is "to recover" (plan §18 AS-10, AS-65): a RELEASED credit whose net is below zero and that
-     * lowers pay released before it, so that pay is owed back. It is already inside the released totals, and no money
-     * moves until the wallet exists. Only a correction, a month-end adjustment and a rounding can have a negative net.
+     * lowers pay released before it, so that pay is owed back. It is already inside the released totals, so it already
+     * lowers what the worker can withdraw. Only a correction, a month-end adjustment and a rounding can have a negative net.
      * <ul>
      *   <li>A correction always lowers pay released before it (its original's).</li>
      *   <li>A rounding (step 2c, plan §18 AZ-11) always does too: it is posted at Close fully, when the whole month was

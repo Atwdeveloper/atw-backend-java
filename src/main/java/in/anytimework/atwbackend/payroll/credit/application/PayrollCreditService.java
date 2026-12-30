@@ -161,6 +161,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
     private final MonthNetCheck monthNetCheck;
     private final StatutoryRateReader statutoryRates;
     private final MonthEndAdjuster monthEndAdjuster;
+    private final ReleasedPayWatch releasedPay;
     private final Clock clock;
 
     PayrollCreditService(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
@@ -168,7 +169,8 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
                          RunningTotals runningTotals, PayrollMonths payrollMonths,
                          PayrollExitReleaseRepository exitReleases, CreditDeductions deductions,
                          PayrollAnomalyRepository anomalies, MonthNetCheck monthNetCheck,
-                         StatutoryRateReader statutoryRates, MonthEndAdjuster monthEndAdjuster, Clock clock) {
+                         StatutoryRateReader statutoryRates, MonthEndAdjuster monthEndAdjuster,
+                         ReleasedPayWatch releasedPay, Clock clock) {
         this.credits = credits;
         this.earnings = earnings;
         this.statutoryLines = statutoryLines;
@@ -181,6 +183,7 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         this.monthNetCheck = monthNetCheck;
         this.statutoryRates = statutoryRates;
         this.monthEndAdjuster = monthEndAdjuster;
+        this.releasedPay = releasedPay;
         this.clock = clock;
     }
 
@@ -508,8 +511,11 @@ public class PayrollCreditService implements PayrollCreditIngestionService {
         }
         payrollMonths.lockShared(months.get(0).getCompanyId(),
                 months.stream().map(m -> YearMonth.from(m.getPayrollMonth())).toList());
+        // Wallet slice 3: the worker, when the Pending pay released adds up below zero in some month.
+        List<UUID> lowered = releasedPay.loweredByExitRelease(vacancyApplicationId, releasedThrough);
         int released = credits.releasePendingOfAssignment(vacancyApplicationId, releasedThrough, clock.instant(),
                 SYSTEM_AUDITOR);
+        releasedPay.afterRelease(lowered, ReleasedPayWatch.EXIT_RELEASE);
         log.info("Released {} Pending credit(s) of assignment {} at the worker's exit ({})", released,
                 vacancyApplicationId, releasedThrough == null ? "the assignment ended"
                         : "the vacancy ended on " + releasedThrough);

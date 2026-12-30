@@ -17,6 +17,10 @@ import java.util.UUID;
  * @param creditDateTo   the last credit date (work date) to include (on its own: up to this date)
  * @param payrollMonth   only the credits paid in this month, whatever their work date (plan §18 AJ-17, AL-9); it can
  *                       be combined with the work-date bounds
+ * @param toppedUp       {@code true} = only credits with a minimum-wage top-up above 0, {@code false} = only the
+ *                       others (step 2g, plan §18 BA)
+ * @param belowMinimumWage {@code true} = only credits flagged below the minimum wage (a Piece Rate day not topped up),
+ *                       {@code false} = only the others (step 2g)
  */
 public record PayrollCreditSearchCriteria(
         UUID companyId,
@@ -27,6 +31,16 @@ public record PayrollCreditSearchCriteria(
         Boolean trial,
         LocalDate creditDateFrom,
         LocalDate creditDateTo,
-        YearMonth payrollMonth
+        YearMonth payrollMonth,
+        Boolean toppedUp,
+        Boolean belowMinimumWage
 ) {
+
+    /** The filters without the two minimum-wage ones (step 2g). */
+    public PayrollCreditSearchCriteria(UUID companyId, UUID workerId, UUID vacancyApplicationId,
+                                       Set<CreditType> creditTypes, Set<PayrollCreditStatus> statuses, Boolean trial,
+                                       LocalDate creditDateFrom, LocalDate creditDateTo, YearMonth payrollMonth) {
+        this(companyId, workerId, vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo,
+                payrollMonth, null, null);
+    }
 }

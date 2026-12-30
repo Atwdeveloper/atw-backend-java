@@ -90,7 +90,7 @@ class PayrollCorrectionFindPostedTest {
     private final PayrollCorrectionServiceImpl service = new PayrollCorrectionServiceImpl(credits, earnings,
             statutoryLines, corrections, exitReleases, anomalies, monthNetCheck, replayLoader, payrollMonths,
             runningTotals, deductions, new JsonMapper(), entityManager, Clock.fixed(NOW, ZoneOffset.UTC),
-            mock(StatutoryVersionReader.class));
+            mock(StatutoryVersionReader.class), mock(ReleasedPayWatch.class));
 
     @Test
     void twoPostedCorrections_areReadInTwoRepositoryCalls_withTheirCreditsSumsAndWhatIsToRecover() {

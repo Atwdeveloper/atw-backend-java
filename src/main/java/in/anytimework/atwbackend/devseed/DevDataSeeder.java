@@ -59,6 +59,8 @@ import java.time.LocalDate;
  *   and fully closed, BlueOak's November released only. Apex and Metro stay open, so their Salary pay stays
  *   Pending.</li>
  *   <li><b>8.</b> One auto-raised anomaly resolved.</li>
+ *   <li><b>9.</b> The wallet ({@link DevSeedWallet}): verified bank accounts and withdrawals in every status, made
+ *   from the Released pay of the steps before.</li>
  * </ul>
  * <p><strong>Waiting for the day credits</strong> (plan §18 AP-4). Before steps 3, 5 and 7 the run waits, polling every
  * 500 ms for up to 2 minutes, until the listener has no day-final event still waiting or being processed
@@ -105,18 +107,21 @@ public class DevDataSeeder implements ApplicationRunner {
     private final DevSeedVacancies vacancies;
     private final DevSeedAttendance attendance;
     private final DevSeedPayroll payroll;
+    private final DevSeedWallet wallet;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
     public DevDataSeeder(CompanyRepository companies, DevSeedReferenceData referenceData,
                          DevSeedCompanies companiesAndWorkers, DevSeedVacancies vacancies,
-                         DevSeedAttendance attendance, DevSeedPayroll payroll, JdbcTemplate jdbc, Clock clock) {
+                         DevSeedAttendance attendance, DevSeedPayroll payroll, DevSeedWallet wallet,
+                         JdbcTemplate jdbc, Clock clock) {
         this.companies = companies;
         this.referenceData = referenceData;
         this.companiesAndWorkers = companiesAndWorkers;
         this.vacancies = vacancies;
         this.attendance = attendance;
         this.payroll = payroll;
+        this.wallet = wallet;
         this.jdbc = jdbc;
         this.clock = clock;
     }
@@ -169,6 +174,9 @@ public class DevDataSeeder implements ApplicationRunner {
 
         // 8. One anomaly resolved, the rest left open as a worklist.
         payroll.resolveOneAnomaly(ctx);
+
+        // 9. The wallet: bank accounts and withdrawals in every status.
+        wallet.seed(ctx);
 
         payroll.logOutcome(ctx);
         log.info("[dev-seed] Done. {} companies, {} workers, {} vacancies, {} assignments seeded.",

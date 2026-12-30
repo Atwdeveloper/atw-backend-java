@@ -2,6 +2,7 @@ package in.anytimework.atwbackend.attendance.application;
 
 import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionPreview;
+import in.anytimework.atwbackend.payroll.application.lookup.ReleasedPayGuard;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -35,12 +36,14 @@ import java.util.UUID;
  *                       (the maker) or the approval (the checker)
  * @param paidInMonths   the distinct payroll months the corrections are paid in, earliest first
  * @param selfApproval   whether the maker's submit would approve it at once, and if not why it waits (AS-55)
+ * @param balanceImpact  what the correction does to the money the worker can withdraw (wallet slice 3); {@code null}
+ *                       when it doesn't lower pay already released
  */
 public record CorrectionPreviewView(UUID assignmentId, LocalDate date, long dayAgeDays, CorrectionFacts prior,
                                     CorrectionFacts corrected, List<CorrectionPreview.CreditCorrection> corrections,
                                     List<String> newCreditTypes, List<String> notCorrected, BigDecimal grossChange,
                                     BigDecimal netChange, String fingerprint, List<YearMonth> paidInMonths,
-                                    SelfApproval selfApproval) {
+                                    SelfApproval selfApproval, ReleasedPayGuard.BalanceImpact balanceImpact) {
 
     public CorrectionPreviewView {
         corrections = List.copyOf(corrections);

@@ -55,7 +55,7 @@ public class AdminPayrollCorrectionController {
             is never paid), and the sums over those credits: `creditCount`, `grossChange` and `netChange` \
             (signed changes, 6 decimals). `toRecover` is the net of the row's `RELEASED` credits that are below \
             zero, as a positive amount (0 when none): pay already released that is owed back. It is already inside \
-            the released totals; no money moves until the wallet exists.
+            the released totals, so it already lowers what the worker can withdraw (wallet v1).
 
             A correction's credits can be paid in different months (each goes into the month of the credit it \
             corrects, or the first later month not yet released; an unpaid trial's held credits move at the \

@@ -17,6 +17,8 @@ vacancy assignment with dates, a preview, a Stop button and carry-forward, is on
 and Festival Pay (V97), is built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094 (1.8). Step
 2c, the month-end rounding (V98: a Round off line, "Provisional" figures until "Close fully", and `ROUNDING` credits),
 is built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096, and breaks no screen (1.10).
+Wallet v1, the worker wallet (V99, V100: a worker's Earnings, withdrawals an admin asks for and finance pays by hand,
+the wallet settings and the workers below zero), is built, on Azure dev since 30 Dec 2026, and breaks no screen (1.11).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -256,7 +258,8 @@ The rule:
   assignment ends, or the vacancy's end date passes), that assignment's Pending pay is released at once.
 - An unpaid trial's pay stays **Held** until the trial is passed (then the rules above apply), or becomes
   **Forfeited**.
-- **"Released" moves no money yet.** The wallet isn't built; when it is, it pays out Released credits.
+- **"Released" moves no money yet.** The wallet isn't built; when it is, it pays out Released credits. *(Since
+  wallet v1, 1.11: Released pay is what the worker can withdraw.)*
 
 **Every breaking change:**
 
@@ -303,7 +306,7 @@ The month close refusals, as the server words them (the month and dates change):
 - **The first nightly run after the deploy (01:00) releases November 2026 Salary pay** for every company that hasn't
   released it (billing day 5 has passed), and any older month still holding Pending pay, with System as the actor.
   December 2026 stays Pending until someone releases it from 1 Jan 2027, or the nightly job does on 5 Jan 2027.
-- "Released" moves no money until the wallet exists.
+- "Released" moves no money until the wallet exists. *(Since wallet v1, 1.11, the wallet exists.)*
 - During the few minutes of the deploy, the credit screens may fail. Reload once the new version serves.
 
 Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.8 and §7.5,
@@ -331,8 +334,8 @@ The rule:
   next month that isn't. It starts like any credit: Daily, Hourly and Piece Rate pay Released at once, Salary pay
   Pending (Released, as at exit, when the worker has already left), and the correction of an unpaid trial's held day
   Held with the trial. A forfeited day gets no correction credit: only its attendance changes.
-- A correction that lowers pay already released is Released with a negative net: **"to recover"**. No money moves
-  until the wallet exists.
+- A correction that lowers pay already released is Released with a negative net: **"to recover"**. Since wallet v1
+  it lowers what the worker can withdraw, and an admin's correction that would take that below zero is refused (1.11).
 - The maker may approve their own request only when no other active admin holds `attendance.approve`, the change in
   gross pay is at most ₹5,000.00 either way (and so is the day's self-approved change in all, its earlier
   self-approved corrections added), and the correction makes no new kind of pay payable. Billing day never
@@ -923,6 +926,31 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.16,
 [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) P10. The decisions:
 [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 AZ.
 
+### 1.11 What changes with wallet v1: the worker wallet (V99, V100)
+
+Wallet v1 (database versions V99 and V100) is built and **on Azure dev since 30 Dec 2026** (PR #60). It removes
+and renames nothing and breaks no current screen.
+
+- **What it is:** each worker's wallet, read from payroll every time. **Available = Released pay − withdrawals on
+  their way − withdrawals paid.** Pending Salary pay and unpaid trial pay show too, but can't be withdrawn yet.
+- **Withdrawals:** an admin asks for one **for** the worker (there is no worker login), after a quote that shows the
+  charge and what the bank sends. Finance pays it by hand in the bank portal: take to the bank, then mark paid with
+  the bank's UTR (or failed, returned, rejected; the requester may cancel). One open withdrawal per worker.
+- **Two-person rule:** the admin who asked for a withdrawal can't take it further, a Super Admin neither.
+- **Settings:** Minimum withdrawal, Free withdrawals per month, Charge per extra withdrawal; dated, Super Admin only.
+- **Below zero:** automatic payroll postings may take a worker's Available below zero; a list shows those workers.
+  An admin's attendance correction that would do it is refused with 422 `CORRECTION_MAKES_BALANCE_NEGATIVE`, and the
+  correction preview warns first with a new `balanceImpact` field.
+- **18 new endpoints** under `/api/v1/admin/wallet` and **3 new permission codes** (`wallet.view`,
+  `wallet.withdraw`, `wallet.payout`), granted to no role.
+- **Not in v1** (don't build): a worker app, automatic bank payouts, SMS, a bulk bank file, limits and holds. The
+  uniform module's charges are not taken from the wallet yet.
+
+Details: [docs/wallet-api.md](docs/wallet-api.md) (the contract), [docs/wallet-ui-guide.md](docs/wallet-ui-guide.md)
+(the screens; there is no mockup), [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.17,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.12, P1-22 and P1-23, and
+`postman/ATW-Wallet.postman_collection.json`.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -959,7 +987,7 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.16,
 
 ### 2.1 Postman
 
-Import every file in `postman/`: twelve collections and two environments. Choose the environment in Postman's
+Import every file in `postman/`: fourteen collections and two environments. Choose the environment in Postman's
 environment selector; every request uses `{{baseUrl}}`.
 
 | File | What it covers |
@@ -978,6 +1006,8 @@ environment selector; every request uses `{{baseUrl}}`.
 | `ATW-Attendance.postman_collection.json` | Check-in and check-out, company attendance settings, manual entry, forgotten check-out, day history, units, reports, the approvals queue, correction requests, leave, and the payroll sweep (Retry now) |
 | `ATW-Payroll.postman_collection.json` | Payroll Setup (Pay Structures and Statutory, added 23 Dec 2026; the two actions that can't be undone sit apart in "Permanent actions (run by hand only)"), credits, the corrections list, the late notices (arrears, step 2a-3), the change notices (step 2d), the festivals (step 2f), Payroll Settings, Deduction Types, designation statutory switches, vacancy pay terms, deductions (with the preview and Stop of the deduction fix), anomalies, month close, reports |
 | `ATW-Uniform.postman_collection.json` | Dress types, catalogue items, uniform settings, orders |
+| `ATW-Partner.postman_collection.json` | Partners: commission rules, partners, adding one through Aadhaar e-KYC, profile, commission rule timeline, company and worker links |
+| `ATW-Wallet.postman_collection.json` | Wallet v1 (1.11): a worker's wallet, Earnings and withdrawals, the workers below zero; the withdrawal quote and request, the finance queue and the six actions; the wallet settings. The finance steps need a second admin's token (two-person rule) |
 
 **Logging in to Azure dev from Postman:**
 
@@ -996,7 +1026,7 @@ environment selector; every request uses `{{baseUrl}}`.
 | Document | What it is for | When to read it |
 |---|---|---|
 | `FRONTEND_HANDOVER.md` (this page) | Environments, conventions, what to build now and what not to build | First |
-| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13, the deduction fix (V96) in its §1.14, step 2f (V97) in its §1.15 and step 2c (V98) in its §1.16, with the replacement for each removed one | Before you change any API call |
+| [docs/frontend-api-changes.md](docs/frontend-api-changes.md) | Every endpoint removed, added or changed between the old API (V66) and the redesign (V80), plus step 1h-4 (V81) in its §1.7, step 1i (V82) in its §1.8, step 2a-2 (V84) in its §1.9, step 2a-3 (V85) in its §1.10, step 2b (V86) in its §1.11, step 2d (V87, V88) in its §1.12, step 2e (V89) in its §1.13, the deduction fix (V96) in its §1.14, step 2f (V97) in its §1.15 and step 2c (V98) in its §1.16 and wallet v1 (V99, V100) in its §1.17, with the replacement for each removed one | Before you change any API call |
 | [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) | What to remove, update and add in `atw-admin` (`dev-test`), file by file | While you make the changes |
 | [docs/payroll-ui-guide.md](docs/payroll-ui-guide.md) | Each mockup screen mapped to a route, its API calls, states, errors and permissions, plus the design kit | When you build a payroll or attendance screen |
 | [docs/payroll-redesign-mockup.html](docs/payroll-redesign-mockup.html) | Clickable mockup (v3.5) of the Payroll Setup screens: Pay Structures, Statutory Components, Deduction Types, Payroll Settings, the vacancy form's pay section, vacancy pay terms, the payslip | The visual target for those screens. Open it in a browser |
@@ -1004,13 +1034,14 @@ environment selector; every request uses `{{baseUrl}}`.
 | [docs/vacancy-api.md](docs/vacancy-api.md), [docs/attendance-api.md](docs/attendance-api.md), [docs/payroll-api.md](docs/payroll-api.md) | The endpoint references: every field, rule and error text | When you wire an API call |
 | [docs/admin-auth-api.md](docs/admin-auth-api.md) | Auth, account, permission catalogue, staff and roles | Login, staff and roles screens |
 | [docs/uniform-module-guide.md](docs/uniform-module-guide.md) | The uniform module | Uniform screens |
+| [docs/wallet-api.md](docs/wallet-api.md), [docs/wallet-ui-guide.md](docs/wallet-ui-guide.md) | Wallet v1: the endpoint reference, and the screens with their buttons, labels and error handling | When you build a wallet screen, or the correction dialog's balance warning |
 | [FRONTEND_FEATURE_GUIDE.md](FRONTEND_FEATURE_GUIDE.md) | Why Vacancy, Attendance and Payroll behave as they do, with status colours, icons and layout guidance | Before you design a screen in those modules |
 | [VACANCY_ATTENDANCE_PAYROLL_GUIDE.md](VACANCY_ATTENDANCE_PAYROLL_GUIDE.md) | The backend learning guide: tables and flows | Optional background |
 | [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) | The redesign's business plan. §18 holds the business decisions, §20 the frontend impact | When a business rule is unclear |
 | Swagger UI and `postman/` | Try any endpoint | Any time |
 
 Company, Worker, KYC and Face have no separate document: use Swagger and their Postman collections, where every
-request has a description. If two documents disagree, trust the module reference (vacancy, attendance, payroll, auth,
+request has a description. If two documents disagree, trust the module reference (vacancy, attendance, payroll, wallet, auth,
 uniform), check the real response, and tell the backend lead.
 
 ---
@@ -1302,7 +1333,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
 | A worker applying to a vacancy | Not built: admins assign workers directly |
-| The wallet module | Not built. Since step 1i a credit can be `RELEASED` (officially credited), but no money moves until the wallet exists |
+| The wallet's later parts: the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, withdrawal limits and holds, uniform charges from the wallet | Later. Wallet v1 is built (1.11): Released pay can be withdrawn through a withdrawal an admin asks for and finance pays by hand |
 | Admin documents, "resend invite", an audit-log read API | Not built |
 
 Step 2e took "Move to a newer version" and "Break a lock" (Super Admin) off this list: built and tested 27 Dec 2026
@@ -1682,6 +1713,7 @@ POST /api/v1/admin/masterdata/minimum-wage-rates/preview
 | Attendance, approvals, correction requests, leave, Retry now | `/api/v1/admin/attendance`, `/api/v1/admin/leave-applications`, `/api/v1/admin/payroll/credits/sweep` | [docs/attendance-api.md](docs/attendance-api.md); `ATW-Attendance` |
 | Payroll (with the corrections list, `/api/v1/admin/payroll/corrections`, and with step 2d, on Azure dev since 27 Dec 2026, revision 0000087, the change notices, `/api/v1/admin/payroll/change-notices`) and deductions | `/api/v1/admin/payroll/...`, `/api/v1/admin/deductions` | [docs/payroll-api.md](docs/payroll-api.md); `ATW-Payroll` |
 | Uniform | `/api/v1/admin/uniform/...` | [docs/uniform-module-guide.md](docs/uniform-module-guide.md); `ATW-Uniform` |
+| Wallet (v1; on Azure dev since 30 Dec 2026) | `/api/v1/admin/wallet/...` | [docs/wallet-api.md](docs/wallet-api.md); `ATW-Wallet` |
 
 Worth knowing from the worker round (still true):
 

@@ -281,8 +281,8 @@ public final class PayCalculator {
                     if (dayCredit) {
                         topUp = need;
                         notes.add(new Note(NoteKind.WARN, "The pay rate can’t cover minimum wage, so a Minimum-wage"
-                                + " top-up of " + PayText.inr(need) + " is added and billed to the company, and an"
-                                + " alert goes to admin and the company (exact top-up formula: CA to confirm)."));
+                                + " top-up of " + PayText.inr(need) + " is added and billed to the company, and the"
+                                + " vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm)."));
                     }
                 }
             } else if (sp.low() && dayCredit) {

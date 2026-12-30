@@ -11,8 +11,9 @@ import java.util.UUID;
  * What correcting one credited day to its corrected facts posts, or would post (plan §18 AS): one
  * {@link CreditCorrection} for each of the day's credits whose amounts change, each the difference between what the
  * day should pay and what is already posted for that credit, line by line. Money values are kept to 6 decimals, like
- * every credit amount, and are signed: a negative change takes money back (it is recorded as "to recover"; no money
- * moves until the wallet exists).
+ * every credit amount, and are signed: a negative change takes money back. A negative change that starts RELEASED
+ * lowers what the worker can withdraw from the wallet ({@link #balanceImpact}); an admin's correction that would take
+ * the worker below zero is refused (wallet v1, slice 3).
  *
  * <p>Credit types and statuses are plain strings ({@code CreditType}, {@code PayrollCreditStatus} and
  * {@code ReleaseKind} names) because callers such as attendance may only use payroll's lookup package.</p>
@@ -31,10 +32,15 @@ import java.util.UUID;
  * @param fingerprint          SHA-256 (64 lower-case hex digits) of what would be posted: give it back in
  *                             {@link CorrectionMeta#expectedFingerprint()}, so a correction is only posted if nothing
  *                             changed since it was reviewed
+ * @param balanceImpact        what the correction does to the money the worker can withdraw, on the preview only:
+ *                             {@code null} when it doesn't lower their RELEASED pay (and on what a posting returns).
+ *                             Not in the fingerprint: the balance is checked again, under the wallet's lock, when the
+ *                             correction is posted
  */
 public record CorrectionPreview(UUID vacancyApplicationId, LocalDate date, List<CreditCorrection> corrections,
                                 List<String> newCreditTypes, List<String> notCorrected, BigDecimal grossChange,
-                                BigDecimal netChange, String fingerprint) {
+                                BigDecimal netChange, String fingerprint,
+                                ReleasedPayGuard.BalanceImpact balanceImpact) {
 
     public CorrectionPreview {
         Objects.requireNonNull(vacancyApplicationId, "vacancyApplicationId");
@@ -45,6 +51,20 @@ public record CorrectionPreview(UUID vacancyApplicationId, LocalDate date, List<
         Objects.requireNonNull(grossChange, "grossChange");
         Objects.requireNonNull(netChange, "netChange");
         Objects.requireNonNull(fingerprint, "fingerprint");
+    }
+
+    /** A preview without a balance impact (what payroll works out before it asks the wallet). */
+    public CorrectionPreview(UUID vacancyApplicationId, LocalDate date, List<CreditCorrection> corrections,
+                             List<String> newCreditTypes, List<String> notCorrected, BigDecimal grossChange,
+                             BigDecimal netChange, String fingerprint) {
+        this(vacancyApplicationId, date, corrections, newCreditTypes, notCorrected, grossChange, netChange,
+                fingerprint, null);
+    }
+
+    /** This preview with {@code impact} as its {@link #balanceImpact}. */
+    public CorrectionPreview withBalanceImpact(ReleasedPayGuard.BalanceImpact impact) {
+        return new CorrectionPreview(vacancyApplicationId, date, corrections, newCreditTypes, notCorrected,
+                grossChange, netChange, fingerprint, impact);
     }
 
     /**

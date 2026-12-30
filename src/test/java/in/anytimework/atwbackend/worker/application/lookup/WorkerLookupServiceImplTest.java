@@ -9,12 +9,15 @@ import in.anytimework.atwbackend.worker.domain.Gender;
 import in.anytimework.atwbackend.worker.domain.Worker;
 import in.anytimework.atwbackend.worker.domain.WorkerAddress;
 import in.anytimework.atwbackend.worker.domain.WorkerAddressRepository;
+import in.anytimework.atwbackend.worker.domain.WorkerBankDetail;
+import in.anytimework.atwbackend.worker.domain.WorkerBankDetailRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerRepository;
 import in.anytimework.atwbackend.worker.domain.WorkerStatus;
 import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetail;
 import in.anytimework.atwbackend.worker.domain.WorkerStatutoryDetailRepository;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -37,14 +40,27 @@ import static org.mockito.Mockito.when;
  * {@code @SQLRestriction} is what makes {@code WorkerRepository} report both the same way (see that
  * entity's class-level Javadoc), so every "not found" case below doubles as the "soft-deleted" case the
  * real {@code WorkerRepository} would produce via that restriction.</p>
+ *
+ * <p>{@link WorkerLookupService#payoutAccount} is the opposite case: it reads only the bank row, never the worker, so a
+ * soft-deleted worker's row is still found (wallet build D4). Its tests check that the worker repository is never
+ * asked, that the row passes through as it is (the verified flag included), and that the record's {@code toString}
+ * masks the details.</p>
  */
 class WorkerLookupServiceImplTest {
+
+    /** The bank row the payout tests use, as {@code WorkerBankDetailServiceTest} writes it. */
+    private static final String HOLDER = "Ramesh Kumar";
+    private static final String BANK = "SBI";
+    private static final String ACCOUNT_NUMBER = "31234567890";
+    private static final String IFSC = "SBIN0001234";
 
     private final WorkerRepository workers = mock(WorkerRepository.class);
     private final WorkerStatutoryDetailRepository statutoryDetails = mock(WorkerStatutoryDetailRepository.class);
     private final WorkerAddressRepository addresses = mock(WorkerAddressRepository.class);
     private final GeographyLookupService geography = mock(GeographyLookupService.class);
-    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers, statutoryDetails, addresses, geography);
+    private final WorkerBankDetailRepository bankDetails = mock(WorkerBankDetailRepository.class);
+    private final WorkerLookupServiceImpl service = new WorkerLookupServiceImpl(workers, statutoryDetails, addresses,
+            geography, bankDetails);
 
     // ---- get ----
 
@@ -276,6 +292,100 @@ class WorkerLookupServiceImplTest {
         when(workers.findById(workerId)).thenReturn(Optional.empty());
 
         assertThat(service.isOnboarding(workerId)).isFalse();
+    }
+
+    // ---- payoutAccount (wallet withdrawals) ----
+
+    @Test
+    void payoutAccount_returnsTheBankRowAsItIs_whenOnFile() {
+        UUID workerId = UUID.randomUUID();
+        when(bankDetails.findByWorkerId(workerId)).thenReturn(Optional.of(bankRow(workerId)));
+
+        assertThat(service.payoutAccount(workerId)).contains(new WorkerPayoutAccount(workerId, HOLDER, BANK,
+                ACCOUNT_NUMBER, IFSC, false, null));
+    }
+
+    @Test
+    void payoutAccount_empty_whenNoBankRowOnFile() {
+        UUID workerId = UUID.randomUUID();
+        when(bankDetails.findByWorkerId(workerId)).thenReturn(Optional.empty());
+
+        assertThat(service.payoutAccount(workerId)).isEmpty();
+    }
+
+    @Test
+    void payoutAccount_passesTheVerifiedFlagAndTimeThrough() {
+        UUID workerId = UUID.randomUUID();
+        Instant verifiedAt = Instant.parse("2026-12-01T05:30:00Z");
+        WorkerBankDetail detail = bankRow(workerId);
+        detail.markVerified(verifiedAt);
+        when(bankDetails.findByWorkerId(workerId)).thenReturn(Optional.of(detail));
+
+        WorkerPayoutAccount account = service.payoutAccount(workerId).orElseThrow();
+
+        assertThat(account.verified()).isTrue();
+        assertThat(account.verifiedAt()).isEqualTo(verifiedAt);
+    }
+
+    @Test
+    void payoutAccount_notVerified_onceTheDetailsChangedAfterTheCheck() {
+        UUID workerId = UUID.randomUUID();
+        WorkerBankDetail detail = bankRow(workerId);
+        detail.markVerified(Instant.parse("2026-12-01T05:30:00Z"));
+        detail.update(HOLDER, BANK, "39999999999", IFSC);
+        when(bankDetails.findByWorkerId(workerId)).thenReturn(Optional.of(detail));
+
+        WorkerPayoutAccount account = service.payoutAccount(workerId).orElseThrow();
+
+        assertThat(account.verified()).isFalse();
+        assertThat(account.verifiedAt()).isNull();
+        assertThat(account.accountNumber()).isEqualTo("39999999999");
+    }
+
+    /**
+     * The worker repository is the one whose {@code @SQLRestriction} hides a soft-deleted worker. The payout read
+     * never asks it, so a soft-deleted worker's bank row is found like anyone's (earned pay is never withheld).
+     */
+    @Test
+    void payoutAccount_neverReadsTheWorker_soASoftDeletedWorkersRowIsStillFound() {
+        UUID workerId = UUID.randomUUID();
+        when(bankDetails.findByWorkerId(workerId)).thenReturn(Optional.of(bankRow(workerId)));
+
+        assertThat(service.payoutAccount(workerId)).isPresent();
+        verifyNoInteractions(workers);
+    }
+
+    @Test
+    void payoutAccount_empty_forANullId_withoutAQuery() {
+        assertThat(service.payoutAccount(null)).isEmpty();
+        verifyNoInteractions(bankDetails, workers);
+    }
+
+    @Test
+    void payoutAccount_toStringMasksTheDetails_asTheBankScreenDoes() {
+        UUID workerId = UUID.randomUUID();
+        WorkerPayoutAccount account = new WorkerPayoutAccount(workerId, HOLDER, BANK, ACCOUNT_NUMBER, IFSC, true,
+                Instant.parse("2026-12-01T05:30:00Z"));
+
+        String text = account.toString();
+
+        assertThat(text).doesNotContain(ACCOUNT_NUMBER).doesNotContain(HOLDER).doesNotContain(IFSC);
+        assertThat(text).contains("accountNumber=*******7890", "accountHolderName=********umar", "bankName=***",
+                "ifscCode=SB*******34", "workerId=" + workerId, "verified=true");
+    }
+
+    @Test
+    void payoutAccount_toStringKeepsMissingDetailsEmpty() {
+        WorkerPayoutAccount account = new WorkerPayoutAccount(UUID.randomUUID(), null, null, null, null, false, null);
+
+        assertThat(account.toString()).contains("accountNumber=null", "ifscCode=null", "verifiedAt=null");
+    }
+
+    /** A bank row as {@code WorkerBankDetailService.update} saves it: every field filled, not verified yet. */
+    private static WorkerBankDetail bankRow(UUID workerId) {
+        WorkerBankDetail detail = new WorkerBankDetail(workerId);
+        detail.update(HOLDER, BANK, ACCOUNT_NUMBER, IFSC);
+        return detail;
     }
 
     private boolean isActiveFor(WorkerStatus status) {

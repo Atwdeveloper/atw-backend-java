@@ -700,7 +700,8 @@ handled during a deploy is retried up to about 75 minutes later (the 1-hour limi
 
 Two things release Salary pay without an admin (plan `docs/payroll-redesign-plan.md` §18 AR-8 and
 AR-10). Daily, Hourly and Piece rate pay needs neither: it is Released the moment it is credited.
-"Released" means officially credited; no money moves until the wallet exists.
+"Released" means officially credited; since wallet v1 (`docs/wallet-api.md`) it is what the worker can
+withdraw, and money moves only when a withdrawal is paid.
 
 - **The nightly job's fourth step, "Salary release".** It reads Billing day (the value in force
   today). Once today is billing day or later, last month is due; before that, the month before it.
@@ -940,7 +941,7 @@ day credits is held (an undecided unpaid trial; it is released or forfeited with
 `PENDING`, or `RELEASED` at once (`EXIT`) when the worker's exit already covers its date. A negative
 `RELEASED` one counts as "to recover" on the pay slip only when some of its month's Salary day pay was
 released before it (a leaver's adjustment posted after the exit, or a difference posted after its
-month's release); no money moves until the wallet exists.
+month's release); since wallet v1 it lowers what the worker can withdraw (`docs/wallet-api.md`).
 
 **When a check refuses,** nothing is saved. Two refusals exist, and both should never happen in
 practice:

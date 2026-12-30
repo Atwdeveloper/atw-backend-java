@@ -1,0 +1,2528 @@
+{
+  "info": {
+    "name": "ATW Backend — Wallet",
+    "description": "# ATW Backend — Wallet\n\nThe worker wallet, **version 1** (`/api/v1/admin/wallet`): a worker's Earnings (the pay payroll has credited them), withdrawals that an admin asks for **on the worker's behalf** and that finance pays **by hand** in the bank portal (recording the bank's UTR), the wallet settings, and (slice 3) the workers whose balance is below zero. Migrations `V99` (slices 1 and 2) and `V100` (slice 3). Contract: `docs/wallet-api.md`; screens: `docs/wallet-ui-guide.md`.\n\n**Admin-proxied only:** there is no worker login yet. Every endpoint needs `Authorization: Bearer {{accessToken}}` and its own permission: `wallet.view` (the reads), `wallet.withdraw` (quote, request, cancel), `wallet.payout` (take to bank, paid, failed, returned, reject). The three codes are granted to no role: a Super Admin passes every check and grants them in Roles. Changing a setting is **Super Admin only**. The full bank account number needs the existing `workers.view_bank_details`; otherwise it is masked.\n\n> ## The money model in one paragraph\n>\n> The wallet keeps **no copy of pay**. Released, Pending and Trial pay (HELD) are read live from payroll every time; each payroll month is rounded like the pay slip, so Released = the sum of the worker's pay slips' `totalReleasedNet`. Forfeited pay never counts. **Available = Released − withdrawals on their way (REQUESTED, PROCESSING) − withdrawals paid (PAID).** It can be below zero (`belowZero: true`): then every new withdrawal is refused (`INSUFFICIENT_BALANCE`). A FAILED, RETURNED, REJECTED or CANCELLED withdrawal gives its whole amount back. The charge (after the month's free withdrawals) is taken **out of** the amount: the bank sends amount − charge.\n\n**Statuses:** `REQUESTED -> PROCESSING -> PAID (-> RETURNED)`; `REQUESTED -> REJECTED` or `CANCELLED`; `PROCESSING -> FAILED`. A worker has at most one open (REQUESTED or PROCESSING) withdrawal.\n\n**Two-person rule:** the admin who requested a withdrawal can never take it to the bank, mark it paid, failed or returned, or reject it — a Super Admin neither (422 `SAME_ADMIN_NOT_ALLOWED`). The requester **may** cancel it. So the finance steps in this collection must run as a **second admin**: log in again (ATW-Auth-Account) as that admin before them.\n\nEvery JSON endpoint returns the same envelope: `{ \"success\": true, \"data\": ... }` or `{ \"success\": false, \"error\": { \"code\", \"message\", \"fieldErrors\"?, \"timestamp\", \"traceId\" } }`. Null fields are left out. Amounts are rupees with 2 decimals (an Earnings line's `netAmount` has 6). Times are UTC instants; show them in India time. \"This month\" for free withdrawals is the India calendar month.\n\n## Running this collection\n\nSelect the **ATW Backend - Local** (or **Azure Dev**) environment first. Azure dev serves the wallet since 30 Dec 2026.\n\n1. Run **Login** / **Verify OTP** from **ATW-Auth-Account.postman_collection.json** to get `{{accessToken}}`.\n2. Set `{{workerId}}` to a worker with released pay and a saved, verified bank account (ATW-Worker collection). A worker with no pay yet still answers the reads; the request is refused with `INSUFFICIENT_BALANCE`.\n3. **Worker Wallet -> Get a worker's wallet** shows the figures (and saves an open withdrawal's id and version, if there is one).\n4. **Withdrawals -> Preview a withdrawal (quote)**, then **Request a withdrawal**: it saves `{{withdrawalId}}` and `{{withdrawalVersion}}`.\n5. Log in as a **second admin** holding `wallet.payout`, then run **Take a withdrawal to the bank** -> **Mark a withdrawal paid** (change the UTR to a new one each run) -> optionally **Mark a paid withdrawal returned**. Each action saves the new `{{withdrawalVersion}}`. **Reject** and **Cancel** work only on a `REQUESTED` one, and **Mark failed** only on a `PROCESSING` one: request another withdrawal to try them.\n6. **Settings** needs a Super Admin for **Schedule** and **Cancel**; pick a future `effectiveFrom`.\n\n## Error codes that can appear on (almost) any endpoint\n\n| Code | HTTP | Meaning |\n|---|---|---|\n| `VALIDATION_ERROR` | 400 | A bad body field (`fieldErrors`), a bad path or query value, a sort field that isn't allowed, a page too far in |\n| `MALFORMED_REQUEST` | 400 | The body is missing or isn't valid JSON |\n| `UNAUTHENTICATED` | 401 | No or expired bearer token |\n| `SESSION_REVOKED` | 401 | The session was revoked: log in again |\n| `ACCESS_DENIED` | 403 | The permission is missing (or not a Super Admin on a settings change) |\n| `MUST_CHANGE_PASSWORD` | 403 | A forced password change is pending |\n| `RESOURCE_NOT_FOUND` | 404 | \"Worker not found\", \"Withdrawal not found\", \"Wallet setting change not found\" |\n\nThe wallet's own codes (`WITHDRAWAL_ALREADY_OPEN`, `BELOW_MINIMUM_WITHDRAWAL`, `INSUFFICIENT_BALANCE`, `BANK_NOT_VERIFIED`, `AMOUNT_NOT_ENOUGH_FOR_CHARGE`, `SAME_ADMIN_NOT_ALLOWED`, `DUPLICATE_UTR`, `WALLET_SETTING_NOT_CONFIGURED`, `CONFLICT` for a stale `version`) are in each request's description and in `docs/wallet-api.md` §10. Slice 3 also adds `CORRECTION_MAKES_BALANCE_NEGATIVE` (422) on the attendance correction approve and self-approving submit (ATW-Attendance collection; `docs/attendance-api.md` §4.8).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    }
+  ],
+  "item": [
+    {
+      "name": "Worker Wallet",
+      "description": "A worker's wallet (`/api/v1/admin/wallet/workers/{workerId}`): the figures, the Earnings, the worker's withdrawals, and (slice 3) the list of workers below zero. Read-only. Permission `wallet.view`.",
+      "item": [
+        {
+          "name": "Get a worker's wallet",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.openWithdrawal) {",
+                  "  pm.environment.set('withdrawalId', d.openWithdrawal.id);",
+                  "  pm.environment.set('withdrawalVersion', String(d.openWithdrawal.version));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "workers",
+                "{{workerId}}"
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nThe worker's figures now, in rupees with 2 decimals: `available` (= `released` - `onTheWay` - `withdrawn`, what can be withdrawn), `released`, `pending` (Salary pay waiting for its release), `trialPay` (unpaid trial pay), `onTheWay` (withdrawals REQUESTED or PROCESSING) and `withdrawn` (PAID, charges included). The wallet keeps no copy of pay: every figure is read fresh from payroll. `belowZero` is true when `available` < 0: then no withdrawal can be asked for. Also `openWithdrawal` (left out when there is none; its `version` is saved here), `thisMonth` (this India month's free withdrawals and the settings in force today) and `bankAccount` (whether the worker can be paid; last 4 characters only).\n\nSlice 3: opening it also adds the worker to, or removes them from, the workers-below-zero list (`WALLET_CHECK`). Safe to call again.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `workerId` not a UUID | `VALIDATION_ERROR` | 400 |\n| An id that was never a worker (\"Worker not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| A wallet setting has no value today (broken data) | `WALLET_SETTING_NOT_CONFIGURED` | 500 |\n\nContract: `docs/wallet-api.md` §4.1."
+          },
+          "response": [
+            {
+              "name": "200 - OK (one withdrawal open)",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"available\": 2350.5,\n    \"released\": 5350.5,\n    \"pending\": 1200.0,\n    \"trialPay\": 0.0,\n    \"onTheWay\": 1000.0,\n    \"withdrawn\": 2000.0,\n    \"belowZero\": false,\n    \"openWithdrawal\": {\n      \"id\": \"7a1c5e3d-0b2f-4d4e-8e6f-9c0d1e2f3a4b\",\n      \"referenceNumber\": \"WDR0000012\",\n      \"status\": \"REQUESTED\",\n      \"amount\": 1000.0,\n      \"requestedAt\": \"2026-12-29T10:00:00Z\",\n      \"version\": 0\n    },\n    \"thisMonth\": {\n      \"freePerMonth\": 4,\n      \"countedThisMonth\": 1,\n      \"freeLeft\": 3,\n      \"extraCharge\": 10.0,\n      \"minimumAmount\": 100.0\n    },\n    \"bankAccount\": {\n      \"hasBankAccount\": true,\n      \"verified\": true,\n      \"accountLast4\": \"7890\"\n    },\n    \"asOf\": \"2026-12-30T06:00:00Z\"\n  }\n}"
+            },
+            {
+              "name": "404 - an id that was never a worker",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Worker not found\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List a worker's earnings",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/earnings?page=0&size=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "workers",
+                "{{workerId}}",
+                "earnings"
+              ],
+              "query": [
+                {
+                  "key": "payrollMonth",
+                  "value": "2026-12",
+                  "description": "Only the credits paid in this month, yyyy-MM. Leave it out for every month.",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "RELEASED",
+                  "description": "Any of HELD, PENDING, RELEASED (repeat the parameter for several). Leave it out for all three.",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "From 0."
+                },
+                {
+                  "key": "size",
+                  "value": "100",
+                  "description": "Default 100, at most 500."
+                }
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nThe worker's payroll credits: HELD (trial pay waiting for the trial's outcome), PENDING (Salary pay waiting for its release) and RELEASED (withdrawable). Forfeited trial pay is never shown. Newest first in a **fixed** order: **never send `sort`** (400 \"Earnings are always shown newest first, so they can't be sorted.\"). Default page size 100. `netAmount` has 6 decimals, either sign; a single credit is never rounded, so a month's lines need not add up to its rounded figure in the wallet. `releasedAt` and `releaseKind` (AT_ONCE, MONTH_RELEASE, EXIT) are there only on RELEASED.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| A `sort` parameter | `VALIDATION_ERROR` | 400 |\n| A `status` other than HELD, PENDING, RELEASED (\"Unknown earnings status 'X'. Use HELD, PENDING or RELEASED.\") | `VALIDATION_ERROR` | 400 |\n| A malformed `payrollMonth` | `VALIDATION_ERROR` | 400 |\n| Page too far in | `VALIDATION_ERROR` | 400 |\n| \"Worker not found\" | `RESOURCE_NOT_FOUND` | 404 |\n\nContract: `docs/wallet-api.md` §4.2."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/earnings?page=0&size=100",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "earnings"
+                  ],
+                  "query": [
+                    {
+                      "key": "payrollMonth",
+                      "value": "2026-12",
+                      "description": "Only the credits paid in this month, yyyy-MM. Leave it out for every month.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "status",
+                      "value": "RELEASED",
+                      "description": "Any of HELD, PENDING, RELEASED (repeat the parameter for several). Leave it out for all three.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"creditId\": \"c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f\",\n        \"creditDate\": \"2026-12-05\",\n        \"payrollMonth\": \"2026-12\",\n        \"companyId\": \"2e3f4a5b-6c7d-4e8f-9a0b-b2c3d4e5f6a7\",\n        \"companyName\": \"Sunrise Logistics\",\n        \"creditType\": \"DAY\",\n        \"status\": \"RELEASED\",\n        \"netAmount\": 612.903226,\n        \"releasedAt\": \"2026-12-05T13:02:11Z\",\n        \"releaseKind\": \"AT_ONCE\",\n        \"trial\": false\n      },\n      {\n        \"creditId\": \"d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60\",\n        \"creditDate\": \"2026-12-04\",\n        \"payrollMonth\": \"2026-12\",\n        \"companyId\": \"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\",\n        \"companyName\": \"Green Valley Foods\",\n        \"creditType\": \"SALARY_DAY\",\n        \"status\": \"PENDING\",\n        \"netAmount\": 645.16129,\n        \"trial\": false\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 2,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            },
+            {
+              "name": "400 - a sort was sent",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/earnings?page=0&size=100",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "earnings"
+                  ],
+                  "query": [
+                    {
+                      "key": "payrollMonth",
+                      "value": "2026-12",
+                      "description": "Only the credits paid in this month, yyyy-MM. Leave it out for every month.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "status",
+                      "value": "RELEASED",
+                      "description": "Any of HELD, PENDING, RELEASED (repeat the parameter for several). Leave it out for all three.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    }
+                  ]
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"Earnings are always shown newest first, so they can't be sorted.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List a worker's withdrawals",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals?page=0&size=100&sort=requestedAt,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "workers",
+                "{{workerId}}",
+                "withdrawals"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "REQUESTED",
+                  "description": "Any of REQUESTED, PROCESSING, PAID, FAILED, RETURNED, REJECTED, CANCELLED. Leave it out for all.",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "From 0."
+                },
+                {
+                  "key": "size",
+                  "value": "100",
+                  "description": "Default 100, at most 500."
+                },
+                {
+                  "key": "sort",
+                  "value": "requestedAt,desc",
+                  "description": "requestedAt (default, newest first) or amount."
+                }
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nEvery withdrawal of the worker (a deleted worker's included), newest first by default. Each row shows the amount, the charge inside it, what the bank sends, the status and only the last 4 characters of the account number. Allowed `sort` values: `requestedAt`, `amount` (another is 400).\n\n**Errors:** 400 `VALIDATION_ERROR` (bad `status`, sort or page); 404 `RESOURCE_NOT_FOUND` \"Worker not found\".\n\nContract: `docs/wallet-api.md` §4.3."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals?page=0&size=100&sort=requestedAt,desc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "REQUESTED",
+                      "description": "Any of REQUESTED, PROCESSING, PAID, FAILED, RETURNED, REJECTED, CANCELLED. Leave it out for all.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    },
+                    {
+                      "key": "sort",
+                      "value": "requestedAt,desc",
+                      "description": "requestedAt (default, newest first) or amount."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n        \"referenceNumber\": \"WDR0000013\",\n        \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n        \"workerName\": \"Ramesh Kumar\",\n        \"workerCode\": \"WRK0000042\",\n        \"amount\": 1500.0,\n        \"chargeAmount\": 10.0,\n        \"bankAmount\": 1490.0,\n        \"status\": \"REQUESTED\",\n        \"requestedAt\": \"2026-12-30T05:10:00Z\",\n        \"requestedBy\": {\n          \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n          \"name\": \"Priya Sharma\",\n          \"userType\": \"ADMIN\"\n        },\n        \"bankAccountLast4\": \"7890\",\n        \"version\": 0\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List workers below zero",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/negative-balances?page=0&size=100&sort=firstSeenAt,asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "negative-balances"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "From 0."
+                },
+                {
+                  "key": "size",
+                  "value": "100",
+                  "description": "Default 100, at most 500."
+                },
+                {
+                  "key": "sort",
+                  "value": "firstSeenAt,asc",
+                  "description": "firstSeenAt (default, ascending) or updatedAt."
+                }
+              ]
+            },
+            "description": "**Permission:** `wallet.view`. **New in wallet slice 3** (`V100`).\n\nThe workers whose Available is below zero. **Every read first checks again** the balance of every listed worker: a worker back at 0 or more drops off the list by itself, and the amounts shown are current. `lastSource` says what last took the worker below zero, or found them there: a payroll credit type such as `CORRECTION`, `MONTH_END_ADJUSTMENT` or `ROUNDING` (an automatic posting), `MONTH_RELEASE` (a month's release), `EXIT_RELEASE` (pay released at the worker's exit) or `WALLET_CHECK` (found when the worker's wallet was opened). Sort: `firstSeenAt` (default, ascending) or `updatedAt`; any other sort field is 400 `VALIDATION_ERROR`.\n\nContract: `docs/wallet-api.md` §4.10 and §9."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/negative-balances?page=0&size=100&sort=firstSeenAt,asc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "negative-balances"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    },
+                    {
+                      "key": "sort",
+                      "value": "firstSeenAt,asc",
+                      "description": "firstSeenAt (default, ascending) or updatedAt."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n        \"workerCode\": \"WRK0000042\",\n        \"workerName\": \"Ramesh Kumar\",\n        \"available\": -149.5,\n        \"firstSeenAt\": \"2026-12-30T07:15:00Z\",\n        \"lastSource\": \"CORRECTION\",\n        \"updatedAt\": \"2026-12-30T07:15:00Z\"\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Withdrawals",
+      "description": "Asking for a withdrawal (`wallet.withdraw`: quote, request, cancel) and the finance steps (`wallet.payout`: take to bank, paid, failed, returned, reject), plus the finance queue and one withdrawal (`wallet.view`). Every action sends the withdrawal's `version` (`{{withdrawalVersion}}`) and answers the withdrawal as it now stands. The finance steps must run as a different admin from the one who asked for it (two-person rule).",
+      "item": [
+        {
+          "name": "Preview a withdrawal (quote)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals/quote",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "workers",
+                "{{workerId}}",
+                "withdrawals",
+                "quote"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 1500.0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.withdraw`.\n\nWhat a withdrawal of `amount` would cost now, to show before the admin confirms it: the charge (0.00 while free withdrawals are left this India month), what the bank would send (`bankAmount` = `amount` - `chargeAmount`), Available before and after, which withdrawal of the month it would be and the free withdrawals left. **Saves nothing** and takes no lock, so the request right after it can still differ. Same checks, same order, as the request.\n\n**Errors** (checked in this order, the first failure wins)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `amount` missing, below 0.01, more than 2 decimals or 12 digits (`fieldErrors` on `amount`) | `VALIDATION_ERROR` | 400 |\n| An id that was never a worker (\"Worker not found\"; a deleted worker can still withdraw) | `RESOURCE_NOT_FOUND` | 404 |\n| A withdrawal is already REQUESTED or PROCESSING (named) | `WITHDRAWAL_ALREADY_OPEN` | 409 |\n| A wallet setting has no value today | `WALLET_SETTING_NOT_CONFIGURED` | 500 |\n| Below the Minimum withdrawal | `BELOW_MINIMUM_WITHDRAWAL` | 422 |\n| More than Available (or Available is 0 or below) | `INSUFFICIENT_BALANCE` | 422 |\n| The bank account isn't saved, verified, or has no account number, IFSC or holder's name | `BANK_NOT_VERIFIED` | 422 |\n| The charge leaves nothing to send | `AMOUNT_NOT_ENOUGH_FOR_CHARGE` | 422 |\n\nContract: `docs/wallet-api.md` §4.4."
+          },
+          "response": [
+            {
+              "name": "200 - OK (5th withdrawal of the month: the charge applies)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals/quote",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals",
+                    "quote"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"available\": 2350.5,\n    \"availableAfter\": 850.5,\n    \"monthSequence\": 5,\n    \"freePerMonth\": 4,\n    \"freeLeft\": 0,\n    \"chargeApplies\": true,\n    \"minimumAmount\": 100.0\n  }\n}"
+            },
+            {
+              "name": "422 - more than Available",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals/quote",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals",
+                    "quote"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INSUFFICIENT_BALANCE\",\n    \"message\": \"Only ₹2,350.50 is available to withdraw. Enter ₹2,350.50 or less.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            },
+            {
+              "name": "409 - a withdrawal is already open",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals/quote",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals",
+                    "quote"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"WITHDRAWAL_ALREADY_OPEN\",\n    \"message\": \"This worker already has an open withdrawal, WDR0000012. A new one can be requested once that one is paid or closed.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Request a withdrawal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "workers",
+                "{{workerId}}",
+                "withdrawals"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 1500.0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.withdraw`.\n\nAsks for a withdrawal of `amount` on the worker's behalf (`REQUESTED`, `version` 0). The signed-in admin is `requestedBy` and, by the two-person rule, can't take it further (but may cancel it). The amount, the charge, what the bank sends, the month's place and free count, and a copy of the bank account are frozen on it. Two requests for one worker at the same moment run one after the other: the second gets 409. No SMS or email is sent.\n\n**Errors** (checked in this order, the first failure wins)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| `amount` missing, below 0.01, more than 2 decimals or 12 digits (`fieldErrors` on `amount`) | `VALIDATION_ERROR` | 400 |\n| An id that was never a worker (\"Worker not found\"; a deleted worker can still withdraw) | `RESOURCE_NOT_FOUND` | 404 |\n| A withdrawal is already REQUESTED or PROCESSING (named) | `WITHDRAWAL_ALREADY_OPEN` | 409 |\n| A wallet setting has no value today | `WALLET_SETTING_NOT_CONFIGURED` | 500 |\n| Below the Minimum withdrawal | `BELOW_MINIMUM_WITHDRAWAL` | 422 |\n| More than Available (or Available is 0 or below) | `INSUFFICIENT_BALANCE` | 422 |\n| The bank account isn't saved, verified, or has no account number, IFSC or holder's name | `BANK_NOT_VERIFIED` | 422 |\n| The charge leaves nothing to send | `AMOUNT_NOT_ENOUGH_FOR_CHARGE` | 422 |\n\nThis request's Tests script saves `{{withdrawalId}}` and `{{withdrawalVersion}}`: every request of the finance steps below uses them.\n\nContract: `docs/wallet-api.md` §4.5."
+          },
+          "response": [
+            {
+              "name": "200 - OK (REQUESTED)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"REQUESTED\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"version\": 0,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    }\n  }\n}"
+            },
+            {
+              "name": "422 - below the minimum",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BELOW_MINIMUM_WITHDRAWAL\",\n    \"message\": \"The minimum withdrawal is ₹100.00. Enter ₹100.00 or more.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            },
+            {
+              "name": "422 - bank account not verified",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/workers/{{workerId}}/withdrawals",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "workers",
+                    "{{workerId}}",
+                    "withdrawals"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 1500.0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BANK_NOT_VERIFIED\",\n    \"message\": \"This worker can't be paid yet: the bank account is not verified yet. Save and verify the worker's bank account first.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List withdrawals (the finance queue)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals?status=REQUESTED&status=PROCESSING&page=0&size=100&sort=requestedAt,asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "REQUESTED",
+                  "description": "One or more of REQUESTED, PROCESSING, PAID, FAILED, RETURNED, REJECTED, CANCELLED (repeat the parameter). Leave it out for all."
+                },
+                {
+                  "key": "status",
+                  "value": "PROCESSING",
+                  "description": "A second status."
+                },
+                {
+                  "key": "workerId",
+                  "value": "{{workerId}}",
+                  "description": "Only this worker's withdrawals.",
+                  "disabled": true
+                },
+                {
+                  "key": "requestedFrom",
+                  "value": "2026-12-01",
+                  "description": "Asked for on or after this India date, yyyy-MM-dd.",
+                  "disabled": true
+                },
+                {
+                  "key": "requestedTo",
+                  "value": "2026-12-31",
+                  "description": "Asked for on or before this India date, yyyy-MM-dd.",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "From 0."
+                },
+                {
+                  "key": "size",
+                  "value": "100",
+                  "description": "Default 100, at most 500."
+                },
+                {
+                  "key": "sort",
+                  "value": "requestedAt,asc",
+                  "description": "requestedAt (default, oldest first) or amount."
+                }
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nEvery worker's withdrawals, **oldest first** by default, so the queue is worked in order. Filters: `status` (one or more), `workerId`, and the India dates asked for, `requestedFrom` and `requestedTo` (both included, each from 2000-01-01 to 9999-12-31; another date, or `requestedFrom` after `requestedTo`, is a 400). Allowed `sort` values: `requestedAt`, `amount`. Each row shows only the last 4 characters of the account number: open one (**Get a withdrawal**) for the bank details.\n\nContract: `docs/wallet-api.md` §4.6."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals?status=REQUESTED&status=PROCESSING&page=0&size=100&sort=requestedAt,asc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "REQUESTED",
+                      "description": "One or more of REQUESTED, PROCESSING, PAID, FAILED, RETURNED, REJECTED, CANCELLED (repeat the parameter). Leave it out for all."
+                    },
+                    {
+                      "key": "status",
+                      "value": "PROCESSING",
+                      "description": "A second status."
+                    },
+                    {
+                      "key": "workerId",
+                      "value": "{{workerId}}",
+                      "description": "Only this worker's withdrawals.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "requestedFrom",
+                      "value": "2026-12-01",
+                      "description": "Asked for on or after this India date, yyyy-MM-dd.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "requestedTo",
+                      "value": "2026-12-31",
+                      "description": "Asked for on or before this India date, yyyy-MM-dd.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    },
+                    {
+                      "key": "sort",
+                      "value": "requestedAt,asc",
+                      "description": "requestedAt (default, oldest first) or amount."
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"content\": [\n      {\n        \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n        \"referenceNumber\": \"WDR0000013\",\n        \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n        \"workerName\": \"Ramesh Kumar\",\n        \"workerCode\": \"WRK0000042\",\n        \"amount\": 1500.0,\n        \"chargeAmount\": 10.0,\n        \"bankAmount\": 1490.0,\n        \"status\": \"REQUESTED\",\n        \"requestedAt\": \"2026-12-30T05:10:00Z\",\n        \"requestedBy\": {\n          \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n          \"name\": \"Priya Sharma\",\n          \"userType\": \"ADMIN\"\n        },\n        \"bankAccountLast4\": \"7890\",\n        \"version\": 0\n      }\n    ],\n    \"page\": 0,\n    \"size\": 100,\n    \"totalElements\": 1,\n    \"totalPages\": 1,\n    \"first\": true,\n    \"last\": true\n  }\n}"
+            },
+            {
+              "name": "400 - date out of range",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals?status=REQUESTED&status=PROCESSING&page=0&size=100&sort=requestedAt,asc",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "REQUESTED",
+                      "description": "One or more of REQUESTED, PROCESSING, PAID, FAILED, RETURNED, REJECTED, CANCELLED (repeat the parameter). Leave it out for all."
+                    },
+                    {
+                      "key": "status",
+                      "value": "PROCESSING",
+                      "description": "A second status."
+                    },
+                    {
+                      "key": "workerId",
+                      "value": "{{workerId}}",
+                      "description": "Only this worker's withdrawals.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "requestedFrom",
+                      "value": "2026-12-01",
+                      "description": "Asked for on or after this India date, yyyy-MM-dd.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "requestedTo",
+                      "value": "2026-12-31",
+                      "description": "Asked for on or before this India date, yyyy-MM-dd.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "0",
+                      "description": "From 0."
+                    },
+                    {
+                      "key": "size",
+                      "value": "100",
+                      "description": "Default 100, at most 500."
+                    },
+                    {
+                      "key": "sort",
+                      "value": "requestedAt,asc",
+                      "description": "requestedAt (default, oldest first) or amount."
+                    }
+                  ]
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"VALIDATION_ERROR\",\n    \"message\": \"requestedFrom must be between 2000-01-01 and 9999-12-31.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get a withdrawal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}"
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nThe withdrawal in full: the money (pay exactly `bankAmount`), the bank account it is paid to (the copy taken when it was asked for), and who did each step, when and why. The bank details are in full only with `workers.view_bank_details` (`bank.unmasked: true`); otherwise the holder name, bank name and account number show only their last 4 characters, and the IFSC only its first 2 and last 2. Fields that don't apply yet (`utr`, `paidAt`, `processingBy`, `closedAt`, ...) are left out.\n\n**Errors:** 404 `RESOURCE_NOT_FOUND` \"Withdrawal not found\".\n\nSaves `{{withdrawalVersion}}` for the next action.\n\nContract: `docs/wallet-api.md` §4.7."
+          },
+          "response": [
+            {
+              "name": "200 - OK (PAID, bank masked)",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"PAID\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"utr\": \"SBIN426512345678\",\n    \"paidAt\": \"2026-12-30T09:40:00Z\",\n    \"version\": 2,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"processingBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"processingAt\": \"2026-12-30T08:15:00Z\",\n    \"paidBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    }\n  }\n}"
+            },
+            {
+              "name": "404 - unknown id",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"RESOURCE_NOT_FOUND\",\n    \"message\": \"Withdrawal not found\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Take a withdrawal to the bank",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/processing",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "processing"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.payout`.\n\n`REQUESTED` -> `PROCESSING`: finance has started paying it in the bank portal. From now on it **can't be cancelled**.\n\n**Two-person rule:** the admin who asked for the withdrawal is refused (422 `SAME_ADMIN_NOT_ALLOWED`), a Super Admin too. Run this as a **different** admin: log in again in ATW-Auth-Account as that admin first.\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `REQUESTED` (\"Only a requested withdrawal can be taken to the bank. This one is Processing.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| The admin who asked for it | `SAME_ADMIN_NOT_ALLOWED` | 422 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (PROCESSING)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/processing",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "processing"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"PROCESSING\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"version\": 1,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"processingBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"processingAt\": \"2026-12-30T08:15:00Z\"\n  }\n}"
+            },
+            {
+              "name": "422 - the admin who asked for it",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/processing",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "processing"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"SAME_ADMIN_NOT_ALLOWED\",\n    \"message\": \"The admin who requested this withdrawal can't also take this withdrawal to the bank. Another admin must do it.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            },
+            {
+              "name": "409 - stale version",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/processing",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "processing"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"This withdrawal was changed by someone else. Refresh and try again.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mark a withdrawal paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/paid",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "paid"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"utr\": \"SBIN426512345678\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.payout`.\n\n`PROCESSING` -> `PAID`, with the bank's reference for the payment (`utr`). Spaces are removed and letters made upper case; it must then be 6 to 30 letters or digits (422 on the field `utr`, never a 400) and not recorded on another withdrawal (409 `DUPLICATE_UTR`, naming it, with a `fieldErrors` entry on `utr`). The example UTR is made up: use a new one each run.\n\n**Two-person rule:** the admin who asked for the withdrawal is refused (422 `SAME_ADMIN_NOT_ALLOWED`), a Super Admin too. Run this as a **different** admin: log in again in ATW-Auth-Account as that admin first.\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| A bad UTR (\"Enter the bank's reference (UTR): 6 to 30 letters or digits.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `PROCESSING` | `BUSINESS_RULE_VIOLATION` | 422 |\n| The admin who asked for it | `SAME_ADMIN_NOT_ALLOWED` | 422 |\n| The UTR is on another withdrawal | `DUPLICATE_UTR` | 409 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (PAID)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/paid",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "paid"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"utr\": \"SBIN426512345678\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"PAID\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"utr\": \"SBIN426512345678\",\n    \"paidAt\": \"2026-12-30T09:40:00Z\",\n    \"version\": 2,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"processingBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"processingAt\": \"2026-12-30T08:15:00Z\",\n    \"paidBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    }\n  }\n}"
+            },
+            {
+              "name": "409 - UTR already recorded",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/paid",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "paid"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"utr\": \"SBIN426512345678\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"DUPLICATE_UTR\",\n    \"message\": \"This UTR is already recorded on withdrawal WDR0000007.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"utr\",\n        \"message\": \"This UTR is already recorded on withdrawal WDR0000007.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mark a withdrawal failed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/failed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "failed"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The bank says the account is closed\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.payout`.\n\n`PROCESSING` -> `FAILED`: the bank could not pay it. The whole amount, charge included, goes back to Available. `reason` is required.\n\n**Two-person rule:** the admin who asked for the withdrawal is refused (422 `SAME_ADMIN_NOT_ALLOWED`), a Super Admin too. Run this as a **different** admin: log in again in ATW-Auth-Account as that admin first.\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| No reason, or over 500 characters once trimmed (\"Give a reason.\" / \"A reason can have at most 500 characters.\"; `fieldErrors` on `reason`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `PROCESSING` | `BUSINESS_RULE_VIOLATION` | 422 |\n| The admin who asked for it | `SAME_ADMIN_NOT_ALLOWED` | 422 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (FAILED)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/failed",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "failed"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The bank says the account is closed\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"FAILED\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"closedAt\": \"2026-12-30T09:40:00Z\",\n    \"version\": 2,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"processingBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"processingAt\": \"2026-12-30T08:15:00Z\",\n    \"closedBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"closeReason\": \"The bank says the account is closed\"\n  }\n}"
+            },
+            {
+              "name": "422 - no reason",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/failed",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "failed"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The bank says the account is closed\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Give a reason.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"reason\",\n        \"message\": \"Give a reason.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mark a paid withdrawal returned",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/returned",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "returned"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The bank sent the money back\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.payout`.\n\n`PAID` -> `RETURNED`: the bank sent the money back. The whole amount, charge included, goes back to Available; the UTR stays on the withdrawal. `reason` is required.\n\n**Two-person rule:** the admin who asked for the withdrawal is refused (422 `SAME_ADMIN_NOT_ALLOWED`), a Super Admin too. Run this as a **different** admin: log in again in ATW-Auth-Account as that admin first.\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| No reason, or over 500 characters once trimmed (\"Give a reason.\" / \"A reason can have at most 500 characters.\"; `fieldErrors` on `reason`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `PAID` (\"Only a paid withdrawal can be marked returned. This one is Processing.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| The admin who asked for it | `SAME_ADMIN_NOT_ALLOWED` | 422 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (RETURNED)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/returned",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "returned"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The bank sent the money back\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"RETURNED\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"utr\": \"SBIN426512345678\",\n    \"paidAt\": \"2026-12-30T09:40:00Z\",\n    \"closedAt\": \"2026-12-31T06:00:00Z\",\n    \"version\": 3,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"processingBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"processingAt\": \"2026-12-30T08:15:00Z\",\n    \"paidBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"closedBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"closeReason\": \"The bank sent the money back\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Reject a withdrawal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "reject"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The worker asked to stop it\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.payout`.\n\n`REQUESTED` -> `REJECTED`: finance refuses it before taking it to the bank. The whole amount goes back to Available. `reason` is required.\n\n**Two-person rule:** the admin who asked for the withdrawal is refused (422 `SAME_ADMIN_NOT_ALLOWED`), a Super Admin too. Run this as a **different** admin: log in again in ATW-Auth-Account as that admin first.\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| No reason, or over 500 characters once trimmed (\"Give a reason.\" / \"A reason can have at most 500 characters.\"; `fieldErrors` on `reason`) | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `REQUESTED` (\"Only a requested withdrawal can be rejected. This one is Processing.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| The admin who asked for it | `SAME_ADMIN_NOT_ALLOWED` | 422 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (REJECTED)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/reject",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "reject"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"The worker asked to stop it\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"REJECTED\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"closedAt\": \"2026-12-30T08:15:00Z\",\n    \"version\": 1,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"closedBy\": {\n      \"id\": \"6e7f8091-ab2c-4d3e-9f40-5b6c7d8e9fa0\",\n      \"name\": \"Arjun Mehta\",\n      \"userType\": \"ADMIN\"\n    },\n    \"closeReason\": \"The worker asked to stop it\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cancel a withdrawal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.id) { pm.environment.set('withdrawalId', d.id); }",
+                  "if (d.version !== undefined) { pm.environment.set('withdrawalVersion', String(d.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "withdrawals",
+                "{{withdrawalId}}",
+                "cancel"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"Asked for by mistake\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** `wallet.withdraw`.\n\n`REQUESTED` -> `CANCELLED`: the request is withdrawn before finance takes it to the bank. Anyone allowed to ask for withdrawals may cancel one, **the admin who asked for it included** (the two-person rule doesn't apply). The whole amount goes back to Available. `reason` is optional (at most 500 characters once trimmed).\n\n`version` is `{{withdrawalVersion}}`, which **Request a withdrawal**, **Get a withdrawal** and every action save. A stale version answers **409 `CONFLICT`** \"This withdrawal was changed by someone else. Refresh and try again.\"\n\n**Errors** (checked in this order)\n\n| Condition | Code | HTTP |\n|---|---|---|\n| No `version` | `VALIDATION_ERROR` | 400 |\n| A reason over 500 characters once trimmed | `BUSINESS_RULE_VIOLATION` | 422 |\n| \"Withdrawal not found\" | `RESOURCE_NOT_FOUND` | 404 |\n| A stale `version` | `CONFLICT` | 409 |\n| Not `REQUESTED` (a withdrawal being processed can't be cancelled: \"Only a requested withdrawal can be cancelled. This one is Processing.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n\nContract: `docs/wallet-api.md` §4.8."
+          },
+          "response": [
+            {
+              "name": "200 - OK (CANCELLED)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "cancel"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"Asked for by mistake\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"id\": \"8b2d6f4e-1c3a-4e5b-9f7a-0d1e2f3a4b5c\",\n    \"referenceNumber\": \"WDR0000013\",\n    \"workerId\": \"3f6c1b2a-7d4e-4c8a-9b1f-2a3b4c5d6e7f\",\n    \"workerName\": \"Ramesh Kumar\",\n    \"workerCode\": \"WRK0000042\",\n    \"amount\": 1500.0,\n    \"chargeAmount\": 10.0,\n    \"bankAmount\": 1490.0,\n    \"status\": \"CANCELLED\",\n    \"requestedAt\": \"2026-12-30T05:10:00Z\",\n    \"requestedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"bankAccountLast4\": \"7890\",\n    \"closedAt\": \"2026-12-30T05:20:00Z\",\n    \"version\": 1,\n    \"monthSequence\": 5,\n    \"freeCountAtRequest\": 4,\n    \"requestedVia\": \"ADMIN\",\n    \"payoutMethod\": \"MANUAL\",\n    \"bank\": {\n      \"accountHolderName\": \"********umar\",\n      \"bankName\": \"***************ndia\",\n      \"accountNumber\": \"*******7890\",\n      \"ifscCode\": \"SB*******34\",\n      \"accountLast4\": \"7890\",\n      \"unmasked\": false\n    },\n    \"closedBy\": {\n      \"id\": \"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f\",\n      \"name\": \"Priya Sharma\",\n      \"userType\": \"ADMIN\"\n    },\n    \"closeReason\": \"Asked for by mistake\"\n  }\n}"
+            },
+            {
+              "name": "422 - already being processed",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/withdrawals/{{withdrawalId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "withdrawals",
+                    "{{withdrawalId}}",
+                    "cancel"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"version\": {{withdrawalVersion}},\n  \"reason\": \"Asked for by mistake\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"Only a requested withdrawal can be cancelled. This one is Processing.\",\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "description": "The wallet's three dated settings: Minimum withdrawal, Free withdrawals per month, Charge per extra withdrawal. Reads need `wallet.view`; scheduling and cancelling a change are Super Admin only. A change starts tomorrow or later (India time) and needs a reason.",
+      "item": [
+        {
+          "name": "List the wallet settings",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const rows = pm.response.json().data || [];",
+                  "const next = rows.find(r => r.upcoming);",
+                  "if (next) { pm.environment.set('walletSettingId', next.id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "settings"
+              ],
+              "query": [
+                {
+                  "key": "asOf",
+                  "value": "2026-12-30",
+                  "description": "Show the values in force on this date, yyyy-MM-dd (default today, India time).",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nA list (not a page). For each setting in screen order (Minimum withdrawal, Free withdrawals per month, Charge per extra withdrawal): the value in force on `asOf` (default today, India time) with `inForce: true`, then the changes scheduled after that date, nearest first, with `upcoming: true`. Each row carries the label, the unit (RUPEES or COUNT), `displayValue`, `usedFor` and the `limits` a change can take. The starting values (V99, from 01-Jan-2026) are ₹1.00, 4 and ₹0.00, created by \"System\".\n\nThe Tests script saves the first upcoming change's id as `{{walletSettingId}}` (for **Cancel a future change**).\n\nContract: `docs/wallet-api.md` §4.9."
+          },
+          "response": [
+            {
+              "name": "200 - OK (a minimum change scheduled)",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "settings"
+                  ],
+                  "query": [
+                    {
+                      "key": "asOf",
+                      "value": "2026-12-30",
+                      "description": "Show the values in force on this date, yyyy-MM-dd (default today, India time).",
+                      "disabled": true
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"1a2b3c4d-5e6f-4a70-8b91-2c3d4e5f6a7b\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 1.0,\n      \"displayValue\": \"₹1.00\",\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Starting value (wallet v1 plan §6): no real minimum until an admin sets one\",\n      \"createdBy\": {\n        \"name\": \"System\",\n        \"userType\": \"SYSTEM\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": true,\n      \"upcoming\": false,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    },\n    {\n      \"id\": \"2b3c4d5e-6f70-4a81-9b2c-3d4e5f6a7b8c\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 100.0,\n      \"displayValue\": \"₹100.00\",\n      \"effectiveFrom\": \"2027-02-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Bank charges for small transfers\",\n      \"createdBy\": {\n        \"id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": false,\n      \"upcoming\": true,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    },\n    {\n      \"id\": \"3c4d5e6f-7081-4b92-8c3d-4e5f6a7b8c9d\",\n      \"key\": \"FREE_WITHDRAWALS_PER_MONTH\",\n      \"label\": \"Free withdrawals per month\",\n      \"unit\": \"COUNT\",\n      \"value\": 4,\n      \"displayValue\": \"4\",\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Starting value (wallet v1 plan §6, owner decision of 29 Dec 2026)\",\n      \"createdBy\": {\n        \"name\": \"System\",\n        \"userType\": \"SYSTEM\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": true,\n      \"upcoming\": false,\n      \"usedFor\": \"How many withdrawals a worker can make in one calendar month (India time) without a charge. Requested, processing and paid withdrawals count; cancelled, rejected, failed and returned ones don't.\",\n      \"limits\": {\n        \"min\": 0,\n        \"max\": 100,\n        \"wholeNumber\": true\n      }\n    },\n    {\n      \"id\": \"4d5e6f70-8192-4ca3-9d4e-5f6a7b8c9d0e\",\n      \"key\": \"EXTRA_WITHDRAWAL_CHARGE\",\n      \"label\": \"Charge per extra withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 0.0,\n      \"displayValue\": \"₹0.00\",\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Starting value (wallet v1 plan §6, owner decision of 29 Dec 2026)\",\n      \"createdBy\": {\n        \"name\": \"System\",\n        \"userType\": \"SYSTEM\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": true,\n      \"upcoming\": false,\n      \"usedFor\": \"Taken out of each withdrawal after the month's free ones: the bank sends the amount minus this charge.\",\n      \"limits\": {\n        \"min\": 0.0,\n        \"max\": 10000.0,\n        \"wholeNumber\": false\n      }\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "One wallet setting's history",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/settings/MIN_WITHDRAWAL_AMOUNT/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "settings",
+                "MIN_WITHDRAWAL_AMOUNT",
+                "history"
+              ]
+            },
+            "description": "**Permission:** `wallet.view`.\n\nEvery value the setting ever had or will have, newest date first, cancelled changes included (`status: CANCELLED`, with `cancelledBy` and `cancelledAt`), with who made each change, when and why. `inForce` and `upcoming` are as of today. The key in the path is one of `MIN_WITHDRAWAL_AMOUNT`, `FREE_WITHDRAWALS_PER_MONTH`, `EXTRA_WITHDRAWAL_CHARGE` (another is 400 \"Invalid value for parameter 'key'\").\n\nContract: `docs/wallet-api.md` §4.9."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/settings/MIN_WITHDRAWAL_AMOUNT/history",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "settings",
+                    "MIN_WITHDRAWAL_AMOUNT",
+                    "history"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": [\n    {\n      \"id\": \"2b3c4d5e-6f70-4a81-9b2c-3d4e5f6a7b8c\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 100.0,\n      \"displayValue\": \"₹100.00\",\n      \"effectiveFrom\": \"2027-02-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Bank charges for small transfers\",\n      \"createdBy\": {\n        \"id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": false,\n      \"upcoming\": true,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    },\n    {\n      \"id\": \"1a2b3c4d-5e6f-4a70-8b91-2c3d4e5f6a7b\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 1.0,\n      \"displayValue\": \"₹1.00\",\n      \"effectiveFrom\": \"2026-01-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Starting value (wallet v1 plan §6): no real minimum until an admin sets one\",\n      \"createdBy\": {\n        \"name\": \"System\",\n        \"userType\": \"SYSTEM\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": true,\n      \"upcoming\": false,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "Schedule a change (Super Admin only)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.setting && d.setting.id) { pm.environment.set('walletSettingId', d.setting.id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n  \"value\": 100.0,\n  \"effectiveFrom\": \"2027-02-01\",\n  \"reason\": \"Bank charges for small transfers\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "**Permission:** Super Admin only (403 `ACCESS_DENIED` for anyone else).\n\nThe setting becomes `value` from `effectiveFrom`; until then the value in force stays, and a withdrawal always uses the values of the day it is requested. Rules: a reason; a date from tomorrow (India time); a value that fits the setting (Minimum withdrawal ₹0.01 to ₹1,00,000.00, Charge per extra withdrawal ₹0.00 to ₹10,000.00, both at most 2 decimals; Free withdrawals per month a whole number 0 to 100); one change per date (cancel the scheduled one first); not the value already in force on that date. Reason, date and value problems come back **at once**: 422 `BUSINESS_RULE_VIOLATION` with one `fieldErrors` entry each (`reason`, `effectiveFrom`, `value`); with several the message is \"The change has N problems. Fix them and try again.\" A missing `key` or a reason over 500 characters is 400 `VALIDATION_ERROR`; a `value` that isn't a JSON number is 400 `MALFORMED_REQUEST`.\n\n**Change the date** to a future one before you run it. The Tests script saves the new row's id as `{{walletSettingId}}`.\n\nContract: `docs/wallet-api.md` §4.9."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "settings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n  \"value\": 100.0,\n  \"effectiveFrom\": \"2027-02-01\",\n  \"reason\": \"Bank charges for small transfers\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"setting\": {\n      \"id\": \"2b3c4d5e-6f70-4a81-9b2c-3d4e5f6a7b8c\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 100.0,\n      \"displayValue\": \"₹100.00\",\n      \"effectiveFrom\": \"2027-02-01\",\n      \"status\": \"ACTIVE\",\n      \"reason\": \"Bank charges for small transfers\",\n      \"createdBy\": {\n        \"id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"inForce\": false,\n      \"upcoming\": true,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    },\n    \"message\": \"Minimum withdrawal changes to ₹100.00 from 01-Feb-2027. Until then the current value stays.\",\n    \"warnings\": []\n  }\n}"
+            },
+            {
+              "name": "422 - two problems",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "settings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n  \"value\": 100.0,\n  \"effectiveFrom\": \"2027-02-01\",\n  \"reason\": \"Bank charges for small transfers\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Unprocessable Content",
+              "code": 422,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"BUSINESS_RULE_VIOLATION\",\n    \"message\": \"The change has 2 problems. Fix them and try again.\",\n    \"fieldErrors\": [\n      {\n        \"field\": \"effectiveFrom\",\n        \"message\": \"Pick a future date.\"\n      },\n      {\n        \"field\": \"value\",\n        \"message\": \"Minimum withdrawal can have at most 2 decimals.\"\n      }\n    ],\n    \"timestamp\": \"2026-12-30T05:10:00Z\",\n    \"traceId\": \"3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Cancel a future change (Super Admin only)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  const res = pm.response.json();",
+                  "  pm.expect(res.success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/wallet/settings/{{walletSettingId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "wallet",
+                "settings",
+                "{{walletSettingId}}"
+              ]
+            },
+            "description": "**Permission:** Super Admin only.\n\nOnly a change whose date is still ahead (`{{walletSettingId}}`: the `id` of a row with `upcoming: true`). It is kept with `status: CANCELLED` (history) and its date is free again. Later changes of the same setting come back in `warnings` to check; they never block.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unknown id (\"Wallet setting change not found\") | `RESOURCE_NOT_FOUND` | 404 |\n| Already cancelled (\"This change was already cancelled.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n| A value already in force (\"This value is in force since 01-Jan-2026. A value in force can't be cancelled; schedule a new change instead.\") | `BUSINESS_RULE_VIOLATION` | 422 |\n\nContract: `docs/wallet-api.md` §4.9."
+          },
+          "response": [
+            {
+              "name": "200 - OK",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/admin/wallet/settings/{{walletSettingId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "admin",
+                    "wallet",
+                    "settings",
+                    "{{walletSettingId}}"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"success\": true,\n  \"data\": {\n    \"setting\": {\n      \"id\": \"2b3c4d5e-6f70-4a81-9b2c-3d4e5f6a7b8c\",\n      \"key\": \"MIN_WITHDRAWAL_AMOUNT\",\n      \"label\": \"Minimum withdrawal\",\n      \"unit\": \"RUPEES\",\n      \"value\": 100.0,\n      \"displayValue\": \"₹100.00\",\n      \"effectiveFrom\": \"2027-02-01\",\n      \"status\": \"CANCELLED\",\n      \"reason\": \"Bank charges for small transfers\",\n      \"createdBy\": {\n        \"id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"createdAt\": \"2026-12-30T04:00:00Z\",\n      \"cancelledBy\": {\n        \"id\": \"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\",\n        \"name\": \"Super Admin\",\n        \"userType\": \"ADMIN\"\n      },\n      \"cancelledAt\": \"2026-12-30T11:00:00Z\",\n      \"inForce\": false,\n      \"upcoming\": false,\n      \"usedFor\": \"The smallest amount an admin can withdraw for a worker at one time. The charge, when there is one, is taken out of this amount.\",\n      \"limits\": {\n        \"min\": 0.01,\n        \"max\": 100000.0,\n        \"wholeNumber\": false\n      }\n    },\n    \"message\": \"Scheduled change cancelled.\",\n    \"warnings\": []\n  }\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -90,4 +90,17 @@ public interface WorkerLookupService {
      * as {@link #statutoryDetail}); never throws for that case.
      */
     Optional<WorkerContactSummary> contactDetail(UUID workerId);
+
+    /**
+     * Where {@code workerId}'s pay goes: their bank row, for the wallet's withdrawals (wallet build D5). One query.
+     *
+     * <ul>
+     *   <li>It reads the bank row even for a soft-deleted worker: earned pay is never withheld, and deleting a worker
+     *       keeps their bank row.</li>
+     *   <li>It is empty when the worker has no bank row (an unknown id included).</li>
+     *   <li>It never throws.</li>
+     *   <li>The account number is decrypted, so callers never log it (the record's {@code toString} masks it).</li>
+     * </ul>
+     */
+    Optional<WorkerPayoutAccount> payoutAccount(UUID workerId);
 }

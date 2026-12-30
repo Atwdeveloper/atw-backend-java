@@ -152,7 +152,7 @@ since 27 Dec 2026, revision 0000089.
 | **Live on Azure dev** | Built in the backend (V90) and running on Azure dev: the redesign (V80) and step 1h-4 (V81) since 24 Dec 2026, step 1i (V82) and step 2a-2 (V84) since 25 Dec 2026, step 2a-3 (V85) and step 2b (V86) since 26 Dec 2026, and step 2d (V87, V88) and step 2e (V89, V90) since 27 Dec 2026 | Build it now |
 | **New in step 2a-2** (blue, operations mockup only) | Built in step 2a-2 (V84) and running on Azure dev since 25 Dec 2026, like "Live on Azure dev": the badge only marks what is new | Build it now |
 | **New in step 2e** (blue, setup mockup only) | Built in step 2e (V89), on Azure dev since 27 Dec 2026, revision 0000089, like "Live on Azure dev": "Move to a newer version…", "Break a lock…", their previews, the change view and its cancel on Vacancy pay terms (P6). The badge only marks what is new | Build it now |
-| **Coming later (wallet)** | Paying Released pay into the worker's wallet, and recovering "to recover" amounts (the wallet isn't built) | Don't build it |
+| **Coming later (wallet)** | Paying Released pay out from the payroll screens, and recovering "to recover" amounts there. Wallet v1 is built on its own screens ([docs/wallet-ui-guide.md](wallet-ui-guide.md)): Released pay is withdrawn through a withdrawal an admin asks for, and "to recover" amounts lower what the worker can withdraw | Don't build the badged parts; build the wallet screens from the wallet UI guide |
 | **Coming later (Phase 2)** | Payslip rounding lines, festival calendar, Cancellation Compensation charges. (The statutory impact counts and notices carry this badge too, but are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: P8) | Don't build it, except the step 2d parts (P8) |
 | **Coming later (Phase 3)** | Government file templates and other later items (no mockup element carries this badge today) | Don't build it |
 | **Coming later (company portal)**, **Coming later (worker app)** | Needs the company or worker login, which doesn't exist yet. This guide writes "(portal)" for both | Don't build it |
@@ -518,7 +518,7 @@ Codes come from the API. Labels marked "server" come from the API; the others ar
 | Credit flags | `trial` | neutral | Trial |
 | | `belowMinimumWage` | warning | Below minimum wage |
 | | payroll month differs from the work date's month | warning | Paid later |
-| | `toRecover: true` (a `RELEASED` correction whose net is below zero: pay already released that is owed back; since step 2b also a `RELEASED` month-end adjustment below zero, but only when some of its month's Salary day pay was released before it: S5 detail item 3). **New in step 2a-2.** | danger | To recover (title: "Already released, owed back. No money moves until the wallet exists.") |
+| | `toRecover: true` (a `RELEASED` correction whose net is below zero: pay already released that is owed back; since step 2b also a `RELEASED` month-end adjustment below zero, but only when some of its month's Salary day pay was released before it: S5 detail item 3). **New in step 2a-2.** | danger | To recover (title: "Already released, owed back. It lowers what the worker can withdraw.") |
 | Waiting reason (sweep) | all five | warning | see S6 |
 | Sweep problem | - | danger | - |
 | Month close state | `OPEN` (also a month with no close record), `EARNINGS_CLOSED`, `FULLY_CLOSED` | neutral, info, success | Open, Released (earnings closed), Fully closed |
@@ -1961,10 +1961,10 @@ Each text as sent: a field error under its input, one without a field in the red
    `totalToFunds` (only when it isn't 0), and **"Net to wallet"** = `totalNet` (`tr.total`). Under it, two small
    rows (step 1i): "of which Pending" = `totalPendingNet` (Salary pay waiting for its month's release) and "of which
    Released" = `totalReleasedNet`. Each is its own month figure rounded up to the paisa, so together they can differ
-   from `totalNet` by a paisa, and until "Close fully" by the round off too (step 2c, P10): show them as sent. "Released" moves no money yet (the wallet comes later). When
+   from `totalNet` by a paisa, and until "Close fully" by the round off too (step 2c, P10): show them as sent. "Released" moves no money by itself: since wallet v1 it is what the worker can withdraw. When
    `toRecover` isn't `0.00`, a third small row in red: "To recover" = `toRecover` (sent as a positive amount; show
    it without a minus sign), with the note "Pay already released that is owed back. It is already counted in
-   Released; no money moves until the wallet exists." **(recommendation for the note)**. **New in step 2a-2.** Since
+   Released, so it lowers what the worker can withdraw." **(recommendation for the note)**. **New in step 2a-2.** Since
    step 2b it also holds a month-end adjustment that is to recover (2.6, S5 detail item 3).
 4. **"Paid by the company, for information"** (`.minihead`; decided 24 Dec: show it): `companyStatutory[]` (`name`,
    `amount`), Gratuity included, with the `.formula` note "accrued for the worker, paid only on exit after
@@ -2715,7 +2715,7 @@ preview's fingerprint, and a different admin approves it in S1. While it waits, 
 | Paid in | `paidInMonths` (earliest first): "Paid in December 2026" **(recommendation)** |
 | Each credit that changes | `corrections[]`: `creditType` (labels in 4.3), `payrollMonth`, `status` (`HELD`, `PENDING` or `RELEASED`: the 2.6 badge, with `releaseKind` under a `RELEASED` one), `grossChange`, `workerStatutoryChange`, `companyStatutoryChange`, `fundChange`, `minWageTopUpChange`, `netChange`, and `warnings[]` in a `.box.b-warn`. Its `earnings[]` and `statutory[]` carry only ids (`payComponentId`, `statutoryComponentId`), no names: leave them out, or show them collapsed for support **(recommendation)** |
 | Totals | `grossChange` and `netChange` (signed, 6 decimals; 3.2) |
-| To recover | A `RELEASED` change with a negative `netChange` takes back pay already released: show "To recover" (2.6) next to it. No money moves until the wallet exists |
+| To recover | A `RELEASED` change with a negative `netChange` takes back pay already released: show "To recover" (2.6) next to it. Since wallet v1 it lowers what the worker can withdraw |
 | New pay | `newCreditTypes` (for example `OVERTIME`): "Also payable after approval: Overtime" **(recommendation)**. Normal crediting works them out after the approval, so they aren't in the amounts |
 | Not corrected | `notCorrected[]`, as sent, in a `.box.b-warn` (for example a day forfeited when an unpaid trial wasn't passed) |
 | Who approves | `selfApproval.willSelfApprove` true: "No other admin can approve it, so it is approved and posted when you submit." **(recommendation)**. False: `selfApproval.waitsBecause`, exactly as sent |
@@ -3185,7 +3185,7 @@ the notice, to link to S5c.
 #### Do not
 
 - Total `grossChange`, `netChange` or `toRecover` across rows or months: no such total is sent.
-- Show "To recover" as money moved: nothing moves until the wallet exists.
+- Show "To recover" as money moved: it only lowers what the worker can withdraw (wallet v1).
 
 ---
 
@@ -3260,8 +3260,8 @@ There is no "Run", "Retry" or "Mark done" button: payroll runs every pass itself
 #### Do not
 
 - Total the amounts across notices, or recompute them from the rate changes.
-- Show the arrears as money moved: Released arrears that lower pay are "to recover" (S5), and nothing moves until the
-  wallet exists.
+- Show the arrears as money moved: Released arrears that lower pay are "to recover" (S5), and they only lower what
+  the worker can withdraw (wallet v1).
 
 ---
 
@@ -3369,7 +3369,8 @@ Since step 1i a credit's status is its money state. Salary pay waits as **Pendin
 released; Daily, Hourly and Piece Rate pay is **Released** the moment it is credited. "Release last month" closes a
 company's month earnings and makes its Pending pay Released. If nobody releases a month, the nightly job (01:00,
 India time) releases it on billing day (the `BILLING_DAY` Payroll Setting, 5 as seeded). From billing day a
-released month can be fully closed. "Released" moves no money yet: paying it into the wallet comes later.
+released month can be fully closed. "Released" moves no money by itself: since wallet v1 it is what the worker can
+withdraw, through the wallet screens ([docs/wallet-ui-guide.md](wallet-ui-guide.md)).
 
 | Purpose | Call |
 |---|---|
@@ -3411,7 +3412,8 @@ released month can be fully closed. "Released" moves no money yet: paying it int
 4. **"Release and close"** card: "1. Release last month" (primary "Release…") and "2. Close fully" (danger "Close
    fully…"), each with a muted line on what it does (the mockup's texts).
 5. **PF challan details** card: TRRN, challan number, filed on, and Save. Send all three each time.
-6. "Paying Released pay into the wallet" is Coming later (wallet): build nothing for it.
+6. "Paying Released pay into the wallet" is Coming later (wallet): build nothing for it on this screen. Withdrawals
+   have their own screens (wallet v1, [docs/wallet-ui-guide.md](wallet-ui-guide.md)).
 
 Confirm texts **(recommendation; the mockup's)**:
 
@@ -3482,9 +3484,10 @@ any more.
 
 - Work out Pending, Released or the billing day in the browser: every total and every refusal comes from the API.
 - Call the company read once per company to build a list: use the overview.
-- Show "Released" as paid out: it moves no money until the wallet exists.
+- Show "Released" as paid out: it moves no money by itself (a paid withdrawal does, wallet v1).
 
-**Coming later (wallet):** paying Released pay into the worker's wallet.
+**Coming later (wallet):** paying Released pay out from this screen. (Wallet v1 pays it through its own screens:
+[docs/wallet-ui-guide.md](wallet-ui-guide.md).)
 
 ---
 
@@ -3662,8 +3665,8 @@ build").
 
 | Item | Where it would appear | Step |
 |---|---|---|
-| Paying Released pay into the worker's wallet | S7 | wallet |
-| Recovering "to recover" amounts (released pay owed back after a correction or a month-end adjustment) | P7, S5, S5b | wallet |
+| Paying Released pay out from month close (wallet v1 pays it through its own screens: [docs/wallet-ui-guide.md](wallet-ui-guide.md)) | S7 | wallet |
+| Recovering "to recover" amounts from these screens (released pay owed back after a correction or a month-end adjustment; since wallet v1 it lowers what the worker can withdraw) | P7, S5, S5b | wallet |
 | Automatic arrears for a late minimum wage (today staff settle the credits already made by hand) | P8 | a later step, after the CA answers |
 | Cancellation Compensation calculator and charge | P1, P4 | Phase 2 |
 | Minimum-wage top-up billing and alerts; invoice data | S5 | Phase 2 |

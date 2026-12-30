@@ -2,8 +2,10 @@ package in.anytimework.atwbackend.payroll.api.admin;
 
 import in.anytimework.atwbackend.payroll.api.admin.dto.EarningCalendarRowResponse;
 import in.anytimework.atwbackend.payroll.api.admin.dto.EcrEsicRowResponse;
+import in.anytimework.atwbackend.payroll.api.admin.dto.MinWageReportRowResponse;
 import in.anytimework.atwbackend.payroll.api.admin.dto.PayslipResponse;
 import in.anytimework.atwbackend.payroll.api.admin.dto.SalarySheetRowResponse;
+import in.anytimework.atwbackend.payroll.application.MinWageReportService;
 import in.anytimework.atwbackend.payroll.application.PayrollReportService;
 import in.anytimework.atwbackend.shared.api.ApiResponse;
 import in.anytimework.atwbackend.shared.api.ApiVersions;
@@ -38,9 +40,12 @@ import java.util.UUID;
 public class AdminPayrollReportController {
 
     private final PayrollReportService reportService;
+    private final MinWageReportService minWageReportService;
 
-    public AdminPayrollReportController(PayrollReportService reportService) {
+    public AdminPayrollReportController(PayrollReportService reportService,
+                                        MinWageReportService minWageReportService) {
         this.reportService = reportService;
+        this.minWageReportService = minWageReportService;
     }
 
     @Operation(summary = "Pay slip", description = """
@@ -84,7 +89,7 @@ public class AdminPayrollReportController {
             corrections and month-end adjustments that are below zero, as a positive amount (`0.00` when none). \
             An adjustment counts only when some of its month's Salary day pay was released before it was (a \
             leaver's adjustment posted after the exit, or a difference paid after its month's release); one \
-            released together with the month's Salary days was netted in that release. It is already inside `totalReleasedNet`; no money moves until the wallet exists.
+            released together with the month's Salary days was netted in that release. It is already inside `totalReleasedNet`, so it already lowers what the worker can withdraw (wallet v1).
             - Month-end adjustments (step 2b) are credits paid in the month like any other: every total above \
             includes them, and they are in `lineItems` (`creditType` = `MONTH_END_ADJUSTMENT`).
 
@@ -197,5 +202,39 @@ public class AdminPayrollReportController {
     public ApiResponse<List<EcrEsicRowResponse>> ecrEsicFile(@RequestParam UUID companyId,
             @RequestParam @DateTimeFormat(pattern = "yyyy-MM") YearMonth month) {
         return ApiResponse.ok(reportService.ecrEsicFile(companyId, month).stream().map(EcrEsicRowResponse::from).toList());
+    }
+
+    @Operation(summary = "Minimum-wage report", description = """
+            **Permission:** `payroll.view_reports`.
+
+            Step 2g (spec §8: "Admin and RM see a list of worker-days below minimum wage by company, so RMs can \
+            push rates up"). One row per company and vacancy whose pay fell below the minimum wage in the month, \
+            by company name then vacancy code:
+
+            - `toppedUpDays` and `topUpTotal`: the worker-days the engine topped up to the minimum wage and the \
+              money it added (every type but Piece Rate). The top-up is already inside the workers' pay.
+            - `belowMinimumDays`: Piece Rate worker-days that stayed below the minimum wage. The Piece Rate top-up \
+              switch is Off, so nothing was added to them.
+
+            A new minimum wage changes nothing for a vacancy whose rate is already at or above it. A new vacancy \
+            can't be published below it. A running vacancy keeps its rate, the engine tops its days up, and the \
+            vacancy shows here until its rate is raised.
+
+            `month` is the payroll month, read like the salary sheet: a day counts from its own credit paid in \
+            the month, with its corrections paid in the month (a day corrected so it needs no top-up drops out); \
+            a correction paid later to an earlier day adds its money only. FORFEITED credits (a failed unpaid \
+            trial) are left out; HELD ones (a trial not decided yet) count. Leave out `companyId` for every \
+            company. No row: nothing fell below the minimum wage. Read live, never stored.
+
+            **404** when `companyId` names no company.""")
+    @Parameter(name = "month", description = "Payroll month (the month the credits are paid in), `yyyy-MM`.")
+    @Parameter(name = "companyId", description = "One company only; leave out for every company.")
+    @GetMapping("/min-wage")
+    @PreAuthorize("@authz.has('payroll.view_reports')")
+    public ApiResponse<List<MinWageReportRowResponse>> minWage(
+            @RequestParam @DateTimeFormat(pattern = "yyyy-MM") YearMonth month,
+            @RequestParam(required = false) UUID companyId) {
+        return ApiResponse.ok(minWageReportService.report(month, companyId).stream()
+                .map(MinWageReportRowResponse::from).toList());
     }
 }

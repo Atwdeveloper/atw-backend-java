@@ -12,12 +12,12 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * <strong>EXPLICITLY TEMPORARY WALLET STUB</strong> - there is no real Wallet module anywhere in this
- * codebase yet (confirmed directly: payroll credits wait in RELEASED for the future wallet, see
- * {@code payroll.credit.domain.PayrollCreditStatus}). This row records what SHOULD debit/refund a real wallet
- * once one exists (requirement #9's "linked to a real wallet transaction with its own labeled transaction
+ * <strong>EXPLICITLY TEMPORARY WALLET STUB</strong> - the Wallet module (v1, 30 Dec 2026) reads only
+ * payroll's RELEASED credits and its own withdrawals; it does not read these rows, so a uniform order still
+ * moves no money (see {@code payroll.credit.domain.PayrollCreditStatus}). This row records what SHOULD
+ * debit/refund the wallet once it reads uniform orders (requirement #9's "linked to a real wallet transaction with its own labeled transaction
  * type 'Uniform'") but moves NO real money and enforces NO balance-sufficiency check; admin approval is
- * the only control point on a paid order this phase. A future Wallet module's own migration/backfill is
+ * the only control point on a paid order this phase. A later wallet phase's own migration/backfill is
  * expected to walk every row here (by {@code status}) and create the matching real wallet transactions
  * without this module's own order logic ever changing - see the implementation plan's "Explicitly out of
  * scope" section.
