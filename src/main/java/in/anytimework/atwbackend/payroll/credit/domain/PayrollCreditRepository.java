@@ -596,6 +596,79 @@ public interface PayrollCreditRepository extends JpaRepository<PayrollCredit, UU
         Long getPendingCredits();
     }
 
+    /** The minimum-wage report's query ({@link #findMinWageRows}); the company filter is added by the two queries. */
+    String MIN_WAGE_ROWS_HEAD = """
+            WITH r AS (
+                SELECT c.id, c.corrects_credit_id, c.company_id, c.vacancy_application_id, c.worker_id, c.vacancy_type,
+                       c.credit_date, c.min_wage_top_up, c.below_minimum_wage, c.created_at
+                FROM payroll_credit c
+                WHERE c.payroll_month = :payrollMonth
+                  AND c.status <> 'FORFEITED' AND c.credit_type NOT IN ('MONTH_END_ADJUSTMENT', 'ROUNDING')
+            """;
+
+    /** The rest of the minimum-wage report's query, after the company filter. */
+    String MIN_WAGE_ROWS_TAIL = """
+            ), chain AS (
+                SELECT r.company_id, r.vacancy_application_id, r.worker_id, r.vacancy_type, r.credit_date,
+                       SUM(r.min_wage_top_up) AS top_up,
+                       BOOL_OR(r.corrects_credit_id IS NULL) AS has_original,
+                       (ARRAY_AGG(r.below_minimum_wage ORDER BY r.created_at DESC, r.id DESC))[1] AS below_now
+                FROM r
+                GROUP BY r.company_id, r.vacancy_application_id, r.worker_id, r.vacancy_type, r.credit_date,
+                         COALESCE(r.corrects_credit_id, r.id)
+            )
+            SELECT company_id AS companyId, vacancy_application_id AS vacancyApplicationId, worker_id AS workerId,
+                   vacancy_type AS vacancyType,
+                   COUNT(DISTINCT credit_date) FILTER (WHERE has_original AND top_up > 0) AS toppedUpDays,
+                   COALESCE(SUM(top_up), 0) AS topUpTotal,
+                   COUNT(DISTINCT credit_date) FILTER (WHERE has_original AND below_now) AS belowMinimumDays
+            FROM chain
+            GROUP BY company_id, vacancy_application_id, worker_id, vacancy_type
+            HAVING COALESCE(SUM(top_up), 0) <> 0
+                OR COUNT(*) FILTER (WHERE has_original AND below_now) > 0
+            """;
+
+    /**
+     * The minimum-wage report (payroll redesign step 2g, plan §18 BA): for each worker and assignment with credits paid
+     * in one payroll month (its 1st day), the days the engine topped up to the minimum wage, the top-up money, and the
+     * Piece Rate days that stayed below it (the top-up switch is Off). Read like the salary sheet: by payroll month,
+     * a day counted only from its original credit paid in the month, the original and its corrections paid in the
+     * month summed (a day corrected so it no longer needs a top-up drops out). The "below" flag is the newest of
+     * those rows'. A correction paid in a later month to an earlier day adds its money only. FORFEITED credits (a
+     * failed unpaid trial), month-end adjustments and ROUNDING lines are left out; HELD credits count. A worker with
+     * nothing to show has no row. Uses {@code idx_payroll_credit_payroll_month_company}.
+     */
+    @Query(value = MIN_WAGE_ROWS_HEAD + MIN_WAGE_ROWS_TAIL, nativeQuery = true)
+    List<MinWageRow> findMinWageRows(@Param("payrollMonth") LocalDate payrollMonth);
+
+    /** {@link #findMinWageRows} for one company. */
+    @Query(value = MIN_WAGE_ROWS_HEAD + "      AND c.company_id = :companyId\n" + MIN_WAGE_ROWS_TAIL,
+            nativeQuery = true)
+    List<MinWageRow> findMinWageRowsOfCompany(@Param("payrollMonth") LocalDate payrollMonth,
+                                              @Param("companyId") UUID companyId);
+
+    /** One worker on one assignment in the minimum-wage report ({@link #findMinWageRows}). */
+    interface MinWageRow {
+
+        UUID getCompanyId();
+
+        UUID getVacancyApplicationId();
+
+        UUID getWorkerId();
+
+        /** The vacancy type's name ({@code PayStructureType}). */
+        String getVacancyType();
+
+        /** The dates whose day credit, with its corrections paid in the month, carries a top-up above 0. */
+        Long getToppedUpDays();
+
+        /** The top-up money paid in the month, corrections included (6 decimals). */
+        BigDecimal getTopUpTotal();
+
+        /** The dates whose day credit is still flagged below the minimum wage (Piece Rate, not topped up). */
+        Long getBelowMinimumDays();
+    }
+
     /** One worker's day count on the salary sheet ({@link #countSalarySheetDays}, plan §18 AS-64). */
     interface WorkerDays {
 

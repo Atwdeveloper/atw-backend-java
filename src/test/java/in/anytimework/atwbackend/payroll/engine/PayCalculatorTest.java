@@ -467,7 +467,7 @@ class PayCalculatorTest {
         assertThat(notes(r)).containsExactly(
                 "WARN: Some base problem. That part counts as ₹0 here, and Activate will block it.",
                 "WARN: Earned Leave is Included but uses “Days of Pay”. An Included benefit may use % only, so it counts as ₹0 here, and Activate will block it.",
-                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹6.57 is added and billed to the company, and an alert goes to admin and the company (exact top-up formula: CA to confirm).");
+                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹6.57 is added and billed to the company, and the vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm).");
         // Only Bonus loads Basic now (EL counts as ₹0): 283 × 1.0833 − 300.
         assertThat(r.minWageTopUp()).isEqualTo(new BigDecimal("6.573900"));
     }
@@ -970,7 +970,7 @@ class PayCalculatorTest {
                 "Festival Pay 283.000000 [own credit] | (multiplier 2 − 1) × day pay, on top of that day’s pay",
                 "Cancellation Compensation — [own credit] | from Payroll Settings → Cancellation");
         assertThat(notes(r)).containsExactly(
-                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹20.72 is added and billed to the company, and an alert goes to admin and the company (exact top-up formula: CA to confirm).");
+                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹20.72 is added and billed to the company, and the vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm).");
     }
 
     @Test
@@ -997,7 +997,7 @@ class PayCalculatorTest {
                 "Festival Pay 283.000000 [own credit] | (multiplier 2 − 1) × day pay, on top of that day’s pay",
                 "Cancellation Compensation — [own credit] | from Payroll Settings → Cancellation");
         assertThat(notes(r)).containsExactly(
-                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹110.72 is added and billed to the company, and an alert goes to admin and the company (exact top-up formula: CA to confirm).");
+                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹110.72 is added and billed to the company, and the vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm).");
     }
 
     @Test
@@ -1052,7 +1052,7 @@ class PayCalculatorTest {
                 "Festival Pay 283.000000 [own credit] | (multiplier 2 − 1) × day pay, on top of that day’s pay",
                 "Cancellation Compensation — [own credit] | from Payroll Settings → Cancellation");
         assertThat(notes(r)).containsExactly(
-                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹170.72 is added and billed to the company, and an alert goes to admin and the company (exact top-up formula: CA to confirm).");
+                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹170.72 is added and billed to the company, and the vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm).");
     }
 
     @Test
@@ -1414,7 +1414,7 @@ class PayCalculatorTest {
                 "Festival Pay 283.000000 [own credit] | (multiplier 2 − 1) × day pay, on top of that day’s pay",
                 "Cancellation Compensation — [own credit] | from Payroll Settings → Cancellation");
         assertThat(notes(r)).containsExactly(
-                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹490.00 is added and billed to the company, and an alert goes to admin and the company (exact top-up formula: CA to confirm).");
+                "WARN: The pay rate can’t cover minimum wage, so a Minimum-wage top-up of ₹490.00 is added and billed to the company, and the vacancy shows on the minimum-wage report (exact top-up formula: CA to confirm).");
     }
 
     @Test

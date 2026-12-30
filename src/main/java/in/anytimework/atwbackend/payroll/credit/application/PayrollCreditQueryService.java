@@ -246,6 +246,12 @@ public class PayrollCreditQueryService {
         if (criteria.payrollMonth() != null) {
             predicates.add(PayrollCreditSpecifications.hasPayrollMonth(criteria.payrollMonth().atDay(1)));
         }
+        if (criteria.toppedUp() != null) {
+            predicates.add(PayrollCreditSpecifications.isToppedUp(criteria.toppedUp()));
+        }
+        if (criteria.belowMinimumWage() != null) {
+            predicates.add(PayrollCreditSpecifications.isBelowMinimumWage(criteria.belowMinimumWage()));
+        }
         Page<PayrollCredit> page = credits.findAll(Specifications.allOf(predicates), pageable);
         return PageResponse.from(page.map(PayrollCreditView::from));
     }

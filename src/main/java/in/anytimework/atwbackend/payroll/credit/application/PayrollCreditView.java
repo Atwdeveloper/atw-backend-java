@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  *                              counts these) or FORFEITED
  * @param fundTotal             the part of the gross paid into the funds (e.g. Salary Bonus and EL), not the wallet
  * @param minWageTopUp          what the engine added to reach the minimum wage (already inside the lines)
- * @param belowMinimumWage      the day earned less than the minimum wage before the top-up
+ * @param belowMinimumWage      a Piece Rate day below the minimum wage with no top-up (the switch is Off)
  * @param overtimeMinutes       the approved overtime minutes of an OVERTIME credit; empty for every other type
  * @param releaseKind           why a RELEASED credit was released: AT_ONCE (Daily, Hourly, Piece Rate), MONTH_RELEASE
  *                              (with its payroll month) or EXIT (at the worker's exit); empty unless RELEASED
