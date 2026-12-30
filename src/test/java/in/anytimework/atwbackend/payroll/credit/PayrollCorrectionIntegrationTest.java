@@ -999,12 +999,16 @@ class PayrollCorrectionIntegrationTest {
      * no deduction line, the original keeps its line: refunds aren't automatic yet), warns staff, and raises
      * DEDUCTION_OVER_WALL on itself. The kept deduction is more than the half hour's net, so the worker's October net
      * (this one day) is now below zero: the correction, which took it there, also gets MONTH_NET_NEGATIVE (step 2a-2,
-     * plan §18 AS-62).
+     * plan §18 AS-62). A released November day at another company keeps the worker's wallet above zero, so the wallet
+     * (v1, slice 3) lets the correction through: only October goes below zero.
      */
     @Test
     void aDayCorrectedTooSmallForItsDeductions_warnsStaff_andTheCorrectionTakesNoDeductions() {
         Assignment a = daily(fx.newCompany(), false, null);
         fx.recurringDeduction(a, DAILY_DEDUCTION);
+        Assignment cover = fx.assign(a.workerId(), fx.newCompany(), VacancyType.DAILY, DAILY_RATE, NOV_1, NOV_30,
+                false, null, null, false);
+        credit(cover, NOV_2, SHIFT_END);
         Credited day = credit(a, OCT_5, SHIFT_END);
         CreditRow original = day.only();
         assertThat(original.deductions()).as("the whole day took the deduction").isPositive();

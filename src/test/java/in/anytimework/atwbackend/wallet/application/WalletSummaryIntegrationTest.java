@@ -224,18 +224,27 @@ class WalletSummaryIntegrationTest {
      * Payroll pays less for a day whose pay was already paid out in full: Released drops below what was withdrawn,
      * so Available is below zero and nothing can be withdrawn; the message names the balance with a minus sign. New
      * pay covers it again.
+     *
+     * <p>Since slice 3 an admin's correction can't do this (it is refused), so the money comes back the automatic way:
+     * a Salary day of October, released, is corrected after it was paid out; the correction waits Pending in November,
+     * and releasing November takes the worker below zero.</p>
      */
     @Test
     void whenPayrollTakesBackPayAlreadyPaidOut_theWalletIsBelowZero_untilNewPayCoversIt() {
         fx.useRules("1.00", 4, "0.00");
         PayableWorker p = fx.payableWorker(OCT_5);
         UUID worker = p.workerId();
+        Assignment salary = fx.salary(worker);
+        CreditRow salaryDay = fx.workedDay(salary, OCT_7);
+        fx.releaseMonth(salary, OCTOBER);
         BigDecimal everything = wallet.summary(worker).available();
         fx.withdrawal(worker, everything, WithdrawalStatus.PAID, requester, payer);
         assertThat(wallet.summary(worker).available()).isEqualTo(ZERO);
 
-        BigDecimal netChange = fx.correctDay(p.daily(), p.credits().get(0), LocalTime.of(13, 0), requester, payer);
+        BigDecimal netChange = fx.correctDay(salary, salaryDay, LocalTime.of(13, 0), requester, payer);
         assertThat(netChange).as("a day that ended at 13:00 pays less").isNegative();
+        assertThat(wallet.summary(worker).available()).as("Pending in November: not taken back yet").isEqualTo(ZERO);
+        fx.releaseMonth(salary, OCTOBER.plusMonths(1));
 
         WalletSummaryView below = wallet.summary(worker);
         assertThat(below.released()).isEqualTo(lookup.totals(worker).released()).isLessThan(everything)
