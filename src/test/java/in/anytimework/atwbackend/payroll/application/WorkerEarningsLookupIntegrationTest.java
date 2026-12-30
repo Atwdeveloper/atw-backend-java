@@ -97,6 +97,8 @@ class WorkerEarningsLookupIntegrationTest {
     private static final LocalDate NOV_3 = LocalDate.of(2026, 11, 3);
     private static final LocalDate NOV_30 = LocalDate.of(2026, 11, 30);
     private static final BigDecimal DAILY_RATE = new BigDecimal("1000.00");
+    /** Odd pay, so the month's net carries fractions of a rupee and "Close fully" posts a round off. */
+    private static final BigDecimal ODD_DAILY_RATE = new BigDecimal("777.77");
     /** A monthly salary well above the test minimum wage. */
     private static final BigDecimal MONTHLY_SALARY = new BigDecimal("20000.00");
     /** A Daily trial is set in paid hours. */
@@ -220,6 +222,53 @@ class WorkerEarningsLookupIntegrationTest {
                 .isEqualTo(paySlipSum(worker, PayslipView::totalPendingNet))
                 .isEqualTo(before.pending());
         assertThat(totals.held()).isEqualTo(before.held());
+    }
+
+    /**
+     * "Close fully" (step 2c) posts a RELEASED ROUNDING credit per worker and company that makes the month's credits add
+     * up to its rounded net. The wallet counts it like any other credit: Released still equals the pay slip, and for a
+     * month fully closed at every company it is exactly the pay slip's net. Odd pay (a Daily rate of 777.77, a Salary
+     * paid by the day) leaves a round off at both companies.
+     */
+    @Test
+    void afterCloseFully_theRoundingCreditCounts_andReleasedIsThePaySlipsNet() {
+        UUID worker = fx.newWorker();
+        Company companyA = fx.newCompany();
+        Company companyB = fx.newCompany();
+        Assignment daily = fx.assign(worker, companyA, VacancyType.DAILY, ODD_DAILY_RATE, OCT_1, OCT_31, false, null,
+                null, false);
+        Assignment salary = fx.assign(worker, companyB, VacancyType.SALARY, MONTHLY_SALARY, OCT_1, OCT_31, false, null,
+                null, false);
+        for (LocalDate date : List.of(OCT_5, OCT_6)) {
+            creditWorkedDay(daily, date);
+        }
+        for (LocalDate date : List.of(OCT_7, OCT_8)) {
+            creditWorkedDay(salary, date);
+        }
+        monthCloses.closeEarnings(companyA.id(), OCTOBER, null);
+        monthCloses.closeEarnings(companyB.id(), OCTOBER, null);
+        Totals beforeClose = lookup.totals(worker);
+        assertThat(beforeClose.released()).isEqualTo(paySlipSum(worker, PayslipView::totalReleasedNet));
+
+        monthCloses.closeFully(companyA.id(), OCTOBER, null);
+        monthCloses.closeFully(companyB.id(), OCTOBER, null);
+
+        List<Map<String, Object>> rounding = jdbc.queryForList("SELECT status, net_amount FROM payroll_credit "
+                + "WHERE worker_id = ? AND credit_type = 'ROUNDING'", worker);
+        assertThat(rounding).as("a round off at each company").hasSize(2)
+                .allSatisfy(credit -> assertThat(credit.get("status")).isEqualTo("RELEASED"));
+        Totals totals = lookup.totals(worker);
+        PayslipView slip = reports.payslip(worker, OCTOBER);
+        assertThat(totals.released()).as("the pay slip's Released net, the round off included")
+                .isEqualTo(paySlipSum(worker, PayslipView::totalReleasedNet))
+                .isEqualByComparingTo(slip.totalNet())
+                .isNotEqualByComparingTo(beforeClose.released());
+        assertThat(totals.pending()).isEqualTo(ZERO_MONEY);
+        assertThat(totals.held()).isEqualTo(ZERO_MONEY);
+        assertThat(lookup.earnings(worker, OCTOBER, Set.of("RELEASED"), FIRST_PAGE).getContent())
+                .as("the Earnings page lists the round offs too")
+                .filteredOn(line -> "ROUNDING".equals(line.creditType()))
+                .hasSize(2);
     }
 
     /** A worker whose only credit was forfeited has nothing: zeros and no lines. */
