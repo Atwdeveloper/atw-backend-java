@@ -62,6 +62,14 @@ public class LeaveApplication extends BaseEntity {
     @Column(name = "el_withheld_for_festival", nullable = false)
     private boolean elWithheldForFestival;
 
+    /**
+     * The day was removed from the vacancy by a cancel or shorten (payroll redesign step 2h, plan §18 BB-7) and its
+     * Earned Leave went back; it draws EL again if an end-date extension brings the day back (BB-9). Never true
+     * together with {@link #elApplied} (V101's CHECK).
+     */
+    @Column(name = "el_returned_for_removed_day", nullable = false)
+    private boolean elReturnedForRemovedDay;
+
     protected LeaveApplication() {
         // required by JPA
     }
@@ -98,6 +106,7 @@ public class LeaveApplication extends BaseEntity {
     public void markElApplied() {
         this.elApplied = true;
         this.elWithheldForFestival = false;
+        this.elReturnedForRemovedDay = false;
     }
 
     /**
@@ -108,6 +117,22 @@ public class LeaveApplication extends BaseEntity {
     public void returnElForFestival() {
         this.elApplied = false;
         this.elWithheldForFestival = true;
+    }
+
+    /**
+     * The leave day no longer draws Earned Leave because it was removed from the vacancy (payroll redesign step 2h, plan
+     * §18 BB-7): the company cancelled or shortened it, so the drawn day goes back to the balance and the day is marked,
+     * so it draws EL again if an extension brings it back (BB-9). The application stays approved.
+     */
+    public void returnElForRemovedDay() {
+        this.elApplied = false;
+        this.elWithheldForFestival = false;
+        this.elReturnedForRemovedDay = true;
+    }
+
+    /** The removed day came back with an extension: it draws EL again when the balance allows, else stays unpaid. */
+    public void clearElReturnedForRemovedDay() {
+        this.elReturnedForRemovedDay = false;
     }
 
     /** No Earned Leave drawn because the leave day is a festival (AY-6): it draws EL if the day stops being one. */

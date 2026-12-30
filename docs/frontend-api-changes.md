@@ -13,6 +13,7 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, on Azure dev since 29 Dec 2026, revision 0000093: ship the §1.14 changes now.
 - Updated on 29 Dec 2026 for step 2f, company festivals (V97). What it changes for the frontend is in §1.15: **each company gets a festival calendar** (5 new endpoints, 2 new permission codes, a new Festivals screen), `FESTIVAL_WORK` credits are produced, one anomaly type and one change-notice source are new, and **Festival Pay leaves the vacancy form** (the pay options mark it not editable; a `payValues` entry for it is refused). Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.
 - Updated on 30 Dec 2026 for wallet v1, the worker wallet (V99, V100). What it changes for the frontend is in §1.17: **18 new endpoints under `/api/v1/admin/wallet`** (a worker's wallet and Earnings, withdrawals an admin asks for and finance pays by hand, the wallet settings, and the workers-below-zero list), 3 new permission codes, and on the attendance correction previews a new `balanceImpact` field and a new 422 `CORRECTION_MAKES_BALANCE_NEGATIVE` on approve. **Nothing breaks.** On Azure dev since 30 Dec 2026.
+- Updated on 30 Dec 2026 for steps 2g and 2h (V101). What they change for the frontend is in §1.18: **a minimum-wage report and two credit-list filters (2g), and cancelling or shortening a published vacancy for the company with its Cancellation Compensation (2h)**: 7 new endpoints, no new permission code, nothing removed or renamed.
 - Updated on 30 Dec 2026 for step 2c, month-end rounding (V98). What it changes for the frontend is in §1.16: **every report rounds each worker's month once, by rule P**, with a Round off line, a `figuresStatus` on every row, `companies[]` on the pay slip and a `ROUNDING` credit per worker at "Close fully"; no new endpoint; on Azure dev since 30 Dec 2026, revision 0000096.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
@@ -69,6 +70,7 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: step 2f, company festivals and Festival Pay (§1.15; on Azure dev since 30 Dec 2026, revision 0000094) | `feature-rahul` | Flyway V97 |
 | Then: step 2c, month-end rounding (§1.16; on Azure dev since 30 Dec 2026, revision 0000096) | `feature-rahul` | Flyway V98 |
 | Then: wallet v1, the worker wallet (§1.17; on Azure dev since 30 Dec 2026) | `feature-rahul` | Flyway V99, V100 |
+| Then: steps 2g and 2h, the minimum-wage report and Cancellation Compensation (§1.18; built and tested 30 Dec 2026) | `feature-rahul` | Flyway V101 |
 
 - **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11). Step 2d (V87, V88) is built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087: it adds 3 endpoints, the `impact` block of the statutory and Payroll Settings previews and new fields on the minimum wage rates, and its minimum-wage date and status rules refuse calls the current minimum wage screen can make (§1.12). Step 2e (V89) is on Azure dev since 27 Dec 2026, revision 0000089: it adds 6 Super Admin-only endpoints and new fields on the vacancy pay terms, adds a sentence to the Activate message and a fourth change notice `sourceKind` (§1.13).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
@@ -109,7 +111,7 @@ Step 2e (V89) adds 6 more, so the admin API has 282: the move preview and save, 
 
 The deduction fix (V96) adds 2 more (preview and stop; see §1.14); on Azure dev since 29 Dec 2026, revision 0000093. Step 2f (V97) adds 5 more (the festivals list, one festival, add, change and delete; see §1.15); on Azure dev since 30 Dec 2026, revision 0000094.
 
-Step 2c (V98) adds none (§1.16). Wallet v1 (V99, V100) adds 18 more, all under `/api/v1/admin/wallet` (§1.17); on Azure dev since 30 Dec 2026.
+Step 2c (V98) adds none (§1.16). Wallet v1 (V99, V100) adds 18 more, all under `/api/v1/admin/wallet` (§1.17); on Azure dev since 30 Dec 2026. Steps 2g and 2h (V101) add 7 more: the minimum-wage report, the cancel/shorten preview and confirm, and the Cancellation Compensation list, detail, what-each-company-owes and void (§1.18).
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -1018,6 +1020,42 @@ time. **Available = Released − withdrawals on their way (`REQUESTED`, `PROCESS
 - No SMS or email is sent; there is no worker app, payout provider or bulk bank file yet (wallet-api.md §11).
 
 The uniform module's charges are still not taken from the wallet: v1 doesn't read them.
+
+### 1.18 Steps 2g and 2h (V101): the minimum-wage report and Cancellation Compensation
+
+Built and tested 30 Dec 2026 (plan §18 BA and BB), simple versions to grow later. Step 2g needs no migration; step 2h
+is V101. Contracts: [docs/payroll-api.md](payroll-api.md) §6.1, §6.5 (`GET /min-wage`), §6.17 and
+[docs/vacancy-api.md](vacancy-api.md) §5.4. Postman: the "Minimum-wage report" and "Cancellation Compensation"
+folders of `ATW-Payroll` and the "Cancel or shorten" folder of `ATW-Vacancy`.
+
+**Nothing breaks.** No endpoint, field or code is removed or renamed. Two messages change wording (an earlier
+`endDate` on `PUT /vacancies/{id}` and deleting a published vacancy now point to the shorten and cancel), and
+`PUT /vacancies/{id}` on a `CANCELLED` vacancy is now refused (422). It adds:
+
+| What | Details |
+|---|---|
+| Step 2g: 1 endpoint | `GET /api/v1/admin/payroll/reports/min-wage?month=yyyy-MM[&companyId=]`: per company and vacancy, the workers, days topped up to the minimum wage, the top-up total and Piece Rate days below it (`payroll.view_reports`) |
+| Step 2g: 2 credit-list filters | `toppedUp` and `belowMinimumWage` on `GET /api/v1/admin/payroll/credits` |
+| Step 2g: a fixed description | `belowMinimumWage` means "a Piece Rate day below the minimum wage with no top-up (switch Off)"; it was described wrongly before |
+| Step 2h: 2 vacancy endpoints | `POST /api/v1/admin/vacancies/{id}/cancellation/preview` and `POST /api/v1/admin/vacancies/{id}/cancellation` (`vacancy.cancel`) |
+| Step 2h: 4 payroll endpoints | `GET /api/v1/admin/payroll/cancellation-compensations` (list), `GET .../{id}`, `GET .../awaiting-payment-by-company` (`payroll.view_reports`) and `POST .../{id}/void` (Super Admin only) |
+| Permissions | No new code. `vacancy.cancel` (seeded by V47) is used for the first time and is granted to no role: give it in Roles |
+| A status now written | `CANCELLED` on a vacancy, `VACANCY_CANCELLED` on a booking (cancel before the first day) |
+| Pay Structures | Cancellation Compensation can't be made inactive any more (422 with the reason); the form rules send `canBeInactive: false` and `cannotBeInactiveTitle` "Cancellation Compensation is always charged" for it |
+
+**Rules the screens must reflect:**
+- **Preview, then confirm.** The confirm sends the preview's `fingerprint`, who at the company asked (`requestedBy`,
+  required) and a `requestId` the screen makes once per dialog (a UUID). On **409 `CONFLICT`** the figures changed
+  (a window's time passed, a worker joined or left): preview again and show the new figures. The same `requestId`
+  again returns the first result with `alreadyConfirmed: true`.
+- **A started day is kept** (its check-in has opened), so a shorten can't go before it and a cancel ends the vacancy
+  after it. Show the preview's `notes` as they are.
+- **Never compute money** in the browser: each share and the total come from the API. The amount never changes after
+  the confirm; a Super Admin can void a charge awaiting payment, with a reason.
+- **Nothing is emailed** (to the company or the workers) and nothing is paid yet: charges stay `AWAITING_PAYMENT`
+  until billing and the wallet handle them.
+- **The minimum-wage report has no drill-down yet.** The two credit-list filters list one worker's credits
+  (`vacancyApplicationId`); they are per credit, so a corrected day shows more than once.
 
 ---
 

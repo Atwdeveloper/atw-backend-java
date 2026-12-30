@@ -1589,6 +1589,369 @@
       ]
     },
     {
+      "name": "Minimum-wage report",
+      "description": "The minimum-wage report (`GET /api/v1/admin/payroll/reports/min-wage`; new in payroll redesign step 2g, no migration, `docs/payroll-redesign-plan.md` §18 BA; `docs/payroll-api.md` §6.5). One row per company and vacancy for a payroll month: workers, days topped up to the minimum wage, the top-up total and Piece Rate days below the minimum (switch Off). Permission `payroll.view_reports`. The credit list (**Payroll Credits**) gains two filters, `toppedUp` and `belowMinimumWage`, to list one worker's credits behind a row (one call per assignment; a per-credit view, so its count won't match the row's).",
+      "item": [
+        {
+          "name": "Minimum-wage report (every company)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/reports/min-wage?month=2026-11",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "reports",
+                "min-wage"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-11",
+                  "description": "required, yyyy-MM: the payroll month"
+                }
+              ]
+            },
+            "description": "Every company's rows for the payroll month, sorted by company name, then vacancy code. A plain array (not paginated)."
+          }
+        },
+        {
+          "name": "Minimum-wage report (one company)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/reports/min-wage?month=2026-11&companyId={{companyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "reports",
+                "min-wage"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-11"
+                },
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}",
+                  "description": "optional; unknown → 404"
+                }
+              ]
+            },
+            "description": "One company's rows. An unknown `companyId` → 404 `RESOURCE_NOT_FOUND`."
+          }
+        },
+        {
+          "name": "Credits topped up in a month",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/credits?payrollMonth=2026-11&toppedUp=true&vacancyApplicationId={{vacancyApplicationId}}&page=0&size=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "credits"
+              ],
+              "query": [
+                {
+                  "key": "payrollMonth",
+                  "value": "2026-11"
+                },
+                {
+                  "key": "toppedUp",
+                  "value": "true",
+                  "description": "new in step 2g"
+                },
+                {
+                  "key": "vacancyApplicationId",
+                  "value": "{{vacancyApplicationId}}",
+                  "description": "optional",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "The credit list's new `toppedUp` filter (step 2g): only credits with `minWageTopUp` > 0. `belowMinimumWage=true` lists the Piece Rate days below the minimum with no top-up. Permission `payroll.view_credits`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Cancellation Compensation",
+      "description": "What companies owe their booked workers for late cancels and shortens (`AdminCancellationCompensationController`; new in payroll redesign step 2h, `V101`, `docs/payroll-redesign-plan.md` §18 BB; `docs/payroll-api.md` §6.17). A charge is made by the vacancy's cancel / shorten confirm (**ATW-Vacancy → Cancel or shorten**). Statuses: `AWAITING_PAYMENT`, `NO_CHARGE`, `VOIDED`. Reads need `payroll.view_reports`; Void is Super Admin only. Nothing is billed or paid yet. Run **List charges** to save `{{cancellationCompensationId}}`.",
+      "item": [
+        {
+          "name": "List charges",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.content && d.content.length) { pm.environment.set('cancellationCompensationId', d.content[0].id); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/cancellation-compensations?companyId={{companyId}}&vacancyId={{vacancyId}}&status=AWAITING_PAYMENT&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "cancellation-compensations"
+              ],
+              "query": [
+                {
+                  "key": "companyId",
+                  "value": "{{companyId}}",
+                  "description": "optional",
+                  "disabled": true
+                },
+                {
+                  "key": "vacancyId",
+                  "value": "{{vacancyId}}",
+                  "description": "optional",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "AWAITING_PAYMENT",
+                  "description": "optional: AWAITING_PAYMENT, NO_CHARGE or VOIDED"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Paged, newest first by default (`sort=confirmedAt,desc`). Each row leaves `shares` empty and `workersCharged` out."
+          }
+        },
+        {
+          "name": "Get a charge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/cancellation-compensations/{{cancellationCompensationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "cancellation-compensations",
+                "{{cancellationCompensationId}}"
+              ]
+            },
+            "description": "One charge with each worker's share (`shares`) and `workersCharged`. 404 when it doesn't exist."
+          }
+        },
+        {
+          "name": "What each company owes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/cancellation-compensations/awaiting-payment-by-company",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "cancellation-compensations",
+                "awaiting-payment-by-company"
+              ]
+            },
+            "description": "Per company: the charges still `AWAITING_PAYMENT` and their total, by company name."
+          }
+        },
+        {
+          "name": "Void a charge (Super Admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/payroll/cancellation-compensations/{{cancellationCompensationId}}/void",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "payroll",
+                "cancellation-compensations",
+                "{{cancellationCompensationId}}",
+                "void"
+              ]
+            },
+            "description": "Super Admin only. Only an `AWAITING_PAYMENT` charge can be voided (422 otherwise). The vacancy change is not undone. **Changes shared data on Azure dev.**",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Wrong vacancy picked by mistake\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Payroll Setup",
       "description": "**Payroll Setup → Pay Structures and Statutory Components** (payroll redesign steps 1a and 1b; `docs/payroll-api.md` §6.9 and §6.10; Swagger tags `Payroll Setup - Pay Structures` and `Payroll Setup - Statutory`). 17 Pay Structures requests and 6 Statutory requests, added for the frontend handover of 23 Dec 2026. The other three Payroll Setup screens are the top-level folders right below this one: **Payroll Settings**, **Deduction Types** and **Designation Statutory Switches**.\n\n**Who:** in these two folders every read (and Pay Structures' Try It) needs `payroll.setup_view`; every write is **Super Admin only** - no permission code grants it, and anyone else gets `403 ACCESS_DENIED`. The migrations give `payroll.setup_view` to no role (`V68`): a Super Admin grants it through the roles screens (`ATW-RBAC-Staff`). A screen can tell a Super Admin by `GET /api/v1/admin/account/my-permissions` returning `[\"*\"]`.\n\n**Shared Azure dev:** each folder's run order leaves nothing behind (Pay Structures: ... Start a Draft → edits → Discard; Statutory: ... Change from a Date → Cancel a Future Change). The two permanent requests (Activate a Pay Structure draft, Create a Statutory Category) sit last, in sub-folders named *Permanent actions (run by hand only)*. A Collection Runner run of a folder includes its sub-folders, so untick them in the Runner, and never send them on Azure dev without agreement.\n\nNo saved example responses yet: the response shapes are in `docs/payroll-api.md` §6.9 and §6.10 and in Swagger UI. Every example value in these requests is illustrative dev test data, not a payroll or statutory rule.",
       "item": [

@@ -19,6 +19,8 @@ and Festival Pay (V97), is built and tested 29 Dec 2026, on Azure dev since 30 D
 is built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096, and breaks no screen (1.10).
 Wallet v1, the worker wallet (V99, V100: a worker's Earnings, withdrawals an admin asks for and finance pays by hand,
 the wallet settings and the workers below zero), is built, on Azure dev since 30 Dec 2026, and breaks no screen (1.11).
+Steps 2g and 2h (V101: the minimum-wage report, and cancelling or shortening a vacancy for the company with its
+Cancellation Compensation) are built and tested 30 Dec 2026 and break no screen (1.12).
 
 This is the page the admin frontend team (`atw-admin`) reads first. It says what changed, where to try the API,
 which document answers which question, and the rules every screen follows. The details live in the documents it
@@ -951,6 +953,29 @@ Details: [docs/wallet-api.md](docs/wallet-api.md) (the contract), [docs/wallet-u
 [docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.12, P1-22 and P1-23, and
 `postman/ATW-Wallet.postman_collection.json`.
 
+### 1.12 What changes with steps 2g and 2h: the minimum-wage report and Cancellation Compensation (V101)
+
+Steps 2g (no migration) and 2h (V101) are **built and tested 30 Dec 2026**, simple versions to grow later. They
+remove and rename nothing and break no current screen.
+
+- **Minimum-wage report (2g):** one admin list per company and vacancy for a payroll month: workers, days topped up
+  to the minimum wage, the top-up total and Piece Rate days below it (`payroll.view_reports`). The credit list gains
+  two filters, `toppedUp` and `belowMinimumWage`, to list one worker's credits behind a row (a per-credit view,
+  so its count won't match the row's).
+- **Cancel or shorten a vacancy (2h):** there is no company portal, so an admin does it at the company's request
+  (`vacancy.cancel`): a preview shows the Cancellation Compensation (only the first removed working day, at the
+  window's %, for each booked worker not on leave), then the confirm with who at the company asked. A cancel keeps
+  the days already started and marks the vacancy `CANCELLED`; a shorten moves its end date earlier.
+- **The charges (2h):** a list, one charge with each worker's share, and what each company owes (all
+  `payroll.view_reports`); a Super Admin voids a mistake. Nothing is emailed or paid yet: billing and the payout
+  come later.
+- **7 new endpoints, no new permission code.** `vacancy.cancel` is granted to no role: give it in Roles.
+
+Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.18,
+[docs/frontend-atw-admin-changes.md](docs/frontend-atw-admin-changes.md) section 1.13 and P1-24,
+[docs/payroll-api.md](docs/payroll-api.md) §6.5 and §6.17, [docs/vacancy-api.md](docs/vacancy-api.md) §5.4. The
+decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 BA and BB.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -1329,8 +1354,8 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 |---|---|
 | Nothing left from Phase 2's payslip work | Payslip rounding lines are built since step 2c, on Azure dev since 30 Dec 2026, revision 0000096: 1.10. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
-| Cancellation Compensation (its charge and pending list), minimum-wage top-up billing, invoice data | Phase 2 |
-| Cancelling or completing a vacancy | Phase 2. `CANCELLED` and `COMPLETED` exist as statuses, but nothing sets them |
+| Billing the Cancellation Compensation and paying it to workers, minimum-wage top-up billing, invoice data | Later, with billing. The charge, its pending list and the cancel / shorten are built since step 2h (1.12) |
+| Completing a vacancy, the receipt email to the company on a cancel | Later. `COMPLETED` exists as a status, but nothing sets it |
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
 | A worker applying to a vacancy | Not built: admins assign workers directly |
 | The wallet's later parts: the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, withdrawal limits and holds, uniform charges from the wallet | Later. Wallet v1 is built (1.11): Released pay can be withdrawn through a withdrawal an admin asks for and finance pays by hand |

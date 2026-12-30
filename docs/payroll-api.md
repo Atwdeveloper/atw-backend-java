@@ -52,7 +52,13 @@ since 29 Dec 2026, revision 0000093). **Step 2c (30 Dec 2026)** rounds each work
 month end (plan rule P): every earnings row to the paisa so the rows add up to the gross, every statutory row by its own
 rule (all "to the paisa" for now), and the net up to the next rupee, shown as its own Round off line; "Close fully"
 freezes those figures and posts one `ROUNDING` credit per worker so the month's credits add up to the net, which ATW
-pays (§3, §5, §6.4, §6.5; `V98`; built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096). Read the "Changes in step 2c", "Changes in step 2f",
+pays (§3, §5, §6.4, §6.5; `V98`; built and tested 30 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000096).
+**Step 2g (30 Dec 2026)** adds the minimum-wage report (§6.5, `GET /min-wage`): per company and vacancy, the days
+topped up to the minimum wage, the top-up total and the Piece Rate days below it; and two credit-list filters,
+`toppedUp` and `belowMinimumWage` (§6.1); no migration. **Step 2h (30 Dec 2026)** adds Cancellation Compensation:
+an admin cancels or shortens a published vacancy for the company (`docs/vacancy-api.md`, "Cancel or shorten"), and
+each charge is kept here, awaiting the company's payment, with a list, what each company owes and a Super Admin's
+void (§6.17; `V101`). Read the "Changes in step 2c", "Changes in step 2f",
 "Changes in the deduction fix",
 "Changes in step 2e", "Changes in step
 2d", "Changes in step 2b", "Changes in step 2a-3", "Changes in step 2a-2", "Breaking changes in step 1i", "Changes in
@@ -1265,6 +1271,8 @@ Request — all query params optional except pagination:
 | `creditDateFrom` | ISO-8601 date | first work date to include |
 | `creditDateTo` | ISO-8601 date | last work date to include |
 | `payrollMonth` | `yyyy-MM` | **New in step 1h-3.** Only the credits paid in that month (their `payrollMonth`), whatever their work date. Combinable with `creditDateFrom` / `creditDateTo`, which filter the work date |
+| `toppedUp` | boolean | **New in step 2g.** `true` = only credits with a minimum-wage top-up above zero (`minWageTopUp` > 0), `false` = only the others, absent = both. With `payrollMonth` and `vacancyApplicationId` it lists one worker's topped-up credits; the list is per credit (a corrected day shows each credit), so it won't match a minimum-wage report row's counts (§6.5) |
+| `belowMinimumWage` | boolean | **New in step 2g.** `true` = only Piece Rate days below the minimum wage with no top-up (the Piece Rate top-up switch was Off), `false` = only the others, absent = both |
 | `page`, `size`, `sort` | standard Pageable | default sort `creditDate,DESC`. Allowed `sort` values: `creditDate`, `payrollMonth` (since step 1h-3), `creditType`, `status`, `netAmount`, `createdAt`. Default page size 100, max 500. |
 
 Every filter is independently optional and AND-combined — an absent filter is simply never applied (not
@@ -1302,7 +1310,7 @@ the payslip's `lineItems`):
 | `totalDeductionsApplied` | decimal, 6dp | what the deduction walls let through (§6.2); `0` on every credit except the day credit of a worked day |
 | `netAmount` | decimal, 6dp | to the wallet: `grossAmount − workerStatutoryTotal − fundTotal − totalDeductionsApplied` (exact; can be negative → `NEGATIVE_NET` anomaly; a `CORRECTION` credit's net is a signed change and never raises it, §6.3, and neither does a `MONTH_END_ADJUSTMENT`'s, since step 2b) |
 | `minWageTopUp` | decimal, 6dp | what the engine added to reach the minimum wage — **already inside the earning lines**, never add it again |
-| `belowMinimumWage` | boolean | the day earned less than the minimum wage before the top-up |
+| `belowMinimumWage` | boolean | a Piece Rate day below the minimum wage with no top-up (the Piece Rate top-up switch was Off). Always `false` on a topped-up day: see `minWageTopUp` *(described wrongly as "earned less than the minimum wage before the top-up" until step 2g)* |
 | `overtimeMinutes` | int, omitted when empty | only on `OVERTIME` credits: the minutes paid |
 | `releaseKind` | `AT_ONCE` / `MONTH_RELEASE` / `EXIT`, omitted when empty | **New in step 1i.** Why a `RELEASED` credit was released (§4): `AT_ONCE` (Daily, Hourly or Piece Rate pay, released when credited), `MONTH_RELEASE` (Salary pay, released with its payroll month) or `EXIT` (Salary pay, released at the worker's exit). Only on a `RELEASED` credit |
 | `releasedAt` | timestamp, omitted when empty | **New in step 1i.** When the credit was released. Only on a `RELEASED` credit. (For credits released from `HELD` before `V82` it is approximate: the credit's creation time) |
@@ -1314,7 +1322,7 @@ the payslip's `lineItems`):
 **A `CORRECTION` row** (since step 2a-2, §5): `grossAmount`, `workerStatutoryTotal`, `companyStatutoryTotal`,
 `fundTotal`, `netAmount` and `minWageTopUp` are signed changes to the credit it corrects; `totalDeductionsApplied`
 is always `0`; `attendanceId`, `creditDate`, `trial` and `vacancyType` are the corrected credit's;
-`belowMinimumWage` says whether the corrected day earns less than the minimum wage before any top-up;
+`belowMinimumWage` says whether the corrected day is a Piece Rate day below the minimum wage with no top-up;
 `overtimeMinutes` is left out, also on the correction of an `OVERTIME` credit. Its `payrollMonth` can be later than
 the corrected credit's (§6.4) and its `status` follows §4. The detail below shows the chain.
 
@@ -2933,6 +2941,45 @@ Business rules:
 Errors: identical shape to salary-sheet — `RESOURCE_NOT_FOUND` (`companyId` doesn't exist),
 `VALIDATION_ERROR` (malformed or missing params).
 
+#### `GET /min-wage`
+
+**New in step 2g** (plan §18 BA). The minimum-wage report: where pay was topped up to the minimum wage, and where
+Piece Rate workers earned below it, so an RM can ask the company to raise the rate. **Permission:**
+`payroll.view_reports`.
+
+| Query param | Type | Notes |
+|---|---|---|
+| `month` | `yyyy-MM` | **required**: the payroll month (§6.1 `payrollMonth`) |
+| `companyId` | UUID | optional: one company; absent = every company. An unknown id → 404 `RESOURCE_NOT_FOUND` |
+
+Returns a plain JSON array (not paginated), one row per company and vacancy with at least one day to report,
+sorted by company name, then vacancy code. Worked out live from the credits: corrections count, `FORFEITED` credits
+and month lines (month-end adjustment, rounding) don't.
+
+| Field | Type | Notes |
+|---|---|---|
+| `companyId`, `companyName` | UUID, string | "Unknown company" if it can't be found |
+| `vacancyId`, `vacancyCode` | UUID, string | "Unknown vacancy" (and a null id) if an assignment can't be found |
+| `vacancyType` | string | `DAILY`, `HOURLY`, `SALARY` or `PIECE_RATE`: the type the credits were paid under |
+| `workers` | int | workers with a day on this row |
+| `toppedUpDays` | int | worker-days topped up to the minimum (each day once, however often corrected) |
+| `topUpTotal` | decimal, 2dp | the top-up paid, corrections included, half-up to the paisa |
+| `belowMinimumDays` | int | Piece Rate worker-days below the minimum with no top-up (switch Off), by each day's latest figures: a day corrected above the minimum drops off |
+
+```json
+[
+  { "companyId": "…", "companyName": "Acme Foods", "vacancyId": "…", "vacancyCode": "VAC-101",
+    "vacancyType": "DAILY", "workers": 10, "toppedUpDays": 200, "topUpTotal": 6000.00, "belowMinimumDays": 0 },
+  { "companyId": "…", "companyName": "Acme Foods", "vacancyId": "…", "vacancyCode": "VAC-117",
+    "vacancyType": "PIECE_RATE", "workers": 3, "toppedUpDays": 0, "topUpTotal": 0.00, "belowMinimumDays": 15 }
+]
+```
+
+There is no drill-down endpoint yet: the credit list (§6.1) with `payrollMonth`, one assignment
+(`vacancyApplicationId`) and `toppedUp=true` or `belowMinimumWage=true` lists that worker's credits, one call per
+worker. It is a per-credit view (a corrected day shows each of its credits), so its count won't match the row's.
+Nothing is emailed and no worklist entry is made yet (plan §18 BA-3).
+
 ---
 
 ### 6.6 Payroll Settings (payroll redesign, step 1c) — `/api/v1/admin/payroll/settings`
@@ -3562,8 +3609,8 @@ left), adds **Benefits** (Statutory Bonus, Earned Leave, other benefits; each on
 top), and pays **Extra Pay** per event (Overtime, Night Allowance, Week-off Work, Festival, Cancellation
 Compensation, other extra pay). Each structure is seeded with **v1, `ACTIVE` from 01-Jan-2026** (note `Seeded
 from the spec (§2.1, §2.3, §3.1)`): 9 built-ins (Piece Rate 8: it has no Overtime Pay, so a Piece Rate vacancy
-can't allow overtime, §6.12) plus House Rent Allowance. Basic Pay, the balance and, since step 1g, Statutory
-Bonus and Earned Leave can't be made inactive (#17). Every component has a stable identity, **`componentId`**,
+can't allow overtime, §6.12) plus House Rent Allowance. Basic Pay, the balance, since step 1g Statutory Bonus and
+Earned Leave, and since step 2h Cancellation Compensation can't be made inactive (#17). Every component has a stable identity, **`componentId`**,
 the same in every version (the plan's `{rowId}`), so a rename never breaks a base list, a company value or a
 report.
 
@@ -3662,11 +3709,12 @@ hardcodes no rule.
 - `kinds`: `kind`, `label`, `section`, `builtIn`, `availableForType`, `hasMethod`, `methodsNotIncluded` /
   `methodsIncluded` with `defaultMethodNotIncluded` / `defaultMethodIncluded`, `fixedEvent`, `canBeInactive` and
   `cannotBeInactiveTitle`, `hasCompanyLimits`, `hasCeilingTick` and `ceilingLabel`, `hasPaidWhen`,
-  `hasStartsAfter`, `ticksLocked`, `rule`, `ruleShort`, `baseHint`. `canBeInactive` is `false` for four kinds,
+  `hasStartsAfter`, `ticksLocked`, `rule`, `ruleShort`, `baseHint`. `canBeInactive` is `false` for five kinds,
   which then carry `cannotBeInactiveTitle`, the status button's title while the row is active (it can't be
   switched off; an inactive row can still be made active, as #17 allows): Basic Pay (`Basic Pay is
   always needed`), the balance (`The balance is always needed, so the parts add up to the rate`) and, since step
-  1g, Statutory Bonus (`Bonus is always paid`) and Earned Leave (`Earned Leave is always paid`). The `rule` of
+  1g, Statutory Bonus (`Bonus is always paid`) and Earned Leave (`Earned Leave is always paid`), and since step 2h
+  Cancellation Compensation (`Cancellation Compensation is always charged`). The `rule` of
   Bonus and Earned Leave now ends with `It is always paid, so it can’t be made inactive.` (it used to say that
   Activate warns).
 - `methods`: `code`, `label`, `unit`, `unitWords`, `needsBase`, `percent`, `valueMin`, `valueMax`.
@@ -3719,7 +3767,7 @@ Each component: `componentId`, `kind`, `builtIn`, `name`, `payslipName`, `active
 (`{defaultHours, minHours, maxHours}`, Overtime Pay), `formulaText` (e.g. `50% of Pay Rate, never below minimum
 wage`), `limitsText` ("Company can choose", e.g. `1× – 3× · default 2× · starts after 0–4 h (default 1)`),
 `ruleShort`, `rowNote` (the gap note of an allowance missing from a base that holds the balance),
-`canBeInactive` (`false` for Basic Pay, the balance, Statutory Bonus and Earned Leave), and on drafts `canDelete`
+`canBeInactive` (`false` for Basic Pay, the balance, Statutory Bonus, Earned Leave and Cancellation Compensation), and on drafts `canDelete`
 and `draftChange`.
 
 **`draftChange`** (drafts only) compares the row with the **latest activated version** (the one with the highest
@@ -3964,6 +4012,8 @@ null) only for:
 - Statutory Bonus or Earned Leave made inactive (since step 1g: every vacancy pays them): `{name} is always paid,
   so it can’t be made inactive.`, e.g. `Bonus is always paid, so it can’t be made inactive.` or `Earned Leave is
   always paid, so it can’t be made inactive.`
+- Cancellation Compensation made inactive (since step 2h, plan §18 BB-11): `{name} is charged whenever a company
+  cancels or shortens a vacancy late, so it can’t be made inactive.`
 - a Pay Rate Breakup or Benefits row made active again when the inside of the rate would go over 100%:
   `Switching {name} back on would make the inside of the pay rate {used}%. Lower a % first: it must be 100% or
   less.`
@@ -5825,6 +5875,91 @@ refusals on their fields. See `docs/payroll-ui-guide.md` "Festivals".
 
 ---
 
+### 6.17 Cancellation Compensation (payroll redesign, step 2h) — `/api/v1/admin/payroll/cancellation-compensations`
+
+What companies owe their booked workers for cancelling or shortening a vacancy late (plan §4.7, §18 BB; `V101`).
+A charge is made when an admin confirms a cancel or shorten on the vacancy (`docs/vacancy-api.md`, "Cancel or
+shorten"); this section reads the charges and voids a mistake. Compensation is **not wages**: no statutory, no
+deductions, never on a pay slip or in the credit list. The company is billed it on its own invoice line and the
+workers are paid only after it pays: **billing and the payout come later**, so every charge with money stays
+`AWAITING_PAYMENT` for now. The amount never changes after the confirm.
+
+**How a charge is worked out** (at the confirm, with the Payroll Settings in force that day): only the **first
+removed working day** (week-offs skipped) is charged, for each worker booked that day and not on approved leave;
+each share = the one-day wage × the Cancellation window's % for the hours left before that day's shift (more than
+24 h 0%, within 24 h 25%, within 12 h 50%, within 3 h 100% by default), half-up to the paisa; the total is the sum
+of the shares. One-day wage: Daily = the day rate; Hourly = the rate × the shift's paid hours; Salary = the salary ÷
+the days in that month; Piece Rate = the "Piece Rate one-day wage (for cancellation)" setting.
+
+| Status | Meaning |
+|---|---|
+| `AWAITING_PAYMENT` | Something to pay: billed to the company, its workers paid once it pays |
+| `NO_CHARGE` | Nothing to pay (outside the windows, nobody booked, or only week-offs removed); kept as the record of who asked |
+| `VOIDED` | Cancelled by a Super Admin (ATW's mistake), with a reason; never billed or paid |
+
+#### `GET /` — list
+
+**Permission:** `payroll.view_reports`. Paged, newest first by default (`sort=confirmedAt,desc`).
+
+| Query param | Notes |
+|---|---|
+| `companyId`, `vacancyId` | optional UUIDs |
+| `status` | optional: `AWAITING_PAYMENT` (the pending list), `NO_CHARGE` or `VOIDED` |
+| `page`, `size`, `sort` | standard Pageable; default size 100 |
+
+Each row is the object below with `shares` empty and `workersCharged` left out.
+
+#### `GET /{id}` — one charge
+
+**Permission:** `payroll.view_reports`. 404 `RESOURCE_NOT_FOUND` when it doesn't exist.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id`, `companyId`, `companyName`, `vacancyId`, `vacancyCode` | | |
+| `vacancyType` | string | `DAILY`, `HOURLY`, `SALARY`, `PIECE_RATE` |
+| `action` | string | `CANCEL` or `SHORTEN` |
+| `oldEndDate` | date | the vacancy's end date before the change |
+| `lastKeptDay` | date, left out when empty | its last day after the change; absent for a cancel before its first day (every booking ended) |
+| `firstRemovedDay`, `shiftStartsAt` | date, instant, left out when empty | the day charged and its shift start; absent when only week-offs were removed |
+| `hoursBefore` | decimal 2dp, left out when empty | hours left at the confirm, in whole minutes, rounded down |
+| `windowPercent` | decimal 4dp | the window's %, as set in Payroll Settings (up to 4 decimals) |
+| `payRate`, `oneDayWage` | decimal | the vacancy's rate at the confirm; one worker's one-day wage (6dp) |
+| `workersBooked`, `workersOnLeave` | int | booked that day (leave not counted); left out for approved leave |
+| `workersCharged` | int | detail only: workers with a share |
+| `total` | decimal 2dp | what the company owes |
+| `status` | string | see the table above |
+| `requestedBy` | string | who at the company asked, when and how, as the admin typed it |
+| `confirmedByAdminId`, `confirmedBy`, `confirmedAt` | | the admin who confirmed, and when |
+| `voidReason`, `voidedByAdminId`, `voidedBy`, `voidedAt` | left out when empty | set on a `VOIDED` charge |
+| `shares[]` | array | detail only, by worker name: `vacancyApplicationId`, `workerId`, `workerCode`, `workerName`, `amount` (2dp) |
+
+```json
+{
+  "id": "…", "companyId": "…", "companyName": "Acme Foods", "vacancyId": "…", "vacancyCode": "VAC-204",
+  "vacancyType": "DAILY", "action": "SHORTEN", "oldEndDate": "2027-01-25", "lastKeptDay": "2027-01-18",
+  "firstRemovedDay": "2027-01-19", "shiftStartsAt": "2027-01-19T03:30:00Z", "hoursBefore": 13.00,
+  "windowPercent": 25.0000, "payRate": 1000.00, "oneDayWage": 1000.000000, "workersBooked": 5,
+  "workersOnLeave": 0, "workersCharged": 5, "total": 1250.00, "status": "AWAITING_PAYMENT",
+  "requestedBy": "Ravi Kumar, HR, phoned at 19:45", "confirmedByAdminId": "…", "confirmedBy": "Priya S",
+  "confirmedAt": "2027-01-18T14:30:00Z",
+  "shares": [ { "vacancyApplicationId": "…", "workerId": "…", "workerCode": "W-1001", "workerName": "Amit",
+                "amount": 250.00 } ]
+}
+```
+
+#### `GET /awaiting-payment-by-company` — what each company owes
+
+**Permission:** `payroll.view_reports`. A plain array, by company name: `companyId`, `companyName`, `charges` (how
+many are awaiting payment) and `total` (2dp). A company with nothing awaiting payment has no row.
+
+#### `POST /{id}/void` — void a mistake
+
+**Super Admin only.** Body: `{ "reason": "Wrong vacancy picked" }` (required, at most 500 characters). Only an
+`AWAITING_PAYMENT` charge can be voided: it becomes `VOIDED` (422 `BUSINESS_RULE_VIOLATION` otherwise; 404 when it
+doesn't exist). The vacancy change is **not** undone. Returns the charge as `GET /{id}` does.
+
+---
+
 ## 7. Configuration reference
 
 ### Statutory rates read by the credit engine
@@ -5910,7 +6045,7 @@ earlier period (§6.12.1). It has no late-notice form: a date that has started c
 | Code | Grants |
 |---|---|
 | `payroll.view_credits` | List/get payroll credits (§6.1); since step 2a-2 also the corrections list (§6.13); since step 2a-3 also the late-notices list (§6.14) |
-| `payroll.view_reports` | All four reports (§6.5) |
+| `payroll.view_reports` | All four reports (§6.5); since step 2g also the minimum-wage report (§6.5); since step 2h also the Cancellation Compensation reads (§6.17) |
 | `payroll.run_sweep` | Not covered in this document — lives on a different controller (`AdminPayrollSweepController`, attendance module) |
 | `payroll.close_month` | All six month-close endpoints, **including the two reads** (§6.4): the month overview, one company's month, "Release last month" (close-earnings) for one company or for all companies, close fully and challan details. Since step 1i its label reads "Release a company's month (close its earnings) and fully close it; record challan details" (plan §18 AR-14; no new permission) |
 | `payroll.manage_anomalies` | List + resolve anomalies (§6.3) — one code for both read and the one write action |
@@ -5956,6 +6091,14 @@ list under `payroll.setup_view`, like the others (§6.15).
 **Step 2f adds two permission codes** (plan §18 AY-1): `payroll.view_festivals` (the list and one festival) and
 `payroll.manage_festivals` (add, change, delete, and read). Neither is granted to any role by `V97`; give them in
 Roles. A festival's change notices are in the change-notices list under `payroll.setup_view`, like the others (§6.15).
+
+**Step 2g adds no permission code** (plan §18 BA-5): the minimum-wage report uses `payroll.view_reports`, the two
+new credit-list filters `payroll.view_credits`.
+
+**Step 2h adds no permission code** (plan §18 BB, P1): the Cancellation Compensation list, detail and
+what-each-company-owes use `payroll.view_reports`; a void is Super Admin only. Cancelling or shortening a vacancy uses
+the vacancy module's `vacancy.cancel` (seeded by `V47`, granted to no role: give it in Roles), see
+`docs/vacancy-api.md`.
 
 None of these are auto-granted to any role — confirmed in every migration that seeds them. A super-admin
 bypasses all of them (§2).

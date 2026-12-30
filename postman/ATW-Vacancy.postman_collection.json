@@ -1621,6 +1621,230 @@
       ]
     },
     {
+      "name": "Cancel or shorten",
+      "description": "Cancel or shorten a published vacancy at the company's request (`AdminVacancyCancellationController`, OpenAPI tag \"Admin - Vacancy Cancellation\"; new in payroll redesign step 2h, `V101`; `docs/vacancy-api.md` §5.4). Preview first (saves nothing), then confirm with the preview's `fingerprint`, who at the company asked (`requestedBy`) and a new `requestId`. A started day (check-in open) is kept; only the first removed working day is charged. 409 on confirm = the figures changed: preview again. Permission `vacancy.cancel` (granted to no role). The charge is read in **ATW-Payroll → Cancellation Compensation**. Set `{{vacancyId}}` first.",
+      "item": [
+        {
+          "name": "Preview a shorten",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.fingerprint) { pm.environment.set('cancellationFingerprint', d.fingerprint); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/cancellation/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "cancellation",
+                "preview"
+              ]
+            },
+            "description": "What shortening to `newEndDate` would do and charge now. Saves `{{cancellationFingerprint}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"SHORTEN\",\n  \"newEndDate\": \"2027-01-18\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Preview a cancel",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.fingerprint) { pm.environment.set('cancellationFingerprint', d.fingerprint); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/cancellation/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "cancellation",
+                "preview"
+              ]
+            },
+            "description": "What cancelling now would do and charge: keeps the started days, or ends every booking when the vacancy hasn't started. Saves `{{cancellationFingerprint}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"CANCEL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Confirm (shorten)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.compensationId) { pm.environment.set('cancellationCompensationId', d.compensationId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/cancellation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "cancellation"
+              ]
+            },
+            "description": "Confirms the previewed shorten (same `action` and `newEndDate`). `{{$guid}}` makes a new `requestId` per send: to test the double-click safety, put a fixed UUID instead and send twice (the second answers `alreadyConfirmed: true`). **Changes shared data on Azure dev.**",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"SHORTEN\",\n  \"newEndDate\": \"2027-01-18\",\n  \"fingerprint\": \"{{cancellationFingerprint}}\",\n  \"requestedBy\": \"Ravi Kumar, HR, phoned at 19:45\",\n  \"requestId\": \"{{$guid}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Confirm (cancel)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 2xx', function () {",
+                  "  pm.response.to.be.success;",
+                  "});",
+                  "pm.test('Envelope has success:true', function () {",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});",
+                  "const d = pm.response.json().data || {};",
+                  "if (d.compensationId) { pm.environment.set('cancellationCompensationId', d.compensationId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies/{{vacancyId}}/cancellation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vacancies",
+                "{{vacancyId}}",
+                "cancellation"
+              ]
+            },
+            "description": "Confirms the previewed cancel: the vacancy becomes CANCELLED and is never reopened. **Changes shared data on Azure dev.**",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"CANCEL\",\n  \"fingerprint\": \"{{cancellationFingerprint}}\",\n  \"requestedBy\": \"Ravi Kumar, HR, phoned at 19:45\",\n  \"requestId\": \"{{$guid}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Refill Signals",
       "description": "Read-only visibility over the auto-refill TRIGGER signal introduced alongside **Vacancy Applications** above - a pure \"detect the condition and expose it as queryable data\" layer, explicitly NOT a candidate-outreach/matching/notification engine (no such engine exists anywhere in this codebase). A signal is raised `OPEN` the moment a worker's assignment ends (via Remove Worker above, or two other out-of-scope entry points) while the vacancy still has `autoRefillEnabled=true`, still has an unfilled slot, and still has at least the admin-configured `AUTO_REFILL_MIN_DAYS_REMAINING` days left before its own `endDate` (a pilot default of 7 days, explicitly flagged in its own migration as needing business confirmation) - and is closed automatically the next time Directly Assign Worker above succeeds against that same vacancy. Permission: `vacancy_refill.view` for the one endpoint below - there is no mutating endpoint over this resource at all.",
       "item": [

@@ -381,4 +381,14 @@ public class Vacancy extends BaseEntity {
         this.status = VacancyStatus.PUBLISHED;
         this.publishedAt = publishedAt;
     }
+
+    /**
+     * {@code PUBLISHED -> CANCELLED} (payroll redesign step 2h): an admin cancelled the vacancy for the company. A plain
+     * state-setter like {@link #publish}: {@code VacancyCancellationService} checks the status, keeps today when its
+     * check-in has opened (the end date moves to the last kept day) and records the Cancellation Compensation first.
+     * A cancelled vacancy takes no new workers and is never reopened.
+     */
+    public void cancel() {
+        this.status = VacancyStatus.CANCELLED;
+    }
 }

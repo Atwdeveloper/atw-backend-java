@@ -35,6 +35,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -94,6 +95,7 @@ class VacancyServiceTest {
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEndingService = mock(VacancyAssignmentEndingService.class);
     private final CurrentAdmin currentAdmin = mock(CurrentAdmin.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID companyId = UUID.randomUUID();
@@ -109,7 +111,7 @@ class VacancyServiceTest {
     private VacancyService service(Clock at) {
         return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
                 payrollSettingLookup, payTerms, typeRules, adminActorLookup, assignmentLookup, assignmentEndingService,
-                currentAdmin, at);
+                currentAdmin, events, at);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------

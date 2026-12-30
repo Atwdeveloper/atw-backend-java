@@ -9,6 +9,7 @@ import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
+import in.anytimework.atwbackend.payroll.application.lookup.CancellationCompensationService;
 import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
@@ -162,6 +163,8 @@ public class PayrollCreditSweepService {
     private final AttendancePayProgressRepository payProgress;
     /** The company festivals (step 2f): a festival is a day off like a week-off. */
     private final FestivalCalendar festivalCalendar;
+    /** When a confirmed cancel or shorten cut a vacancy short (step 2h): an unpaid trial it stopped is paid. */
+    private final CancellationCompensationService cancellations;
     private final Clock clock;
     /**
      * Reads one page of walked days and their decisions from ONE snapshot (read-only, REPEATABLE READ): approve and
@@ -175,7 +178,8 @@ public class PayrollCreditSweepService {
                               VacancyAssignmentEndingService assignmentEnding, PayrollCreditIngestionService payroll,
                               AttendanceDayCreditor creditor, SalaryMonthPoster salaryMonthPoster,
                               AttendancePayProgressRepository payProgress, FestivalCalendar festivalCalendar,
-                              Clock clock, PlatformTransactionManager transactionManager) {
+                              CancellationCompensationService cancellations, Clock clock,
+                              PlatformTransactionManager transactionManager) {
         this.attendances = attendances;
         this.approvals = approvals;
         this.attendanceService = attendanceService;
@@ -186,6 +190,7 @@ public class PayrollCreditSweepService {
         this.salaryMonthPoster = salaryMonthPoster;
         this.payProgress = payProgress;
         this.festivalCalendar = festivalCalendar;
+        this.cancellations = cancellations;
         this.clock = clock;
         this.snapshotRead = new TransactionTemplate(transactionManager);
         this.snapshotRead.setReadOnly(true);
@@ -305,7 +310,7 @@ public class PayrollCreditSweepService {
         }
         boolean settled = false;
         if (finished) {
-            settled = settle(vacancyApplicationId, ctx.trialOn(), assignment.vacancyEndDate());
+            settled = settle(assignment, ctx.trialOn());
         } else if (progress.creditsCreated > 0) {
             // The trial may have been passed while the walk ran, after its context was made: what the walk saved HELD
             // is released now (settling checks the trial itself).
@@ -495,11 +500,16 @@ public class PayrollCreditSweepService {
      * credits released or forfeited, then it is marked settled when no HELD credit is left. The vacancy end date the
      * walk used goes along: if an admin changed it meanwhile, nothing is settled and the next sweep walks again.
      *
+     * <p>An unpaid trial the company stopped is paid, not forfeited (step 2h, plan §18 BB-6): when a confirmed cancel
+     * or shorten cut the vacancy short while this worker was booked, the held pay is released even though the trial
+     * wasn't passed (the company ended the work, not the worker).</p>
+     *
      * @return whether it was settled
      */
-    private boolean settle(UUID vacancyApplicationId, boolean trialOn, LocalDate walkedThroughVacancyEndDate) {
+    private boolean settle(VacancyAssignmentSummary assignment, boolean trialOn) {
+        UUID vacancyApplicationId = assignment.vacancyApplicationId();
         if (trialOn) {
-            if (attendanceService.isTrialPassed(vacancyApplicationId)) {
+            if (attendanceService.isTrialPassed(vacancyApplicationId) || cutShortWhileBooked(assignment)) {
                 payroll.releaseHeldCredits(vacancyApplicationId);
             } else {
                 payroll.forfeitHeldCredits(vacancyApplicationId);
@@ -508,7 +518,13 @@ public class PayrollCreditSweepService {
         if (payroll.hasHeldCredits(vacancyApplicationId)) {
             return false;
         }
-        return assignmentEnding.markPayrollSettled(vacancyApplicationId, walkedThroughVacancyEndDate);
+        return assignmentEnding.markPayrollSettled(vacancyApplicationId, assignment.vacancyEndDate());
+    }
+
+    /** Whether a confirmed cancel or shorten cut the vacancy short while this worker was booked (BB-6). */
+    private boolean cutShortWhileBooked(VacancyAssignmentSummary assignment) {
+        return cancellations.cutShortBetween(assignment.vacancyId(), assignment.assignmentStartedAt(),
+                assignment.assignmentEndedAt());
     }
 
     /**
