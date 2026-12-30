@@ -5,8 +5,11 @@ import in.anytimework.atwbackend.shared.api.ApiResponse;
 import in.anytimework.atwbackend.shared.api.ApiVersions;
 import in.anytimework.atwbackend.shared.api.PageResponse;
 import in.anytimework.atwbackend.wallet.api.admin.dto.EarningLineResponse;
+import in.anytimework.atwbackend.wallet.api.admin.dto.NegativeBalanceResponse;
 import in.anytimework.atwbackend.wallet.api.admin.dto.WalletSummaryResponse;
 import in.anytimework.atwbackend.wallet.api.admin.dto.WithdrawalSummaryResponse;
+import in.anytimework.atwbackend.wallet.application.NegativeBalanceService;
+import in.anytimework.atwbackend.wallet.application.NegativeBalanceView;
 import in.anytimework.atwbackend.wallet.application.WalletBalanceService;
 import in.anytimework.atwbackend.wallet.application.WithdrawalService;
 import in.anytimework.atwbackend.wallet.application.WithdrawalSummaryView;
@@ -30,8 +33,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * A worker's wallet for the admin screens (wallet v1): the balance, the Earnings page and the worker's withdrawals.
- * Read-only; asking for a withdrawal and the finance steps are in {@link AdminWithdrawalController}. Performs no
+ * A worker's wallet for the admin screens (wallet v1): the balance, the Earnings page and the worker's withdrawals,
+ * and the workers below zero (slice 3). Read-only for the caller; asking for a withdrawal and the finance steps are in {@link AdminWithdrawalController}. Performs no
  * business logic beyond unwrapping the services' views.
  */
 @Tag(name = "Wallet - Earnings", description = "A worker's Earnings: what payroll has credited them (Released, "
@@ -44,10 +47,31 @@ public class AdminWalletController {
 
     private final WalletBalanceService walletBalanceService;
     private final WithdrawalService withdrawalService;
+    private final NegativeBalanceService negativeBalanceService;
 
-    public AdminWalletController(WalletBalanceService walletBalanceService, WithdrawalService withdrawalService) {
+    public AdminWalletController(WalletBalanceService walletBalanceService, WithdrawalService withdrawalService,
+                                 NegativeBalanceService negativeBalanceService) {
         this.walletBalanceService = walletBalanceService;
         this.withdrawalService = withdrawalService;
+        this.negativeBalanceService = negativeBalanceService;
+    }
+
+    @Operation(summary = "List the workers below zero", description = """
+            **Permission:** `wallet.view`.
+
+            The workers whose `available` is below zero. Only payroll can put a worker there: an automatic posting \
+            or release lowered pay they had already withdrawn (an admin's attendance correction that would do it is \
+            refused with 422 `CORRECTION_MAKES_BALANCE_NEGATIVE`). Their new withdrawals are refused until pay covers \
+            it. Every read checks each listed worker again first, so the amounts are current and a worker back at \
+            zero or more is gone. Paginated (default size 100), longest below zero first. Allowed `sort` values: \
+            `firstSeenAt`, `updatedAt`.""")
+    @GetMapping("/negative-balances")
+    @PreAuthorize("@authz.has('wallet.view')")
+    public ApiResponse<PageResponse<NegativeBalanceResponse>> negativeBalances(
+            @SortDefault(sort = "firstSeenAt", direction = Sort.Direction.ASC) Pageable pageable) {
+        PageResponse<NegativeBalanceView> page = negativeBalanceService.list(pageable);
+        return ApiResponse.ok(new PageResponse<>(page.content().stream().map(NegativeBalanceResponse::from).toList(),
+                page.page(), page.size(), page.totalElements(), page.totalPages(), page.first(), page.last()));
     }
 
     @Operation(summary = "Get a worker's wallet", description = """

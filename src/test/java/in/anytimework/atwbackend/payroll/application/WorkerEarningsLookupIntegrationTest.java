@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.application.lookup.WorkerEarningsLookup.ReleasedChange;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionMeta;
@@ -222,6 +223,47 @@ class WorkerEarningsLookupIntegrationTest {
                 .isEqualTo(paySlipSum(worker, PayslipView::totalPendingNet))
                 .isEqualTo(before.pending());
         assertThat(totals.held()).isEqualTo(before.held());
+    }
+
+    /**
+     * Wallet slice 3: Released before and after a correction that isn't posted yet, worked out from its RELEASED changes
+     * by month, is exactly what the totals show before and after it is posted (each month rounded with its change).
+     */
+    @Test
+    void releasedWithChange_isExactlyWhatTheTotalsShowOnceTheCorrectionIsPosted() {
+        Paid paid = aWorkerPaidEveryWay();
+        UUID worker = paid.workerId();
+        CreditRow day = creditOn(paid.daily(), OCT_5);
+        CorrectionPreview preview = corrections.previewCorrection(CreditTestFixture.request(paid.daily(), false,
+                PayrollIngestionRequest.Trial.NONE,
+                CreditTestFixture.worked(day.date(), day.attendanceId(), SHIFT_START, LocalTime.of(13, 7))));
+        Map<YearMonth, BigDecimal> change = new HashMap<>();
+        preview.corrections().stream().filter(c -> "RELEASED".equals(c.status()))
+                .forEach(c -> change.merge(c.payrollMonth(), c.netChange(), BigDecimal::add));
+        assertThat(change).as("a Daily correction is released at once").isNotEmpty();
+
+        ReleasedChange released = lookup.releasedWithChange(worker, change);
+
+        assertThat(released.before()).isEqualTo(lookup.totals(worker).released());
+        assertThat(released.after()).isLessThan(released.before());
+        assertThat(lookup.releasedWithChange(worker, Map.of()).after()).as("no change").isEqualTo(released.before());
+        shortenDay(paid.daily(), day, LocalTime.of(13, 7));
+        assertThat(lookup.totals(worker).released()).as("Released once it is posted").isEqualTo(released.after());
+    }
+
+    /** Wallet slice 3: Released of several workers at once is each one's own total; 0.00 for an unknown id. */
+    @Test
+    void released_ofSeveralWorkers_isEachWorkersTotal_andZeroForAnUnknownId() {
+        UUID first = aWorkerPaidEveryWay().workerId();
+        UUID second = aWorkerPaidEveryWay().workerId();
+        UUID unknown = UUID.randomUUID();
+
+        Map<UUID, BigDecimal> released = lookup.released(List.of(first, second, unknown));
+
+        assertThat(released).containsOnlyKeys(first, second, unknown);
+        assertThat(released.get(first)).isEqualTo(lookup.totals(first).released()).isPositive();
+        assertThat(released.get(second)).isEqualTo(lookup.totals(second).released()).isPositive();
+        assertThat(released.get(unknown)).isEqualTo(ZERO_MONEY);
     }
 
     /**

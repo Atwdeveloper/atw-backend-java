@@ -10,7 +10,7 @@ For the payroll review meeting of the backend developer, the frontend developer 
 
 - The day becomes a `DAY` credit of Rs 1,000. After Employee PF and ESIC (Rs 63.75) Ravi keeps Rs 936.25, or Rs 886.25 after a Rs 50 food deduction.
 - The extra hour waits in the approvals queue as overtime. Once a second admin approves it, it becomes an `OVERTIME` credit of Rs 125.
-- Ravi's payslip shows gross Rs 1,125.00 and net Rs 1,011.25, all Released. Released means officially credited: no money moves yet, because the wallet is not built.
+- Ravi's payslip shows gross Rs 1,125.00 and net Rs 1,011.25, all Released. Released means officially credited: since wallet v1 (`docs/wallet-api.md`) it is what Ravi can withdraw, and money moves when a withdrawal is paid.
 
 **Where we are.**
 
@@ -19,7 +19,7 @@ For the payroll review meeting of the backend developer, the frontend developer 
   - Step 2f, the company festival calendar and Festival Pay, is next.
   - Step 2c, month-end rounding, waits for the CA.
   - Step 2g (minimum-wage top-up alerts) and step 2h (Cancellation Compensation) come later.
-  - Paying into the worker's wallet and billing companies belong to separate modules that are not built yet.
+  - Billing companies belongs to a separate module that is not built yet. The worker wallet is built as v1 (`docs/wallet-api.md`): withdrawals an admin asks for and finance pays by hand.
 
 **The six points to raise in the meeting.**
 
@@ -163,7 +163,7 @@ Do the same thing two ways, and compare:
 | 500 `INTERNAL_ERROR` | Backend bug. Send the `traceId`. |
 | 403 "You do not have permission to perform this action" | Check the login's codes and Super Admin flag first. Often not a bug. |
 | A report total is off by a paisa | Expected: each total is rounded on its own. |
-| A credit is Released but no money moved | Expected: the wallet is not built yet. |
+| A credit is Released but no money moved | Expected: Released pay only becomes withdrawable; money moves when a wallet withdrawal is paid (wallet v1, `docs/wallet-api.md`). |
 
 Swagger tips:
 
@@ -195,7 +195,7 @@ One story, from setup to payslip. Company A needs packers. Worker Ravi works one
 8. **Overtime paid.** Admin B approves the overtime. They may cut the minutes, never raise them. A second credit appears: OVERTIME, 60 minutes, ₹125.00 (Basic ₹500 ÷ 8 hours × 2). No deduction is taken from overtime.
 9. **Safety net.** If a credit fails, nothing is lost. Background retries, the 01:00 nightly run and the Retry now button pay it later. Had Ravi forgotten to check out, the 22:05 run would flag the day, with the check-out pre-filled at 18:00.
 10. **Month end.** Daily pay is already Released, so there is nothing to release. (Salary pay would wait as Pending until "Release last month", from 1 Feb 2027, or until billing day, 5 Feb 2027.) From billing day the month can be closed fully.
-11. **Payslip.** Ravi's payslip for payroll month January 2027: gross ₹1,125.00, worker statutory ₹63.75, deductions ₹50.00, net to wallet ₹1,011.25, all Released. Company A's ₹105.30 shows "for information" only. Released means officially credited: no money moves yet, because the wallet is not built.
+11. **Payslip.** Ravi's payslip for payroll month January 2027: gross ₹1,125.00, worker statutory ₹63.75, deductions ₹50.00, net to wallet ₹1,011.25, all Released. Company A's ₹105.30 shows "for information" only. Released means officially credited: since wallet v1 (`docs/wallet-api.md`) it is what Ravi can withdraw, and money moves when a withdrawal is paid.
 12. **Fixing a paid day.** A credited day can't be edited. One admin sends a correction and a second admin approves it. Payroll adds a CORRECTION credit for only the difference.
 
 The flow in one line:
@@ -229,7 +229,7 @@ Example: Ravi's vacancy is on Daily v1. A Super Admin activates Daily v2 from 1 
 | Credit types | `DAY` (a Daily, Hourly or Piece Rate day), `SALARY_DAY`, `OVERTIME`, `WEEK_OFF_WORK` (extra pay for working a week-off), `CORRECTION`, `MONTH_END_ADJUSTMENT`. `FESTIVAL_WORK` is not built yet. |
 | HELD | "Held (trial)": the pay of an unpaid trial the worker hasn't passed yet. Not payable yet. |
 | PENDING | Salary pay waiting for its month to be released, or for the worker to leave. The payslip already counts it. |
-| RELEASED | Officially credited. Daily, Hourly and Piece Rate pay is Released at once. No money moves yet: the wallet is not built. |
+| RELEASED | Officially credited. Daily, Hourly and Piece Rate pay is Released at once. It is what the worker can withdraw (wallet v1); money moves when a withdrawal is paid. |
 | FORFEITED | The unpaid trial failed, so this pay is never paid. The row stays for the record. |
 | Trial | A first stretch of work: in days for Salary, in hours for the other types. In an unpaid trial, the pay is Held until the worker passes. |
 | Approvals queue | One list of every decision a work day is waiting for. A different admin from the one who asked must decide ("maker-checker"). |
@@ -246,7 +246,7 @@ Example: Ravi's vacancy is on Daily v1. A Super Admin activates Daily v2 from 1 
 | IST | India time. Every date, "today" and "tomorrow" in payroll is in IST. |
 | Payroll month and work month | The work month is when the day was worked. The payroll month is when it is paid. They differ for late approvals and corrections ("Paid later"). |
 | Retry now | A button that runs, right now, the same day-by-day walk as the 01:00 nightly job. It shows what is stuck and why. |
-| To recover | Pay that was already Released and then reduced, so the worker owes it back. Nothing is recovered yet: there is no wallet. |
+| To recover | Pay that was already Released and then reduced, so the worker owes it back. Since wallet v1 it lowers what the worker can withdraw; an admin's correction that would take that below zero is refused. |
 | Month-end adjustment | One extra line per Salary assignment and month that has an unpaid absence, made only when the setting Month days is "Fixed". Production stays on "Calendar". |
 | 400, 403, 404, 409, 422 | Answer numbers. 400: the request is wrong. 403: not allowed. 404: not found. 409: someone changed it first, so reload or preview again. 422: a business rule refused it, and the screen shows the server's message exactly. Full list in 5.1. |
 
@@ -1101,7 +1101,7 @@ Fixes a day that is already paid. One admin asks for a correction; a second admi
 - A rejected correction changes nothing. Deductions already taken are never paid back. If a correction leaves them over the limit, the DEDUCTION_OVER_WALL anomaly opens for a person to settle.
 - New pay types (for example overtime) are not in the preview's money. Normal crediting makes them after approval, so reload after a short wait.
 - To recover: a Released CORRECTION credit with a negative net means the worker owes that money back. It shows as a positive red amount with a red "To recover" tag. A negative Pending correction is not "to recover": it only lowers Pending.
-- **Not built yet:** recovering the money (wallet work). **Waiting for a decision:** legal limits on taking it back (lawyer, plan §17 item 35).
+- **Since wallet v1:** it lowers what the worker can withdraw, and an admin's correction that would take that below zero is refused (`docs/wallet-api.md` §9). **Waiting for a decision:** legal limits on taking it back (lawyer, plan §17 item 35).
 - The Corrections list (`GET /api/v1/admin/payroll/corrections`): one row per correction and payroll month, newest first, in a fixed order (a `sort` is ignored). Filters: company, payroll month, and source (Attendance or Late notice). It leaves out corrections with no correction credit, and all month-end adjustments.
 - Nobody gets an e-mail about corrections.
 
@@ -1314,7 +1314,7 @@ For anomalies:
 - Check fix P0-4: the old label map showed SALARY_DAY and MISSING_DOB blank (with a "Resolve undefined" dialog title), and the old filter sent TRIAL.
 - Empty hint: "Worked days are credited automatically a moment after they become final. Salary week-offs are paid by the nightly run at 01:00."
 - Never call the detail once per row to get names.
-- "Released" moves no money yet. Show "To recover" only from the server's `toRecover`.
+- "Released" moves no money by itself (since wallet v1 it is what the worker can withdraw). Show "To recover" only from the server's `toRecover`.
 - Rounding to whole rupees (step 2c) isn't built, so values show 2 decimals of 6-decimal amounts.
 - Don't offer "Correct this day" on a MONTH_END_ADJUSTMENT. Hide FESTIVAL_WORK in the type filter (not built).
 - An anomaly is a warning, not an error. A trial release can raise a RELEASE_SHORTFALL anomaly.
@@ -1424,7 +1424,7 @@ For month close:
 - The overview lists the companies with Pending or Released pay that month, most Pending first. It can't be sorted.
 - Pending and Released are net amounts. Each worker's month total is rounded up to the paisa, then the totals are added.
 - Challan details: saving replaces all three fields (`trrn`, `challanNumber`, `challanFiledAt`), with no history. At least one field is needed; `trrn` and `challanNumber` take at most 50 characters. The month must already have a record (the company card has an id). The month's state isn't checked.
-- Closing a month checks no anomalies. "Released" moves no money: the wallet is **not built yet**. No e-mail is sent.
+- Closing a month checks no anomalies. "Released" moves no money by itself: since wallet v1 it is what the worker can withdraw (`docs/wallet-api.md`). No e-mail is sent.
 
 For Salary release:
 
@@ -1483,7 +1483,7 @@ For the month-end adjustment:
 | 5 | Challan details with none of the three fields; a 51-character `trrn`; a month with no record, or a random `companyId`. | 400 `VALIDATION_ERROR` "At least one of trrn/challanNumber/challanFiledAt must be given." / 400 `VALIDATION_ERROR` / 404 "No month-close record yet for this company and month." (the challan call doesn't check the company on its own). |
 | 6 | Open Month close without `payroll.close_month`. | 403 `ACCESS_DENIED`. |
 | 7 | Schedule Fixed with days 19 or 32; from 15 Jan 2027; with today's date; with a wrong mode; with no reason. | 422 "N must be between 20 and 31." / "This setting can change only from the 1st of a month." / "Pick a future date." / "Pick Calendar (CALENDAR) or Fixed (FIXED)." / "Reason is required." |
-| 8 | Look for a button that pays Released credits into the wallet. | None, because the wallet is not built. Don't build a placeholder. |
+| 8 | Look for a button that pays Released credits into the wallet. | None on the payroll screens: wallet v1 pays through its own withdrawal screens (`docs/wallet-ui-guide.md`). Don't build a placeholder here. |
 
 **Watch out (frontend)**
 
@@ -1494,7 +1494,7 @@ For the month-end adjustment:
 - With Fixed Month days only: press Retry now before releasing a month by hand on the 1st or 2nd. Otherwise the adjustment lands in the next month.
 - **Known limit:** closing fully on billing day before that night's 01:00 run pushes the requests approved that night into the next month.
 - One overview call per page, never one call per company. Never add up totals in the browser.
-- Don't call Released pay "paid". Say "officially credited, no money moves yet".
+- Don't call Released pay "paid". Say "officially credited": it is what the worker can withdraw (wallet v1), and only a paid withdrawal is "paid".
 - Show −248.14 on the payslip and on the credit, each as sent (a month fully closed before step 2c keeps −248.13). One month can have several adjustment rows: never add them up; the latest detail's target is the month's figure.
 - Don't build the mockup's Month days calculator card. There is no mockup for step 2b.
 
@@ -2088,8 +2088,8 @@ Neither module is built yet.
 | Invoice data | Data for company invoices. A correction made after an invoice goes on the next month's invoice (interim answer). | The billing module. |
 | Minimum-wage top-up billing | Bill the top-up to the company. | The billing module. |
 | Cancellation Compensation payout | Pay the charge out to workers, after the company pays. | The billing module and step 2h. |
-| Wallet payout | Pay Released pay into each worker's wallet. | The wallet module. |
-| Recovering "to recover" amounts | Take back pay already released that a correction or month-end adjustment reduced. | The wallet module and the lawyer's answer (§17 item 35). |
+| Wallet payout | Pay Released pay into each worker's wallet. | Built as wallet v1 (`docs/wallet-api.md`): withdrawals an admin asks for, paid by hand. Automatic payouts and a worker app come later. |
+| Recovering "to recover" amounts | Take back pay already released that a correction or month-end adjustment reduced. | Since wallet v1 they lower what the worker can withdraw; any further recovery needs the lawyer's answer (§17 item 35). |
 
 Example: on 2 Jan 2027 an admin releases Company A's December Salary. The credits now say RELEASED. No money has moved. Never show Released as "paid out".
 
@@ -2175,7 +2175,7 @@ Each row below is a **Known limit**: the feature works, with a limit we know abo
 | Limit | What users will see | Workaround |
 |---|---|---|
 | When a correction lowers a day's pay, deductions that no longer fit the walls (the minimum-wage wall and the 50% wall) are not refunded (interim, CA §17 item 8). | A DEDUCTION_OVER_WALL anomaly, raised again by each correction while the day stays too small. | An admin settles it by hand. |
-| "Released" moves no money until the wallet exists. Negative Released credits ("to recover") are only recorded. | Owed-back amounts with nothing recovering them. | Show "to recover" as sent. Never show Released as paid out. |
+| "Released" moves no money by itself; since wallet v1 it is what the worker can withdraw, and negative Released credits ("to recover") lower that. | A worker can go below zero after an automatic posting (wallet v1 lists them). | Show "to recover" as sent. Never show Released as paid out. |
 | Some credited days can't be corrected: locked pay terms changed after payment; a statutory category started or stopped applying (including a back-dated new one, AT-13); a festival work credit. | No correction request can fix those days. | None built. AT-13 is an open point for the owner. |
 | A later engine change that gives different results for old inputs (step 2c's rounding, Festival Pay) would make old credits fail the replay check. | Those credits could no longer be corrected. A risk for steps 2c and 2f. | The replay test and the ERROR log would show it at once. |
 | Late-notice arrears are all or nothing per credit. A credit with a capped, age-moved or earlier-corrected row gets no arrears on any row. The list works out rate changes against the version in force now. | An ARREARS_NOT_AUTOMATIC anomaly. The list may show different rates from what was posted. | Settle flagged credits by hand, then resolve the anomaly. |

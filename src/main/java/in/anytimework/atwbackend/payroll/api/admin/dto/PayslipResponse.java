@@ -57,8 +57,8 @@ public record PayslipResponse(
         @Schema(description = "Pay already released that is owed back: the net of this month's RELEASED correction "
                 + "and month-end adjustment credits that are below zero, as a positive amount; 0.00 when none. An "
                 + "adjustment counts only when some of its month's Salary day pay was released before it was (not one "
-                + "released together with the month's Salary days). It is already inside totalReleasedNet; no money "
-                + "moves until the wallet exists.", example = "0.00")
+                + "released together with the month's Salary days). It is already inside totalReleasedNet, so it "
+                + "already lowers what the worker can withdraw (wallet v1).", example = "0.00")
         BigDecimal toRecover,
         @Schema(description = "This month's correction credits (made by approved attendance corrections), one per "
                 + "credit, by work date: the corrected day, the type of the credit corrected, what changed "

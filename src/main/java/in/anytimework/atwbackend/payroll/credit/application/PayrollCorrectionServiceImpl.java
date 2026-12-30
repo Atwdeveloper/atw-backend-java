@@ -148,6 +148,7 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
     private final EntityManager entityManager;
     private final Clock clock;
     private final StatutoryVersionReader versionReader;
+    private final ReleasedPayWatch releasedPay;
 
     PayrollCorrectionServiceImpl(PayrollCreditRepository credits, PayrollCreditEarningRepository earnings,
                                  PayrollCreditStatutoryRepository statutoryLines,
@@ -155,7 +156,8 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
                                  PayrollAnomalyRepository anomalies, MonthNetCheck monthNetCheck,
                                  CreditReplayLoader replayLoader, PayrollMonths payrollMonths,
                                  RunningTotals runningTotals, CreditDeductions deductions, ObjectMapper objectMapper,
-                                 EntityManager entityManager, Clock clock, StatutoryVersionReader versionReader) {
+                                 EntityManager entityManager, Clock clock, StatutoryVersionReader versionReader,
+                                 ReleasedPayWatch releasedPay) {
         this.credits = credits;
         this.earnings = earnings;
         this.statutoryLines = statutoryLines;
@@ -171,6 +173,7 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
         this.entityManager = entityManager;
         this.clock = clock;
         this.versionReader = versionReader;
+        this.releasedPay = releasedPay;
     }
 
     /**
@@ -189,16 +192,22 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
     @Transactional(readOnly = true)
     public CorrectionPreview previewCorrection(PayrollIngestionRequest corrected) {
         Objects.requireNonNull(corrected, "corrected");
-        return compute(corrected, false).preview();
+        CorrectionPreview preview = compute(corrected, false).preview();
+        // Wallet slice 3: what it does to the money the worker can withdraw (a warning only; the posting checks again).
+        return preview.withBalanceImpact(releasedPay.impactOfCorrection(corrected.workerId(), preview));
     }
 
     /**
      * Posts the correction: under the assignment's lock, works the correction out again with every lock taken (lock
      * order: the assignment lock -> the exit marker -> the month locks ascending -> the running totals ascending),
-     * checks it is still exactly what was reviewed, then saves the header (with the change summary, plan §18 AS-61),
+     * checks it is still exactly what was reviewed and that it keeps the worker's wallet balance at zero or more
+     * (wallet slice 3, the wallet's lock last), then saves the header (with the change summary, plan §18 AS-61),
      * the correction credits with their lines, the running-total changes and the anomalies, and last checks each month
      * it posted into for a net below zero (plan §18 AS-62), all in the caller's transaction.
      *
+     * @throws in.anytimework.atwbackend.shared.exception.ApplicationException 422
+     *                                  {@code CORRECTION_MAKES_BALANCE_NEGATIVE} when the changes that start RELEASED
+     *                                  would take the worker's wallet balance below zero (or further below it)
      * @throws IllegalStateException    inside a REPEATABLE READ or SERIALIZABLE transaction (before any lock)
      * @throws IllegalArgumentException for an invalid meta (checked before any lock), an approval already posted for
      *                                  another day, or corrected facts that can't happen or don't belong to the day's
@@ -237,6 +246,10 @@ class PayrollCorrectionServiceImpl implements PayrollCorrectionService, LateNoti
             throw new ConflictException("The amounts changed since they were reviewed (the month was released, or"
                     + " another change reached this day). Review the correction again.");
         }
+        // Wallet slice 3: refused (422 CORRECTION_MAKES_BALANCE_NEGATIVE) when it would take the worker below zero.
+        // The wallet's lock is taken here, after every payroll lock, and held until the commit, so a withdrawal can't
+        // pass at the same moment. Nothing is saved yet.
+        releasedPay.requireCorrectionKeepsBalance(corrected.workerId(), preview);
 
         PayrollCorrection saved = corrections.save(header);
         // One moment for all the changes: a correction that starts RELEASED is released at it.

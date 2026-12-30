@@ -51,8 +51,8 @@ public record PayrollCreditResponse(
                 + "it is held with the month's undecided unpaid-trial days (released or forfeited with them).")
         boolean trial,
         @Schema(description = "The credit's money state: HELD (unpaid trial, not payable yet), PENDING (Salary, waits "
-                + "for its month's release or the exit), RELEASED (officially credited; the future wallet reads "
-                + "these) or FORFEITED (the unpaid trial failed).", example = "PENDING")
+                + "for its month's release or the exit), RELEASED (officially credited; the worker's wallet "
+                + "counts these) or FORFEITED (the unpaid trial failed).", example = "PENDING")
         PayrollCreditStatus status,
         @Schema(description = "Every earning line added up.")
         BigDecimal grossAmount,

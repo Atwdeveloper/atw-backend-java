@@ -71,7 +71,7 @@ public class AdminPayrollCreditController {
 
             `statuses` (multi-select) filters the money state: `HELD` (an unpaid trial's pay, not payable until the \
             trial is passed), `PENDING` (Salary pay waiting for its month's release or the worker's exit), \
-            `RELEASED` (officially credited; the future wallet reads these) and `FORFEITED` (the unpaid trial \
+            `RELEASED` (officially credited; the worker's wallet counts these) and `FORFEITED` (the unpaid trial \
             failed). **Breaking change in step 1i:** `OPEN`, `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are \
             gone and now answer 400.
 
@@ -139,8 +139,8 @@ public class AdminPayrollCreditController {
             payroll month, status, gross and net). Every other credit has `corrections`: the corrections posted \
             against it, oldest first, each with its payroll month, status, signed gross and net, `toRecover` and \
             `createdAt` (an empty list when none). `toRecover` = `true` marks a `RELEASED` correction whose net is \
-            below zero: pay already released that is owed back, already inside the released totals; no money moves \
-            until the wallet exists. A statutory line's `lineKind` is `CALCULATED` (worked out by the engine), \
+            below zero: pay already released that is owed back, already inside the released totals, so it already \
+            lowers what the worker can withdraw (wallet v1). A statutory line's `lineKind` is `CALCULATED` (worked out by the engine), \
             `CORRECTION` (a correction's change on that row, either sign) or `ARREARS` (a late government notice's \
             rate change on the original's saved base, either sign; `baseAmount` 0, the note says the base and both \
             rates). A field that doesn't apply is left out.

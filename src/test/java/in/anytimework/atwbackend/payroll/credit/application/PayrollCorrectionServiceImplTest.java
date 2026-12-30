@@ -165,7 +165,7 @@ class PayrollCorrectionServiceImplTest {
     private final PayrollCorrectionServiceImpl service = new PayrollCorrectionServiceImpl(credits, earnings,
             statutoryLines, corrections, exitReleases, anomalies, monthNetCheck, replayLoader, payrollMonths,
             runningTotals, deductions, json, entityManager, Clock.fixed(NOW, ZoneOffset.UTC),
-            mock(StatutoryVersionReader.class));
+            mock(StatutoryVersionReader.class), mock(ReleasedPayWatch.class));
 
     /** What the service saved, in order. */
     private final List<PayrollCredit> savedCredits = new ArrayList<>();

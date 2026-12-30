@@ -319,7 +319,8 @@ class WithdrawalChargePolicyTest {
         }
 
         private WalletBalanceService serviceAt(Instant now) {
-            return new WalletBalanceService(earnings, withdrawals, settings, workers, Clock.fixed(now, IST));
+            return new WalletBalanceService(earnings, withdrawals, settings, workers,
+                    mock(NegativeBalanceService.class), Clock.fixed(now, IST));
         }
 
         private static WalletWithdrawalRepository.WorkerWithdrawalSums sums(String onTheWay, String withdrawn,

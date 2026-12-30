@@ -73,8 +73,8 @@ public record PayrollCorrectionRowResponse(
                 example = "88.000000")
         BigDecimal netChange,
         @Schema(description = "Pay already released that is owed back: the net of those credits that are RELEASED "
-                + "and below zero, as a positive amount; 0 when none. It is already inside the released totals; no "
-                + "money moves until the wallet exists.", example = "0.000000")
+                + "and below zero, as a positive amount; 0 when none. It is already inside the released totals, so it "
+                + "already lowers what the worker can withdraw (wallet v1).", example = "0.000000")
         BigDecimal toRecover
 ) {
     public static PayrollCorrectionRowResponse from(PayrollCorrectionRowView v) {

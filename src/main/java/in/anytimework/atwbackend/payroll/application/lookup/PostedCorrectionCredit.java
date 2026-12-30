@@ -20,7 +20,7 @@ import java.util.UUID;
  * @param grossChange         the change to the day's gross, either sign, at the scale it is stored (6)
  * @param netChange           the change to the day's net, either sign, at the scale it is stored (6)
  * @param toRecover           a RELEASED correction that takes money back ({@code netChange} below zero): money to
- *                            recover from the worker (plan §18 AS Q2, AS-65); no money moves until the wallet exists
+ *                            recover from the worker (plan §18 AS Q2, AS-65); it lowers what the worker can withdraw
  */
 public record PostedCorrectionCredit(UUID creditId, UUID correctsCreditId, String correctedCreditType,
                                      YearMonth payrollMonth, String status, String releaseKind, BigDecimal grossChange,

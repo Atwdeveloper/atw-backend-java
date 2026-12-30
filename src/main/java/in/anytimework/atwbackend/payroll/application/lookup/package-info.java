@@ -48,6 +48,10 @@
  *   <li><b>Worker earnings</b> ({@link WorkerEarningsLookup}): one worker's Released, Pending and Held totals, each
  *       rounded per payroll month as the pay slip rounds it, and their credits page by page, for the wallet, which
  *       never stores or rounds pay itself.</li>
+ *   <li><b>Released pay guard</b> ({@link ReleasedPayGuard}): what lowering a worker's RELEASED pay does to the money
+ *       they can still withdraw. An admin's correction that would take them below zero is refused, the preview warns,
+ *       and an automatic posting that may have lowered it is reported. A separated interface: payroll declares it and
+ *       the wallet module implements it (wallet slice 3).</li>
  * </ul>
  *
  * <p>This is its own sub-package, rather than the whole {@code application} package being the named interface, for

@@ -61,10 +61,12 @@ public class MonthNetCheck implements PayrollMonthNetCheckService {
 
     private final PayrollAnomalyRepository anomalies;
     private final Clock clock;
+    private final ReleasedPayWatch releasedPay;
 
-    MonthNetCheck(PayrollAnomalyRepository anomalies, Clock clock) {
+    MonthNetCheck(PayrollAnomalyRepository anomalies, Clock clock, ReleasedPayWatch releasedPay) {
         this.anomalies = anomalies;
         this.clock = clock;
+        this.releasedPay = releasedPay;
     }
 
     /**
@@ -72,6 +74,10 @@ public class MonthNetCheck implements PayrollMonthNetCheckService {
      * is named by the first of its credits with a net below zero (the one that took the month down), else by its last
      * one. A month that got only HELD credits is skipped: they aren't in the payable net, so it didn't change. Runs in
      * the caller's transaction, after the credits are saved (or released).
+     *
+     * <p>Then, being every posting's last step, it also tells the wallet about RELEASED credits below zero
+     * ({@link ReleasedPayWatch#afterPosting}, wallet slice 3): the wallet takes those workers' wallet locks (after every
+     * payroll lock) and records any worker now below zero. Nothing is refused there.</p>
      *
      * @param posted the credits the posting saved or released, in the order it did so
      */
@@ -90,6 +96,7 @@ public class MonthNetCheck implements PayrollMonthNetCheckService {
                     .orElse(credits.get(credits.size() - 1));
             check(month.workerId(), month.month(), trigger.getId(), trigger.getCompanyId());
         });
+        releasedPay.afterPosting(posted);
     }
 
     /**

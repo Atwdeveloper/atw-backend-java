@@ -17,7 +17,8 @@ tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085. Step 2d, i
 minimum-wage date rules (Flyway V87 and V88, section 1.8), is built and tested 26 Dec 2026, on Azure dev since 27 Dec
 2026, revision 0000087; it has no mockup yet. Step 2e, moving running vacancies to a newer Pay Structure version and
 breaking a lock (Flyway V89, section 1.9), is on Azure dev since 27 Dec 2026, revision 0000089; the setup mockup
-v3.5 shows it on the `terms` screen, with a blue "New in step 2e" badge.
+v3.5 shows it on the `terms` screen, with a blue "New in step 2e" badge. Wallet v1, the worker wallet (Flyway V99 and
+V100, section 1.12), is built and on Azure dev since 30 Dec 2026; it has no mockup.
 
 Read this list together with:
 
@@ -29,6 +30,7 @@ Read this list together with:
 | `docs/payroll-redesign-mockup.html` | Setup mockup. Screens `ps`, `stat`, `ded`, `set`, `vac`, `terms`, `slip` |
 | `docs/payroll-operations-mockup.html` | Operations mockup (v1.2). Screens `aq` (S1), `day` (S2), `daily` (S3a), `reg` (S3b), `entry` (S4), `cred` (S5), `corr` (S5b), `sweep` (S6), `close` (S7), `rep` (S8), `desig` (S9) |
 | `docs/attendance-api.md`, `docs/payroll-api.md`, `docs/vacancy-api.md` | The full API references, with every error text |
+| `docs/wallet-api.md`, `docs/wallet-ui-guide.md` | Wallet v1: the API contract and the screens (section 1.12, P1-22, P1-23) |
 
 A screen id is the mockup's `data-screen` value. Each P1 item names its section in the UI guide (section 5, "Screen
 by screen"). Careful: the UI guide numbers its **screens** P1-P7 (setup) and S1-S9 (operations), plus S10 (the
@@ -164,7 +166,8 @@ them as soon as you can.**
   its payroll month is released ("Release last month", from the 1st; if nobody does, the nightly job does on billing
   day), or until the worker leaves (released at exit). An unpaid trial's pay is **Held** until the trial is passed,
   or **Forfeited**.
-- **"Released" moves no money yet:** the wallet isn't built.
+- **"Released" moves no money yet:** the wallet isn't built. *(Since wallet v1, section 1.12: Released pay is what
+  the worker can withdraw.)*
 
 | Screen | What changes | Item |
 |---|---|---|
@@ -196,8 +199,8 @@ code blank and titles a new anomaly type's resolve dialog "Resolve undefined" (P
   changed in between, the server answers 409: preview again.
 - **While a correction waits, the day stays paid as it was.** Rejecting one changes nothing. Billing day never
   approves one, and bulk approve refuses it.
-- **Pay taken back** is "to recover" (`toRecover`). It is already inside the released totals, and no money moves
-  until the wallet exists.
+- **Pay taken back** is "to recover" (`toRecover`). It is already inside the released totals, and since wallet v1
+  it lowers what the worker can withdraw (section 1.12).
 
 | Screen | What changes | Item |
 |---|---|---|
@@ -403,6 +406,30 @@ or renamed, and no current screen breaks**; the report totals change amount.
 
 No new permission code.
 
+### 1.12 Wallet v1: the worker wallet (V99, V100)
+
+Wallet v1 (Flyway V99 for slices 1 and 2, V100 for slice 3) shows each worker's pay and lets an admin ask for a
+withdrawal **for** the worker; finance then pays it **by hand** in the bank portal and records the bank's UTR. The
+wallet keeps no copy of pay: Available = Released − withdrawals on their way − withdrawals paid, read from payroll
+every time. `docs/frontend-api-changes.md` §1.17 lists what is new; `docs/wallet-api.md` is the full contract;
+`docs/wallet-ui-guide.md` the screens (there is no mockup); `postman/ATW-Wallet.postman_collection.json` the
+requests. **On Azure dev since 30 Dec 2026** (PR #60). **Nothing is removed or
+renamed, and no current screen breaks.**
+
+| Screen | What changes | Item |
+|---|---|---|
+| Worker wallet (new page) | The figures, the open withdrawal, this month's free withdrawals, the bank status, the Earnings and Withdrawals tabs, and the Withdraw dialog (quote, then request) | P1-22 |
+| Withdrawals (new page) | The finance queue, oldest first, and one withdrawal with its actions (take to bank, paid with UTR, failed, returned, reject, cancel) and the two-person rule | P1-22 |
+| Wallet settings (new page) | The three settings, their history, and (Super Admin) schedule and cancel a change | P1-22 |
+| Workers below zero (new page) | The list of workers whose Available is below zero | P1-22 |
+| Worker profile | A "Wallet" button or tab that opens the worker's wallet | P1-22 |
+| Correction dialog and the checker's correction preview | The new `balanceImpact` warning, and the new 422 `CORRECTION_MAKES_BALANCE_NEGATIVE` on approve and on a self-approving submit | P1-23 |
+| Enum and label maps | Withdrawal statuses (`REQUESTED`, `PROCESSING`, `PAID`, `FAILED`, `RETURNED`, `REJECTED`, `CANCELLED`), earnings statuses, release kinds, the below-zero `lastSource` values | P1-22 (labels in `docs/wallet-ui-guide.md` §4) |
+| Sidebar | A **Wallet** section: Withdrawals, Workers below zero, Settings | section 7 |
+
+Three new permission codes, granted to no role: `wallet.view`, `wallet.withdraw`, `wallet.payout` (section 6.2).
+Changing a wallet setting is Super Admin only (section 6.3).
+
 ---
 
 ## 2. Checklist
@@ -445,6 +472,9 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-18 | Change notices: list and detail (step 2d), with step 2e's `VACANCY_PAY_CHANGE` notices | new page under Payroll Setup, `api/payrollSetupAPI.js` | no mockup yet | [ ] |
 | P1-19 | Vacancy pay terms: move to a newer version, break a lock, the saved change and its cancel (step 2e; on Azure dev since 27 Dec 2026, revision 0000089) | the pay terms page of P1-8, the Pay Structures page of P1-5, `api/payrollSetupAPI.js` | `terms` (v3.5, "New in step 2e"; differences in section 1.9) | [ ] |
 | P1-20 | Festivals: list, detail, add, change, delete (step 2f; on Azure dev since 30 Dec 2026, revision 0000094) | new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
+| P1-21 | Month-end rounding on the reports and month close (step 2c; on Azure dev since 30 Dec 2026, revision 0000096) | `PayrollReports.jsx`, `MonthClose.jsx` | no mockup | [ ] |
+| P1-22 | Wallet v1: the worker's wallet, the finance queue and one withdrawal, the settings, the workers below zero (V99, V100; on Azure dev since 30 Dec 2026) | new pages + routes, new `api/walletAPI.js`, `Sidebar.jsx`, the worker profile | no mockup | [ ] |
+| P1-23 | Correction dialog: the wallet balance warning and the new 422 (wallet slice 3, V100) | the dialog of P1-13, the checker's preview of P1-1 | no mockup | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -1351,8 +1381,8 @@ prepares the ground is named where there is one.
   - **the correction chain (step 2a-2):** on a `CORRECTION` credit, its approval record (`correction`: the reason,
     what changed, the maker and the checker, "Self-approved" when `selfApproved`, `postedAt`) and a link to the
     credit it corrects (`original`); on any other credit, the corrections posted against it (`corrections[]`, as
-    links); "To recover" when `toRecover` is true (pay already released that is owed back; no money moves until the
-    wallet exists); the statutory lines' `lineKind` and the earning lines' `ARREARS`;
+    links); "To recover" when `toRecover` is true (pay already released that is owed back; since wallet v1 it
+    lowers what the worker can withdraw); the statutory lines' `lineKind` and the earning lines' `ARREARS`;
   - **arrears (step 2a-3):** `correction.source` is `ATTENDANCE` or `LATE_NOTICE`. A `LATE_NOTICE` correction is a
     late notice's arrears: show its `reason` and `changeSummary` (the rate change), a link to the notice
     (`correction.statutoryCategoryVersionId`, on the late-notices view, P1-16) and "Posted by payroll" instead of the
@@ -1449,7 +1479,8 @@ prepares the ground is named where there is one.
     again", and :64 only says it "can't be swept into this month". Now it is paid in the **first later month that
     isn't fully closed** (its `payrollMonth`); Salary pay is Pending there until that month's release. Say that in
     both places, and rename "Close earnings" to **"Release last month"**.
-- **Don't build** the wallet payout: "Released" moves no money yet (section 8).
+- **Don't build** a payout on this screen: since wallet v1, withdrawals are asked for and paid on the wallet pages
+  (P1-22).
 
 ### P1-12. Reports and the payslip
 
@@ -1863,6 +1894,51 @@ guide P10; changes: `docs/frontend-api-changes.md` §1.16.
 - **Not provided by the backend** (don't build): rounding a month again, or rounding a month fully closed before
   step 2c; per-company or per-vacancy rounding settings; billing the round off to the company.
 
+### P1-22. Wallet v1: the worker wallet, withdrawals, settings and workers below zero
+
+**On Azure dev since 30 Dec 2026** (V99, V100). No mockup. Contract: `docs/wallet-api.md`;
+screens, labels and error handling: `docs/wallet-ui-guide.md` (W1 to W8); changes: `docs/frontend-api-changes.md`
+§1.17. Postman: `postman/ATW-Wallet.postman_collection.json`.
+
+- **Wrappers:** a new `api/walletAPI.js` **(recommendation)** with one function per endpoint (18), all under
+  `/api/v1/admin/wallet`. List calls pass `page`, `size` and `sort`; **never send `sort` to the Earnings list** (400).
+- **Pages** (routes are recommendations, `docs/wallet-ui-guide.md` §1):
+  - the worker's wallet `/admin/wallet/workers/[workerId]`, opened from a "Wallet" button on the worker profile: the
+    figures, the open withdrawal, this month's free withdrawals, the bank status, the Earnings and Withdrawals tabs,
+    and the Withdraw dialog (quote, then request);
+  - the finance queue `/admin/wallet/withdrawals` (default filter `REQUESTED` and `PROCESSING`, oldest first) and one
+    withdrawal (page or drawer) with its actions;
+  - the settings `/admin/wallet/settings`;
+  - the workers below zero `/admin/wallet/below-zero`.
+- **Buttons by permission and status** (`docs/wallet-ui-guide.md` §2): `wallet.view` for every page; `wallet.withdraw`
+  for Withdraw and Cancel; `wallet.payout` for Take to bank, Reject (`REQUESTED`), Mark paid, Mark failed
+  (`PROCESSING`) and Mark returned (`PAID`). Settings changes: Super Admin only.
+- **Two-person rule:** compare `requestedBy.id` with the signed-in admin's id (`/admin/account/me`). When they match,
+  show the payout buttons disabled with a short note, a Super Admin too; keep Cancel. The server still answers 422
+  `SAME_ADMIN_NOT_ALLOWED`.
+- **Every action sends `version`**; on 409 `CONFLICT` reload the withdrawal. Put `fieldErrors` under `reason`, `utr`,
+  `value` and `effectiveFrom`, and the wallet's error codes as `docs/wallet-ui-guide.md` §5 says.
+- **Bank details:** show what the server sends; they are in full only when `bank.unmasked` is true (the admin holds
+  `workers.view_bank_details`).
+- **Never compute money** in the browser: Available, the charge and what the bank sends all come from the API.
+- **Do not build** (wallet-api.md §11): a worker app, automatic payouts, SMS, a bulk bank file, limits or holds, a
+  "resolve" button on the below-zero list.
+- **Permissions:** `wallet.view`, `wallet.withdraw`, `wallet.payout` (section 6.2); Super Admin for settings changes.
+
+### P1-23. Correction dialog: the wallet balance warning (wallet slice 3)
+
+**On Azure dev since 30 Dec 2026** (V100). Contract: `docs/attendance-api.md` §3.9, §4.7 (item 7), §4.8 (submit item 4) and
+`docs/wallet-api.md` §9; screen: `docs/wallet-ui-guide.md` W9.
+
+- **Builds on:** P1-13 (the maker's correction dialog) and P1-1 (the checker's preview before Approve).
+- **Preview:** both previews may now carry `balanceImpact` `{availableNow, change, availableAfter, blocked,
+  message}`. Left out: show nothing new. `blocked: false`: a warning box with `message` and "Available
+  {availableNow} → {availableAfter}". `blocked: true`: the same as a danger box **(recommendations)**.
+- **Approve / a self-approving submit:** can answer **422 `CORRECTION_MAKES_BALANCE_NEGATIVE`**. Show the message at
+  the top of the dialog, keep the form, and say nothing was saved. A waiting request stays in the queue: it can be
+  approved later, once the worker's Available covers it.
+- **Permissions:** unchanged (`attendance.manual_entry`, `attendance.approve`).
+
 ---
 
 ## 5. P2: cleanup
@@ -1966,9 +2042,13 @@ No code was renamed.
 | `payroll.deduction_type_manage` (V71) | Adding, editing and (de)activating deduction types | The Deduction Types menu item (with `deduction.view` / `deduction.create`) and its write buttons (P1-5) |
 | `payroll.view_festivals` (V97, step 2f) | The festivals list and one festival | The Festivals menu item and page (P1-20) |
 | `payroll.manage_festivals` (V97, step 2f) | Adding, changing and deleting festivals (and reading them) | The Festivals menu item and page, and their Add, Change and Delete buttons (P1-20) |
+| `wallet.view` (V99, wallet v1) | Every wallet read: a worker's wallet, Earnings and withdrawals, the finance queue, one withdrawal, the settings, the workers below zero | The Wallet menu items and pages, the worker profile's Wallet button (P1-22) |
+| `wallet.withdraw` (V99, wallet v1) | Asking for a withdrawal for a worker (quote and request) and cancelling a requested one | The Withdraw button and Cancel (P1-22) |
+| `wallet.payout` (V99, wallet v1) | The finance steps: take to bank, mark paid, failed or returned, reject | Those buttons, disabled for the admin who asked for the withdrawal (P1-22) |
 
 **No role has these codes after the deploy.** A Super Admin grants them in Roles. The role form lists the permission
-catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "Payroll" with no code change (since step 2f, four).
+catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "Payroll" with no code change (since step 2f, four). The wallet codes appear under the
+module "wallet" the same way. `wallet.withdraw` and `wallet.payout` don't include `wallet.view`: grant it with them.
 
 ### 6.3 Super Admin only (no permission code: gate on `isSuperAdmin`)
 
@@ -1983,6 +2063,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "P
   itself still needs `minimum_wage.create`.
 - **Vacancy pay terms (step 2e, P1-19):** move to a newer version (preview and save), break a lock (preview and save),
   read a saved change and cancel it: six endpoints. Reading the pay terms stays `vacancy.view`.
+- **Wallet settings (wallet v1, P1-22):** schedule a change and cancel a future one. Reading them is `wallet.view`.
 
 ### 6.4 Codes still valid that the new screens reuse
 
@@ -2014,6 +2095,7 @@ catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "P
 | ADD (P1-16, if it is a page) | Payroll → **"Late notices"** (step 2a-3), or a tab next to the corrections list instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | ADD (P1-20) | Payroll → **"Festivals"** (step 2f; a recommendation) | the Payroll section, :176-226 | `requiredPermission` `{payroll, view_festivals}` or `{payroll, manage_festivals}`. Path `/admin/payroll/festivals` |
 | ADD (P1-18) | Payroll Setup → **"Change notices"** (step 2d; a recommendation) | the new Payroll Setup section | `requiredPermission {payroll, setup_view}`. Path `/admin/payroll-setup/change-notices`. A notice's detail also needs `{company, view}` (P1-18) |
+| ADD (P1-22) | A **"Wallet"** section: **Withdrawals**, **Workers below zero**, **Settings** (wallet v1; a recommendation) | new section, after Payroll | `requiredPermission {wallet, view}` for each. Paths `/admin/wallet/withdrawals`, `/admin/wallet/below-zero`, `/admin/wallet/settings`. A worker's wallet is opened from the worker profile, not the menu |
 | KEEP | Attendance → "Company Settings" | :162-167 | Same route. It gains "Normal day" (P0-6) |
 | QUESTION | Vacancy → "Demo Dash" | :109-114 | Demo data only. Keeping or dropping it is a product call |
 | LEGACY | The legacy "Payroll" (`id: "deductionsettings"`) | :362-386 | Hidden. Delete it with P2-4 |
@@ -2050,7 +2132,7 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 
 | Item | Arrives in |
 |---|---|
-| Paying Released pay into the worker's wallet (since step 1i a credit can be Released, but no money moves) | The wallet |
+| The wallet's later parts: the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, withdrawal limits and holds, uniform charges from the wallet (wallet v1 itself is built: P1-22) | Later wallet phases |
 | The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
 | Minimum-wage top-up billing and alerts | Phase 2 (`minWageTopUp` already shows on credits) |
 | Company and worker portals: owner approval of forgotten check-outs, overdue reminder e-mails, the worker's own payslip, the company's own vacancy form | Portals |
@@ -2093,7 +2175,7 @@ close in the wrong state answering 500 was fixed by step 1i: P1-11.)
 | Developer | Takes | Notes |
 |---|---|---|
 | A: shared code and attendance | P0-1, P0-4, P0-2, P0-3, P0-5, P0-6, then P1-1 to P1-4, then P1-13 (step 2a-2) | Merge **P0-1 first**: everyone shows errors through it. Do all of P0-4 in one early PR, because `engineMeta.js`, `api/attendanceAPI.js` and `api/payrollAPI.js` are shared |
-| B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3), then the step 2b parts of P1-9 and P1-12 | Needs P0-4 for the credit types |
+| B: payroll operations | P0-7 to P0-11, then P1-9 to P1-12, then P1-14 and P1-15 (step 2a-2), then P1-16 (step 2a-3), then the step 2b parts of P1-9 and P1-12, then P1-22 (wallet v1) | Needs P0-4 for the credit types. P1-22's Wallet menu goes through D (`Sidebar.jsx`); P1-23 goes with A's correction dialog (P1-13) |
 | C: vacancy and designation | P0-12, P0-13, then P1-7, P1-8, P1-6, then P1-17 (step 2d, the minimum wage screen), then P1-19 (step 2e) | Needs P0-1 for the publish and save errors. Ship P1-17 soon: the V87 deploy of 27 Dec 2026 broke the current minimum wage screen. V89 is on Azure dev (27 Dec 2026, revision 0000089), so P1-19 can be released; D adds its type move on Pay Structures |
 | D: Payroll Setup, navigation and cleanup | P0-14, the Sidebar changes of section 7, P1-5 (with step 2d's impact box), then P1-18 (step 2d), then the type move of P1-19 on Pay Structures (step 2e), then P2-1 to P2-5 | Owns `Sidebar.jsx`, so the menu edits don't conflict. Needs P0-1 for the 422 lists, and P0-4 for the change-notice codes |
 
@@ -2141,6 +2223,11 @@ belongs in that release. The P1 items can ship one by one.
   controller test's JSON field lists. No clone was re-read for it. The setup mockup, updated the same day to v3.5, shows
   the tools with a blue "New in step 2e" badge (its differences: section 1.9); the labels this list suggests are
   recommendations.
+- **Wallet v1 (V99, V100)**, in section 1.12 and P1-22 and P1-23, was checked against the backend code on 30 Dec 2026
+  (read, not run): the three wallet controllers, their DTOs, the withdrawal, balance, settings and below-zero
+  services, `WalletException`, V99 and V100, and the attendance correction preview's new field. No clone of atw-admin
+  was read for it and there is no mockup, so it names no existing file except `Sidebar.jsx`; its routes and labels
+  are recommendations.
 
 ### 11.2 Doubts
 

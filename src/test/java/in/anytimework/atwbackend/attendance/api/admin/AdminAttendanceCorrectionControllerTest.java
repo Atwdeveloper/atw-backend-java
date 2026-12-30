@@ -173,7 +173,7 @@ class AdminAttendanceCorrectionControllerTest {
                 List.of("OVERTIME"), List.of(), new BigDecimal("88.888889"), new BigDecimal("88.888889"),
                 FINGERPRINT, List.of(YearMonth.of(2026, 10)),
                 new CorrectionPreviewView.SelfApproval(false, "Another admin with the approve permission will "
-                        + "review it."));
+                        + "review it."), null);
         when(service.preview(eq(ASSIGNMENT), eq(OCT_5), any(), eq(adminId))).thenReturn(view);
 
         mvc.perform(post(PREVIEW).contentType(MediaType.APPLICATION_JSON)

@@ -368,6 +368,31 @@ class AdminWalletApiIntegrationTest {
         assertThat(number(page, "totalElements")).as("both ends of the range are accepted").isZero();
     }
 
+    /**
+     * Slice 3, the workers below zero: a sort other than {@code firstSeenAt} or {@code updatedAt} is 400; a page lists
+     * each worker with their current figures, and a row left for a worker at zero or more is dropped by the read.
+     */
+    @Test
+    void theBelowZeroList_refusesAnUnknownSort_andDropsAWorkerAtZeroOrMore() throws Exception {
+        String list = BASE + "/negative-balances";
+        JsonNode error = error(get(list).param("sort", "available,desc"), admin(viewer), 400);
+        assertThat(text(error, "code")).isEqualTo("VALIDATION_ERROR");
+
+        PayableWorker worker = fx.payableWorker(OCT_5);
+        jdbc.update("INSERT INTO wallet_negative_balance (worker_id, first_seen_at, last_balance, last_source, "
+                + "updated_at) VALUES (?, now(), -5.00, 'MONTH_RELEASE', now())", worker.workerId());
+
+        JsonNode page = data(get(list).param("sort", "updatedAt,desc"), admin(viewer));
+        for (JsonNode row : page.path("content")) {
+            assertThat(text(row, "workerId")).as("a worker with pay is not below zero")
+                    .isNotEqualTo(worker.workerId().toString());
+            assertThat(row.path("available").decimalValue()).isNegative();
+        }
+        Integer left = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_negative_balance WHERE worker_id = ?",
+                Integer.class, worker.workerId());
+        assertThat(left).as("the stale row is gone").isZero();
+    }
+
     /** An amount with 3 decimals is refused by the request's own validation, on the field {@code amount}. */
     @Test
     void anAmountWithThreeDecimals_is400_onTheAmountField() throws Exception {

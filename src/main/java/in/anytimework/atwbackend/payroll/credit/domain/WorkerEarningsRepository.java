@@ -17,6 +17,9 @@ import java.util.UUID;
  * One worker's credits as the wallet reads them ({@code payroll.application.WorkerEarningsLookupImpl}, wallet build
  * D2): the month sums its balance is built from, and its Earnings page. Read-only.
  *
+ * <p>Since wallet slice 3 it also finds the workers a release may take below zero (a month's or an exit's PENDING
+ * credits that add up below zero), which {@code ReleasedPayWatch} reads just before the release's bulk UPDATE.</p>
+ *
  * <p>Deliberately a plain {@link Repository} of its own, not more methods on {@link PayrollCreditRepository}: the
  * wallet's reads stay apart from the credit writers' repository (payroll step 2c is changing that one). Both queries
  * are native and start from {@code worker_id}, which {@code idx_payroll_credit_worker_payroll_month} (worker_id,
@@ -75,6 +78,66 @@ public interface WorkerEarningsRepository extends Repository<PayrollCredit, UUID
             nativeQuery = true)
     Page<EarningRow> findEarnings(@Param("workerId") UUID workerId, @Param("statuses") Collection<String> statuses,
                                   @Param("payrollMonth") LocalDate payrollMonth, Pageable pageable);
+
+    /**
+     * The exact 6-decimal RELEASED net of each of these workers by payroll month, across every company (wallet slice
+     * 3: the below-zero list checks many workers at once). No row for a worker-month without RELEASED credits. Starts
+     * from {@code worker_id} ({@code idx_payroll_credit_worker_payroll_month}); the caller passes at most 1,000 ids.
+     */
+    @Query(value = """
+            SELECT worker_id AS workerId, payroll_month AS payrollMonth, SUM(net_amount) AS released
+            FROM payroll_credit
+            WHERE worker_id IN (:workerIds) AND status = 'RELEASED'
+            GROUP BY worker_id, payroll_month
+            """, nativeQuery = true)
+    List<WorkerMonthReleased> sumReleasedByWorkerAndMonth(@Param("workerIds") Collection<UUID> workerIds);
+
+    /**
+     * The workers whose PENDING credits in the company's month add up below zero (wallet slice 3): releasing the month
+     * lowers their Released pay. Read just before {@link PayrollCreditRepository#releasePendingOfMonth}, under the same
+     * exclusive month lock, so it sees exactly the credits the release moves. Uses the same index as the release.
+     *
+     * @param payrollMonth the month's 1st day
+     */
+    @Query(value = """
+            SELECT worker_id
+            FROM payroll_credit
+            WHERE company_id = :companyId AND payroll_month = :payrollMonth AND status = 'PENDING'
+            GROUP BY worker_id
+            HAVING SUM(net_amount) < 0
+            """, nativeQuery = true)
+    List<UUID> findWorkersLoweredByMonthRelease(@Param("companyId") UUID companyId,
+                                                @Param("payrollMonth") LocalDate payrollMonth);
+
+    /**
+     * The worker of the assignment when an exit release would lower their Released pay (wallet slice 3): some payroll
+     * month's PENDING credits of the assignment, for a day up to {@code releasedThrough} (every day when {@code null}),
+     * add up below zero. Empty otherwise. Read just before {@link PayrollCreditRepository#releasePendingOfAssignment},
+     * under the same locks.
+     */
+    @Query(value = """
+            SELECT DISTINCT lowered.worker_id
+            FROM (SELECT worker_id
+                  FROM payroll_credit
+                  WHERE vacancy_application_id = :vacancyApplicationId AND status = 'PENDING'
+                    AND (CAST(:releasedThrough AS date) IS NULL OR credit_date <= CAST(:releasedThrough AS date))
+                  GROUP BY worker_id, payroll_month
+                  HAVING SUM(net_amount) < 0) lowered
+            """, nativeQuery = true)
+    List<UUID> findWorkersLoweredByExitRelease(@Param("vacancyApplicationId") UUID vacancyApplicationId,
+                                               @Param("releasedThrough") LocalDate releasedThrough);
+
+    /** One worker-month of {@link #sumReleasedByWorkerAndMonth}. Spring Data fills it from the column aliases. */
+    interface WorkerMonthReleased {
+
+        UUID getWorkerId();
+
+        /** The month, as its 1st day. */
+        LocalDate getPayrollMonth();
+
+        /** The exact net of the month's RELEASED credits. */
+        BigDecimal getReleased();
+    }
 
     /** One payroll month's sums ({@link #sumNetByPayrollMonth}). Spring Data fills it from the column aliases. */
     interface MonthNet {

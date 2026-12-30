@@ -84,7 +84,7 @@ public class AdminPayrollReportController {
             corrections and month-end adjustments that are below zero, as a positive amount (`0.00` when none). \
             An adjustment counts only when some of its month's Salary day pay was released before it was (a \
             leaver's adjustment posted after the exit, or a difference paid after its month's release); one \
-            released together with the month's Salary days was netted in that release. It is already inside `totalReleasedNet`; no money moves until the wallet exists.
+            released together with the month's Salary days was netted in that release. It is already inside `totalReleasedNet`, so it already lowers what the worker can withdraw (wallet v1).
             - Month-end adjustments (step 2b) are credits paid in the month like any other: every total above \
             includes them, and they are in `lineItems` (`creditType` = `MONTH_END_ADJUSTMENT`).
 

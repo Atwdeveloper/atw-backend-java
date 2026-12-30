@@ -12,6 +12,7 @@ This is the API change guide for the atw-admin (Next.js) team. It lists every ad
 - Updated on 27 Dec 2026 for step 2e, moving running vacancies to a newer Pay Structure version and breaking a lock (V89). What it changes for the frontend is in §1.13: **a Super Admin can change the locked pay terms of running vacancies from a future date**, by moving one vacancy, or every running vacancy of a type, to a newer ACTIVE Pay Structure version, or by breaking the lock on 1 to 20 company values of one vacancy, and can cancel such a change before its date. It adds 6 Super Admin-only endpoints (the move preview and save, the lock break preview and save, one saved change and its cancel), new fields on the vacancy pay terms (A-10), a new sentence in the Activate message (A-40) and the change notice `sourceKind` `VACANCY_PAY_CHANGE`. It breaks no current screen. On Azure dev since 27 Dec 2026 (V89, revision 0000089).
 - Updated on 29 Dec 2026 for the deduction fix (V96). What it changes for the frontend is in §1.14: **a deduction now belongs to one vacancy assignment and has dates**, so the create and bulk bodies change (`vacancyApplicationId` required, `companyId`/`workerId` gone), `appliedAt` is renamed `fullyRecoveredAt`, and it adds 2 endpoints (preview and stop) and a derived `status`. **It breaks the current deduction create and bulk calls.** Built and tested 29 Dec 2026, on Azure dev since 29 Dec 2026, revision 0000093: ship the §1.14 changes now.
 - Updated on 29 Dec 2026 for step 2f, company festivals (V97). What it changes for the frontend is in §1.15: **each company gets a festival calendar** (5 new endpoints, 2 new permission codes, a new Festivals screen), `FESTIVAL_WORK` credits are produced, one anomaly type and one change-notice source are new, and **Festival Pay leaves the vacancy form** (the pay options mark it not editable; a `payValues` entry for it is refused). Built and tested 29 Dec 2026, on Azure dev since 30 Dec 2026, revision 0000094.
+- Updated on 30 Dec 2026 for wallet v1, the worker wallet (V99, V100). What it changes for the frontend is in §1.17: **18 new endpoints under `/api/v1/admin/wallet`** (a worker's wallet and Earnings, withdrawals an admin asks for and finance pays by hand, the wallet settings, and the workers-below-zero list), 3 new permission codes, and on the attendance correction previews a new `balanceImpact` field and a new 422 `CORRECTION_MAKES_BALANCE_NEGATIVE` on approve. **Nothing breaks.** On Azure dev since 30 Dec 2026.
 - Updated on 30 Dec 2026 for step 2c, month-end rounding (V98). What it changes for the frontend is in §1.16: **every report rounds each worker's month once, by rule P**, with a Round off line, a `figuresStatus` on every row, `companies[]` on the pay slip and a `ROUNDING` credit per worker at "Close fully"; no new endpoint; on Azure dev since 30 Dec 2026, revision 0000096.
 - The code is the final authority. Every JSON shape here comes from the Java records, not from Swagger.
 - JSON examples are trimmed and use made-up ids, names and amounts. Show the labels and amounts the server sends; don't copy them from the examples.
@@ -27,6 +28,8 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | [postman/ATW-Payroll.postman_collection.json](../postman/ATW-Payroll.postman_collection.json) | Payroll requests, with the "Payroll Setup" folder (Pay Structures, Statutory) |
 | [postman/ATW-Masterdata.postman_collection.json](../postman/ATW-Masterdata.postman_collection.json) | Designations and the other masterdata requests |
 | [postman/ATW-Azure-Dev.postman_environment.json](../postman/ATW-Azure-Dev.postman_environment.json) | The Azure dev environment for Postman |
+| [docs/wallet-api.md](wallet-api.md) and [docs/wallet-ui-guide.md](wallet-ui-guide.md) | Wallet v1: the API contract and the screens (§1.17) |
+| [postman/ATW-Wallet.postman_collection.json](../postman/ATW-Wallet.postman_collection.json) | The 18 wallet requests (§1.17) |
 
 ## Contents
 
@@ -65,6 +68,7 @@ Start at [FRONTEND_HANDOVER.md](../FRONTEND_HANDOVER.md). The companion docs are
 | Then: the deduction fix (§1.14; on Azure dev since 29 Dec 2026, revision 0000093). The partner module (V91 to V95) came in between from `develop` | `feature-rahul` | Flyway V96 |
 | Then: step 2f, company festivals and Festival Pay (§1.15; on Azure dev since 30 Dec 2026, revision 0000094) | `feature-rahul` | Flyway V97 |
 | Then: step 2c, month-end rounding (§1.16; on Azure dev since 30 Dec 2026, revision 0000096) | `feature-rahul` | Flyway V98 |
+| Then: wallet v1, the worker wallet (§1.17; on Azure dev since 30 Dec 2026) | `feature-rahul` | Flyway V99, V100 |
 
 - **Since the deploy of 24 Dec 2026, Azure dev serves the new API**, and its Swagger shows the new API. Step 1h-4 (V81) has run there since the same day; it adds no endpoint. Step 1i (V82) runs there since 25 Dec 2026: it changes the credit statuses and the month close API, and adds 2 endpoints (§1.8). Step 2a-1 (V83) adds no endpoint and no field: its two new anomaly types (§7.3) are raised only by corrections, which step 2a-2 makes possible. Step 2a-2 (V84) runs there since 25 Dec 2026: it adds 4 endpoints and changes the approvals queue, the credit detail, the reports and the anomalies (§1.9). Step 2a-3 (V85) runs there since 26 Dec 2026: it adds 1 endpoint and changes the corrections list, the credit detail, the anomalies and the statutory warnings (§1.10). Step 2b (V86) is built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085: it adds no endpoint and changes the credits list filter, the credit detail, the pay slip, the salary sheet, the earning calendar and the Month days preview (§1.11). Step 2d (V87, V88) is built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026, revision 0000087: it adds 3 endpoints, the `impact` block of the statutory and Payroll Settings previews and new fields on the minimum wage rates, and its minimum-wage date and status rules refuse calls the current minimum wage screen can make (§1.12). Step 2e (V89) is on Azure dev since 27 Dec 2026, revision 0000089: it adds 6 Super Admin-only endpoints and new fields on the vacancy pay terms, adds a sentence to the Activate message and a fourth change notice `sourceKind` (§1.13).
 - Build and test your changes against Azure dev, with this doc, the mockups and the Postman collections.
@@ -104,6 +108,8 @@ Step 2d (V87, V88) adds 3 more, so the admin API has 276: the minimum-wage previ
 Step 2e (V89) adds 6 more, so the admin API has 282: the move preview and save, the lock break preview and save, one saved change and its cancel, all Super Admin only; see §1.13. On Azure dev since 27 Dec 2026, revision 0000089.
 
 The deduction fix (V96) adds 2 more (preview and stop; see §1.14); on Azure dev since 29 Dec 2026, revision 0000093. Step 2f (V97) adds 5 more (the festivals list, one festival, add, change and delete; see §1.15); on Azure dev since 30 Dec 2026, revision 0000094.
+
+Step 2c (V98) adds none (§1.16). Wallet v1 (V99, V100) adds 18 more, all under `/api/v1/admin/wallet` (§1.17); on Azure dev since 30 Dec 2026.
 
 - **Uniform is not a change.** An earlier API diff listed 6 uniform order endpoints as changed. The branch now contains develop's uniform change (PR #37, merged into `feature-rahul` in 31e4a19). So `UniformOrderResponse` keeps `workerMobileNumber`, `workerEmail`, `workerCurrentAddress` and `workerPermanentAddress`. Uniform needs no frontend work.
 - Some unchanged paths now behave differently. Each module lists them under "Same path, new behaviour".
@@ -152,10 +158,10 @@ Since the deploy, Swagger on Azure dev shows the new API. Three long-standing ca
 ### 1.6 Not in this deploy
 
 These don't exist yet. Build none of them: no button, menu item or placeholder (decided 24 Dec). The mockups mark them "Coming later".
-- **The wallet:** paying Released pay into the worker's wallet. Since step 1i a credit can be Released (§1.8), but no money moves yet.
+- **The wallet's later parts:** the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, and withdrawal limits and holds. Wallet v1 itself is built (§1.17).
 - **The company and worker portals.** Until they exist, admins decide every approval. The one exception is the billing-day run, where the system approves what is still pending from earlier months (§1.7), except correction requests (§1.9).
 
-Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13). The festival calendar and `FESTIVAL_WORK` credits left it with step 2f: built and tested 29 Dec 2026 (V97), on Azure dev since 30 Dec 2026, revision 0000094 (§1.15). Payslip rounding lines left it with step 2c: built and tested 30 Dec 2026 (V98), on Azure dev since 30 Dec 2026, revision 0000096 (§1.16).
+Payroll corrections (`CORRECTION` credits) left this list with step 2a-2: they are built (§1.9). Arrears for a late statutory notice left it with step 2a-3, which runs on Azure dev since 26 Dec 2026 (V85, §1.10). The Fixed-mode month-end adjustment, which the mockups still mark "Coming later (Phase 2)", is built in step 2b: built and tested 26 Dec 2026 (V86), on Azure dev since 26 Dec 2026, revision 0000085 (§1.11). Statutory impact counts and notices to companies, which the setup mockup still marks "Coming later (Phase 2)", left it with step 2d: built and tested 26 Dec 2026 (V87, V88), on Azure dev since 27 Dec 2026, revision 0000087 (§1.12). Moving a running vacancy to a newer Pay Structure version and breaking its lock, which the setup mockup v3.5 shows with a blue "New in step 2e" badge, left it with step 2e: built and tested 27 Dec 2026 (V89), on Azure dev since 27 Dec 2026, revision 0000089 (§1.13). The festival calendar and `FESTIVAL_WORK` credits left it with step 2f: built and tested 29 Dec 2026 (V97), on Azure dev since 30 Dec 2026, revision 0000094 (§1.15). Payslip rounding lines left it with step 2c: built and tested 30 Dec 2026 (V98), on Azure dev since 30 Dec 2026, revision 0000096 (§1.16). The worker wallet left it with wallet v1 (V99, V100; on Azure dev since 30 Dec 2026): Released pay can now be withdrawn, through a withdrawal an admin asks for and finance pays by hand (§1.17).
 
 Backend follow-ups were proposed but not built. Use these workarounds now:
 
@@ -210,7 +216,7 @@ Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds
 - Salary pay waits as **Pending** until its payroll month is released (release kind `MONTH_RELEASE`). An admin releases a month with "Release last month", from the 1st of the next month. If nobody does, the nightly job releases it on billing day (the `BILLING_DAY` setting, 5 as seeded). A Salary day credited later in a released month starts Released.
 - When a Salary worker leaves (the assignment ends, or the vacancy's end date passes), that assignment's Pending pay is released at once (release kind `EXIT`).
 - An unpaid trial's pay stays **Held** until the worker passes the trial (it then follows the rules above) or the assignment finishes without a pass (**Forfeited**).
-- **"Released" moves no money yet.** It means officially credited: the wallet, when it is built, pays out Released credits.
+- **"Released" moves no money yet.** It means officially credited: the wallet, when it is built, pays out Released credits. *(Since wallet v1, §1.17: Released pay is what the worker can withdraw; an admin asks for a withdrawal and finance pays it by hand.)*
 
 **Before and after:**
 
@@ -249,7 +255,7 @@ Step 1i (Flyway V82) makes a credit's `status` its **money state**, and rebuilds
 **On Azure dev:**
 - V82 maps the existing credits instead of deleting them (§12). During the few minutes of the deploy, the payroll credit screens may fail: reload once the new revision serves.
 - **The first nightly run after the V82 deploy (01:00) releases November 2026 Salary pay** for every company that hasn't released it (billing day 5 has passed), and any older month still holding Pending pay. December 2026 stays Pending until an admin releases it from 1 Jan 2027, or the nightly job does on 5 Jan 2027.
-- "Released" moves no money until the wallet exists.
+- "Released" moves no money until the wallet exists. *(Since wallet v1, §1.17, the wallet exists: Released pay is what the worker can withdraw.)*
 
 ### 1.9 Step 2a-2 (V84): attendance corrections
 
@@ -268,7 +274,7 @@ Step 2a-2 (Flyway V84) lets an admin correct a day that is already credited to p
 - **While a correction waits, the day stays paid as it was.** A newer correction of the same day replaces a pending one. **Rejecting** a correction changes nothing: the day keeps its facts and pay.
 - **Billing day never approves a correction**, and bulk approve refuses it. It waits for an admin, and shows as overdue after 24 hours like any decision.
 - A correction to an unexcused absence counts like any absence: it can end the assignment by the auto-exit rule.
-- **Pay taken back.** A RELEASED correction whose net is below zero is "to recover" (`toRecover: true`): pay already released that is owed back. It is already inside the released totals, and no money moves until the wallet exists. When a worker's payable net for a payroll month goes below zero, a `MONTH_NET_NEGATIVE` anomaly opens. It resolves by itself once the month's net is back at zero or more.
+- **Pay taken back.** A RELEASED correction whose net is below zero is "to recover" (`toRecover: true`): pay already released that is owed back. It is already inside the released totals, and since wallet v1 it lowers what the worker can withdraw (§1.17). When a worker's payable net for a payroll month goes below zero, a `MONTH_NET_NEGATIVE` anomaly opens. It resolves by itself once the month's net is back at zero or more.
 - Arrears for a late statutory notice are not built: they come in step 2a-3. Until then, a day whose statutory rules changed after it was paid can't be corrected. *(Since step 2a-3, §1.10: arrears are built, and such a day is corrected under the law it was last priced under.)*
 
 **Before and after:**
@@ -969,6 +975,50 @@ old behaviour (no Round off line).
 
 It adds no admin operation and removes none.
 
+### 1.17 Wallet v1 (V99, V100): the worker wallet
+
+Built in wallet slices 1 and 2 (V99) and slice 3 (V100). **On Azure dev since 30 Dec 2026** (PR #60).
+Contract: [docs/wallet-api.md](wallet-api.md); screens: [docs/wallet-ui-guide.md](wallet-ui-guide.md); Postman:
+[postman/ATW-Wallet.postman_collection.json](../postman/ATW-Wallet.postman_collection.json).
+
+Why: since step 1i a credit can be Released, but nothing let the worker have that money. Wallet v1 shows each worker's
+pay (Released, Pending, Trial pay) and lets an admin ask for a withdrawal **on the worker's behalf**; finance then pays
+it **by hand** in the bank portal and records the bank's UTR. The wallet keeps no copy of pay: it reads payroll every
+time. **Available = Released − withdrawals on their way (`REQUESTED`, `PROCESSING`) − withdrawals paid (`PAID`).**
+
+**Nothing breaks.** No endpoint, field or code is removed or renamed. It adds:
+
+| What | Details |
+|---|---|
+| 18 endpoints under `/api/v1/admin/wallet` | A worker's wallet, Earnings and withdrawals; the withdrawal quote and request; the finance queue, one withdrawal, and its six actions (processing, paid, failed, returned, reject, cancel); the settings list, history, schedule and cancel; the workers-below-zero list (wallet-api.md §4) |
+| 3 permission codes, granted to no role | `wallet.view`, `wallet.withdraw`, `wallet.payout` (§10.1) |
+| Super Admin only | Scheduling and cancelling a wallet setting change (§10.3) |
+| Error codes | `WITHDRAWAL_ALREADY_OPEN` (409), `BELOW_MINIMUM_WITHDRAWAL` (422), `INSUFFICIENT_BALANCE` (422), `BANK_NOT_VERIFIED` (422), `AMOUNT_NOT_ENOUGH_FOR_CHARGE` (422), `SAME_ADMIN_NOT_ALLOWED` (422), `DUPLICATE_UTR` (409), `WALLET_SETTING_NOT_CONFIGURED` (500), `CORRECTION_MAKES_BALANCE_NEGATIVE` (422) (§9.1) |
+| 3 wallet settings | Minimum withdrawal (starts at ₹1.00), Free withdrawals per month (4), Charge per extra withdrawal (₹0.00), dated like the Payroll Settings |
+
+**Two existing attendance endpoints change, additively (slice 3):**
+- Both correction previews (`POST .../corrections/preview` and `GET /approvals/{approvalId}/correction-preview`)
+  gain **`balanceImpact`**: `{availableNow, change, availableAfter, blocked, message}`, rupees with 2 decimals. It is
+  left out when the correction doesn't lower what the worker can withdraw (`docs/attendance-api.md` §3.9).
+- Approving a correction (`POST /approvals/{approvalId}/approve`), and a correction submit that approves itself, can
+  now answer **422 `CORRECTION_MAKES_BALANCE_NEGATIVE`** when posting it would take the worker's Available below zero
+  (or further below it). Nothing is saved. Show the message as sent; it names the amounts. Only pay already Released
+  counts: a correction of a Pending Salary month or of Held trial pay is never refused, nor one that raises pay.
+
+**Rules the screens must reflect:**
+- A worker has at most one open withdrawal. The charge applies after the month's free withdrawals (India calendar
+  month) and is taken **out of** the amount: the bank sends amount − charge.
+- **Two-person rule:** the admin who asked for a withdrawal can't take it further (take to bank, paid, failed,
+  returned, reject), a Super Admin neither. They may cancel it while it is `REQUESTED`.
+- Every action on a withdrawal sends its `version`; a stale one is 409 `CONFLICT`.
+- The full bank details of a withdrawal need the existing `workers.view_bank_details`; otherwise they are masked.
+- Automatic payroll postings (late-notice arrears, the month-end adjustment, a month or exit release) are never
+  refused and may take a worker below zero. Such workers are on the workers-below-zero list, and every new
+  withdrawal of theirs is refused until pay covers it.
+- No SMS or email is sent; there is no worker app, payout provider or bulk bank file yet (wallet-api.md §11).
+
+The uniform module's charges are still not taken from the wallet: v1 doesn't read them.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -1005,6 +1055,8 @@ Step 2d (V87, V88; built and tested 26 Dec 2026, on Azure dev since 27 Dec 2026,
 Step 2e (V89; on Azure dev since 27 Dec 2026, revision 0000089) removes and renames nothing and breaks no current screen: the vacancy pay terms answer only gains fields, and the Activate message gains a sentence. Since the V89 deploy, a change-notices screen built for step 2d can get rows with the new `sourceKind` `VACANCY_PAY_CHANGE`: add it to the label map first (§1.13).
 
 Step 2c (V98) removes and renames nothing and breaks no current screen: the reports' totals only change amount (nets are whole rupees now) and gain fields; add `ROUNDING` and the figures statuses to the label maps (§1.16).
+
+Wallet v1 (V99, V100) removes and renames nothing and breaks no current screen. The correction previews gain `balanceImpact`, and approving a correction (or a submit that approves itself) can now answer 422 `CORRECTION_MAKES_BALANCE_NEGATIVE`: a screen that shows `error.message` for any 422 already handles it (§1.17).
 
 The deduction fix (V96; on Azure dev since 29 Dec 2026, revision 0000093) **breaks the current deduction create and bulk calls**: without `vacancyApplicationId` they get 400 `VALIDATION_ERROR`, and a screen reading `appliedAt` shows nothing (it is `fullyRecoveredAt` now). Ship the §1.14 changes now.
 
@@ -2343,7 +2395,7 @@ Mockup: [docs/payroll-operations-mockup.html](payroll-operations-mockup.html), s
   - `snapshot`: the settings and facts the engine used (`settings`, `monthDays`, `facts`, `statutoryVersions`, `eligibility`, `structureNotes`). Show it as a collapsed, read-only JSON view for support, and build no logic on its inner keys. Its `facts` hold a part day's `minutesInShift` and `share` (§11.8).
 - **New in step 2a-2, the correction chain** (after `createdAt`; a field that doesn't apply is left out):
   - `payrollCorrectionId`: on a CORRECTION credit, the correction it was posted under (the corrections list's `payrollCorrectionId`).
-  - `toRecover`: true for a RELEASED correction whose net is below zero: pay already released that is owed back. It is already inside the released totals, and no money moves until the wallet exists. Always false for a credit that isn't a correction. *(Since step 2b also true for a RELEASED MONTH_END_ADJUSTMENT whose net is below zero, but only when some of its work month's Salary day pay was released before it, for example a leaver's adjustment posted after the exit; one released together with the month's Salary days is not to recover, §1.11.)*
+  - `toRecover`: true for a RELEASED correction whose net is below zero: pay already released that is owed back. It is already inside the released totals, and since wallet v1 it lowers what the worker can withdraw (§1.17). Always false for a credit that isn't a correction. *(Since step 2b also true for a RELEASED MONTH_END_ADJUSTMENT whose net is below zero, but only when some of its work month's Salary day pay was released before it, for example a leaver's adjustment posted after the exit; one released together with the month's Salary days is not to recover, §1.11.)*
   - `correction` (CORRECTION only): the approval record, `{id, source, attendanceApprovalId, statutoryCategoryVersionId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}`. `requestedBy` (the maker) and `approvedBy` (the checker) are actor objects; an admin no longer found shows as "Unknown admin". **New in step 2a-3:** `source` is ATTENDANCE or LATE_NOTICE. A LATE_NOTICE record (a late notice's arrears, §1.10) has `statutoryCategoryVersionId` (the notice), the reason "Late government notice (<category> from <date>): <the notice's reason>" and the rate changes as `changeSummary`; it has no `attendanceApprovalId`, maker or checker, and `selfApproved` is false.
   - `original` (CORRECTION only): the credit it corrects, `{id, creditType, creditDate, payrollMonth, status, grossAmount, netAmount}`.
   - `corrections[]` (every other credit): the corrections posted against it, oldest first, each `{id, payrollCorrectionId, payrollMonth, status, grossAmount, netAmount, toRecover, createdAt}`. An empty list when none.
@@ -2427,7 +2479,7 @@ Label the month pickers "Payroll month" or "Work month" to match.
 - `lineItems[]` have the new credit row shape (C-34).
 - **New in step 2a-2:** `toRecover` and `corrections[]`, after `totalReleasedNet` (before `lineItems`).
   - `corrections[]`: this month's correction credits, one per credit, by work date: `{creditId, payrollCorrectionId, workDate, correctedCreditType, changeSummary, reason, grossChange, workerStatutoryChange, netChange, status, toRecover}`. `workDate` can be in an earlier month. The amounts are signed, with 6 decimals. Every total and list above already includes them: show them as their own "Corrections" block, and never add them again. An empty list when none.
-  - `toRecover`: pay already released that is owed back: the net of this month's RELEASED corrections below zero, as a positive amount (0.00 when none). It is already inside `totalReleasedNet`. No money moves until the wallet exists.
+  - `toRecover`: pay already released that is owed back: the net of this month's RELEASED corrections below zero, as a positive amount (0.00 when none). It is already inside `totalReleasedNet`, so since wallet v1 it lowers what the worker can withdraw (§1.17).
   - `lineItems[]` include the correction credits too.
 - **New in step 2b** (§1.11; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085): every `earnings[]` row gains `lineKind` and `workMonth`, so a row is `{payComponentId, name, kind, section, goesTo, amount, lineKind, workMonth}`.
   - The component rows are `lineKind` COMPONENT, with no `workMonth`.
@@ -2567,6 +2619,10 @@ Every error uses the envelope from §1.4.
 | `CHECK_IN_CLOSED` | 422 | **New.** A check-in outside every shift's check-in window. Nothing is saved. |
 | `CHECK_OUT_CLOSED` | 422 | **New.** A check-out at or after the closing time (also once the hourly job has flagged the day, while that flag waits for a decision), or after the assignment ended. **The forgotten check-out flag is saved anyway.** |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | A Payroll Setting has no value for a date. The old name is kept. |
+| `CORRECTION_MAKES_BALANCE_NEGATIVE` | 422 | **New in wallet slice 3** (§1.17). Approving a correction, or a submit that approves itself, would take the worker's wallet Available below zero (or further below it). Nothing is saved; the message names the amounts. |
+| `WITHDRAWAL_ALREADY_OPEN`, `DUPLICATE_UTR` | 409 | **New in wallet v1** (§1.17). The worker already has an open withdrawal; the UTR is already on another withdrawal. |
+| `BELOW_MINIMUM_WITHDRAWAL`, `INSUFFICIENT_BALANCE`, `BANK_NOT_VERIFIED`, `AMOUNT_NOT_ENOUGH_FOR_CHARGE`, `SAME_ADMIN_NOT_ALLOWED` | 422 | **New in wallet v1** (§1.17): a withdrawal refused, or the two-person rule. Each message names the amounts. Details in [docs/wallet-api.md](wallet-api.md) §10. |
+| `WALLET_SETTING_NOT_CONFIGURED` | 500 | **New in wallet v1** (§1.17). A wallet setting has no value for a date: broken data. |
 | `INTERNAL_ERROR` | 500 | Anything unexpected: "An unexpected error occurred". Since step 1i, month close in the wrong state is a 200 (`changed: false`) or a 422, never a 500 (§7.5). |
 
 Calling a removed endpoint is expected to give 404 `NOT_FOUND` "No such endpoint". The one exception is `GET /admin/vacancies/type-field-config`: it now matches `GET /admin/vacancies/{id}`, so it gives 400 "Invalid value for parameter 'id'". Both results were worked out from the mappings, not run.
@@ -2602,6 +2658,7 @@ How to handle errors:
 | V71 | | `payroll.deduction_type_manage` |
 | V76 | `vacancy.manage_field_config` | |
 | V97 | | `payroll.view_festivals`, `payroll.manage_festivals` (step 2f, §1.15) |
+| V99 | | `wallet.view`, `wallet.withdraw`, `wallet.payout` (wallet v1, §1.17) |
 
 - No code was renamed.
 - The deleted codes are **not** remapped. Roles that held them simply lose them, along with the menu entries they gated.
@@ -2612,6 +2669,7 @@ How to handle errors:
 - Step 2d adds no code: the minimum-wage preview reuses `minimum_wage.create`, the change-notices list reuses `payroll.setup_view`, and a change notice's detail, which shows the owners' emails, needs `payroll.setup_view` and `company.view` (§10.2). A minimum wage late notice also needs a Super Admin (§10.3).
 - Step 2e adds no code: its 6 endpoints are Super Admin only (§10.3), and the vacancy pay terms (A-10), with their new fields, stay under `vacancy.view`.
 - Step 2f adds 2 codes, granted to no role: `payroll.view_festivals` (the festivals list and one festival) and `payroll.manage_festivals` (add, change, delete, and read). Grant them in Roles (§10.5).
+- Wallet v1 adds 3 codes, granted to no role: `wallet.view` (every wallet read), `wallet.withdraw` (quote, request and cancel a withdrawal) and `wallet.payout` (take to bank, paid, failed, returned, reject). The last two don't include `wallet.view`: grant it with them. Slice 3 (V100) adds none.
 
 ### 10.2 Endpoint to permission
 
@@ -2645,6 +2703,10 @@ How to handle errors:
 | Payroll | Reports | `payroll.view_reports` |
 | Payroll | Month close: the overview, one company's month, Release, Release all, close fully, challan | `payroll.close_month` |
 | Deductions | List and GET; create and bulk; decide | `deduction.view`; `deduction.create`; `deduction.approve` |
+| Wallet | A worker's wallet, Earnings and withdrawals; the finance queue and one withdrawal; the settings list and history; the workers-below-zero list (wallet v1, §1.17) | `wallet.view` |
+| Wallet | Withdrawal quote, request and cancel (wallet v1, §1.17) | `wallet.withdraw` |
+| Wallet | Take to bank, paid, failed, returned, reject (wallet v1, §1.17) | `wallet.payout`, and not the admin who asked for the withdrawal |
+| Wallet | A withdrawal's full bank details | `workers.view_bank_details` (unchanged code); without it they are masked |
 
 ### 10.3 Super Admin only
 
@@ -2658,6 +2720,7 @@ These endpoints check for a Super Admin, not a permission code. A role can't gra
 - `POST /admin/uniform/settings` and `POST /admin/uniform/settings/{id}/status` (unchanged).
 - Since step 2d (§1.12): a minimum wage create or preview with `lateNotice: true`. The call itself needs `minimum_wage.create`; the late notice also needs a Super Admin.
 - Since step 2e (§1.13; on Azure dev since 27 Dec 2026, revision 0000089): the 6 vacancy pay terms change endpoints: the move preview and save, the lock break preview and save, one saved change and its cancel.
+- Since wallet v1 (§1.17): `POST /admin/wallet/settings` and `DELETE /admin/wallet/settings/{id}` (schedule and cancel a wallet setting change).
 
 Everyone else gets 403 `ACCESS_DENIED`. Hide or disable these buttons for anyone who is not a Super Admin.
 
@@ -2888,7 +2951,7 @@ The user chose **keep and migrate**. The deploy is a normal one: migrations V66.
 2. Check the result's `problems` and `waiting` lists. No endpoint shows a nightly run's result, so press Retry now (safe at any time) to see the lists.
 3. No daily press is needed after that. Since step 1h-4, the nightly job runs the same walk every night at 01:00 India time. Press Retry now only to get the credits sooner.
 4. The first nightly run after the step 1h-4 deploy also approves, as the system, every attendance request still pending from November 2026 or earlier (Billing day 5 has passed for December; `SYSTEM_APPROVED`, §1.7). It also silently approves every pending leave application dated up to the day before (`SILENTLY_APPROVED`). On Azure dev all of this is test data.
-5. **The first nightly run after the V82 deploy releases November 2026 Salary pay** (and any older month still holding Pending pay) for every company that hasn't released it, with System as the actor (§1.8). December 2026 stays Pending until it is released. "Released" moves no money until the wallet exists.
+5. **The first nightly run after the V82 deploy releases November 2026 Salary pay** (and any older month still holding Pending pay) for every company that hasn't released it, with System as the actor (§1.8). December 2026 stays Pending until it is released. Since wallet v1 (§1.17), Released pay is what the worker can withdraw.
 6. After the V84 deploy, nothing is corrected until an admin submits a correction request. From the first night, the nightly job's new "Month net" step checks the open MONTH_NET_NEGATIVE anomalies and the worker-months with a credit created or changed in the last 2 days (§1.9).
 7. After the V85 deploy of 26 Dec 2026, nothing is posted until a Super Admin saves a late notice. From the first night, the nightly job's new "Arrears" step picks up any late notice saved before V85, and every notice not finished (§1.10).
 8. Since the V86 deploy (26 Dec 2026, revision 0000085), nothing is posted while Month days is Calendar (as seeded). An adjustment appears only once a Super Admin has scheduled Fixed (from a coming 1st) and a Salary month under Fixed has ended and been walked (§1.11).

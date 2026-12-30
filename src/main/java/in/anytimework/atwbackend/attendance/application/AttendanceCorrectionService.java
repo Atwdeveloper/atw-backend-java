@@ -850,7 +850,7 @@ public class AttendanceCorrectionService {
                 ChronoUnit.DAYS.between(date, LocalDate.now(clock)), priorFacts(day),
                 correctedFacts(day, simulation.facts(), simulation.decisions()), preview.corrections(),
                 preview.newCreditTypes(), preview.notCorrected(), preview.grossChange(), preview.netChange(),
-                preview.fingerprint(), paidInMonths, selfApproval);
+                preview.fingerprint(), paidInMonths, selfApproval, preview.balanceImpact());
     }
 
     /**

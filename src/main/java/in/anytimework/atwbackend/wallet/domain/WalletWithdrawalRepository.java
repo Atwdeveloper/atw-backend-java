@@ -10,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -67,6 +68,27 @@ public interface WalletWithdrawalRepository extends JpaRepository<WalletWithdraw
             """, nativeQuery = true)
     WorkerWithdrawalSums sumForWorker(@Param("workerId") UUID workerId, @Param("monthStart") Instant monthStart,
                                       @Param("monthEnd") Instant monthEnd);
+
+    /**
+     * What has left (or is leaving) each of these workers' Available: the amounts of their REQUESTED, PROCESSING and
+     * PAID withdrawals (wallet slice 3). No row for a worker without such a withdrawal. Uses
+     * {@code idx_wallet_withdrawal_worker_requested}; the caller passes at most 1,000 ids.
+     */
+    @Query(value = """
+            SELECT worker_id AS workerId, SUM(amount) AS outgoing
+            FROM wallet_withdrawal
+            WHERE worker_id IN (:workerIds) AND status IN ('REQUESTED', 'PROCESSING', 'PAID')
+            GROUP BY worker_id
+            """, nativeQuery = true)
+    List<WorkerOutgoing> sumOutgoingByWorker(@Param("workerIds") Collection<UUID> workerIds);
+
+    /** One row of {@link #sumOutgoingByWorker}. Spring Data fills it from the column aliases. */
+    interface WorkerOutgoing {
+
+        UUID getWorkerId();
+
+        BigDecimal getOutgoing();
+    }
 
     /** One row of {@link #sumForWorker}. Spring Data fills it from the query's column aliases. */
     interface WorkerWithdrawalSums {

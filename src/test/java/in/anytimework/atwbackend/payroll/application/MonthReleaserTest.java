@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.credit.application.ReleasedPayWatch;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -69,8 +70,8 @@ class MonthReleaserTest {
     private final PayrollMonthCloseRepository monthCloses = mock(PayrollMonthCloseRepository.class);
     private final PayrollCreditRepository credits = mock(PayrollCreditRepository.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
-    private final MonthReleaser releaser = new MonthReleaser(monthCloses, credits, Clock.fixed(NOW, IST),
-            transactionManager);
+    private final MonthReleaser releaser = new MonthReleaser(monthCloses, credits, mock(ReleasedPayWatch.class),
+            Clock.fixed(NOW, IST), transactionManager);
 
     private final UUID companyId = UUID.randomUUID();
     private final UUID adminId = UUID.randomUUID();

@@ -52,7 +52,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Who may call the 17 wallet endpoints (wallet v1, build spec section 5, D16, C7): a read needs {@code wallet.view},
+ * Who may call the 18 wallet endpoints (wallet v1, build spec section 5, D16, C7, and slice 3's below-zero list): a
+ * read needs {@code wallet.view},
  * asking for or cancelling a withdrawal {@code wallet.withdraw}, every payment step {@code wallet.payout}, and a
  * settings change a Super Admin.
  *
@@ -71,7 +72,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * admins made by {@link WalletTestFixture#staff} and {@link WalletTestFixture#superAdmin}. Every id is one that doesn't
  * exist and the settings change is dated in the past, so nothing is ever saved; the class deletes its admins and roles
  * at the end. {@code WalletSettingAuthorizationIntegrationTest} checks the settings endpoints on their own; they are in
- * this table too, so all 17 endpoints are in one place.</p>
+ * this table too, so all 18 endpoints are in one place.</p>
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -100,6 +101,7 @@ class AdminWalletAuthorizationIntegrationTest {
     private static final Pageable UNSORTED = PageRequest.of(0, 20);
     private static final Pageable NEWEST_FIRST = PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "requestedAt"));
     private static final Pageable OLDEST_FIRST = PageRequest.of(0, 20, Sort.by("requestedAt"));
+    private static final Pageable LONGEST_BELOW = PageRequest.of(0, 20, Sort.by("firstSeenAt"));
     private static final String REASON = "Authorization test";
 
     @Autowired
@@ -169,7 +171,7 @@ class AdminWalletAuthorizationIntegrationTest {
 
     // ====================================================================================== the table
 
-    /** The 17 endpoints, in the order of build spec section 5. */
+    /** The 18 endpoints, in the order of build spec section 5, then slice 3's list. */
     private List<Endpoint> endpoints() {
         WithdrawalAmountRequest amount = new WithdrawalAmountRequest(new BigDecimal("10.00"));
         WithdrawalReasonRequest reason = new WithdrawalReasonRequest(0L, REASON);
@@ -216,7 +218,9 @@ class AdminWalletAuthorizationIntegrationTest {
                 new Endpoint("schedule a settings change", null, () -> settingController.schedule(pastChange()),
                         BUSINESS_RULE_VIOLATION, HttpMethod.POST, BASE + "/settings"),
                 new Endpoint("cancel a settings change", null, () -> settingController.cancel(UNKNOWN_SETTING),
-                        NOT_FOUND, HttpMethod.DELETE, BASE + "/settings/" + UNKNOWN_SETTING));
+                        NOT_FOUND, HttpMethod.DELETE, BASE + "/settings/" + UNKNOWN_SETTING),
+                new Endpoint("workers below zero", VIEW, () -> walletController.negativeBalances(LONGEST_BELOW),
+                        null, HttpMethod.GET, BASE + "/negative-balances"));
     }
 
     /**

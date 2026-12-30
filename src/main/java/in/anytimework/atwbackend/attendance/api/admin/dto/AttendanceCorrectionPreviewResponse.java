@@ -4,6 +4,7 @@ import in.anytimework.atwbackend.attendance.application.CorrectionPreviewView;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.attendance.domain.CorrectionFacts;
 import in.anytimework.atwbackend.payroll.application.lookup.CorrectionPreview;
+import in.anytimework.atwbackend.payroll.application.lookup.ReleasedPayGuard;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -46,7 +47,11 @@ public record AttendanceCorrectionPreviewResponse(
         @Schema(description = "The payroll months the corrections are paid in, earliest first.", example = "[\"2026-12\"]")
         List<YearMonth> paidInMonths,
         @Schema(description = "Whether submitting approves the correction at once, and if not, why it waits.")
-        SelfApprovalResponse selfApproval
+        SelfApprovalResponse selfApproval,
+        @Schema(nullable = true, description = "What the correction does to the money the worker can withdraw (their "
+                + "wallet's Available). Left out (null) when it doesn't lower pay already released. When blocked is "
+                + "true, posting it is refused with 422 CORRECTION_MAKES_BALANCE_NEGATIVE.")
+        BalanceImpactResponse balanceImpact
 ) {
 
     public static AttendanceCorrectionPreviewResponse from(CorrectionPreviewView v) {
@@ -54,7 +59,29 @@ public record AttendanceCorrectionPreviewResponse(
                 FactsResponse.from(v.prior()), FactsResponse.from(v.corrected()),
                 v.corrections().stream().map(CreditCorrectionResponse::from).toList(), v.newCreditTypes(),
                 v.notCorrected(), v.grossChange(), v.netChange(), v.fingerprint(), v.paidInMonths(),
-                new SelfApprovalResponse(v.selfApproval().willSelfApprove(), v.selfApproval().waitsBecause()));
+                new SelfApprovalResponse(v.selfApproval().willSelfApprove(), v.selfApproval().waitsBecause()),
+                BalanceImpactResponse.from(v.balanceImpact()));
+    }
+
+    @Schema(description = "What a correction that lowers pay already released does to the worker's wallet balance "
+            + "(wallet v1). Amounts in rupees, 2 decimals.")
+    public record BalanceImpactResponse(
+            @Schema(description = "What the worker can withdraw now (their wallet's Available); can already be below "
+                    + "zero.", example = "300.00")
+            BigDecimal availableNow,
+            @Schema(description = "availableAfter - availableNow: below zero.", example = "-500.00") BigDecimal change,
+            @Schema(description = "What the worker could withdraw once the correction is posted.", example = "-200.00")
+            BigDecimal availableAfter,
+            @Schema(description = "Whether posting it is refused (422 CORRECTION_MAKES_BALANCE_NEGATIVE): it lowers "
+                    + "the balance and leaves it below zero.")
+            boolean blocked,
+            @Schema(description = "What to show, in words.") String message
+    ) {
+
+        static BalanceImpactResponse from(ReleasedPayGuard.BalanceImpact impact) {
+            return impact == null ? null : new BalanceImpactResponse(impact.availableNow(), impact.change(),
+                    impact.availableAfter(), impact.blocked(), impact.message());
+        }
     }
 
     @Schema(description = "A day's facts: before the correction, or after it.")

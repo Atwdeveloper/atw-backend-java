@@ -46,8 +46,8 @@ public record PayrollCreditDetailResponse(
         PayStructureType vacancyType,
         boolean trial,
         @Schema(description = "The credit's money state: HELD (unpaid trial, not payable yet), PENDING (Salary, waits "
-                + "for its month's release or the exit), RELEASED (officially credited; the future wallet reads "
-                + "these) or FORFEITED (the unpaid trial failed).", example = "RELEASED")
+                + "for its month's release or the exit), RELEASED (officially credited; the worker's wallet "
+                + "counts these) or FORFEITED (the unpaid trial failed).", example = "RELEASED")
         PayrollCreditStatus status,
         BigDecimal grossAmount,
         BigDecimal workerStatutoryTotal,
@@ -75,8 +75,8 @@ public record PayrollCreditDetailResponse(
                 + "before it, so that pay is owed back: a CORRECTION always; a MONTH_END_ADJUSTMENT only when some of "
                 + "its month's Salary day pay was released before it was (a leaver's adjustment posted after the exit, "
                 + "or a difference paid after its month's release), not one released together with the month's Salary "
-                + "days. It is already inside the released totals; no money moves until the wallet exists. Always "
-                + "false for every other credit.")
+                + "days. It is already inside the released totals, so it already lowers what the worker can "
+                + "withdraw. Always false for every other credit.")
         boolean toRecover,
         @Schema(description = "CORRECTION credits only: the correction's approval record (source ATTENDANCE: the "
                 + "attendance request, the reason, what changed, the maker and the checker, whether the maker approved "

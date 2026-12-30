@@ -26,6 +26,9 @@ import java.util.Locale;
  *   <li>{@code SAME_ADMIN_NOT_ALLOWED} (422): the admin who requested a withdrawal tried a step another admin must do
  *       (two-person rule).</li>
  *   <li>{@code DUPLICATE_UTR} (409): the bank's reference is already recorded on another withdrawal.</li>
+ *   <li>{@code CORRECTION_MAKES_BALANCE_NEGATIVE} (422, slice 3): an admin's attendance correction would take back
+ *       pay already released and leave the worker's Available below zero (or further below it). Nothing is saved; it
+ *       can be approved once the worker's Available covers it.</li>
  *   <li>{@code WALLET_SETTING_NOT_CONFIGURED} (500): a wallet setting has no value on the date a withdrawal needs it.
  *       A server error, not a rule: the starting values are seeded by V99 and a value in force can't be cancelled, so
  *       this means the data is broken. {@code GlobalExceptionHandler} doesn't log application exceptions, so the
@@ -42,6 +45,7 @@ public class WalletException extends ApplicationException {
     public static final String SAME_ADMIN_NOT_ALLOWED = "SAME_ADMIN_NOT_ALLOWED";
     public static final String DUPLICATE_UTR = "DUPLICATE_UTR";
     public static final String WALLET_SETTING_NOT_CONFIGURED = "WALLET_SETTING_NOT_CONFIGURED";
+    public static final String CORRECTION_MAKES_BALANCE_NEGATIVE = "CORRECTION_MAKES_BALANCE_NEGATIVE";
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH);
 
@@ -118,6 +122,31 @@ public class WalletException extends ApplicationException {
                 : "This UTR is already recorded on withdrawal " + existingReferenceNumber + ".";
         return new WalletException(HttpStatus.CONFLICT, DUPLICATE_UTR, message,
                 List.of(new ApiError.FieldError("utr", message)));
+    }
+
+    /**
+     * 422 (slice 3): an admin's correction would take back {@code -change} of pay already released, so the worker's
+     * Available would go from {@code availableNow} to {@code availableAfter}, below zero. The same sentence as the
+     * preview's {@link #correctionBlockedMessage}.
+     */
+    public static WalletException correctionMakesBalanceNegative(BigDecimal availableNow, BigDecimal change,
+                                                                 BigDecimal availableAfter) {
+        return new WalletException(HttpStatus.UNPROCESSABLE_CONTENT, CORRECTION_MAKES_BALANCE_NEGATIVE,
+                correctionBlockedMessage(availableNow, change, availableAfter));
+    }
+
+    /** The words of {@link #correctionMakesBalanceNegative}, also shown on the correction preview. */
+    static String correctionBlockedMessage(BigDecimal availableNow, BigDecimal change, BigDecimal availableAfter) {
+        return "This correction takes back " + rupees(change.negate()) + " of pay the worker already has, and their "
+                + "available balance is " + rupees(availableNow) + ", so it would go to " + rupees(availableAfter)
+                + ". It can't be approved until the worker's available balance covers it (for example after more pay "
+                + "is released, or an open withdrawal is cancelled or rejected).";
+    }
+
+    /** The preview's words for a correction that lowers the balance but leaves it at zero or more. */
+    static String correctionAllowedMessage(BigDecimal availableNow, BigDecimal change, BigDecimal availableAfter) {
+        return "This correction takes back " + rupees(change.negate()) + " of pay the worker already has. Their "
+                + "available balance goes from " + rupees(availableNow) + " to " + rupees(availableAfter) + ".";
     }
 
     /**

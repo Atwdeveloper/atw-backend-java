@@ -1,5 +1,6 @@
 package in.anytimework.atwbackend.payroll.application;
 
+import in.anytimework.atwbackend.payroll.credit.application.ReleasedPayWatch;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthClose;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseRepository;
@@ -15,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -49,13 +51,15 @@ class MonthReleaser {
 
     private final PayrollMonthCloseRepository monthCloses;
     private final PayrollCreditRepository credits;
+    private final ReleasedPayWatch releasedPay;
     private final Clock clock;
     private final TransactionTemplate newTransaction;
 
-    MonthReleaser(PayrollMonthCloseRepository monthCloses, PayrollCreditRepository credits, Clock clock,
-                  PlatformTransactionManager transactionManager) {
+    MonthReleaser(PayrollMonthCloseRepository monthCloses, PayrollCreditRepository credits,
+                  ReleasedPayWatch releasedPay, Clock clock, PlatformTransactionManager transactionManager) {
         this.monthCloses = monthCloses;
         this.credits = credits;
+        this.releasedPay = releasedPay;
         this.clock = clock;
         this.newTransaction = new TransactionTemplate(transactionManager);
         this.newTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -79,8 +83,11 @@ class MonthReleaser {
             close = monthCloses.save(close);
             changed = true;
         }
+        // Wallet slice 3: the workers whose Pending pay of the month adds up below zero, found before it is released.
+        List<UUID> lowered = releasedPay.loweredByMonthRelease(companyId, month);
         int released = credits.releasePendingOfMonth(companyId, month.atDay(1), now,
                 adminIdOrNull == null ? SYSTEM_AUDITOR : adminIdOrNull.toString());
+        releasedPay.afterRelease(lowered, ReleasedPayWatch.MONTH_RELEASE);
         if (!changed && released > 0) {
             log.warn("Month {} of company {} was already {} but still had {} Pending credit(s); released them now "
                     + "(they should have started Released).", month, companyId, before, released);

@@ -580,7 +580,8 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 >    is `HELD` and moves with the trial's release; a Daily, Hourly or Piece Rate correction is `RELEASED`
 >    (`AT_ONCE`) at once, a negative one too; a Salary correction is `RELEASED` (`EXIT`) when the worker's exit
 >    already released the day, else `PENDING`. A `RELEASED` correction with a net below zero is **to recover**: pay
->    already released that is owed back. No money moves until the wallet exists. (§4)
+>    already released that is owed back. Since wallet v1 it lowers what the worker can withdraw
+>    (`docs/wallet-api.md`). (§4)
 > 4. **The credit detail shows the chain** (AS-65): a `CORRECTION` credit gains `payrollCorrectionId`, `correction`
 >    (the approval record, with the maker's and the checker's names) and `original` (the credit it corrects); every
 >    other credit gains `corrections` (those posted against it, oldest first); every credit gains `toRecover`. Each
@@ -619,11 +620,12 @@ in step 1g" and "Breaking changes in step 1f" boxes below first.
 >
 > 1. **A credit's `status` is its money state** (AR-1 to AR-3): `HELD` (an unpaid trial's pay, not payable yet),
 >    `PENDING` (Salary pay waiting for its month's release or the worker's exit), `RELEASED` (officially credited;
->    the future wallet reads these) or `FORFEITED` (the unpaid trial failed). `OPEN`, `EARNINGS_CLOSED` and
+>    the wallet reads these, since wallet v1) or `FORFEITED` (the unpaid trial failed). `OPEN`, `EARNINGS_CLOSED` and
 >    `PENDING_WALLET_CREDIT` are gone, also from the `statuses` filter (an old value is refused with
 >    `400 VALIDATION_ERROR`). Daily, Hourly and Piece Rate pay is `RELEASED` as soon as it is credited; every credit
 >    of a Salary assignment (its `SALARY_DAY`, `OVERTIME` and `WEEK_OFF_WORK` credits) is `PENDING` until released.
->    **"Released" is not "paid out":** no wallet exists yet, so never show it as money paid. (§4, §6.1)
+>    **"Released" is not "paid out":** never show it as money paid. Since wallet v1 (`docs/wallet-api.md`) it is
+>    what the worker can withdraw; money moves when a withdrawal is paid. (§4, §6.1)
 > 2. **New credit fields, one removed** (AR-1, AR-2): `vacancyType` (`SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE`),
 >    `releaseKind` (`AT_ONCE`, `MONTH_RELEASE` or `EXIT`) and `releasedAt` on `PayrollCreditResponse` (the credit
 >    list, the detail and the pay slip's `lineItems`); the last two are there only on a `RELEASED` credit.
@@ -1022,7 +1024,7 @@ is not on the credit: it lives on the month close (§6.4), and a credit no longe
 |---|---|---|---|
 | **`HELD`** | Computed and saved with its real, final amount, but **not yet payable**. Only ever applies to a credit that belongs to an **unpaid** trial (`Vacancy.trialPeriodPaid == false`) the worker has not passed yet. | Set when the credit is saved, whenever `!trialPeriodPaid && !trialPassed` when it is made (by the background credit or the sweep), applied uniformly to every credit the day produces (`DAY`/`SALARY_DAY`/`WEEK_OFF_WORK`/`OVERTIME`), never to just one. The credit's `trial` flag is a separate label (the day is inside the trial window). Its `payrollMonth` is provisional until it is released (since step 1h-3). | `release()` once the trial is passed (by the background credit of the day that passes it, or the sweep): the credit moves into the first month, from its own payroll month on, that isn't fully closed, and the start rule decides `PENDING` or `RELEASED`. Or `forfeit()` → `FORFEITED` when the assignment finishes first (the sweep) |
 | **`PENDING`** | **Salary pay waiting** for its payroll month's release or the worker's exit (spec §9.1 step 5: "to wallet (or pending, for salary workers)"). Only a Salary credit (`vacancyType` `SALARY`) can be `PENDING`, and every credit of a Salary assignment waits: its `SALARY_DAY`, `OVERTIME` and `WEEK_OFF_WORK` credits alike. A `PENDING` credit only ever sits in a payroll month that is still `OPEN` (or has no close row yet). | The start rule: Salary pay in a month that isn't released yet, of a worker who hasn't left | The month's release → `RELEASED` (`MONTH_RELEASE`); the worker's exit → `RELEASED` (`EXIT`) |
-| **`RELEASED`** | **Officially credited**: the future wallet reads these. No wallet module exists yet, so no money has moved: **never show it as paid out**. `releaseKind` says why it was released and `releasedAt` when (both are there only on a `RELEASED` credit). | The start rule (`AT_ONCE`, `MONTH_RELEASE` or `EXIT`, below), or a release from `PENDING` | Terminal: nothing in this codebase moves it further |
+| **`RELEASED`** | **Officially credited**: since wallet v1 the wallet reads these: they are what the worker can withdraw (`docs/wallet-api.md`). Being Released moves no money; a paid withdrawal does: **never show it as paid out**. `releaseKind` says why it was released and `releasedAt` when (both are there only on a `RELEASED` credit). | The start rule (`AT_ONCE`, `MONTH_RELEASE` or `EXIT`, below), or a release from `PENDING` | Terminal: nothing in this codebase moves it further |
 | **`FORFEITED`** | This credit's unpaid trial **failed**: the assignment finished (it ended, or its vacancy's end date passed) before the trial was passed. The worker never receives this amount. Kept only for audit/traceability. | `forfeit()`, called by the sweep when it settles a finished assignment (every night at 01:00 since step 1h-4, or "retry now"; `docs/attendance-api.md` §4.6) | Terminal |
 
 | `releaseKind` | When |
@@ -1044,9 +1046,10 @@ never corrected.
 
 - **"To recover"**: a `RELEASED` correction whose net is below zero is pay already released that is owed back
   (`toRecover: true` on the credit detail, §6.1; summed on the pay slip, §6.5, and on the corrections list, §6.13).
-  It is already inside the released totals (`totalReleasedNet`, `releasedNet`). No money moves: there is no wallet
-  yet, and how the wallet may recover it from later pay is a question for the lawyer (plan §17 item 35). Show it
-  as "to recover", never as money taken back.
+  It is already inside the released totals (`totalReleasedNet`, `releasedNet`), so since wallet v1 it lowers what
+  the worker can withdraw (`docs/wallet-api.md` §9), and since wallet slice 3 an admin's correction that would take
+  that below zero is refused. How it may be recovered from later pay is still a question for the lawyer (plan §17
+  item 35). Show it as "to recover", never as money taken back.
 - A negative `PENDING` correction (Salary pay) just lowers the month's Pending pay; it isn't "to recover".
 
 **A month-end adjustment's money state, and "to recover"** (since step 2b, plan §18 AU): a `MONTH_END_ADJUSTMENT`
@@ -1378,7 +1381,7 @@ come right after `createdAt`, in this order):
 | Field | Shape | Notes |
 |---|---|---|
 | `payrollCorrectionId` | UUID, omitted when empty | **New in step 2a-2.** Only on a `CORRECTION` credit: the correction it was posted under (its row on the corrections list, §6.13) |
-| `toRecover` | boolean, always present | **New in step 2a-2.** `true` for a `RELEASED` correction whose net is below zero: pay already released that is owed back (§4). **Since step 2b** also for a `RELEASED` `MONTH_END_ADJUSTMENT` whose net is below zero, but only when some of its month's Salary day pay was released before it was (a leaver's adjustment posted after the exit, or a difference paid after its month's release); one released together with the month's Salary days was netted there, so it is `false` (§4). It is already inside the released totals; no money moves until the wallet exists. Always `false` for every other credit |
+| `toRecover` | boolean, always present | **New in step 2a-2.** `true` for a `RELEASED` correction whose net is below zero: pay already released that is owed back (§4). **Since step 2b** also for a `RELEASED` `MONTH_END_ADJUSTMENT` whose net is below zero, but only when some of its month's Salary day pay was released before it was (a leaver's adjustment posted after the exit, or a difference paid after its month's release); one released together with the month's Salary days was netted there, so it is `false` (§4). It is already inside the released totals, so since wallet v1 it lowers what the worker can withdraw (`docs/wallet-api.md`). Always `false` for every other credit |
 | `correction` | `{id, source, attendanceApprovalId, statutoryCategoryVersionId, reason, changeSummary, requestedByAdminId, requestedBy, approvedByAdminId, approvedBy, selfApproved, postedAt}`, omitted when empty | **New in step 2a-2; `source` and `statutoryCategoryVersionId` new in step 2a-3.** `source` = `ATTENDANCE` (an approved attendance correction) or `LATE_NOTICE` (a late government notice's arrears, posted by payroll itself, §6.14). A `LATE_NOTICE` record has `statutoryCategoryVersionId` (the notice), `reason` = "Late government notice ({category} from {dd-MMM-yyyy}): {the notice's reason}" and `changeSummary` = the rate changes, e.g. "Arrears: Employee ESIC 0.75% → 1.00% from 01-Apr-2026"; it has no approval, maker or checker, so `attendanceApprovalId` and the four admin fields are left out and `selfApproved` is false. An `ATTENDANCE` record is the approval record, as follows. `id` = `payrollCorrectionId`; `attendanceApprovalId` = the attendance correction request that was approved (`docs/attendance-api.md`); `reason` as the maker wrote it; `changeSummary` = what changed, times in India time (e.g. "Marked absent (was 09:00–18:00)" or "Check-out 17:00 → 18:00; overtime 0 → 60 min"), left out when empty; the maker (`requestedByAdminId`, `requestedBy`) and the checker (`approvedByAdminId`, `approvedBy`; the maker again for a self-approval), each name as `{id, name, userType}` ("Unknown admin" when that admin is no longer found); `selfApproved` = the maker approved it when submitting; `postedAt` = when payroll posted it |
 | `original` | `{id, creditType, creditDate, payrollMonth, status, grossAmount, netAmount}`, omitted when empty | **New in step 2a-2.** Only on a `CORRECTION` credit: the credit it corrects, with its own status and amounts |
 | `corrections[]` | `{id, payrollCorrectionId, payrollMonth, status, grossAmount, netAmount, toRecover, createdAt}` | **New in step 2a-2.** On every credit except a `CORRECTION` (left out there): the corrections posted against it, in any status, oldest first; an empty list when none. Each amount is a signed change (6dp); the credit's own amounts never change. Open one with `GET /{id}` for its lines. Always an empty list on a `MONTH_END_ADJUSTMENT` (since step 2b: a later change to the month posts a new difference row instead) |
@@ -2104,8 +2107,8 @@ the full close, moves no credit**: it ends the month for good, so nothing more o
 - **Permission:** all six endpoints require `payroll.close_month`, **including the two reads**: seeing a month's
   state and its Pending pay is part of deciding whether to release it, not a separate reporting concern (that is
   §6.5's `payroll.view_reports`).
-- **"Released" is not "paid out":** no wallet exists yet, so a release moves no money. Never show a released
-  month as paid.
+- **"Released" is not "paid out":** a release moves no money by itself; since wallet v1 it makes the pay
+  withdrawable (`docs/wallet-api.md`). Never show a released month as paid.
 
 | # | Endpoint | Screen action |
 |---|---|---|
@@ -2527,7 +2530,7 @@ Response: `ApiResponse<PayslipResponse>` — a **single object**, not a list:
 | `netBeforeRounding` | 2dp, omitted only when every company's month closed before step 2c | **New in step 2c.** `totalGross − totalWorkerStatutory − totalToFunds − totalDeductions`, before the net is rounded |
 | `roundOff` | 2dp, omitted only when every company's month closed before step 2c | **New in step 2c.** The Round off line: `totalNet − netBeforeRounding` (the sum of each company's; a company closed before step 2c adds 0). A slip that mixes such a company with a `FINAL` one is `CLOSED_BEFORE_ROUNDING` and still sends both fields: hide the rows only when the fields are absent |
 | `companies[]` | `{companyId, companyName, figuresStatus, netRounding, gross, netBeforeRounding, roundOff, net}` | **New in step 2c.** Each company's own rounded month, by company id; the slip's totals add them up. `netRounding` (`UP_TO_RUPEE` / `PAISA`), `netBeforeRounding` and `roundOff` are left out for a `CLOSED_BEFORE_ROUNDING` company. Empty when every company closed before step 2c |
-| `toRecover` | 2dp | **New in step 2a-2.** Pay already released that is owed back: the net of this month's `RELEASED` correction credits that are below zero, rounded like the negative net it is (toward zero, §3) and shown as a positive amount; `0.00` when none. **Since step 2b** it also counts this month's `RELEASED` month-end adjustments below zero, but only those released after some of their month's Salary day pay (a leaver's adjustment posted after the exit, or a difference paid after its month's release); one released together with the month's Salary days was netted in that release and doesn't count (§4). It is already inside `totalReleasedNet`; no money moves until the wallet exists (§4) |
+| `toRecover` | 2dp | **New in step 2a-2.** Pay already released that is owed back: the net of this month's `RELEASED` correction credits that are below zero, rounded like the negative net it is (toward zero, §3) and shown as a positive amount; `0.00` when none. **Since step 2b** it also counts this month's `RELEASED` month-end adjustments below zero, but only those released after some of their month's Salary day pay (a leaver's adjustment posted after the exit, or a difference paid after its month's release); one released together with the month's Salary days was netted in that release and doesn't count (§4). It is already inside `totalReleasedNet`, so since wallet v1 it lowers what the worker can withdraw (§4) |
 | `corrections[]` | `{creditId, payrollCorrectionId, workDate, correctedCreditType, changeSummary, reason, grossChange, workerStatutoryChange, netChange, status, toRecover}` | **New in step 2a-2.** One entry per correction credit paid this month (`PENDING` or `RELEASED`, from every company on the slip), by work date, then when it was posted: the corrected day (`workDate`, which can be in an earlier month), the type of the credit corrected (`correctedCreditType`, e.g. `DAY`, `OVERTIME`), what changed (`changeSummary`, times in India time; left out when empty), the `reason`, the signed changes in gross, worker statutory and net (6dp, unrounded), `status` and `toRecover` (`true` for a `RELEASED` one below zero). Every total and list above already includes them, and they are line items too; this block only shows them on their own. An empty list when none. Month-end adjustments (step 2b) are not in this block |
 | `lineItems[]` | `PayrollCreditResponse[]` (§6.1) | the month's payable credits, oldest work date first, 6dp, unrounded; each keeps its work date (`creditDate`), shows its `payrollMonth` and, since step 1i, its `status`, `vacancyType`, `releaseKind` and `releasedAt`. Since step 2a-2 the month's `CORRECTION` credits are line items too, and since step 2b its month-end adjustments (`creditType` `MONTH_END_ADJUSTMENT`) |
 
@@ -2634,7 +2637,7 @@ Business rules:
 - Payable credits only (see the box above): a day still `HELD` in an unpaid trial appears once it is released.
 - **Pending and Released** (since step 1i): a Daily, Hourly or Piece Rate worker's net is all Released; a Salary
   worker's month is Pending until it is released (from the 1st, or on billing day at the latest) or the worker
-  leaves. Show "Released" as officially credited, not as paid out (no wallet yet).
+  leaves. Show "Released" as officially credited, not as paid out (since wallet v1 it is what the worker can withdraw).
 - **By payroll month** (since step 1h-3): a day of an earlier month credited after that month was fully closed
   (approved late, or an unpaid trial released) is on this month's slip, with its own `creditDate`. Once a
   company fully closes a month, its credits in it never change; the slip spans every company the worker had
@@ -2643,7 +2646,7 @@ Business rules:
   every total. A correction is paid in the month of the credit it corrects while that month isn't released, else
   the first later month that isn't (§6.4), so a slip can show corrections of an earlier month's days. A correction
   is never written into a released month; a held one moves at its trial's release like any held credit (§4). Show
-  `toRecover` as "to recover", never as money taken back (no wallet yet). Since step 2a-3 a late notice's arrears
+  `toRecover` as "to recover", never as money taken back (since wallet v1 it lowers what the worker can withdraw). Since step 2a-3 a late notice's arrears
   credits are in `corrections` too (§6.14): their `changeSummary` is the rate change (e.g. "Arrears: Employee ESIC
   0.75% → 1.00% from 01-Apr-2026"), their `reason` names the notice, `grossChange` is 0 and only the statutory
   changes.
@@ -5187,7 +5190,7 @@ newest `postedAt` first, then `payrollCorrectionId`, then `payrollMonth`.
 | `status` | string, omitted if mixed | the status this row's credits share (a correction's credits of one month are released, held or forfeited together): `PENDING` or `RELEASED` are payable and on the pay slip; `HELD` is an unpaid trial's, not payable until the trial's release; `FORFEITED` means the trial failed and it is never paid. So a `HELD` or `FORFEITED` row's amounts are not on that month's pay slip or salary sheet |
 | `creditCount` | int | how many of the correction's credits are paid in this month, in any status |
 | `grossChange`, `netChange` | decimal, 6dp | the signed change in gross and in net over those credits, in any status (`HELD` and `FORFEITED` included) |
-| `toRecover` | decimal, 6dp | pay already released that is owed back: the net of those credits that are `RELEASED` and below zero, as a positive amount; `0.000000` when none. It is already inside the released totals; no money moves until the wallet exists (§4) |
+| `toRecover` | decimal, 6dp | pay already released that is owed back: the net of those credits that are `RELEASED` and below zero, as a positive amount; `0.000000` when none. It is already inside the released totals, so since wallet v1 it lowers what the worker can withdraw (§4) |
 
 The four admin fields are left out when that admin's row was deleted (admins are only soft-deleted, so
 normally they are there), and always on a `LATE_NOTICE` row, which has no maker or checker (its `selfApproved` is

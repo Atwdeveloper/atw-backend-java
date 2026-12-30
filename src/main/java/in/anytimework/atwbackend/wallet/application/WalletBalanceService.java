@@ -47,14 +47,17 @@ public class WalletBalanceService {
     private final WalletWithdrawalRepository withdrawals;
     private final WalletSettingReader settingReader;
     private final WorkerLookupService workers;
+    private final NegativeBalanceService negativeBalances;
     private final Clock clock;
 
     public WalletBalanceService(WorkerEarningsLookup earningsLookup, WalletWithdrawalRepository withdrawals,
-                                WalletSettingReader settingReader, WorkerLookupService workers, Clock clock) {
+                                WalletSettingReader settingReader, WorkerLookupService workers,
+                                NegativeBalanceService negativeBalances, Clock clock) {
         this.earningsLookup = earningsLookup;
         this.withdrawals = withdrawals;
         this.settingReader = settingReader;
         this.workers = workers;
+        this.negativeBalances = negativeBalances;
         this.clock = clock;
     }
 
@@ -85,10 +88,13 @@ public class WalletBalanceService {
      * The worker's wallet for the admin screen: the figures, the open withdrawal, this month's free withdrawals and
      * the settings in force today, and whether the bank account can be paid (its last 4 characters only).
      *
+     * <p>Slice 3: it also keeps the below-zero list right for this worker ({@link NegativeBalanceService#syncAfterRead}),
+     * which is why it is not a read-only transaction.</p>
+     *
      * @throws in.anytimework.atwbackend.shared.exception.ResourceNotFoundException when the id was never a worker
      * @throws WalletException WALLET_SETTING_NOT_CONFIGURED (500) when a wallet setting has no value today
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public WalletSummaryView summary(UUID workerId) {
         Objects.requireNonNull(workerId, "workerId");
         workers.payrollProfile(workerId);
@@ -96,6 +102,7 @@ public class WalletBalanceService {
         LocalDate today = LocalDate.ofInstant(now, clock.getZone());
         WithdrawalRules rules = settingReader.rulesOn(today);
         WalletBalance balance = balance(workerId, today);
+        negativeBalances.syncAfterRead(workerId, balance.available());
         WalletSummaryView.OpenWithdrawal open = withdrawals
                 .findFirstByWorkerIdAndStatusIn(workerId, WithdrawalStatus.openStatuses())
                 .map(WalletBalanceService::openWithdrawal)

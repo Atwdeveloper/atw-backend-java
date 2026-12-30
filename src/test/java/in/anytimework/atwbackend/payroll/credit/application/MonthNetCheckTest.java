@@ -61,7 +61,8 @@ class MonthNetCheckTest {
     private static final String NOTE = "Resolved automatically: the month's net is back at ";
 
     private final PayrollAnomalyRepository anomalies = mock(PayrollAnomalyRepository.class);
-    private final MonthNetCheck check = new MonthNetCheck(anomalies, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final MonthNetCheck check = new MonthNetCheck(anomalies, Clock.fixed(NOW, ZoneOffset.UTC),
+            mock(ReleasedPayWatch.class));
 
     // ---- check: one worker-month ----
 

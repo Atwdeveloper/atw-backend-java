@@ -17,8 +17,8 @@ ATW workers wear a uniform. ATW wants to:
 - Let them **buy extra pieces beyond the free quota**, priced by ATW admin (not the company, not a vendor).
 - Track every order through a clear pipeline: **Ordered → Approved → Dispatched → Received** (or
   **Cancelled**).
-- Record paid orders as a "Uniform" transaction so money history shows them (there's no real Wallet system
-  yet, so this is a stub for now — see §8).
+- Record paid orders as a "Uniform" transaction so money history shows them (the worker wallet, v1, doesn't
+  take uniform charges yet, so this is a stub for now — see §8).
 
 There is **no worker login/app** anywhere in this backend yet — every controller is admin-only. So this
 entire module is **admin-proxied**: an ATW admin places the order *on behalf of* the worker, and later
@@ -204,17 +204,18 @@ deleted.
 
 ### 3.8 `uniform_order_payment` — the wallet stub (temporary, important)
 
-**There is no real Wallet module anywhere in this codebase yet** (Payroll has the same unresolved gap —
-its `PENDING_WALLET_CREDIT` status already sits unused, waiting for one). Rather than invent fake money
-movement, this table just **records what a real wallet transaction should eventually do**:
+**The worker wallet (v1, `docs/wallet-api.md`) doesn't read this table yet**, so a uniform charge doesn't lower
+what the worker can withdraw. (Payroll's side is connected: its old `PENDING_WALLET_CREDIT` status is gone since
+payroll step 1i, and wallet v1 reads payroll's `RELEASED` credits.) Rather than invent fake money movement, this
+table just **records what a real wallet transaction should eventually do**:
 
 | Column | Meaning |
 |---|---|
 | `order_id` | FK, **unique** — only exists if the order is paid |
 | `amount` | how much |
-| `transaction_type` | always `'UNIFORM'` — ready to match a real future wallet's transaction-type label |
+| `transaction_type` | always `'UNIFORM'` — ready to match a wallet transaction-type label later |
 | `status` | `PENDING_WALLET_DEBIT` → `REFUND_PENDING` → `REFUNDED` |
-| `wallet_transaction_id` | nullable, **no foreign key** (no wallet table exists yet) — reserved so a future Wallet module can fill it in without an `ALTER TABLE` |
+| `wallet_transaction_id` | nullable, **no foreign key** (wallet v1 has no transaction table to point at) — reserved so a later wallet phase can fill it in without an `ALTER TABLE` |
 
 **Example data for `order-1` (paid ₹900):**
 
@@ -223,7 +224,7 @@ movement, this table just **records what a real wallet transaction should eventu
 | order-1 | 900.00 | UNIFORM | PENDING_WALLET_DEBIT |
 
 If `order-1` is later cancelled, this row's `status` flips to `REFUND_PENDING` (see §4.6). **No money
-actually moves anywhere today** — a human or a future Wallet module is expected to look at every
+actually moves anywhere today** — a human or a later wallet phase is expected to look at every
 `PENDING_WALLET_DEBIT` / `REFUND_PENDING` row and perform the real transaction.
 
 ### Entity-relationship picture
@@ -364,8 +365,9 @@ ORDERED --approve--> APPROVED --dispatch--> DISPATCHED --mark-received--> RECEIV
   simply stop counting toward "used this year" the instant the order's status flips to `CANCELLED` — the
   quota is automatically "returned," zero extra bookkeeping.
 - **Paid order cancelled** → its `uniform_order_payment` row moves from `PENDING_WALLET_DEBIT` to
-  `REFUND_PENDING`. **It does not jump straight to `REFUNDED`** — no real wallet exists to actually give the
-  money back yet. `REFUND_PENDING` flags it for a human (or the future Wallet module) to actually process.
+  `REFUND_PENDING`. **It does not jump straight to `REFUNDED`** — the wallet (v1) doesn't handle uniform money
+  yet, so nothing gives the money back. `REFUND_PENDING` flags it for a human (or a later wallet phase) to actually
+  process.
 
 ---
 
@@ -502,10 +504,10 @@ must call the owning module's own published service method:
 
 ## 10. What's explicitly NOT done yet (by design, not an oversight)
 
-1. **No real Wallet module.** `uniform_order_payment` is a clearly-labeled stub. No balance check exists —
-   nothing stops a paid order from being approved even if the worker's hypothetical wallet "couldn't afford
-   it," because there's no wallet balance to check against yet. Admin approval is the only control point
-   right now. A real Wallet module is meant to walk every `PENDING_WALLET_DEBIT` / `REFUND_PENDING` row
+1. **Not connected to the wallet.** `uniform_order_payment` is a clearly-labeled stub. Wallet v1
+   (`docs/wallet-api.md`) exists but doesn't read these rows, and no balance check exists — nothing stops a paid
+   order from being approved even if the worker's wallet couldn't afford it. Admin approval is the only control
+   point right now. A later wallet phase is meant to walk every `PENDING_WALLET_DEBIT` / `REFUND_PENDING` row
    later and do the actual money movement, without this module's order logic needing to change.
 2. **No worker self-service.** A worker can't log in and place their own order or confirm receipt
    themselves — there's no worker-login system anywhere in this backend yet. Everything is admin-proxied.

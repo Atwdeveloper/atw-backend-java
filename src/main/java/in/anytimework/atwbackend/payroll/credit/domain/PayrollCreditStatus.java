@@ -21,7 +21,7 @@ package in.anytimework.atwbackend.payroll.credit.domain;
  *   <li>{@link #PENDING} - Salary pay waiting (AJ-19): earned and shown to the worker as Pending, but not credited
  *       yet. It is released with its payroll month ("Release last month", or the nightly job on billing day, AJ-20) or
  *       at the worker's exit (AJ-21), whichever comes first.</li>
- *   <li>{@link #RELEASED} - officially credited: the future wallet reads these. {@link PayrollCredit#getReleaseKind()}
+ *   <li>{@link #RELEASED} - officially credited: the worker's wallet counts these. {@link PayrollCredit#getReleaseKind()}
  *       says why and {@link PayrollCredit#getReleasedAt()} when. Released pay never goes back to Pending.</li>
  *   <li>{@link #FORFEITED} - the unpaid trial failed: the worker never receives it. Kept for the history.</li>
  * </ul>

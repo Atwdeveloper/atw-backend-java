@@ -53,6 +53,8 @@ import static org.assertj.core.api.Assertions.tuple;
  *   <li>{@code wallet_setting}: its columns, the hard floors of each key (the upper limits live in
  *       {@link WalletSettingKey}), one live value per key and date, and the three starting values.</li>
  *   <li>The three wallet permissions, granted to no role a migration made.</li>
+ *   <li>V100 ({@code V100__wallet_negative_balance.sql}, slice 3): {@code wallet_negative_balance}, its columns, that it
+ *       holds only balances below zero with a source, and that its row goes with its worker.</li>
  * </ul>
  *
  * <p>Each refused row breaks only the CHECK it is about (PostgreSQL checks a row's CHECKs in the order of their names
@@ -72,6 +74,7 @@ class WalletMigrationIntegrationTest {
 
     private static final String WITHDRAWAL = "wallet_withdrawal";
     private static final String SETTING = "wallet_setting";
+    private static final String NEGATIVE = "wallet_negative_balance";
     private static final String OPEN_PER_WORKER = "uq_wallet_withdrawal_open_per_worker";
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-30T11:00:00+05:30");
     /** Far from any date a real or test change uses, so a test setting row never meets one. */
@@ -521,7 +524,54 @@ class WalletMigrationIntegrationTest {
     }
 
     private static String tableOf(Map<String, Object> row) {
+        if (row.containsKey("last_source")) {
+            return NEGATIVE;
+        }
         return row.containsKey("setting_key") ? SETTING : WITHDRAWAL;
+    }
+
+    // ================================================================================== V100: wallet_negative_balance
+
+    @Test
+    void negativeBalance_hasTheColumnsOfThePlan_keyedByTheWorker() {
+        assertColumn(NEGATIVE, "worker_id", "uuid", null, false);
+        assertColumn(NEGATIVE, "first_seen_at", "timestamp with time zone", null, false);
+        assertNumericColumn(NEGATIVE, "last_balance", 14, 2, false);
+        assertColumn(NEGATIVE, "last_source", "character varying", 40, false);
+        assertColumn(NEGATIVE, "updated_at", "timestamp with time zone", null, false);
+        assertThat(constraintDefinition(NEGATIVE, "wallet_negative_balance_pkey")).singleElement().asString()
+                .isEqualTo("PRIMARY KEY (worker_id)");
+        assertThat(indexDefinition(NEGATIVE, "idx_wallet_negative_balance_first_seen")).singleElement().asString()
+                .contains("(first_seen_at, worker_id)");
+    }
+
+    /** Only a balance below zero, with a source; one row per worker. */
+    @Test
+    void negativeBalance_holdsOnlyBalancesBelowZero_withASource_oncePerWorker() {
+        assertAllowed("a balance of -0.01", negativeRow(worker, "-0.01", "MONTH_RELEASE"));
+        assertRefusedBy("chk_wallet_negative_balance_below_zero", negativeRow(worker, "0.00", "MONTH_RELEASE"));
+        assertRefusedBy("chk_wallet_negative_balance_below_zero", negativeRow(worker, "12.50", "MONTH_RELEASE"));
+        assertRefusedBy("chk_wallet_negative_balance_source", negativeRow(worker, "-1.00", "  "));
+        assertRefusedByUnique("wallet_negative_balance_pkey", List.of(negativeRow(worker, "-1.00", "CORRECTION"),
+                negativeRow(worker, "-2.00", "WALLET_CHECK")));
+    }
+
+    /** Derived data: the row goes with its worker (only tests hard-delete a worker). */
+    @Test
+    void negativeBalance_goesWithItsWorker() {
+        assertThat(jdbc.queryForObject("SELECT c.confdeltype::text FROM pg_constraint c "
+                + "WHERE c.conrelid = ?::text::regclass AND c.contype = 'f'", String.class, NEGATIVE))
+                .as("ON DELETE CASCADE").isEqualTo("c");
+    }
+
+    private Map<String, Object> negativeRow(UUID workerId, String balance, String source) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("worker_id", workerId);
+        row.put("first_seen_at", NOW);
+        row.put("last_balance", new BigDecimal(balance));
+        row.put("last_source", source);
+        row.put("updated_at", NOW);
+        return row;
     }
 
     // ================================================================================== the checks

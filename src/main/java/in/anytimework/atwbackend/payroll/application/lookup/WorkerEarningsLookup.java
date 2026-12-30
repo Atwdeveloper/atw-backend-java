@@ -8,6 +8,8 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Collection;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +41,22 @@ public interface WorkerEarningsLookup {
      * throws for a valid id. One query.
      */
     Totals totals(UUID workerId);
+
+    /**
+     * Released before and after adding these not-yet-posted RELEASED net changes (wallet slice 3): each payroll month
+     * is rounded with its change in it, as the totals rule rounds it once the change is posted, so {@code after} is
+     * exactly what {@link #totals} would give then. A month that has no credit yet counts from 0. One query.
+     *
+     * @param releasedNetChangeByMonth the exact change of each payroll month's RELEASED net (either sign); empty for no
+     *                                 change
+     */
+    ReleasedChange releasedWithChange(UUID workerId, Map<YearMonth, BigDecimal> releasedNetChangeByMonth);
+
+    /**
+     * Released of each of these workers (the totals rule), for the wallet's below-zero list (slice 3). Every id is a
+     * key; a worker with no released pay, or an unknown id, maps to 0.00. One query per 1,000 ids.
+     */
+    Map<UUID, BigDecimal> released(Collection<UUID> workerIds);
 
     /**
      * One page of the worker's HELD, PENDING and RELEASED credits, newest first in a fixed order (credit date, then
@@ -76,6 +94,19 @@ public interface WorkerEarningsLookup {
 
         private static BigDecimal inPaisa(BigDecimal amount, String name) {
             return Objects.requireNonNull(amount, name).setScale(2, RoundingMode.UNNECESSARY);
+        }
+    }
+
+    /**
+     * The worker's Released before and after a change ({@link #releasedWithChange}), each the sum of its rounded month
+     * figures.
+     */
+    record ReleasedChange(BigDecimal before, BigDecimal after) {
+
+        /** Both required and kept at 2 decimals. */
+        public ReleasedChange {
+            before = Objects.requireNonNull(before, "before").setScale(2, RoundingMode.UNNECESSARY);
+            after = Objects.requireNonNull(after, "after").setScale(2, RoundingMode.UNNECESSARY);
         }
     }
 

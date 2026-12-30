@@ -194,7 +194,7 @@ those.
 > **Payroll redesign step 1i (24 Dec 2026) — Salary money: Pending and Released** (plan §18 AJ-19 to AJ-22 and
 > AR; migration `V82`). What changed, in short:
 > - **A credit's `status` is its money state:** `HELD` (an unpaid trial's pay, not payable yet), `PENDING` (Salary
->   pay waiting), `RELEASED` (officially credited; the future wallet reads these) or `FORFEITED`. `OPEN`,
+>   pay waiting), `RELEASED` (officially credited; the wallet reads these, since wallet v1) or `FORFEITED`. `OPEN`,
 >   `EARNINGS_CLOSED` and `PENDING_WALLET_CREDIT` are gone, and so is the credit's `payroll_month_close_id`; new
 >   columns `vacancy_type`, `released_at` and `release_kind` (`AT_ONCE`, `MONTH_RELEASE`, `EXIT`) (§4.8, §4.11).
 > - **Daily, Hourly and Piece Rate pay is Released at once; Salary pay waits** (every credit of a Salary
@@ -210,7 +210,8 @@ those.
 > - **Close fully** needs a released month and its billing day, and moves no credit; a month in the wrong state now
 >   gets a clear `422` instead of a `500` (§4.10).
 > - **Billing day** takes 2 to 7 (it was 2 to 28) until the lawyer answers on the payment deadlines (§4.2).
-> - **"Released" is not "paid out":** no wallet exists yet, so no money moves.
+> - **"Released" is not "paid out":** no wallet exists yet, so no money moves. *(Since wallet v1,
+>   `docs/wallet-api.md`: Released pay is what the worker can withdraw, and money moves when a withdrawal is paid.)*
 >
 > §1, §4.2, §4.8, §4.10, §4.11, §5 and §6 below are updated. API: `docs/payroll-api.md` ("Breaking changes in step
 > 1i"). Operations: `HANDOVER.md`, "Background jobs". The decisions, your six answers and the known limits:
@@ -1837,8 +1838,9 @@ The key is the credit's own `vacancy_type`, copied from the vacancy when the cre
 `release_kind` are filled exactly when a credit is `RELEASED`. A `PENDING` credit only ever sits in a payroll
 month that is still `OPEN` (or has no close row yet). Pending and Released amounts are **net** pay (after PF, ESIC,
 the funds and deductions); the month view, the overview, the payslip and the salary sheet add each worker's month
-total rounded up to the paisa. **"Released" means officially credited, not paid out:** no Wallet module exists
-yet to move money (the future wallet reads the `RELEASED` credits).
+total rounded up to the paisa. **"Released" means officially credited, not paid out:** since wallet v1 the
+wallet reads the `RELEASED` credits live (`docs/wallet-api.md`), and money moves only when an admin's withdrawal is
+paid.
 
 **The release ("Release last month"; `PayrollMonthCloseService.closeEarnings` → `MonthReleaser`).** An admin can
 release a month from 00:00 India time on the 1st of the next month (an earlier call is `422
@@ -1903,7 +1905,8 @@ reproduce guard), and the preview's fingerprint must still match (else `409`).
   `RELEASED` (`EXIT`) when the release-at-exit marker covers the day. `MONTH_RELEASE` never happens at write time. A
   `FORFEITED` original gets no correction (AS-15): only the attendance changes.
 * **Negative Released pay** (AS-10): a correction that lowers pay already released is `RELEASED` with a negative
-  net, shown as **"to recover"**. No wallet exists, so nothing is taken back yet.
+  net, shown as **"to recover"**. Since wallet v1 it lowers what the worker can withdraw (`docs/wallet-api.md`),
+  and since wallet slice 3 an admin's correction that would take that below zero is refused.
 * **Statutory and deductions:** the statutory difference goes through the month's running totals (the code floors
   them at zero); a later-month increase is limited by both months' wage ceilings, an interim rule for the CA (AS-43),
   and a cut raises `CORRECTION_LIMITED`. Deductions are neither claimed nor refunded (AS-21): when the lower pay no
@@ -2489,8 +2492,8 @@ On 1 February (January has ended; an earlier call is refused with `422`) an admi
 (`closeEarnings`) for BlueOak, January 2026 → January becomes `EARNINGS_CLOSED` ("Released"), and every `PENDING`
 credit of that company paid in January (`payroll_month = 2026-01-01`) becomes `RELEASED` (`MONTH_RELEASE`): the pay
 of BlueOak's Salary workers. Ramesh is a Daily worker, so `credit-0001` has been `RELEASED` since his check-out and
-the release doesn't touch it. "Released" means officially credited: no Wallet module exists yet to actually pay it
-out. A January day approved on 2 February still counts in January (its credit starts `RELEASED`). Had nobody
+the release doesn't touch it. "Released" means officially credited: Ramesh can withdraw it through the wallet (v1,
+`docs/wallet-api.md`), and money moves when that withdrawal is paid. A January day approved on 2 February still counts in January (its credit starts `RELEASED`). Had nobody
 pressed the button, the nightly job would have released January at 01:00 on 5 February (Billing day, default the
 5th; since step 1i). At 01:00 on 5 February the nightly job also approves, as `SYSTEM_APPROVED`, every attendance
 request still pending about January or earlier (§3.3); those days still count in January and start `RELEASED`.
@@ -2573,10 +2576,11 @@ confirmation — collected here in one place since you asked to be told about an
    §3.3 and §4.10. Arrears for a late statutory notice run on Azure dev since 26 Dec 2026 (step 2a-3, V85), §4.10.
    The Fixed month-end adjustment, also listed here as Phase 2 before, is step 2b's `MONTH_END_ADJUSTMENT` credit
    (V86, built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085), §4.10.)*
-8. **Wallet (actual money movement) and billing/invoicing modules don't exist yet.** Since step 1i `RELEASED`
-   is payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`): correct money is computed, released
-   and ready, but nothing yet moves it into a worker's wallet or bills the company. The future wallet must post
-   each `RELEASED` credit exactly once, keyed by the credit's id (not by `released_at` alone).
+8. **Billing/invoicing modules don't exist yet, and the wallet is v1 only.** Since step 1i `RELEASED` is
+   payroll's terminal money state (it replaced `PENDING_WALLET_CREDIT`). Since wallet v1 (V99, V100,
+   `docs/wallet-api.md`) the wallet reads the `RELEASED` credits live and keeps no copy, so nothing is posted twice;
+   money moves when an admin's withdrawal is paid by hand. Nothing yet bills the company, and payouts are not
+   automatic.
 9. **A small step 1h-2 question** (also in `docs/attendance-api.md` §7): the approvals queue has no "current
    only" filter (a decided status also lists decisions that are no longer current). Two others are settled: a
    rejected manual entry is excused by any leave application that isn't rejected, pending ones included — the
@@ -2650,7 +2654,8 @@ confirmation — collected here in one place since you asked to be told about an
       §4.10.)*
     * Month totals add per-worker amounts rounded up to the paisa, so they can differ by paise from the unrounded
       sum of the credits.
-    * "Released" moves no money until the wallet exists: the screens must not show it as paid out.
+    * "Released" moves no money by itself (since wallet v1 it is what the worker can withdraw; a paid withdrawal
+      moves the money): the screens must not show it as paid out.
 14. **Steps 2a-1 and 2a-2's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AS):
     * Deductions that no longer fit after a correction lowered a day's pay are settled by hand (nothing is refunded
       automatically), and each further correction of that day raises `DEDUCTION_OVER_WALL` again (AS-21).
@@ -2658,8 +2663,9 @@ confirmation — collected here in one place since you asked to be told about an
       corrected yet (AS-37). *(A day whose statutory rates a late notice changed can be since step 2a-3: AT-7.)*
     * A change to the pay engine itself makes the reproduce guard refuse to correct the credits worked out before it
       (they can't be worked out again exactly, AS-5).
-    * Negative `RELEASED` corrections ("to recover") exist before the wallet does: nothing takes the money back yet
-      (AS-10).
+    * Negative `RELEASED` corrections ("to recover", AS-10) lower what the worker can withdraw since wallet v1;
+      nothing else takes the money back, and an automatic posting can leave a worker below zero
+      (`docs/wallet-api.md` §9).
     * A held original and its correction can be released into different months (AS-27).
     * A correction paid in a later month is limited by the wage ceilings of both months: an interim rule until the CA
       answers (AS-43; plan §17 item 36).

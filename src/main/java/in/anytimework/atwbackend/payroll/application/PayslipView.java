@@ -58,7 +58,7 @@ import java.util.UUID;
  *                         RELEASED correction and month-end adjustment credits that are below zero (an adjustment only
  *                         when some of its month's Salary day pay was released before it: PayrollCreditView#isToRecover),
  *                         as a positive amount; 0.00 when none. It
- *                         is already inside {@code totalReleasedNet}, and no money moves until the wallet exists.
+ *                         is already inside {@code totalReleasedNet}, so it lowers what the worker can withdraw.
  *                         Rounded like a negative net (toward zero, spec §9.1), then shown positive
  * @param corrections      this month's correction credits, one per credit, by work date (then when posted), unrounded
  *                         (6 decimals); an empty list when none

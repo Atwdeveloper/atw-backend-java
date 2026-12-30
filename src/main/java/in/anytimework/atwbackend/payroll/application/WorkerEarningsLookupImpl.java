@@ -7,6 +7,7 @@ import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.WorkerEarningsRepository;
 import in.anytimework.atwbackend.payroll.credit.domain.WorkerEarningsRepository.EarningRow;
 import in.anytimework.atwbackend.payroll.credit.domain.WorkerEarningsRepository.MonthNet;
+import in.anytimework.atwbackend.payroll.credit.domain.WorkerEarningsRepository.WorkerMonthReleased;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.YearMonth;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,8 @@ class WorkerEarningsLookupImpl implements WorkerEarningsLookup {
             PayrollCreditStatus.PENDING.name(), PayrollCreditStatus.RELEASED.name());
     private static final BigDecimal ZERO_MONEY = new BigDecimal("0.00");
     private static final String UNKNOWN_COMPANY = "Unknown company";
+    /** The most worker ids one IN list carries ({@link #released}). */
+    static final int IN_LIST_CHUNK = 1000;
 
     private final WorkerEarningsRepository workerCredits;
     private final CompanyLookupService companyLookup;
@@ -63,6 +67,46 @@ class WorkerEarningsLookupImpl implements WorkerEarningsLookup {
             held = held.add(PayrollReportService.roundUpAtMonthEnd(month.getHeld()));
         }
         return new Totals(released, pending, held);
+    }
+
+    @Override
+    public ReleasedChange releasedWithChange(UUID workerId, Map<YearMonth, BigDecimal> releasedNetChangeByMonth) {
+        Objects.requireNonNull(workerId, "workerId");
+        Objects.requireNonNull(releasedNetChangeByMonth, "releasedNetChangeByMonth");
+        Map<YearMonth, BigDecimal> releasedByMonth = new HashMap<>();
+        for (MonthNet month : workerCredits.sumNetByPayrollMonth(workerId)) {
+            releasedByMonth.put(YearMonth.from(month.getPayrollMonth()), month.getReleased());
+        }
+        BigDecimal before = ZERO_MONEY;
+        for (BigDecimal monthNet : releasedByMonth.values()) {
+            before = before.add(PayrollReportService.roundUpAtMonthEnd(monthNet));
+        }
+        // Only the months that change can round differently: each moves from its old rounded figure to its new one.
+        BigDecimal after = before;
+        for (Map.Entry<YearMonth, BigDecimal> change : releasedNetChangeByMonth.entrySet()) {
+            BigDecimal old = releasedByMonth.getOrDefault(Objects.requireNonNull(change.getKey(), "month"),
+                    BigDecimal.ZERO);
+            BigDecimal changed = old.add(Objects.requireNonNull(change.getValue(), "change"));
+            after = after.subtract(PayrollReportService.roundUpAtMonthEnd(old))
+                    .add(PayrollReportService.roundUpAtMonthEnd(changed));
+        }
+        return new ReleasedChange(before, after);
+    }
+
+    @Override
+    public Map<UUID, BigDecimal> released(Collection<UUID> workerIds) {
+        Objects.requireNonNull(workerIds, "workerIds");
+        List<UUID> ids = workerIds.stream().filter(Objects::nonNull).distinct().toList();
+        Map<UUID, BigDecimal> result = new HashMap<>();
+        ids.forEach(id -> result.put(id, ZERO_MONEY));
+        for (int from = 0; from < ids.size(); from += IN_LIST_CHUNK) {
+            List<UUID> chunk = ids.subList(from, Math.min(from + IN_LIST_CHUNK, ids.size()));
+            for (WorkerMonthReleased month : workerCredits.sumReleasedByWorkerAndMonth(chunk)) {
+                result.merge(month.getWorkerId(), PayrollReportService.roundUpAtMonthEnd(month.getReleased()),
+                        BigDecimal::add);
+            }
+        }
+        return result;
     }
 
     @Override
