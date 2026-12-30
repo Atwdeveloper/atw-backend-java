@@ -149,6 +149,7 @@ public final class PayStructureTexts {
             case BALANCE_OF_PAY_RATE -> "The balance is always needed, so the parts add up to the rate";
             case STATUTORY_BONUS -> "Bonus is always paid";
             case EARNED_LEAVE -> "Earned Leave is always paid";
+            case CANCELLATION_COMPENSATION -> "Cancellation Compensation is always charged";
             default -> null;
         };
     }
@@ -342,6 +343,11 @@ public final class PayStructureTexts {
     /** The refusal when Bonus or Earned Leave is switched off (plan §18 AJ-4). */
     public static String alwaysPaid(String name) {
         return name + " is always paid, so it can’t be made inactive.";
+    }
+
+    /** The refusal when Cancellation Compensation is switched off (step 2h, plan §18 BB-11). */
+    public static String cancellationAlwaysCharged(String name) {
+        return name + " is charged whenever a company cancels or shortens a vacancy late, so it can’t be made inactive.";
     }
 
     /** The refusal when the balance is switched off. */

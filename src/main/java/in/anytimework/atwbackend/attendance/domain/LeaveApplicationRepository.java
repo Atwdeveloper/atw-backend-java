@@ -31,6 +31,20 @@ public interface LeaveApplicationRepository extends JpaRepository<LeaveApplicati
     List<LeaveApplication> findByVacancyApplicationIdAndLeaveDateBetweenAndElAppliedTrue(UUID vacancyApplicationId,
                                                                                         LocalDate from, LocalDate to);
 
+    /** The assignment's leave days from {@code from} to {@code to} whose EL went back for a removed day (step 2h, BB-9). */
+    List<LeaveApplication> findByVacancyApplicationIdAndLeaveDateBetweenAndElReturnedForRemovedDayTrue(
+            UUID vacancyApplicationId, LocalDate from, LocalDate to);
+
+    /**
+     * The assignments among {@code vacancyApplicationIds} with a leave application in one of {@code statuses} on
+     * {@code date} (step 2h: who was on approved leave on a cancelled vacancy's first removed day).
+     */
+    @Query("select l.vacancyApplicationId from LeaveApplication l where l.vacancyApplicationId in :ids "
+            + "and l.leaveDate = :date and l.status in :statuses")
+    List<UUID> findApplicationIdsOnLeave(@Param("ids") java.util.Collection<UUID> vacancyApplicationIds,
+                                         @Param("date") LocalDate date,
+                                         @Param("statuses") java.util.Collection<LeaveApplicationStatus> statuses);
+
     /**
      * The silent-approval resolver's work list (spec §7.6 "no response = approved leave"; run nightly since payroll
      * redesign step 1h-4): the ids of the still-undecided applications dated on or before {@code through}, oldest first.

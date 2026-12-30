@@ -9,9 +9,10 @@ endings feed.
 - **Base URL (local):** `http://localhost:8080`
 - **API version:** every path below is under `/api/v1` (e.g. `/api/v1/admin/vacancies/{id}/publish`).
 - **Live, interactive docs:** Swagger UI at `/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`. This module
-  spans three Swagger tags: **Admin - Vacancies** (CRUD, publish, cost preview, status history, type
-  rules), **Admin - Vacancy Applications** (direct-assign, remove, list applications), and
-  **Admin - Vacancy Refill Signals** (the read-only auto-refill queue).
+  spans four Swagger tags: **Admin - Vacancies** (CRUD, publish, cost preview, status history, type
+  rules), **Admin - Vacancy Applications** (direct-assign, remove, list applications),
+  **Admin - Vacancy Refill Signals** (the read-only auto-refill queue) and, since step 2h,
+  **Admin - Vacancy Cancellation** (cancel or shorten, §5.4).
 - **Content type:** `application/json` for every request and response in this module (no file uploads here).
 
 > **Payroll redesign step 1e (21 Dec 2026): breaking changes.** A vacancy's pay now comes from its type's
@@ -22,6 +23,12 @@ endings feed.
 > (the company's picks). The cost preview's shape changed (§4.3), publishing now locks the pay terms in
 > payroll (§5.1), and the field config lost `BONUS_PERCENT`, `EL_AMOUNT` and `NIGHT_ALLOWANCE` (20 rows) — the
 > whole Field Config is gone since step 1g (below).
+
+> **Payroll redesign step 2h (30 Dec 2026).** A published vacancy can now be **cancelled or shortened** by an admin at
+> the company's request (§5.4, Swagger tag **Admin - Vacancy Cancellation**, permission `vacancy.cancel`): a preview
+> shows the Cancellation Compensation, the confirm records it with who asked. `CANCELLED` is now written (§3.1), a
+> cancelled vacancy can't be edited (`PUT /{id}` → 422), and an earlier `endDate` on `PUT /{id}` now points to the
+> shorten. The charges are read in payroll (`docs/payroll-api.md` §6.17).
 
 > **Payroll redesign step 2f (29 Dec 2026).** Festival Pay is no longer set on a vacancy: each company festival sets
 > its own multiplier (`docs/payroll-api.md` §6.16). The pay options answer Festival Pay with `editable: false` and a
@@ -153,12 +160,12 @@ login/2FA/refresh flow) plus the one specific permission code listed below, enfo
 | `vacancy_application.assign` | Directly assign a worker to a published vacancy | `POST /{vacancyId}/applications/assign` |
 | `vacancy_application.remove` | Remove a worker from a vacancy (company/admin-initiated) | `POST /{vacancyId}/applications/remove` |
 | `vacancy_refill.view` | View vacancies currently flagged as needing a replacement worker (auto-refill signal) | `GET /refill-signals` |
+| `vacancy.cancel` | Cancel a vacancy | **Since step 2h:** `POST /{vacancyId}/cancellation/preview`, `POST /{vacancyId}/cancellation` (§5.4). Seeded by `V47`, granted to no role: give it in Roles |
 
 **Removed codes:** `vacancy.view_applicants` and `vacancy.assign_worker` (seeded by `V47`, never wired
 to any endpoint, superseded by `vacancy_application.view`/`vacancy_application.assign` above) were
 deleted by `V67__cleanup_unused_placeholders.sql`, so `GET /api/v1/admin/permissions` no longer lists
-them. `vacancy.cancel` (also seeded by `V47`) stays — it is reserved for the vacancy cancellation flow,
-which has no endpoint anywhere in this codebase yet (see §3.1). `vacancy.manage_field_config` (also seeded by
+them. `vacancy.cancel` (also seeded by `V47`) guards the cancel and shorten since step 2h (§5.4). `vacancy.manage_field_config` (also seeded by
 `V47`) was deleted in step 1g by `V76__vacancy_type_rules.sql`, together with the Field Config endpoints it
 guarded; its role grants went with it (they cascade on delete). The new read-only `GET /type-rules` needs only
 `vacancy.view`.
@@ -174,12 +181,12 @@ DRAFT -> PUBLISHED -> CANCELLED
                    -> COMPLETED
 ```
 
-Only **`DRAFT -> PUBLISHED`** (§5.1 `POST /{id}/publish`) is actually implemented anywhere in this
-codebase. `CANCELLED`/`COMPLETED` are real enum values and the field-locking rules below already assume
-`PUBLISHED` is not necessarily final, but no transition method, service, or endpoint exists for either —
-there is no cancel/complete action to call. A `DRAFT` vacancy that is abandoned is hard-deleted outright
-(§5.1 `DELETE /{id}`); once `PUBLISHED`, a vacancy can currently never leave that state through any API in
-this document.
+**`DRAFT -> PUBLISHED`** is §5.1 `POST /{id}/publish`. **`PUBLISHED -> CANCELLED`** (since step 2h) is §5.4's
+confirm with `action` `CANCEL`: a cancelled vacancy takes no new workers, can't be edited and is never reopened
+(create a new one). `COMPLETED` is still never written: a vacancy that reaches its end date stays `PUBLISHED`; the
+payroll sweep credits and settles its workers' pay, and their bookings keep `assignmentEndedAt` empty
+(`VACANCY_ENDED` isn't written yet). A `DRAFT` vacancy that is abandoned is hard-deleted outright (§5.1
+`DELETE /{id}`); a published one is cancelled, never deleted.
 
 ### 3.2 Field-locking tiers — the single most important concept for building the edit screen
 
@@ -763,9 +770,9 @@ below). **Response:** `ApiResponse<PageResponse<VacancyStatusHistoryResponse>>` 
 list; there's no single-row GET to compare it against (§7). **Status: 200 OK.**
 
 1. Immutable audit trail, newest first.
-2. At most **2 rows per vacancy today** (`null → DRAFT` at creation, `DRAFT → PUBLISHED` at publish) —
-   `CANCELLED`/`COMPLETED` have no implemented transition anywhere (§3.1), so no further rows are possible
-   yet.
+2. At most **3 rows per vacancy today**: `null → DRAFT` at creation, `DRAFT → PUBLISHED` at publish and, since
+   step 2h, `PUBLISHED → CANCELLED` at a cancel (§5.4; its `reason` is "Cancelled for the company: " and who
+   asked). A shorten adds no row.
 3. **Sort:** unlike `GET /` (list), this endpoint's incoming `sort` parameter is **not** checked against an
    allowlist. An unknown `sort` property, such as `workerName`, gives 500 `INTERNAL_ERROR` "An unexpected error
    occurred" (checked at runtime on 24 Dec; §8, Open Question 2). Sort only by `createdAt`.
@@ -985,11 +992,125 @@ controller; there is no single-GET-by-id to compare it against (§7). **Status: 
 
 ---
 
+### 5.4 Cancel or shorten — `AdminVacancyCancellationController`
+
+**New in payroll redesign step 2h** (plan §4.7, §18 BB). The company has no portal yet, so an admin cancels or
+shortens a **published** vacancy at the company's request: first a **preview** (saves nothing), then a **confirm**
+with who at the company asked. The confirm changes the vacancy and records the **Cancellation Compensation** the
+company owes its booked workers (read it in `docs/payroll-api.md` §6.17). **Permission:** `vacancy.cancel` for both.
+
+**The rules:**
+
+- **A started day is kept.** A day whose check-in has opened (the shift start minus the "Earliest check-in" setting,
+  2 h by default) is worked and paid as normal wages; it can't be removed.
+- **`CANCEL`** keeps every started day and ends the vacancy after the last one: `endDate` moves to `lastKeptDay` and
+  the vacancy becomes `CANCELLED` at once (no new workers, no edits, never reopened); its workers finish that day and
+  the payroll sweep credits and settles their pay after it, as for any vacancy that reached its end date. Their
+  bookings keep `assignmentEndedAt` empty (`VACANCY_ENDED` isn't written yet): a booking on a `CANCELLED` vacancy
+  whose `endDate` has passed is finished. A cancel **before the first day** keeps no day: every booking ends at once
+  (`assignmentEndedReason` `VACANCY_CANCELLED`) and `endDate` stays as it was. Nothing left to cancel (every day
+  started) → 422.
+- **`SHORTEN`** moves `endDate` earlier to `newEndDate` (≥ the last started day, ≥ `startDate`, < the current end
+  date). The vacancy stays `PUBLISHED`; it can be extended again later (free, `PUT /{id}`) or shortened again
+  (charged again).
+- **The charge:** only the **first removed working day** (week-offs skipped) is charged, for each worker booked that
+  day, except those on approved leave that day (and those whose booking already ended): one-day wage × the
+  Cancellation window's % for the hours left before that day's shift (more than 24 h 0%, within 24 h 25%, within
+  12 h 50%, within 3 h 100% by default), to the paisa. The confirm works it out again: **409** when it differs from
+  the preview. The amount never changes after the confirm.
+- Both close the vacancy's open refill signal, and Earned Leave drawn in advance for a removed day goes back to the
+  worker (in the background). If a later extension (`PUT /{id}`) brings that day back, the approved leave draws the
+  Earned Leave again when the balance allows (also in the background). Workers get no message, and the company gets
+  no email yet: tell the company.
+
+#### `POST /api/v1/admin/vacancies/{vacancyId}/cancellation/preview`
+
+Body:
+
+```json
+{ "action": "SHORTEN", "newEndDate": "2027-01-18" }
+```
+
+`action` is required (`CANCEL` or `SHORTEN`); `newEndDate` is required for `SHORTEN` and must be left out for
+`CANCEL`. **Response 200:** `ApiResponse<VacancyCancellationQuoteResponse>`:
+
+```json
+{
+  "vacancyId": "…", "vacancyCode": "VAC-204", "companyId": "…", "vacancyType": "DAILY", "action": "SHORTEN",
+  "currentEndDate": "2027-01-25", "lastKeptDay": "2027-01-18", "newStatus": "PUBLISHED",
+  "firstRemovedDay": "2027-01-19", "shiftStartsAt": "2027-01-19T03:30:00Z", "hoursBefore": 13.00,
+  "windowPercent": 25.0000, "payRate": 1000.00, "oneDayWage": 1000.000000,
+  "workersBooked": 5, "workersOnLeave": 0,
+  "shares": [ { "vacancyApplicationId": "…", "workerId": "…", "workerCode": "W-1001", "workerName": "Amit",
+                "amount": 250.00 } ],
+  "total": 1250.00,
+  "fingerprint": "3f9c2a7e1b4d8c60a1b2c3d4e5f60718",
+  "notes": [ "The day charged is 2027-01-19, the first removed working day; its shift starts in 13.00 h, so the window is 25%." ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `lastKeptDay` | the vacancy's last day after the change; left out for a cancel before the first day |
+| `newStatus` | `CANCELLED` for a cancel, `PUBLISHED` for a shorten |
+| `firstRemovedDay`, `shiftStartsAt`, `hoursBefore` | the day charged and how far away its shift is (whole minutes, 2dp, rounded down); left out when only week-offs are removed |
+| `windowPercent`, `oneDayWage` | the window's % (4dp, as set in Payroll Settings) and one worker's one-day wage (Daily = day rate; Hourly = rate × the shift's paid hours; Salary = salary ÷ days in that month; Piece Rate = the setting) |
+| `workersBooked`, `workersOnLeave` | booked that day (leave not counted); on approved leave that day (not charged for) |
+| `shares[]`, `total` | one share per worker charged, by name; empty when there is no charge. `total` is what the company will owe |
+| `fingerprint` | send it back with the confirm |
+| `notes[]` | plain lines that explain the figures: show them as they are |
+
+#### `POST /api/v1/admin/vacancies/{vacancyId}/cancellation`
+
+Body:
+
+```json
+{
+  "action": "SHORTEN",
+  "newEndDate": "2027-01-18",
+  "fingerprint": "3f9c2a7e1b4d8c60a1b2c3d4e5f60718",
+  "requestedBy": "Ravi Kumar, HR, phoned at 19:45",
+  "requestId": "6f1d2c3b-4a59-4e8f-9c0d-1e2f3a4b5c6d"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `action`, `newEndDate` | the same as the preview |
+| `fingerprint` | required: the preview's |
+| `requestedBy` | required, at most 500 characters: who at the company asked, when and how (the proof the admin acted at its request). Kept in full on the compensation record; a cancel's status-history `reason` is `Cancelled for the company: ` + this text, cut to 500 characters |
+| `requestId` | required UUID, made by the screen once per confirm dialog. The same one again (a double click, a retry) answers the first confirm with `alreadyConfirmed: true` and changes nothing |
+
+**Response 200:** `ApiResponse<VacancyCancellationResultResponse>`:
+
+```json
+{
+  "compensationId": "…", "status": "AWAITING_PAYMENT", "total": 1250.00, "workersCharged": 5,
+  "action": "SHORTEN", "lastKeptDay": "2027-01-18", "vacancyStatus": "PUBLISHED",
+  "vacancyEndDate": "2027-01-18", "confirmedAt": "2027-01-18T14:30:00Z", "alreadyConfirmed": false
+}
+```
+
+`status` is `AWAITING_PAYMENT` (something to pay: billed to the company later, its workers paid once it pays) or
+`NO_CHARGE`. Open the record with `GET /api/v1/admin/payroll/cancellation-compensations/{compensationId}`.
+
+**Errors (both endpoints):**
+
+| Code | HTTP | When |
+|---|---|---|
+| `BUSINESS_RULE_VIOLATION` | 422 | the vacancy isn't `PUBLISHED` (a draft, or already cancelled); `newEndDate` sent on a cancel, or missing / not before the current end date / before the first day / before the last started day on a shorten; nothing left to cancel; a Cancellation setting missing in Payroll Settings |
+| `CONFLICT` | 409 | confirm only: the charge differs from the preview (a window's time passed, a worker joined or left, a setting changed) — preview again and show the new figures; or the `requestId` was already used on another vacancy |
+| `RESOURCE_NOT_FOUND` | 404 | the vacancy doesn't exist |
+| `VALIDATION_ERROR` | 400 | a missing `action`, or (confirm) a missing or too long `fingerprint` / `requestedBy`, or a missing `requestId` |
+| `ACCESS_DENIED` | 403 | no `vacancy.cancel` |
+
+---
+
 ## 6. Enum & state-machine reference
 
 | Enum | Values | Where it's used |
 |---|---|---|
-| `VacancyStatus` | `DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED` | `status`. Only `DRAFT → PUBLISHED` is implemented anywhere (§3.1); the other two have no transition method or endpoint at all. |
+| `VacancyStatus` | `DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED` | `status`. `DRAFT → PUBLISHED` (§5.1) and, since step 2h, `PUBLISHED → CANCELLED` (§5.4) are implemented; `COMPLETED` is never written (§3.1). |
 | `VacancyType` | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` | `vacancyType`. Picks the Pay Structure (same names as payroll's `PayStructureType`) and so how the quote and the minimum-wage check work (`docs/payroll-api.md` §6.12). Also gates the gross-pay-cap check (`SALARY`/`DAILY` only), and picks the payout frequency (§4.5) and the trial unit (`SALARY` days, the others hours). Tier 1 locked once published. |
 | `PayoutFrequency` | `DAILY`, `MONTHLY` | `payoutFrequency` on `VacancyResponse` and `VacancyTypeRuleResponse` — never a request field. Set by the server from the type's rule (§4.5: `SALARY` → `MONTHLY`, the others → `DAILY`); fixed from publish on. `WEEKLY` was removed in step 1g (and there is no `FORTNIGHTLY`). |
 | `VacancyApplicationStatus` | `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` | `status` on `VacancyApplicationResponse`. Only `ACCEPTED` is ever written by any endpoint in this document — see §3.6. |
@@ -1055,8 +1176,8 @@ this module, endpoint by endpoint:
 8. **Two older permission codes were removed** (`vacancy.view_applicants`, `vacancy.assign_worker`, both
    from `V47`) by `V67__cleanup_unused_placeholders.sql`. They were never wired to any endpoint and were
    superseded by `vacancy_application.view`/`vacancy_application.assign` (§2), so the live permission
-   catalog (`GET /api/v1/admin/permissions`) no longer lists them. `vacancy.cancel` stays — reserved for the
-   not-yet-built cancellation flow (§3.1).
+   catalog (`GET /api/v1/admin/permissions`) no longer lists them. `vacancy.cancel` guards the cancel and shorten
+   since step 2h (§5.4).
 9. **Confirmed, deliberately deferred gap:** no scheduled job auto-closes a stale `OPEN` refill signal (step
    1h-4's background jobs close none) once a vacancy's `endDate` later drifts to within the minimum-days window
    without ever being refilled (§5.3) — documented directly in the owning migration's own column comment, not a

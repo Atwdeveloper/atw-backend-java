@@ -12,6 +12,7 @@ import in.anytimework.atwbackend.attendance.domain.AttendancePayProgressReposito
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.CancellationCompensationService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollIngestionRequest.Day;
@@ -118,6 +119,8 @@ class PayrollCreditSweepServiceTest {
     private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final VacancyAssignmentEndingService assignmentEnding = mock(VacancyAssignmentEndingService.class);
     private final PayrollCreditIngestionService payroll = mock(PayrollCreditIngestionService.class);
+    /** No vacancy here was cut short by a cancel (Mockito answers false). */
+    private final CancellationCompensationService cancellations = mock(CancellationCompensationService.class);
     private final AttendancePayProgressRepository payProgress = mock(AttendancePayProgressRepository.class);
     /** A plain mock behind the page reads and the creditor's days; its getTransaction hands out the one status. */
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
@@ -239,7 +242,7 @@ class PayrollCreditSweepServiceTest {
         Clock clock = Clock.fixed(ist(today, timeOfDay), IST);
         return new PayrollCreditSweepService(attendances, approvals, attendanceService, assignmentLookup,
                 assignmentEnding, payroll, creditor, mock(SalaryMonthPoster.class), payProgress,
-                FestivalCalendarFixtures.none(clock), clock, transactionManager);
+                FestivalCalendarFixtures.none(clock), cancellations, clock, transactionManager);
     }
 
     private PayrollCreditSweepService service() {

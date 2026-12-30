@@ -351,6 +351,75 @@ public class LeaveApplicationService implements LeaveLookup {
         return changed;
     }
 
+    /**
+     * Gives back the Earned Leave drawn in advance for leave days a company removed from the vacancy (payroll redesign
+     * step 2h, plan §18 BB-7): each approved leave day of the assignment from {@code from} to {@code to} that drew EL
+     * returns it to the balance, each application locked, and is marked so an extension that brings the day back draws
+     * it again ({@link #redrawEarnedLeaveForRestoredDays}). The application stays approved. Safe to run more than once.
+     *
+     * @return how many leave days gave their Earned Leave back
+     */
+    @Transactional
+    public int giveBackEarnedLeaveForRemovedDays(UUID vacancyApplicationId, LocalDate from, LocalDate to) {
+        if (from.isAfter(to)) {
+            return 0;
+        }
+        int given = 0;
+        for (LeaveApplication found : leaveApplications.findByVacancyApplicationIdAndLeaveDateBetweenAndElAppliedTrue(
+                vacancyApplicationId, from, to)) {
+            LeaveApplication application = leaveApplications.findByIdForUpdate(found.getId()).orElse(null);
+            if (application == null || !application.isElApplied()) {
+                continue;
+            }
+            VacancyAssignmentSummary summary = vacancyApplicationLookup.get(vacancyApplicationId);
+            elBalances.findByWorkerIdAndCompanyIdForUpdate(summary.workerId(), summary.companyId()).ifPresent(balance -> {
+                balance.giveBack(ONE_DAY);
+                elBalances.save(balance);
+            });
+            application.returnElForRemovedDay();
+            leaveApplications.save(application);
+            given++;
+            log.info("Leave application {}: Earned Leave given back, {} was removed from the vacancy",
+                    application.getId(), application.getLeaveDate());
+            if (application.getLeaveDate().isBefore(LocalDate.now(clock))) {
+                events.publishEvent(SalaryMonthChangedEvent.of(vacancyApplicationId,
+                        YearMonth.from(application.getLeaveDate()), MonthEndAdjustmentTrigger.EL_DRAW));
+            }
+        }
+        return given;
+    }
+
+    /**
+     * Draws Earned Leave again for leave days an end-date extension brought back (payroll redesign step 2h, plan §18
+     * BB-9): each approved leave day of the assignment from {@code from} to {@code to} whose EL went back for a removed
+     * day draws it again when the balance allows ({@link #applyElIfEligible}: not a week-off, festival or worked day),
+     * else stays unpaid (excused) leave; the mark is cleared either way. Each application locked; safe to repeat.
+     *
+     * @return how many leave days were checked again
+     */
+    @Transactional
+    public int redrawEarnedLeaveForRestoredDays(UUID vacancyApplicationId, LocalDate from, LocalDate to) {
+        if (from.isAfter(to)) {
+            return 0;
+        }
+        int checked = 0;
+        for (LeaveApplication found : leaveApplications
+                .findByVacancyApplicationIdAndLeaveDateBetweenAndElReturnedForRemovedDayTrue(vacancyApplicationId, from, to)) {
+            LeaveApplication application = leaveApplications.findByIdForUpdate(found.getId()).orElse(null);
+            if (application == null || !application.isElReturnedForRemovedDay()) {
+                continue;
+            }
+            application.clearElReturnedForRemovedDay();
+            if (application.getStatus() == LeaveApplicationStatus.APPROVED
+                    || application.getStatus() == LeaveApplicationStatus.SILENTLY_APPROVED) {
+                applyElIfEligible(application);
+            }
+            leaveApplications.save(application);
+            checked++;
+        }
+        return checked;
+    }
+
     /** A leave day that became a festival: its Earned Leave goes back to the balance (AY-6). */
     private void giveBackEarnedLeave(LeaveApplication application, VacancyAssignmentSummary summary) {
         elBalances.findByWorkerIdAndCompanyIdForUpdate(summary.workerId(), summary.companyId()).ifPresent(balance -> {

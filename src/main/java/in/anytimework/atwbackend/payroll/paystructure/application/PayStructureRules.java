@@ -128,12 +128,13 @@ public final class PayStructureRules {
     }
 
     /**
-     * Whether a kind may be made inactive: everything except Basic Pay and the balance (rules §7.7) and, since step 1g,
-     * Statutory Bonus and Earned Leave (plan §18 AJ-4: every vacancy pays them; CA to confirm, §17 item 29).
+     * Whether a kind may be made inactive: everything except Basic Pay and the balance (rules §7.7), since step 1g
+     * Statutory Bonus and Earned Leave (plan §18 AJ-4: every vacancy pays them; CA to confirm, §17 item 29) and, since
+     * step 2h, Cancellation Compensation (plan §18 BB-11: it is charged whenever a company cancels late).
      */
     public static boolean canBeInactive(ComponentKind kind) {
         return switch (kind) {
-            case BASIC_PAY, BALANCE_OF_PAY_RATE, STATUTORY_BONUS, EARNED_LEAVE -> false;
+            case BASIC_PAY, BALANCE_OF_PAY_RATE, STATUTORY_BONUS, EARNED_LEAVE, CANCELLATION_COMPENSATION -> false;
             default -> true;
         };
     }
@@ -560,6 +561,10 @@ public final class PayStructureRules {
             return List.of(RuleProblem.block(ALWAYS_ACTIVE, c.componentId(), null, null,
                     PayStructureTexts.alwaysPaid(c.name())));
         }
+        if (!active && c.kind() == ComponentKind.CANCELLATION_COMPENSATION) {
+            return List.of(RuleProblem.block(ALWAYS_ACTIVE, c.componentId(), null, null,
+                    PayStructureTexts.cancellationAlwaysCharged(c.name())));
+        }
         if (active && !c.active() && c.section() != PaySection.EXTRA_PAY) {
             PctUse use = pctUse(spec.withComponent(c.withActive(true)));
             if (use.over()) {
@@ -679,8 +684,8 @@ public final class PayStructureRules {
     /**
      * Deletes a component from the draft (design D8): only a plain component that is in no activated version and in
      * no other component's base. A built-in is refused outright, with "make it inactive instead" only when it can be
-     * made inactive ({@link #canBeInactive}: not Basic Pay, the balance, Bonus or Earned Leave); otherwise every reason
-     * is reported.
+     * made inactive ({@link #canBeInactive}: not Basic Pay, the balance, Bonus, Earned Leave or Cancellation
+     * Compensation); otherwise every reason is reported.
      *
      * @param inActiveVersion the component's identity has a row in an ACTIVE version (the service knows this)
      */

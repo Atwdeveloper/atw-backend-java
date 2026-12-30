@@ -25,6 +25,7 @@ import in.anytimework.atwbackend.vacancy.application.lookup.ShiftCalendar;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyDaysAddedEvent;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
 import in.anytimework.atwbackend.vacancy.domain.VacancyApplication;
@@ -36,6 +37,7 @@ import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistory;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatusHistoryRepository;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -124,6 +126,8 @@ public class VacancyService {
     private final VacancyAssignmentLookupService assignmentLookup;
     private final VacancyAssignmentEndingService assignmentEndingService;
     private final CurrentAdmin currentAdmin;
+    /** Announces an end date moved later on a published vacancy (step 2h, BB-9: Earned Leave drawn again). */
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public VacancyService(VacancyRepository vacancies, VacancyStatusHistoryRepository statusHistory,
@@ -131,7 +135,8 @@ public class VacancyService {
                           DesignationLookupService designationLookup, PayrollSettingLookup payrollSettingLookup,
                           VacancyPayTermsService payTerms, VacancyTypeRuleService typeRules,
                           AdminActorLookupService adminActorLookup, VacancyAssignmentLookupService assignmentLookup,
-                          VacancyAssignmentEndingService assignmentEndingService, CurrentAdmin currentAdmin, Clock clock) {
+                          VacancyAssignmentEndingService assignmentEndingService, CurrentAdmin currentAdmin,
+                          ApplicationEventPublisher events, Clock clock) {
         this.vacancies = vacancies;
         this.statusHistory = statusHistory;
         this.applications = applications;
@@ -144,6 +149,7 @@ public class VacancyService {
         this.assignmentLookup = assignmentLookup;
         this.assignmentEndingService = assignmentEndingService;
         this.currentAdmin = currentAdmin;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -283,6 +289,11 @@ public class VacancyService {
     @Transactional
     public VacancyView update(UUID id, UpdateVacancyCommand command) {
         Vacancy vacancy = findForUpdateOrThrow(id);
+        if (vacancy.getStatus() == VacancyStatus.CANCELLED || vacancy.getStatus() == VacancyStatus.COMPLETED) {
+            // Step 2h (plan §18 BB-9): a cancelled vacancy is never edited or reopened; the company gets a new one.
+            throw new BusinessRuleException("A " + vacancy.getStatus() + " vacancy can't be edited. Create a new "
+                    + "vacancy instead.");
+        }
         LocalDate today = LocalDate.now(clock);
         boolean tier1Locked = vacancy.getStatus() != VacancyStatus.DRAFT;
         boolean tier2Locked = tier1Locked && vacancy.getFirstApplicantAt() != null;
@@ -329,7 +340,7 @@ public class VacancyService {
             if (command.endDate().isBefore(vacancy.getEndDate())) {
                 throw new BusinessRuleException("'endDate' can only be extended once a vacancy is published, never moved "
                         + "earlier (current: " + vacancy.getEndDate() + ", requested: " + command.endDate() + "). "
-                        + "Use the cancellation/shortening flow instead (not yet available this phase).");
+                        + "To end it earlier, shorten it (POST /api/v1/admin/vacancies/{id}/cancellation/preview).");
             }
         }
         // Absolute floor, in every status (not only once published) - headcountFilled represents
@@ -372,6 +383,11 @@ public class VacancyService {
         // Deliberately AFTER the conflict endings above - see reopenPayrollOfRunningAssignments.
         if (command.endDate().isAfter(previousEndDate)) {
             reopenPayrollOfRunningAssignments(vacancy);
+        }
+        if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
+            // Step 2h (BB-9): leave days an earlier cancel or shorten removed draw Earned Leave again once back.
+            events.publishEvent(new VacancyDaysAddedEvent(id, previousEndDate.plusDays(1),
+                    command.endDate(), clock.instant()));
         }
 
         vacancies.save(vacancy);
@@ -616,15 +632,14 @@ public class VacancyService {
 
     /**
      * Hard-deletes a vacancy - ONLY while it is still {@code DRAFT} (nothing references it yet). Once
-     * {@code PUBLISHED}, a vacancy is never deleted, only cancelled - cancellation itself is Phase 2, not
-     * built this round, but this is not a bug/omission: the rejection message says so explicitly.
+     * {@code PUBLISHED}, a vacancy is never deleted, only cancelled ({@code VacancyCancellationService}, step 2h).
      */
     @Transactional
     public void delete(UUID id) {
         Vacancy vacancy = findForUpdateOrThrow(id);
         if (vacancy.getStatus() != VacancyStatus.DRAFT) {
             throw new BusinessRuleException("Cannot delete a vacancy once it is published - a published vacancy can only "
-                    + "be cancelled, not deleted (cancellation is not yet available this phase).");
+                    + "be cancelled, not deleted (POST /api/v1/admin/vacancies/{id}/cancellation/preview).");
         }
         vacancies.delete(vacancy);
     }

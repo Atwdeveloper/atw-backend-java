@@ -14,12 +14,18 @@ import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollMonthCloseControl
 import in.anytimework.atwbackend.payroll.api.admin.AdminPayrollReportController;
 import in.anytimework.atwbackend.payroll.api.admin.dto.RecordChallanDetailsRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.ResolveAnomalyRequest;
+import in.anytimework.atwbackend.payroll.application.lookup.CancellationAction;
+import in.anytimework.atwbackend.payroll.cancellation.api.admin.AdminCancellationCompensationController;
+import in.anytimework.atwbackend.payroll.cancellation.api.admin.dto.VoidCancellationChargeRequest;
 import in.anytimework.atwbackend.payroll.credit.api.admin.AdminPayrollCreditController;
 import in.anytimework.atwbackend.payroll.credit.domain.CreditType;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditStatus;
 import in.anytimework.atwbackend.payroll.domain.PayrollMonthCloseState;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
+import in.anytimework.atwbackend.vacancy.api.admin.AdminVacancyCancellationController;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyCancellationConfirmRequest;
+import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyCancellationPreviewRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -75,6 +81,10 @@ class PayrollEngineAuthorizationIntegrationTest {
     private AdminPayrollAnomalyController anomalyController;
     @Autowired
     private AdminPayrollSweepController sweepController;
+    @Autowired
+    private AdminCancellationCompensationController cancellationController;
+    @Autowired
+    private AdminVacancyCancellationController vacancyCancellationController;
     @Autowired
     private AdminUserRepository adminUsers;
     @Autowired
@@ -430,6 +440,56 @@ class PayrollEngineAuthorizationIntegrationTest {
                 .hasFieldOrProperty("problems")
                 .hasFieldOrProperty("waitingCount")
                 .hasFieldOrProperty("waiting");
+    }
+
+    // =================================================================================================
+    // Cancellation Compensation (step 2h): payroll.view_reports to read, a Super Admin to void, vacancy.cancel to act
+    // =================================================================================================
+
+    @Test
+    void cancellationCompensations_needViewReports_toRead() {
+        UUID noPerms = createStaffWithPermissions();
+        UUID withPerm = createStaffWithPermissions("payroll.view_reports");
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> cancellationController.list(null, null, null,
+                PageRequest.of(0, 20))).isInstanceOf(AccessDeniedException.class));
+        actingAs(noPerms, () -> assertThatThrownBy(() -> cancellationController.awaitingByCompany())
+                .isInstanceOf(AccessDeniedException.class));
+        assertThat(actingAs(withPerm, () -> cancellationController.list(UUID.randomUUID(), null, null,
+                PageRequest.of(0, 20))).data().content()).isEmpty();
+        actingAs(withPerm, () -> assertThatThrownBy(() -> cancellationController.get(UUID.randomUUID()))
+                .isInstanceOf(ResourceNotFoundException.class));
+    }
+
+    @Test
+    void voidingACancellationCompensation_isSuperAdminOnly() {
+        UUID withPerm = createStaffWithPermissions("payroll.view_reports", "vacancy.cancel");
+        UUID superAdmin = createSuperAdminActor();
+        VoidCancellationChargeRequest request = new VoidCancellationChargeRequest("Wrong vacancy");
+
+        actingAs(withPerm, () -> assertThatThrownBy(() -> cancellationController.voidCharge(UUID.randomUUID(),
+                request)).isInstanceOf(AccessDeniedException.class));
+        actingAs(superAdmin, () -> assertThatThrownBy(() -> cancellationController.voidCharge(UUID.randomUUID(),
+                request)).isInstanceOf(ResourceNotFoundException.class));
+    }
+
+    @Test
+    void cancellingOrShorteningAVacancy_needsVacancyCancel() {
+        UUID noPerms = createStaffWithPermissions("payroll.view_reports");
+        UUID withPerm = createStaffWithPermissions("vacancy.cancel");
+        VacancyCancellationPreviewRequest preview = new VacancyCancellationPreviewRequest(CancellationAction.CANCEL,
+                null);
+        VacancyCancellationConfirmRequest confirm = new VacancyCancellationConfirmRequest(CancellationAction.CANCEL,
+                null, "f", "Ravi, HR, phoned", UUID.randomUUID());
+
+        actingAs(noPerms, () -> assertThatThrownBy(() -> vacancyCancellationController.preview(UUID.randomUUID(),
+                preview)).isInstanceOf(AccessDeniedException.class));
+        actingAs(noPerms, () -> assertThatThrownBy(() -> vacancyCancellationController.confirm(UUID.randomUUID(),
+                confirm)).isInstanceOf(AccessDeniedException.class));
+        actingAs(withPerm, () -> assertThatThrownBy(() -> vacancyCancellationController.preview(UUID.randomUUID(),
+                preview)).isInstanceOf(ResourceNotFoundException.class));
+        actingAs(withPerm, () -> assertThatThrownBy(() -> vacancyCancellationController.confirm(UUID.randomUUID(),
+                confirm)).isInstanceOf(ResourceNotFoundException.class));
     }
 
     // ---- sanity check the other direction too: super-admin bypasses every payroll-engine permission check ---

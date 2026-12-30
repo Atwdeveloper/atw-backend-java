@@ -430,6 +430,26 @@ renamed, and no current screen breaks.**
 Three new permission codes, granted to no role: `wallet.view`, `wallet.withdraw`, `wallet.payout` (section 6.2).
 Changing a wallet setting is Super Admin only (section 6.3).
 
+### 1.13 Steps 2g and 2h: the minimum-wage report and Cancellation Compensation (V101)
+
+Built and tested 30 Dec 2026, simple versions (plan §18 BA, BB). Step 2g adds a minimum-wage report and two
+credit-list filters; step 2h lets an admin **cancel or shorten a published vacancy for the company** (there is no
+company portal), see the Cancellation Compensation first, confirm it with who asked, and read the charges.
+`docs/frontend-api-changes.md` §1.18 lists what is new; `docs/payroll-api.md` §6.5 and §6.17 and
+`docs/vacancy-api.md` §5.4 are the contracts. **Nothing is removed or renamed, and no current screen breaks.**
+
+| Screen | What changes | Item |
+|---|---|---|
+| Payroll Reports | A **"Minimum wage"** tab: month (required) and company (optional) filters, one row per company and vacancy | P1-24 |
+| Credits | Two filters: "Topped up" and "Below minimum (Piece Rate)"; a report row links here with them | P1-24 |
+| Vacancy detail | **"Cancel vacancy"** and **"Shorten"** buttons on a published vacancy (`vacancy.cancel`), each a preview then confirm dialog | P1-24 |
+| Cancellation Compensation (new page) | The list (filters: company, vacancy, status), one charge with each worker's share, what each company owes, and (Super Admin) Void | P1-24 |
+| Pay Structure editor | Cancellation Compensation can't be made inactive: the server answers 422 with the reason; hide or disable that switch | P1-24 |
+| Enum and label maps | Charge statuses `AWAITING_PAYMENT` (Awaiting payment), `NO_CHARGE` (No charge), `VOIDED` (Voided); actions `CANCEL`, `SHORTEN`; vacancy status `CANCELLED` and booking end reason `VACANCY_CANCELLED` now appear | P1-24 |
+
+No new permission code: `vacancy.cancel` (V47) is used for the first time, granted to no role; the reads use
+`payroll.view_reports`; Void is Super Admin only.
+
 ---
 
 ## 2. Checklist
@@ -475,6 +495,7 @@ Tick an item when it is merged. Section 10 suggests who takes what.
 | P1-21 | Month-end rounding on the reports and month close (step 2c; on Azure dev since 30 Dec 2026, revision 0000096) | `PayrollReports.jsx`, `MonthClose.jsx` | no mockup | [ ] |
 | P1-22 | Wallet v1: the worker's wallet, the finance queue and one withdrawal, the settings, the workers below zero (V99, V100; on Azure dev since 30 Dec 2026) | new pages + routes, new `api/walletAPI.js`, `Sidebar.jsx`, the worker profile | no mockup | [ ] |
 | P1-23 | Correction dialog: the wallet balance warning and the new 422 (wallet slice 3, V100) | the dialog of P1-13, the checker's preview of P1-1 | no mockup | [ ] |
+| P1-24 | Minimum-wage report, Cancel / Shorten on a vacancy, the Cancellation Compensation page (steps 2g and 2h, V101) | `PayrollReports.jsx`, the credits list, the vacancy detail, a new page + route, `api/payrollAPI.js`, `Sidebar.jsx` | no mockup | [ ] |
 | P2-1 | Delete Field Config and Payroll Configuration | pages, routes, wrappers | — | [ ] |
 | P2-2 | Delete dead constants; fix stale comments and copy | `api/*.js`, `engineMeta.js` | — | [ ] |
 | P2-3 | KYC permission mismatch (pre-existing) | `api/permissions.js`, worker components | — | [ ] |
@@ -1939,6 +1960,37 @@ screens, labels and error handling: `docs/wallet-ui-guide.md` (W1 to W8); change
   approved later, once the worker's Available covers it.
 - **Permissions:** unchanged (`attendance.manual_entry`, `attendance.approve`).
 
+### P1-24. Minimum-wage report and Cancellation Compensation (steps 2g and 2h)
+
+**Built and tested 30 Dec 2026** (2g no migration, 2h V101). No mockup. Contracts: `docs/payroll-api.md` §6.1,
+§6.5 (`GET /min-wage`), §6.17 and `docs/vacancy-api.md` §5.4; changes: `docs/frontend-api-changes.md` §1.18.
+
+- **Wrappers** **(recommendation)**: in `api/payrollAPI.js`, `getMinWageReport(month, companyId)`, the two new
+  credit-list params, and the four Cancellation Compensation calls; in the vacancy API file, `previewCancellation`
+  and `confirmCancellation`.
+- **Minimum-wage report:** a tab on Payroll Reports. Show the rows as sent (the server sorts them); `topUpTotal` is
+  money with 2 decimals. There is no row drill-down yet: to show a worker's days, open the credit list with
+  `payrollMonth`, that worker's `vacancyApplicationId` and `toppedUp=true` (or `belowMinimumWage=true` for a Piece
+  Rate row). It lists credits, so a corrected day shows more than once and the count won't match the row.
+- **Cancel / Shorten dialog** on a published vacancy, `vacancy.cancel` only:
+  1. Pick the action (Shorten asks for the new end date), then call the preview. Show the dates, `hoursBefore`,
+     `windowPercent`, `oneDayWage`, the shares by worker and the `total`, and the `notes` lines as they are.
+  2. Ask for **"Who at the company asked, when and how"** (required, up to 500 characters).
+  3. Make a `requestId` (UUID) **once when the dialog opens**, and send it with the preview's `fingerprint` on
+     Confirm. A retry or a double click sends the same `requestId`.
+  4. On **409 `CONFLICT`**: say the figures changed, preview again and show the new ones; keep the typed text.
+     On 422: show the message (for example "the earliest end date is …").
+  5. After the confirm: show `status` and `total`, link to the charge, and reload the vacancy (status or end date
+     changed).
+- **Cancellation Compensation page** (route `/admin/payroll/cancellation-compensations` is a recommendation): the
+  list (default newest first), the detail with shares, and a "What companies owe" view from
+  `awaiting-payment-by-company`. **Void** (Super Admin only, on `AWAITING_PAYMENT`) asks for a reason.
+- **Never compute money** in the browser. No email is sent to the company or the workers: the screen can say so.
+- **Do not build:** billing or paying the charge, a receipt email, a "reopen" button (a cancelled vacancy is never
+  reopened), worklist entries or emails for the minimum wage.
+- **Permissions:** `vacancy.cancel` (the dialog), `payroll.view_reports` (the report and the charge pages), Super
+  Admin (Void).
+
 ---
 
 ## 5. P2: cleanup
@@ -2045,6 +2097,7 @@ No code was renamed.
 | `wallet.view` (V99, wallet v1) | Every wallet read: a worker's wallet, Earnings and withdrawals, the finance queue, one withdrawal, the settings, the workers below zero | The Wallet menu items and pages, the worker profile's Wallet button (P1-22) |
 | `wallet.withdraw` (V99, wallet v1) | Asking for a withdrawal for a worker (quote and request) and cancelling a requested one | The Withdraw button and Cancel (P1-22) |
 | `wallet.payout` (V99, wallet v1) | The finance steps: take to bank, mark paid, failed or returned, reject | Those buttons, disabled for the admin who asked for the withdrawal (P1-22) |
+| `vacancy.cancel` (V47, first used in step 2h) | Cancelling or shortening a published vacancy for the company (preview and confirm) | The Cancel vacancy and Shorten buttons and their dialog (P1-24) |
 
 **No role has these codes after the deploy.** A Super Admin grants them in Roles. The role form lists the permission
 catalogue (`admin/adminhooks/useRoleForm.js:58`), so these codes appear under "Payroll" with no code change (since step 2f, four). The wallet codes appear under the
@@ -2094,6 +2147,7 @@ module "wallet" the same way. `wallet.withdraw` and `wallet.payout` don't includ
 | ADD (P1-14, if it is a page) | Payroll → **"Corrections"** (step 2a-2), or a tab on Credits instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | ADD (P1-16, if it is a page) | Payroll → **"Late notices"** (step 2a-3), or a tab next to the corrections list instead (a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_credits}` |
 | ADD (P1-20) | Payroll → **"Festivals"** (step 2f; a recommendation) | the Payroll section, :176-226 | `requiredPermission` `{payroll, view_festivals}` or `{payroll, manage_festivals}`. Path `/admin/payroll/festivals` |
+| ADD (P1-24) | Payroll → **"Cancellation Compensation"** (step 2h; a recommendation) | the Payroll section, :176-226 | `requiredPermission {payroll, view_reports}`. Path `/admin/payroll/cancellation-compensations` |
 | ADD (P1-18) | Payroll Setup → **"Change notices"** (step 2d; a recommendation) | the new Payroll Setup section | `requiredPermission {payroll, setup_view}`. Path `/admin/payroll-setup/change-notices`. A notice's detail also needs `{company, view}` (P1-18) |
 | ADD (P1-22) | A **"Wallet"** section: **Withdrawals**, **Workers below zero**, **Settings** (wallet v1; a recommendation) | new section, after Payroll | `requiredPermission {wallet, view}` for each. Paths `/admin/wallet/withdrawals`, `/admin/wallet/below-zero`, `/admin/wallet/settings`. A worker's wallet is opened from the worker profile, not the menu |
 | KEEP | Attendance → "Company Settings" | :162-167 | Same route. It gains "Normal day" (P0-6) |
@@ -2133,8 +2187,8 @@ later" means "do not build"). The mockups show them with a "Coming later" badge.
 | Item | Arrives in |
 |---|---|
 | The wallet's later parts: the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, withdrawal limits and holds, uniform charges from the wallet (wallet v1 itself is built: P1-22) | Later wallet phases |
-| The Cancellation Compensation charge and its calculator (the windows setting itself is built) | Phase 2 |
-| Minimum-wage top-up billing and alerts | Phase 2 (`minWageTopUp` already shows on credits) |
+| Billing and paying the Cancellation Compensation, the receipt email on a cancel (the charge, its list and the cancel / shorten are built: P1-24) | Later, with billing |
+| Minimum-wage top-up billing, worklist alerts and company emails (the minimum-wage report is built: P1-24) | Later |
 | Company and worker portals: owner approval of forgotten check-outs, overdue reminder e-mails, the worker's own payslip, the company's own vacancy form | Portals |
 | Upload-ready government ECR/ESIC files | Phase 3 (the ECR tab shows the filing **data**) |
 

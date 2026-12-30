@@ -243,6 +243,19 @@ class PayStructureRulesTest {
     }
 
     @Test
+    void bb11_cancellationCompensation_cantBeMadeInactive() {
+        PayStructureSpec seed = daily();
+
+        StatusChangeEvaluation off = PayStructureRules.evaluateStatusChange(seed, D_CANCEL, false, ctx());
+
+        assertThat(off.refusals()).extracting(RuleProblem::code, RuleProblem::message)
+                .containsExactly(tuple(ALWAYS_ACTIVE, comp(seed, D_CANCEL).name() + " is charged whenever a company "
+                        + "cancels or shortens a vacancy late, so it can’t be made inactive."));
+        assertThat(comp(off.after(), D_CANCEL).active()).isTrue();
+        assertThat(PayStructureRules.canBeInactive(CANCELLATION_COMPENSATION)).as("plan §18 BB-11").isFalse();
+    }
+
+    @Test
     void f03_ofWhichComponents_offersOnlyComponentsWorkedOutBefore() {
         PayStructureSpec draft = dailyWithShift();
 
