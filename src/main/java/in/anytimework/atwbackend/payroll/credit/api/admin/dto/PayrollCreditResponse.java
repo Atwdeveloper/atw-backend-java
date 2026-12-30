@@ -70,7 +70,9 @@ public record PayrollCreditResponse(
         BigDecimal netAmount,
         @Schema(description = "What the engine added to reach the minimum wage (already inside the lines).")
         BigDecimal minWageTopUp,
-        @Schema(description = "The day earned less than the minimum wage before the top-up.")
+        @Schema(description = "A Piece Rate day that earned less than the minimum wage and got no top-up (the Piece Rate "
+                + "top-up switch is Off); it is on the minimum-wage report. False on every other credit, a topped-up "
+                + "day included.")
         boolean belowMinimumWage,
         @Schema(description = "Approved overtime minutes of an OVERTIME credit; empty for every other type.",
                 nullable = true)

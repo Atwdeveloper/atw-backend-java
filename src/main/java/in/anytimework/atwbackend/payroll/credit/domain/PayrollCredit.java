@@ -169,7 +169,7 @@ public class PayrollCredit extends BaseEntity {
     @Column(name = "min_wage_top_up", nullable = false, updatable = false, precision = 14, scale = 6)
     private BigDecimal minWageTopUp;
 
-    /** The day earned less than the minimum wage before the top-up (the engine's "low day"). */
+    /** A Piece Rate day below the minimum wage that got no top-up, the switch being Off (the engine's "low day"). */
     @Column(name = "below_minimum_wage", nullable = false, updatable = false)
     private boolean belowMinimumWage;
 

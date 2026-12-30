@@ -80,6 +80,11 @@ public class AdminPayrollCreditController {
             (inclusive). `payrollMonth` (`yyyy-MM`) lists the credits paid in that month, whatever their work date; \
             it can be combined with the work-date bounds.
 
+            `toppedUp` (step 2g) = `true` lists only credits with a minimum-wage top-up above 0 (`minWageTopUp`), \
+            `false` only the others. `belowMinimumWage` = `true` lists only credits flagged below the minimum \
+            wage (a Piece Rate day not topped up, because the Piece Rate top-up switch is Off), `false` only the \
+            others. Leave either out for both. The minimum-wage report sums them by vacancy.
+
             Each credit has two dates: `creditDate`, the day worked, and `payrollMonth`, the month it is paid in \
             (its pay slip, salary sheet, ECR/ESIC file and month close). They are the same month unless the \
             company's work month was already fully closed when the credit was made (e.g. a day approved late) or \
@@ -102,6 +107,10 @@ public class AdminPayrollCreditController {
     @Parameter(name = "statuses", description = "Money states to list (any of): `HELD`, `PENDING`, `RELEASED`, "
             + "`FORFEITED`. Any other value is a 400.")
     @Parameter(name = "payrollMonth", description = "Payroll month, `yyyy-MM`: only the credits paid in that month.")
+    @Parameter(name = "toppedUp", description = "`true`: only credits with a minimum-wage top-up above 0; `false`: "
+            + "only the others.")
+    @Parameter(name = "belowMinimumWage", description = "`true`: only credits flagged below the minimum wage (a Piece "
+            + "Rate day not topped up); `false`: only the others.")
     @GetMapping
     @PreAuthorize("@authz.has('payroll.view_credits')")
     public ApiResponse<PageResponse<PayrollCreditResponse>> list(
@@ -114,9 +123,12 @@ public class AdminPayrollCreditController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate creditDateTo,
             @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM") YearMonth payrollMonth,
+            @RequestParam(required = false) Boolean toppedUp,
+            @RequestParam(required = false) Boolean belowMinimumWage,
             @SortDefault(sort = "creditDate", direction = Sort.Direction.DESC) Pageable pageable) {
         PayrollCreditSearchCriteria criteria = new PayrollCreditSearchCriteria(companyId, workerId,
-                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth);
+                vacancyApplicationId, creditTypes, statuses, trial, creditDateFrom, creditDateTo, payrollMonth,
+                toppedUp, belowMinimumWage);
         PageResponse<PayrollCreditView> page = creditQueryService.list(criteria, pageable);
         return ApiResponse.ok(new PageResponse<>(page.content().stream().map(PayrollCreditResponse::from).toList(),
                 page.page(), page.size(), page.totalElements(), page.totalPages(), page.first(), page.last()));
