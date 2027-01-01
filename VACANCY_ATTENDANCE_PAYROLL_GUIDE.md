@@ -726,7 +726,7 @@ active," as explained in §2.7.
 | `exit_rating` | INT nullable | 1–5, required for `COMPANY_REMOVAL` unless `company_caused` |
 | `removal_reason` | VARCHAR(20) nullable | `PERFORMANCE`/`MISCONDUCT`/`ROLE_ENDED`/`OTHER` — only meaningful for `COMPANY_REMOVAL` |
 | `company_caused` | BOOLEAN default false | true = no rating/reason required |
-| `source` | VARCHAR(20) default `WORKER_APPLIED` | `WORKER_APPLIED` (unused scaffolding) / `ADMIN_ASSIGNED` (the real flow) |
+| `source` | VARCHAR(20), no default since V103 | `WORKER_APPLIED` (unused scaffolding) / `ADMIN_ASSIGNED` (the real flow) |
 | `payroll_settled_at` | TIMESTAMPTZ nullable | **`V75`, payroll step 1f:** stamped by the payroll sweep once the assignment is finished for payroll (every employed day credited, no `HELD` trial credit left); the sweep then stops visiting it (§4.4). It stays set: a vacancy whose end date has passed can't be extended any more (plan §18 BC-1), so nothing reopens it. Index `idx_vacancy_application_to_sweep` serves the sweep's "still to settle" list |
 | UNIQUE (`vacancy_id`, `worker_id`) WHERE `status='ACCEPTED' AND assignment_ended_at IS NULL` | | at most one *currently active* assignment per worker per vacancy — but a worker CAN be reassigned after a prior stint ends |
 | audit columns | | |
@@ -747,11 +747,11 @@ active," as explained in §2.7.
 | UNIQUE (`vacancy_id`) WHERE `status='OPEN'` | | at most one open signal per vacancy at a time |
 | audit columns | | |
 
-#### `vacancy_lock_override_log` — schema only, not wired
+#### `vacancy_lock_override_log` — dropped by V103
 
-This table exists but has **zero service logic behind it yet** (its entity is `VacancyLockOverrideLog`) — no
-controller writes it. It is the placeholder for a Phase 2 admin "override a locked field, with a reason" audit
-log. Don't be surprised it is empty in a running database — that's expected, not a bug.
+This V45 placeholder for an admin "override a locked field, with a reason" log never had any code behind it.
+`V103__vacancy_cleanup.sql` (2 Jan 2027, plan §18 BC-9) dropped it, refusing to if it held any row. Payroll's
+lock break (step 2e, V89) is the real way to change a locked vacancy's pay terms.
 
 (`vacancy_cancellation_tier` and `vacancy_cancellation`, the two other V45 placeholders, were dropped by
 `V67__cleanup_unused_placeholders.sql` before the payroll redesign started. No code ever used them; the
@@ -2569,13 +2569,14 @@ confirmation — collected here in one place since you asked to be told about an
    an earlier one fails; the full close stays an admin action, allowed from billing day.)* *(Since step 2a-2 a
    fifth nightly step re-checks the month-net anomalies, §4.9.)* *(Since step 2a-3, which runs on Azure dev
    since 26 Dec 2026, a sixth posts late-notice arrears, §4.10.)* *(Since step 2b, built and tested 26 Dec 2026 and
-   on Azure dev since 26 Dec 2026, revision 0000085, the nightly walk also checks each Salary month's Fixed month-end adjustment, §4.4.)*
-6. **Cancellation (Vacancy "Phase 2")** — not built. The unused `vacancy_cancellation`/`vacancy_cancellation_tier`
-   placeholders were dropped by V67; the payroll redesign's Phase 2 Cancellation Compensation replaces them, with
-   the windows kept in the Payroll Setting `CANCELLATION_WINDOWS`. A published vacancy today can only be
-   extended, never cancelled or shortened.
-7. **The `FESTIVAL_WORK` credit type** is named in the schema/enum but has no wired caller yet (festival work
-   waits for the company festival calendar; EL-leave payouts from the EL fund are Phase 2). *(Through step 2a-1
+   on Azure dev since 26 Dec 2026, revision 0000085, the nightly walk also checks each Salary month's Fixed month-end adjustment, §4.4.)* *(Since 2 Jan 2027, V102, plan §18 BC-5, a new step right after the walk expires
+   the vacancies that ran to their end date, §2.2: seven steps in all.)*
+6. **Cancellation: built in step 2h (30 Dec 2026, V101).** An admin cancels or shortens a vacancy for the
+   company (`docs/vacancy-api.md` §5.4), with Cancellation Compensation from the Payroll Setting
+   `CANCELLATION_WINDOWS`; the shares stop at `AWAITING_PAYMENT`, because nothing bills the company yet (item 8).
+   Since 2 Jan 2027 (plan §18 BC-1) an end date that has already passed can't be extended any more.
+7. **The `FESTIVAL_WORK` credit type** has been credited since step 2f (the company festival calendar,
+   `docs/payroll-api.md` §6.16); EL-leave payouts from the EL fund are still Phase 2. *(Through step 2a-1
    this item also listed `CORRECTION`: since step 2a-2 an approved correction request posts `CORRECTION` credits,
    §3.3 and §4.10. Arrears for a late statutory notice run on Azure dev since 26 Dec 2026 (step 2a-3, V85), §4.10.
    The Fixed month-end adjustment, also listed here as Phase 2 before, is step 2b's `MONTH_END_ADJUSTMENT` credit

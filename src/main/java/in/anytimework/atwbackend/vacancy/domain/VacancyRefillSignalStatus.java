@@ -7,7 +7,7 @@ package in.anytimework.atwbackend.vacancy.domain;
  * {@code VacancyRefillSignalService#closeOpenSignal}). A signal is never deleted, only closed - it is a
  * permanent historical fact that this vacancy's slot needed refilling at this point in time, same
  * "append, never delete" convention as every other audit-shaped table in this module
- * ({@code vacancy_status_history}, {@code vacancy_lock_override_log}).
+ * ({@code vacancy_status_history}).
  *
  * <p>This phase does NOT build a scheduled sweep that closes a stale {@code OPEN} signal once the
  * vacancy's {@code endDate} later becomes too close to be worth refilling any more (the column comment on

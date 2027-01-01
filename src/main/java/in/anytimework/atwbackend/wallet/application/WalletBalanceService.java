@@ -78,7 +78,7 @@ public class WalletBalanceService {
                 withdrawals.sumForWorker(workerId, month.start(), month.end());
         BigDecimal onTheWay = money(sums.getOnTheWay());
         BigDecimal withdrawn = money(sums.getWithdrawn());
-        BigDecimal available = totals.released().subtract(onTheWay).subtract(withdrawn);
+        BigDecimal available = WalletBalance.available(totals.released(), onTheWay.add(withdrawn));
         Long counted = sums.getCountedThisMonth();
         return new WalletBalance(workerId, totals.released(), totals.pending(), totals.held(), onTheWay, withdrawn,
                 available, available.signum() < 0, counted == null ? 0 : Math.toIntExact(counted));

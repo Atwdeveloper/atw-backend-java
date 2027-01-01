@@ -4345,7 +4345,8 @@ there is one, else a count):
 
 - a pick: `payValues[0].componentId` *"… is not a company choice in the Daily Pay Structure in force."*, *"Festival
   Pay is sent twice."*; `payValues[0].value` *"Festival Pay must be between 1× and 3×."*, *"… is fixed at …"*,
-  *"… can have at most 4 decimals."*; `payValues[0].startsAfterHours` *"Only Overtime Pay has “starts after”
+  (a value with more than 4 decimals is refused earlier, by 400 `VALIDATION_ERROR`, like the vacancy save; until
+  2 Jan 2027 this endpoint answered 422 *"… can have at most 4 decimals."*); `payValues[0].startsAfterHours` *"Only Overtime Pay has “starts after”
   hours."*, *"Overtime must start after 0 to 4 hours."*;
 - the shift: `shiftEndTime` *"The shift has no paid hours: check the shift times and the unpaid lunch."* (a `payRate`
   below 0.01, an `expectedWorkedShifts` outside 0 to 31 or a negative `expectedUnits` is refused earlier, by 400

@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -25,9 +24,6 @@ public interface FestivalLookup {
      */
     Map<LocalDate, FestivalDay> festivals(UUID companyId, UUID vacancyId, UUID companyAddressId, LocalDate from,
                                           LocalDate to);
-
-    /** One active festival by id; empty when it doesn't exist or is deleted. */
-    Optional<FestivalDay> festival(UUID festivalId);
 
     /**
      * One festival as crediting uses it.

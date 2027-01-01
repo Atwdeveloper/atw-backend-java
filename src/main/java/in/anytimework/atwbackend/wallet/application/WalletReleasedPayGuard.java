@@ -82,8 +82,8 @@ class WalletReleasedPayGuard implements ReleasedPayGuard {
         WorkerEarningsLookup.ReleasedChange released = earnings.releasedWithChange(workerId,
                 releasedNetChangeByMonth);
         BigDecimal outgoing = negativeBalances.outgoing(workerId);
-        BigDecimal availableNow = released.before().subtract(outgoing);
-        BigDecimal availableAfter = released.after().subtract(outgoing);
+        BigDecimal availableNow = WalletBalance.available(released.before(), outgoing);
+        BigDecimal availableAfter = WalletBalance.available(released.after(), outgoing);
         if (availableAfter.compareTo(availableNow) >= 0) {
             return null;
         }

@@ -12,8 +12,6 @@ public interface StatutoryCategoryRepository extends JpaRepository<StatutoryCate
     /** All categories in tab order. A handful of rows, so loading them all is fine. */
     List<StatutoryCategory> findAllByOrderByDisplayOrderAscNameAsc();
 
-    boolean existsByCode(String code);
-
     /**
      * Takes a Postgres transaction-scoped advisory lock ({@code pg_advisory_xact_lock}). Every statutory write
      * takes the same key, so two Super Admins changing the law at the same moment run one after the other. That

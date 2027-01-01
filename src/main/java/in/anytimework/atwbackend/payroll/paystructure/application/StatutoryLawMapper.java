@@ -4,12 +4,9 @@ import in.anytimework.atwbackend.payroll.engine.StatutoryLaw;
 import in.anytimework.atwbackend.payroll.paystructure.domain.PayStructureSpec;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryCategoryView;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryRowView;
-import in.anytimework.atwbackend.payroll.statutory.application.StatutoryService;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryVersionView;
 import in.anytimework.atwbackend.payroll.statutory.domain.PaidBy;
-import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -18,22 +15,13 @@ import java.util.Objects;
  * Turns the statutory module's views (step 1a) into what the Pay Structure code needs: the engine's
  * {@link StatutoryLaw} for Try it (design §8.4 step 3), and the categories the "Statutory in words" card prints.
  *
- * <p>The law is read as of a date through {@link StatutoryService#listCategories}, the statutory module's public read
- * (same Modulith module, so no boundary issue). A category with no version in force on that date counts as inactive
- * in law; "enabled here" always comes from the version's own switch row.</p>
+ * <p>A plain static helper: the callers read the categories themselves (through
+ * {@code StatutoryService#listCategories}, as of their own date) and pass them in. A category with no version in force
+ * on that date counts as inactive in law; "enabled here" always comes from the version's own switch row.</p>
  */
-@Component
-public class StatutoryLawMapper {
+public final class StatutoryLawMapper {
 
-    private final StatutoryService statutoryService;
-
-    public StatutoryLawMapper(StatutoryService statutoryService) {
-        this.statutoryService = statutoryService;
-    }
-
-    /** The law in force on {@code asOf}, with each category's switch taken from {@code spec}. */
-    public StatutoryLaw lawFor(PayStructureSpec spec, LocalDate asOf) {
-        return toLaw(spec, statutoryService.listCategories(Objects.requireNonNull(asOf, "asOf")));
+    private StatutoryLawMapper() {
     }
 
     /**

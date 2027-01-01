@@ -101,9 +101,5 @@ public class DraftGuard {
                 throw new ConflictException(DRAFT_EXISTS);
             }
         }
-
-        public boolean hasDraft() {
-            return draft != null;
-        }
     }
 }

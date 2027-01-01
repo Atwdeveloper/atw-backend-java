@@ -44,11 +44,6 @@ public record FestivalPayLimits(UUID componentId, BigDecimal lower, BigDecimal u
         return Optional.empty();
     }
 
-    /** Whether {@code multiplier} is inside the limits (both ends included). */
-    public boolean allows(BigDecimal multiplier) {
-        return multiplier.compareTo(lower) >= 0 && multiplier.compareTo(upper) <= 0;
-    }
-
     /** The limits in words, e.g. {@code 1× to 3×}, or {@code 2×} when both ends are the same. */
     public String text() {
         return text(lower, upper);

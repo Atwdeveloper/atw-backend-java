@@ -1652,7 +1652,7 @@ The changed request fields:
 ```
 
 **`payValues` errors**
-- The shape is checked first. An entry without `componentId` or `value`, a `startsAfterHours` outside 0 to 24, or (on C-14 and C-15) a `value` with more than 4 decimals gives 400 "Request validation failed", with a field error such as `payValues[0].value`.
+- The shape is checked first. An entry without `componentId` or `value`, a `startsAfterHours` outside 0 to 24, or a `value` with more than 4 decimals gives 400 "Request validation failed", with a field error such as `payValues[0].value`. Since 2 Jan 2027 A-9 checks decimals the same way as C-14 and C-15 (before, A-9 answered 422).
 - The rules come back as 422 `BUSINESS_RULE_VIOLATION`, with one `fieldErrors` entry per problem.
 - With several problems, the message is "The vacancy's pay has N problems. Fix them and try again."
 - Map `payValues[i]` back to the i-th entry you sent.
@@ -1660,7 +1660,7 @@ The changed request fields:
 | `field` | Messages |
 |---|---|
 | `payValues[i].componentId` | "<id> is not a company choice in the <Label> Pay Structure in force."; "<Name> is sent twice." |
-| `payValues[i].value` | "<Name> must be between <min> and <max>."; "<Name> is fixed at <v>."; "<Name> can have at most 4 decimals." (A-9 only: C-14 and C-15 refuse more decimals with the 400 above) |
+| `payValues[i].value` | "<Name> must be between <min> and <max>."; "<Name> is fixed at <v>."; (more than 4 decimals never gets here: all three endpoints refuse it with the 400 above) |
 | `payValues[i].startsAfterHours` | "Only Overtime Pay has “starts after” hours."; "Overtime starts after <n> h, fixed by the Pay Structure."; "Overtime must start after <a> to <b> hours." |
 
 **Lock tiers on PUT (C-15)**
@@ -1673,7 +1673,7 @@ The changed request fields:
   - Covers `startDate`, `autoRefillEnabled` and `minimumRating`.
 - **Once published:**
   - `payRate` and `headcountRequired` can only go up;
-  - `endDate` can only be extended.
+  - `endDate` can only be extended on this endpoint (to end earlier, shorten it with the cancellation endpoints, step 2h), and since 2 Jan 2027 not at all once it has passed: "This vacancy ended on <date>, so its end date can't be extended any more. Create a new vacancy for the new dates."
 - If a published vacancy's `startDate` moves later, the trial must still fit. Otherwise 422 "The trial (<length>) doesn't fit this vacancy: ... Choose an earlier start date or extend the end date (the trial can't change once published)."
 
 **Publish (C-16): what is checked, in order**

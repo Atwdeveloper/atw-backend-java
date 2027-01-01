@@ -51,6 +51,23 @@ public interface WalletWithdrawalRepository extends JpaRepository<WalletWithdraw
     Optional<String> findReferenceNumberByUtr(@Param("utr") String utr);
 
     /**
+     * The statuses still on their way (REQUESTED, PROCESSING), as a native SQL list: the same set as
+     * {@link WithdrawalStatus#isOpen}. {@code WalletWithdrawalRepositoryTest} keeps the two in step.
+     */
+    String ON_THE_WAY_STATUSES_SQL = "'REQUESTED', 'PROCESSING'";
+
+    /** The paid-out status (PAID) as a native SQL list: outgoing but no longer on its way. */
+    String WITHDRAWN_STATUSES_SQL = "'PAID'";
+
+    /**
+     * The outgoing statuses (REQUESTED, PROCESSING, PAID) as a native SQL list: the withdrawals whose amount is out of
+     * Available, the same set as {@link WithdrawalStatus#countsAgainstBalance}. Every wallet sum uses this one list
+     * (plan §18 BC-9), so the balance can't be worked out two ways. {@code WalletWithdrawalRepositoryTest} keeps it in
+     * step with the enum.
+     */
+    String OUTGOING_STATUSES_SQL = ON_THE_WAY_STATUSES_SQL + ", " + WITHDRAWN_STATUSES_SQL;
+
+    /**
      * The worker's withdrawal sums in one statement (build spec D3, D15), so a request racing this read is seen
      * entirely or not at all. Always one row, zeros for a worker with no withdrawal. Uses
      * {@code idx_wallet_withdrawal_worker_requested}.
@@ -58,14 +75,13 @@ public interface WalletWithdrawalRepository extends JpaRepository<WalletWithdraw
      * @param monthStart the India month's first moment (included)
      * @param monthEnd   the next month's first moment (left out)
      */
-    @Query(value = """
-            SELECT COALESCE(SUM(amount) FILTER (WHERE status IN ('REQUESTED', 'PROCESSING')), 0) AS onTheWay,
-                   COALESCE(SUM(amount) FILTER (WHERE status = 'PAID'), 0) AS withdrawn,
-                   COUNT(*) FILTER (WHERE status IN ('REQUESTED', 'PROCESSING', 'PAID')
-                                    AND requested_at >= :monthStart AND requested_at < :monthEnd) AS countedThisMonth
-            FROM wallet_withdrawal
-            WHERE worker_id = :workerId
-            """, nativeQuery = true)
+    @Query(value = "SELECT COALESCE(SUM(amount) FILTER (WHERE status IN (" + ON_THE_WAY_STATUSES_SQL + ")), 0)"
+            + " AS onTheWay,"
+            + " COALESCE(SUM(amount) FILTER (WHERE status IN (" + WITHDRAWN_STATUSES_SQL + ")), 0) AS withdrawn,"
+            + " COUNT(*) FILTER (WHERE status IN (" + OUTGOING_STATUSES_SQL + ")"
+            + " AND requested_at >= :monthStart AND requested_at < :monthEnd) AS countedThisMonth"
+            + " FROM wallet_withdrawal WHERE worker_id = :workerId",
+            nativeQuery = true)
     WorkerWithdrawalSums sumForWorker(@Param("workerId") UUID workerId, @Param("monthStart") Instant monthStart,
                                       @Param("monthEnd") Instant monthEnd);
 
@@ -74,12 +90,10 @@ public interface WalletWithdrawalRepository extends JpaRepository<WalletWithdraw
      * PAID withdrawals (wallet slice 3). No row for a worker without such a withdrawal. Uses
      * {@code idx_wallet_withdrawal_worker_requested}; the caller passes at most 1,000 ids.
      */
-    @Query(value = """
-            SELECT worker_id AS workerId, SUM(amount) AS outgoing
-            FROM wallet_withdrawal
-            WHERE worker_id IN (:workerIds) AND status IN ('REQUESTED', 'PROCESSING', 'PAID')
-            GROUP BY worker_id
-            """, nativeQuery = true)
+    @Query(value = "SELECT worker_id AS workerId, SUM(amount) AS outgoing FROM wallet_withdrawal"
+            + " WHERE worker_id IN (:workerIds) AND status IN (" + OUTGOING_STATUSES_SQL + ")"
+            + " GROUP BY worker_id",
+            nativeQuery = true)
     List<WorkerOutgoing> sumOutgoingByWorker(@Param("workerIds") Collection<UUID> workerIds);
 
     /** One row of {@link #sumOutgoingByWorker}. Spring Data fills it from the column aliases. */

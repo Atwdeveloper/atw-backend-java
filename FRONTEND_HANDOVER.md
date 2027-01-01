@@ -978,7 +978,7 @@ decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 B
 
 ### 1.13 What changes with the vacancy hardening (V102, 2 Jan 2027)
 
-Four fixes after the four-module review. One change can affect a current screen: the vacancy list.
+Four fixes after the four-module review, and a clean-up. One change can affect a current screen: the vacancy list.
 
 - **The vacancy list shows current vacancies only.** With no `status` and no new `scope`, `GET /admin/vacancies`
   now returns only `DRAFT` and `PUBLISHED`. Build two tabs: **Current** (no `scope`, or `scope=CURRENT`) and
@@ -994,6 +994,9 @@ Four fixes after the four-module review. One change can affect a current screen:
   day with this one (422, the message names the other vacancy and its dates). Show the message as it comes.
 - **Festivals count as days off** in the trial-fit check, the "working day left" check on assign and the
   Cancellation Compensation's first removed day. Nothing to build: the messages say "week-off and festival days".
+- **The cost preview checks decimals like the save** (clean-up, V103). `POST /admin/payroll/cost-preview` now refuses
+  a `payValues[i].value` with more than 4 decimals with 400 `VALIDATION_ERROR` (field `payValues[i].value`), as the
+  vacancy create and edit already did; before, the preview answered 422. Limit the input to 4 decimals and both agree.
 
 No new endpoint and no new permission. Details: [docs/vacancy-api.md](docs/vacancy-api.md) (the note at the top,
 §3.1, §5.1 `GET /` and `PUT /{id}` item 6, §5.2). The decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 BC.
@@ -1375,7 +1378,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Item | When |
 |---|---|
 | Nothing left from Phase 2's payslip work | Payslip rounding lines are built since step 2c, on Azure dev since 30 Dec 2026, revision 0000096: 1.10. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
-| The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
+| Festival Pay on the vacancy form | Never: the pay options answer it with `editable: false` and a `note`; show the note and leave it out of `payValues` (sending it is refused with 422). The festival calendar itself and `FESTIVAL_WORK` pay are built since step 2f (1.8). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Billing the Cancellation Compensation and paying it to workers, minimum-wage top-up billing, invoice data | Later, with billing. The charge, its pending list and the cancel / shorten are built since step 2h (1.12) |
 | The receipt email to the company on a cancel | Later. (Completing a vacancy is built since 2 Jan 2027: the nightly job sets `EXPIRED` and ends its bookings; the list shows finished vacancies under `scope=HISTORY`, `docs/vacancy-api.md` §3.1 and §5.1) |
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
