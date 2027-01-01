@@ -357,7 +357,7 @@ outbox timer is `OutboxMaintenanceJob` → `OutboxMaintenance` (in `shared/outbo
 | When (India time) | Job (its `scheduled_job` name) | What it does |
 |---|---|---|
 | Every hour, at 5 past | Forgotten check-outs (`attendance.forgotten-checkouts`) | Flags as a forgotten check-out every open day (checked in, never checked out) whose check-out has closed, pre-filled for an approver, and every open day of an ended assignment (§3.3). A 09:00–18:00 shift with the 4-hour cut-off is flagged by the 22:05 run. |
-| Every night, at 01:00 | Nightly (`attendance.nightly`) | Six steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4), and *(since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day (§4.10); (4) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (5) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (6) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
+| Every night, at 01:00 | Nightly (`attendance.nightly`) | Seven steps, in this order: (1) every leave application still `PENDING` whose leave date is yesterday or earlier becomes `SILENTLY_APPROVED` (§3.4); (2) once a month, on the first night on or after the **Billing day** (Payroll Setting `BILLING_DAY`, default the 5th), every attendance request still pending on a day before the 1st of this month, except correction requests (since step 2a-2), is approved by the system, `SYSTEM_APPROVED` (§3.3; its own row `attendance.billing-day-approvals`); (3) the payroll walk, exactly what "retry now" does: the close-out, Salary week-offs, a leaver's Salary pay released at exit, trial release and forfeit, crediting what the events left behind, settling (§4.4), and *(since step 2b; built and tested 26 Dec 2026, on Azure dev since 26 Dec 2026, revision 0000085)* each Salary month's Fixed month-end adjustment, checked when the walk reaches the month's last employed day (§4.10); (4) *(since 2 Jan 2027, plan §18 BC-5)* the **expiry**: every published vacancy past its end date whose last check-out has closed and whose bookings the walk has settled becomes `EXPIRED`, and its bookings end with `VACANCY_ENDED` (a cancelled vacancy's, once its kept day is over, with `VACANCY_CANCELLED`); (5) *(since step 1i)* the **Salary release**: from billing day on, last month is released for every company that hasn't released it, and so is any older month still holding Pending pay, with the System as who released it; never a full close (§4.10); (6) *(since step 2a-2)* the **month-net re-check**: every open `MONTH_NET_NEGATIVE` anomaly and every worker-month with a credit created or changed (a trial's release) in the last 2 days is checked again, so a month that two postings at the same moment left out of date is raised or resolved (§4.9); (7) *(since step 2a-3; on Azure dev since 26 Dec 2026)* the **late-notice arrears**: a pass for every live late government notice payroll hasn't finished with posts the arrears of the credits already made for its dates; last, so a long run never delays the Salary release, and a day that fails is counted and tried again the next night without failing this one (§4.10). Since step 1i each step runs even when an earlier one fails; the night is then saved as failed, and the 02:00–06:00 timers run all six again. |
 | Every 15 minutes | Outbox (`outbox.maintenance`) | Retries the after-commit events whose listener failed (a day's credit, an ending's forgotten check-outs, an email, a KYC result) with a back-off, moves the hopeless ones to `event_publication_dead_letter`, and deletes finished ones after 7 days (§4.4). |
 
 **One app copy at a time.** Azure can run several copies of the app, and every copy's timer fires.
@@ -383,24 +383,28 @@ open slots. The vacancy record is also where every pay term lives (the pay rate,
 type's Pay Structure, the overtime switch, the trial) — this is why it's the single most "locked down" entity in the whole backend:
 once workers are relying on these terms, they can't be silently changed.
 
-### 2.2 Lifecycle: DRAFT → PUBLISHED → (CANCELLED / COMPLETED)
+### 2.2 Lifecycle: DRAFT → PUBLISHED → (CANCELLED / EXPIRED)
 
 ```
-         create()                    publish()
-DRAFT ──────────────→  DRAFT  ─────────────────→  PUBLISHED  ──(not built yet)──→  CANCELLED / COMPLETED
-                                                        │
+         create()                    publish()                  cancel (admin, §5.4 of the API doc)
+DRAFT ──────────────→  DRAFT  ─────────────────→  PUBLISHED  ───────────────────────────→  CANCELLED
+                                                        │  nightly job, after the end date
+                                                        ├──────────────────────────────────→  EXPIRED
                                                         └─ workers can be assigned once here
 ```
 
-Only **`DRAFT → PUBLISHED`** actually exists today. `CANCELLED`/`COMPLETED` are real column values the
-database already understands, but there is no code path that reaches them yet — cancellation is explicitly
-future work ("Phase 2", not built).
+All three moves exist (2 Jan 2027). **Cancel** (step 2h) is an admin action for the company, with the Cancellation
+Compensation shown first. **Expire** is the nightly job's "Expire" step, right after the payroll walk: once the end
+date has passed, the last shift's check-out has closed and the payroll walk has settled every booking, the vacancy
+becomes `EXPIRED` and every booking still active ends with `VACANCY_ENDED` (plan §18 BC-5). `EXPIRED` replaced the never-written `COMPLETED` (V102, which also
+added the database check on the four values). The admin list shows `DRAFT` and `PUBLISHED` by default; `scope=HISTORY`
+shows `EXPIRED` and `CANCELLED`.
 
 * **DRAFT** — an admin is still configuring the posting. Almost everything can be freely edited.
 * **PUBLISHED** — the vacancy is "live": workers can be assigned to it. From this point on, most of the
   commercial terms are frozen (see §2.4).
 * A **DRAFT vacancy can be hard-deleted** (nothing points to it yet). A **PUBLISHED vacancy can never be
-  deleted** — only cancelled (once that's built).
+  deleted** — only cancelled. **CANCELLED** and **EXPIRED** vacancies can't be edited at all.
 
 ### 2.3 Vacancy types — the four shapes of "how this job pays"
 
@@ -474,8 +478,8 @@ changes it too. From publish on it stays as it was, even if the rule changes lat
 * `pay_rate` — can only go **up**.
 * `headcount_required` — can only go **up**, and can never drop below `headcount_filled` (workers already
   placed), in any status.
-* `end_date` — can only be **extended**, never moved earlier (there's no shortening/early-cancel flow yet
-  — that's the not-yet-built cancellation feature).
+* `end_date` — can only be **extended** here, and only while it hasn't passed (plan §18 BC-1); moving it earlier is a
+  **shorten**, done through the cancellation preview and confirm, which may charge Cancellation Compensation.
 
 A submitted value that's *identical* to what's already there is always accepted as a no-op — it's only a
 genuine *change* to a locked field that's rejected.
@@ -612,7 +616,7 @@ list and manually direct-assign a replacement, which automatically closes the si
 | `company_address_id` | UUID NOT NULL | FK → `company_address` — **composite** FK `(company_address_id, company_id)` so a mismatched pair is structurally impossible |
 | `designation_id` | UUID NOT NULL | FK → `designation`, `RESTRICT` |
 | `vacancy_type` | VARCHAR(20) | `SALARY` / `DAILY` / `HOURLY` / `PIECE_RATE` — Tier 1 |
-| `status` | VARCHAR(20) default `DRAFT` | `DRAFT` / `PUBLISHED` / `CANCELLED` / `COMPLETED` |
+| `status` | VARCHAR(20) default `DRAFT` | `DRAFT` / `PUBLISHED` / `CANCELLED` / `EXPIRED` (check `chk_vacancy_status`, V102) |
 | `headcount_required` | INT | > 0; increase-only once published |
 | `headcount_filled` | INT default 0 | system-maintained only, 0 ≤ x ≤ `headcount_required` |
 | `pay_rate` | NUMERIC(10,2) | > 0; increase-only once published |
@@ -723,7 +727,7 @@ active," as explained in §2.7.
 | `removal_reason` | VARCHAR(20) nullable | `PERFORMANCE`/`MISCONDUCT`/`ROLE_ENDED`/`OTHER` — only meaningful for `COMPANY_REMOVAL` |
 | `company_caused` | BOOLEAN default false | true = no rating/reason required |
 | `source` | VARCHAR(20) default `WORKER_APPLIED` | `WORKER_APPLIED` (unused scaffolding) / `ADMIN_ASSIGNED` (the real flow) |
-| `payroll_settled_at` | TIMESTAMPTZ nullable | **`V75`, payroll step 1f:** stamped by the payroll sweep once the assignment is finished for payroll (every employed day credited, no `HELD` trial credit left); the sweep then stops visiting it (§4.4). Extending the vacancy's end date clears it on not-ended assignments. Index `idx_vacancy_application_to_sweep` serves the sweep's "still to settle" list |
+| `payroll_settled_at` | TIMESTAMPTZ nullable | **`V75`, payroll step 1f:** stamped by the payroll sweep once the assignment is finished for payroll (every employed day credited, no `HELD` trial credit left); the sweep then stops visiting it (§4.4). It stays set: a vacancy whose end date has passed can't be extended any more (plan §18 BC-1), so nothing reopens it. Index `idx_vacancy_application_to_sweep` serves the sweep's "still to settle" list |
 | UNIQUE (`vacancy_id`, `worker_id`) WHERE `status='ACCEPTED' AND assignment_ended_at IS NULL` | | at most one *currently active* assignment per worker per vacancy — but a worker CAN be reassigned after a prior stint ends |
 | audit columns | | |
 
@@ -2592,9 +2596,9 @@ confirmation — collected here in one place since you asked to be told about an
    application response was deferred.
 10. **Assignments with no working day keep their slot.** An assignment accepted after its vacancy's last shift
     (possible before the AO follow-up's direct-assign refusal, §2.7) has no day to close (the close-out still
-    visits it on every run) and is never ended, so it keeps counting in `headcount_filled`: nothing ends
-    assignments at a vacancy's end yet (`VACANCY_ENDED` has no writer). Payroll credits nothing for it and settles
-    it. Direct assign now refuses new ones; old development data can simply be wiped.
+    visits it until the vacancy expires). Since 2 Jan 2027 the nightly expiry ends it with `VACANCY_ENDED` once the
+    vacancy's last check-out has closed and payroll has settled it, which frees its slot. Payroll credits nothing for it and settles it. Direct
+    assign refuses new ones.
 11. **Step 1h-3's known limits** (accepted for now, `docs/payroll-redesign-plan.md` §18 AP; step 1h-4 closed the
     last three): an entry racing the settling by milliseconds is still saved (its event credits the day; on an
     unpaid trial that credit stays `HELD`); a manual entry committing just after a walk read its page can be

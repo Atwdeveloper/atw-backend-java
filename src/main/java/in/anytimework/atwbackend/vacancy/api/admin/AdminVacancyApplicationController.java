@@ -71,11 +71,19 @@ public class AdminVacancyApplicationController {
             vacancy; a worker assigned now must have a working day left. Their day 1 is the first shift \
             whose check-in window is still open now - today's, tomorrow's once today's shift has ended, or \
             `startDate` when that is later (never an earlier date, even while a night shift is still \
-            running) - and the first day from there that is not in `weekOffDays` must not be after \
-            `endDate`. Otherwise: "This vacancy has no working day left: a worker assigned now could first \
-            work on 2026-12-01, after its end date (2026-11-30). Extend the vacancy's end date first." (or, \
-            when every day is a week-off, "This vacancy has no working day: every day of the week is a \
-            week-off.").
+            running) - and the first day from there that is neither in `weekOffDays` nor a company festival \
+            must not be after `endDate`. Otherwise: "This vacancy has no working day left: a worker assigned \
+            now could first work on 2026-12-01, after its end date (2026-11-30). Extend the vacancy's end date \
+            first." (or, when every day is a week-off, "This vacancy has no working day: every day of the week \
+            is a week-off."; or, when every working day left is a festival, "...every working day from X to its \
+            end date (Y) is a festival...").
+
+            **One booking per worker per day:** the worker must have no other active booking that shares a \
+            day with this vacancy (the other booking's day 1 to its end date, against this vacancy's first \
+            working day left to its end date; dates only, not shift times). Otherwise 422: "This worker is \
+            already booked on vacancy VAC0000001 from 2026-11-25 to 2026-12-05, which shares days with this \
+            vacancy (...). A worker can have only one booking on any day: end the other booking first, or \
+            choose another worker." A per-worker lock makes two assigns of the same worker take turns.
 
             On success: increments `headcountFilled`, and - only the first time this vacancy ever gets an \
             accepted application - stamps `firstApplicantAt` (gates this vacancy's Tier 2 field locks, \

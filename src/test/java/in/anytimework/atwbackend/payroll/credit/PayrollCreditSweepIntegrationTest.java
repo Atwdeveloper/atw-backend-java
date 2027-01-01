@@ -10,6 +10,7 @@ import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.LineSums;
 import in.anytimework.atwbackend.payroll.engine.CreditKind;
 import in.anytimework.atwbackend.payroll.engine.PayResult;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
@@ -44,6 +45,7 @@ import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.OCT_31;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.PAID_HOURS;
 import static in.anytimework.atwbackend.payroll.credit.CreditTestFixture.money;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
 /**
@@ -408,14 +410,12 @@ class PayrollCreditSweepIntegrationTest {
 
     /**
      * Scenario 6: an assignment whose vacancy reached its end date (31 Oct) is settled once every day is credited,
-     * without the assignment being ended. Extending the vacancy through the real update clears the settled marker, and
-     * the next sweep credits the added days (Sunday 1 Nov, a paid day off) until the first day with no attendance.
-     * Step 1i: the walk records the exit through each end date that has passed, so October's days start RELEASED at the
-     * exit; the extension's new end date (30 Nov) has passed too, so the marker moves on to it (never back) and 1 Nov
-     * starts RELEASED as well.
+     * without the assignment being ended (the nightly expiry ends it later, plan §18 BC-5). Step 1i: the walk records
+     * the exit through the end date that has passed, so October's days start RELEASED at the exit. The end date has
+     * passed, so the vacancy can no longer be extended (BC-1): the assignment stays settled and nothing is added.
      */
     @Test
-    void anAssignmentWhoseVacancyReachedItsEndIsSettledAndExtendingTheVacancyReopensIt() {
+    void anAssignmentWhoseVacancyReachedItsEndIsSettled_andTheEndedVacancyCanNoLongerBeExtended() {
         UUID worker = fx.newWorker();
         Assignment a = fx.assign(worker, fx.company(), VacancyType.SALARY, new BigDecimal("20000.00"), OCT_26, OCT_31,
                 false, null, null, false);
@@ -431,27 +431,14 @@ class PayrollCreditSweepIntegrationTest {
                 .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", OCT_31));
         assertThat(fx.credits(a.applicationId())).extracting(CreditRow::releaseKind).containsOnly("EXIT");
 
-        fx.extendVacancy(a.vacancyId(), NOV_30);
+        assertThatThrownBy(() -> fx.extendVacancy(a.vacancyId(), NOV_30))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("can't be extended any more");
 
-        assertThat(fx.payrollSettledAt(a.applicationId())).as("the extension reopens payroll").isNull();
-
-        SweepOutcome second = sweep.sweepOne(a.applicationId());
-
-        assertThat(second.creditsCreated()).as("Sunday 1 Nov, a paid day off").isEqualTo(1);
-        assertThat(second.settled()).isFalse();
-        assertThat(second.waiting()).isNotNull();
-        assertThat(second.waiting().date()).isEqualTo(NOV_2);
-        assertThat(second.waiting().reason()).isEqualTo(PayrollSweepResult.WaitingReason.ATTENDANCE_MISSING);
-        List<CreditRow> credits = fx.credits(a.applicationId());
-        assertThat(credits).hasSize(7);
-        assertThat(only(credits, NOV_1, "SALARY_DAY").attendanceId()).isNull();
-        assertThat(credits).as("each credit is paid in its own work month: neither is closed (plan §18 AP-2)")
-                .allSatisfy(c -> assertThat(c.payrollMonth()).isEqualTo(c.date().withDayOfMonth(1)));
-        assertThat(fx.exitMarker(a.applicationId())).as("widened to the new end date, which has passed")
-                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", NOV_30));
-        assertThat(credits).extracting(CreditRow::status).containsOnly("RELEASED");
-        assertThat(credits).extracting(CreditRow::releaseKind).containsOnly("EXIT");
-        assertThat(fx.payrollSettledAt(a.applicationId())).isNull();
+        assertThat(fx.payrollSettledAt(a.applicationId())).as("still settled").isNotNull();
+        assertThat(fx.credits(a.applicationId())).hasSize(6);
+        assertThat(fx.exitMarker(a.applicationId()))
+                .contains(new CreditTestFixture.ExitMarker("VACANCY_END_DATE", OCT_31));
     }
 
     /**

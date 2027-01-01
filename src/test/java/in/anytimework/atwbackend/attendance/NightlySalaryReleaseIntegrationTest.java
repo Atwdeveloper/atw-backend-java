@@ -12,11 +12,12 @@ import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepServic
 import in.anytimework.atwbackend.attendance.application.PayrollSweepResult;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollLateNoticeArrearsService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyExpiryService;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -228,6 +229,14 @@ class NightlySalaryReleaseIntegrationTest {
     private AttendanceJobs nightAt(String time) {
         Clock night = Clock.fixed(LocalDateTime.parse(time).atZone(IST).toInstant(), IST);
         return new AttendanceJobs(mock(AttendanceRepository.class), mock(AttendanceService.class), leaveService,
-                approvalService, walk, salaryRelease, monthNet, lateNoticeArrears, payrollSettings, runner, night);
+                approvalService, walk, salaryRelease, monthNet, lateNoticeArrears, nothingToExpire(),
+                payrollSettings, runner, night);
+    }
+
+    /** The nightly expiry with nothing due (these tests are about other steps). */
+    private static VacancyExpiryService nothingToExpire() {
+        VacancyExpiryService expiry = mock(VacancyExpiryService.class);
+        when(expiry.expireDue()).thenReturn(new VacancyExpiryService.ExpiryRun(0, 0, 0));
+        return expiry;
     }
 }

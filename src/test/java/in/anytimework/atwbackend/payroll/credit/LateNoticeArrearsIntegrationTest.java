@@ -9,8 +9,8 @@ import in.anytimework.atwbackend.attendance.application.PayrollSweepResult;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
-import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService.MonthNetRecheck;
+import in.anytimework.atwbackend.payroll.application.lookup.PayrollMonthNetCheckService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSalaryReleaseService;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.SalaryReleaseRun;
@@ -21,8 +21,8 @@ import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.CreditRow;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.StatutoryLine;
 import in.anytimework.atwbackend.payroll.credit.CreditTestFixture.WrittenRows;
 import in.anytimework.atwbackend.payroll.credit.LateNoticeWindow.ArrearsHeader;
-import in.anytimework.atwbackend.payroll.credit.application.LateNoticeArrearsServiceImpl;
 import in.anytimework.atwbackend.payroll.credit.application.LateNoticeArrearsServiceImpl.LateNoticeRunResult;
+import in.anytimework.atwbackend.payroll.credit.application.LateNoticeArrearsServiceImpl;
 import in.anytimework.atwbackend.payroll.credit.domain.LateNoticeArrearsStatus;
 import in.anytimework.atwbackend.payroll.credit.domain.PayrollCreditRepository;
 import in.anytimework.atwbackend.payroll.engine.PayText;
@@ -30,6 +30,7 @@ import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutoryChangeResult;
 import in.anytimework.atwbackend.payroll.statutory.application.StatutorySnapshot;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyExpiryService;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -696,7 +697,7 @@ class LateNoticeArrearsIntegrationTest {
         Clock night = Clock.fixed(LocalDateTime.of(2026, 12, 1, 1, 0).atZone(IST).toInstant(), IST);
         return new AttendanceJobs(mock(AttendanceRepository.class), mock(AttendanceService.class),
                 mock(LeaveApplicationService.class), mock(AttendanceApprovalService.class), walk, salaryRelease,
-                monthNet, arrears, settings, mock(ScheduledJobRunner.class), night);
+                monthNet, arrears, nothingToExpire(), settings, mock(ScheduledJobRunner.class), night);
     }
 
     /** The assignment's advisory lock key, as {@code PayrollCreditService.lockKey} folds the id. */
@@ -724,5 +725,12 @@ class LateNoticeArrearsIntegrationTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while holding the transaction open.", e);
         }
+    }
+
+    /** The nightly expiry with nothing due (these tests are about other steps). */
+    private static VacancyExpiryService nothingToExpire() {
+        VacancyExpiryService expiry = mock(VacancyExpiryService.class);
+        when(expiry.expireDue()).thenReturn(new VacancyExpiryService.ExpiryRun(0, 0, 0));
+        return expiry;
     }
 }

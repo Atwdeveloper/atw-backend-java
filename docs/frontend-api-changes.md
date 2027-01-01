@@ -1057,6 +1057,32 @@ folders of `ATW-Payroll` and the "Cancel or shorten" folder of `ATW-Vacancy`.
 - **The minimum-wage report has no drill-down yet.** The two credit-list filters list one worker's credits
   (`vacancyApplicationId`); they are per credit, so a corrected day shows more than once.
 
+### 1.19 Vacancy hardening (V102, 2 Jan 2027): current and history lists, EXPIRED, one booking per day
+
+Built and tested 2 Jan 2027 (plan §18 BC). Contract: [docs/vacancy-api.md](vacancy-api.md) (the note at the top, §3.1,
+§5.1 `GET /` and `PUT /{id}` item 6, §5.2). Postman: "List Vacancies" in `ATW-Vacancy` has a (disabled) `scope`.
+
+**One behaviour change can affect a current screen:** `GET /api/v1/admin/vacancies` with no `status` and no `scope`
+now returns only `DRAFT` and `PUBLISHED` vacancies. A screen that must see every status sends `scope=ALL`. Nothing is
+removed; the never-used status `COMPLETED` is renamed `EXPIRED`.
+
+| What | Details |
+|---|---|
+| New list parameter | `scope`: `CURRENT` (DRAFT, PUBLISHED; the default when neither `scope` nor `status` is sent), `HISTORY` (EXPIRED, CANCELLED), `ALL`. Both `scope` and `status` sent: both apply |
+| A status renamed and now written | `COMPLETED` → `EXPIRED`, set by the nightly job after the end date once the last check-out has closed and payroll has settled every booking |
+| Booking end reasons now written | `VACANCY_ENDED` (the vacancy expired) and `VACANCY_CANCELLED` (a cancelled vacancy's kept day is over), both by the nightly job; neither raises a refill signal |
+| New 422 refusals | `PUT /vacancies/{id}`: extending an end date that has passed, or any edit of an `EXPIRED` vacancy. `POST /vacancies/{id}/applications/assign`: a worker with another active booking that shares a day, or every working day left is a festival |
+| Reworded messages | The trial-fit message says "(week-off and festival days not counted)" |
+| Permissions | None new |
+
+**Rules the screens must reflect:**
+- **Two tabs on the vacancy list:** Current (default) and History (`scope=HISTORY`).
+- **An `EXPIRED` vacancy is read-only,** like a cancelled one: hide Edit, Cancel and Shorten.
+- **Don't offer a later end date once the end date has passed:** the server refuses it; create a new vacancy instead.
+- **Show the assign refusal as it comes:** it names the other vacancy and the dates that clash.
+- **Festivals are days off** in the trial fit, the "working day left" check and the Cancellation Compensation's first
+  removed day. Nothing to compute in the browser.
+
 ---
 
 ## 2. Breaks at the deploy
@@ -2817,7 +2843,7 @@ The exact files and lines are in [docs/frontend-atw-admin-changes.md](frontend-a
 - After that, manual entries and units get 422 "This assignment's pay is settled, so attendance can't be entered or changed here any more. A day already credited to payroll can still be corrected with a correction request." (this text since step 2a-2).
 - A credited day of a settled assignment can still be corrected (§1.9).
 - In bulk entry, this fails only that one entry.
-- Extending the vacancy's end date reopens the assignment.
+- Nothing reopens a settled assignment: since 2 Jan 2027 a vacancy whose end date has passed can't be extended.
 
 ### 11.4 Approvals: one row per decision, Reject, bulk approve and the queue
 - One day can have several decisions at once, for example MANUAL_ENTRY and OVERTIME.

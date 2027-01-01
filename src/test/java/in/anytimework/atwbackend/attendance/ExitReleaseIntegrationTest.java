@@ -6,6 +6,7 @@ import in.anytimework.atwbackend.attendance.SalaryReleaseTestFixture.ExitMarker;
 import in.anytimework.atwbackend.attendance.application.AttendanceApprovalService;
 import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.attendance.application.SweepOutcome;
+import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
@@ -24,6 +25,7 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +33,7 @@ import java.util.UUID;
 import static in.anytimework.atwbackend.attendance.SalaryReleaseTestFixture.DAILY_RATE;
 import static in.anytimework.atwbackend.attendance.SalaryReleaseTestFixture.SALARY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 
@@ -148,12 +151,13 @@ class ExitReleaseIntegrationTest {
 
     /**
      * A Salary vacancy's end date passes while the assignment is still running: the payroll walk releases the pay up to
-     * that date (VACANCY_END_DATE) and settles the assignment. The vacancy is then extended: the new days are Pending
-     * until the new end date passes, when the walk widens the exit and releases them. An auto-exit after that records
-     * the exit for every day, with nothing left to release.
+     * that date (VACANCY_END_DATE) and settles the assignment, before anything ends the booking. The end date has
+     * passed, so the vacancy can no longer be extended (plan §18 BC-1). When the booking is ended afterwards (the nightly
+     * expiry ends it with VACANCY_ENDED, BC-5/BC-6), the exit covers every day and nothing is left to release: ending
+     * the booking doesn't change when the pay is released.
      */
     @Test
-    void aVacancyEndDateThatPasses_releasesThePayUpToIt_anExtensionMakesTheNewDaysPending_andAnExitCoversEveryDay() {
+    void aVacancyEndDateThatPasses_releasesThePayUpToIt_cantBeExtended_andEndingTheBookingChangesNothing() {
         Assignment a = fx.assign(fx.newCompany(), VacancyType.SALARY, SALARY, today.minusDays(5),
                 today.plusDays(30), weekOff);
         fx.present(a, today.minusDays(5));
@@ -177,43 +181,22 @@ class ExitReleaseIntegrationTest {
                 .extracting(CreditRow::status, CreditRow::releaseKind).containsOnly(tuple("RELEASED", "EXIT"));
         assertThat(afterTheEndDate.settled()).isTrue();
 
-        // Extended through the real update: running again, payroll reopened.
-        fx.extendVacancy(a.vacancyId(), today.plusDays(30));
-        assertThat(fx.payrollSettledAt(a.applicationId())).isNull();
-        fx.present(a, today.minusDays(2));
-        fx.present(a, today.minusDays(1));
+        // The end date has passed: the vacancy can't be extended, and the assignment stays settled.
+        OffsetDateTime settledAt = fx.payrollSettledAt(a.applicationId());
+        assertThatThrownBy(() -> fx.extendVacancy(a.vacancyId(), today.plusDays(30)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("can't be extended any more");
+        assertThat(fx.payrollSettledAt(a.applicationId())).isEqualTo(settledAt);
 
-        sweep.sweepOne(a.applicationId());
-
-        assertThat(fx.credits(a.applicationId())).as("the days after the old end date wait Pending")
-                .extracting(CreditRow::date, CreditRow::status, CreditRow::releaseKind)
-                .containsExactly(
-                        tuple(today.minusDays(5), "RELEASED", "EXIT"),
-                        tuple(today.minusDays(4), "RELEASED", "EXIT"),
-                        tuple(today.minusDays(3), "RELEASED", "EXIT"),
-                        tuple(today.minusDays(2), "PENDING", null),
-                        tuple(today.minusDays(1), "PENDING", null));
-        assertThat(fx.exitMarker(a.applicationId()))
-                .contains(new ExitMarker("VACANCY_END_DATE", today.minusDays(3)));
-
-        // The new end date passes too: the walk widens the exit and releases the rest.
-        fx.moveVacancyEndDate(a.vacancyId(), today.minusDays(1));
-
-        sweep.sweepOne(a.applicationId());
-
-        assertThat(fx.exitMarker(a.applicationId()))
-                .contains(new ExitMarker("VACANCY_END_DATE", today.minusDays(1)));
-        assertThat(fx.credits(a.applicationId())).hasSize(5)
-                .extracting(CreditRow::status, CreditRow::releaseKind).containsOnly(tuple("RELEASED", "EXIT"));
-
-        // An auto-exit afterwards: the exit now covers every day.
+        // The booking is ended (here by an auto-exit; the nightly expiry's VACANCY_ENDED publishes the same event, and
+        // the exit release treats every reason alike): the exit now covers every day, all of them already released.
         assignmentEnding.endAssignment(a.vacancyId(), a.workerId(), AssignmentEndedReason.AUTO_EXIT_ABSENCE);
 
         CreditPublications.awaitExitReleasesAttempted(jdbc, a.applicationId());
         assertThat(CreditPublications.exitReleasesFailed(jdbc, List.of(a.applicationId()))).isZero();
         assertThat(fx.exitMarker(a.applicationId())).contains(new ExitMarker("ENDED", null));
-        assertThat(fx.credits(a.applicationId())).hasSize(5)
-                .extracting(CreditRow::status).containsOnly("RELEASED");
+        assertThat(fx.credits(a.applicationId())).hasSize(3)
+                .extracting(CreditRow::status, CreditRow::releaseKind).containsOnly(tuple("RELEASED", "EXIT"));
     }
 
     /**

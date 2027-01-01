@@ -391,4 +391,13 @@ public class Vacancy extends BaseEntity {
     public void cancel() {
         this.status = VacancyStatus.CANCELLED;
     }
+
+    /**
+     * {@code PUBLISHED -> EXPIRED} (2 Jan 2027 hardening, plan §18 BC-5): the vacancy ran to its end date. A plain
+     * state-setter like {@link #publish}: {@code VacancyExpiryService} checks that the end date has passed and the last
+     * shift's check-out has closed and payroll has settled every booking, and ends the bookings. An expired vacancy takes no new workers and is never edited.
+     */
+    public void expire() {
+        this.status = VacancyStatus.EXPIRED;
+    }
 }

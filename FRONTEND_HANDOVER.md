@@ -976,6 +976,28 @@ Details: [docs/frontend-api-changes.md](docs/frontend-api-changes.md) §1.18,
 [docs/payroll-api.md](docs/payroll-api.md) §6.5 and §6.17, [docs/vacancy-api.md](docs/vacancy-api.md) §5.4. The
 decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 BA and BB.
 
+### 1.13 What changes with the vacancy hardening (V102, 2 Jan 2027)
+
+Four fixes after the four-module review. One change can affect a current screen: the vacancy list.
+
+- **The vacancy list shows current vacancies only.** With no `status` and no new `scope`, `GET /admin/vacancies`
+  now returns only `DRAFT` and `PUBLISHED`. Build two tabs: **Current** (no `scope`, or `scope=CURRENT`) and
+  **History** (`scope=HISTORY`: `EXPIRED` and `CANCELLED`). `scope=ALL` returns every status. A `status` filter
+  alone still searches every vacancy.
+- **New status `EXPIRED`** (it replaces `COMPLETED`, which was never used). The night after a vacancy's end date,
+  once its last shift's check-out has closed and payroll has settled every booking, the nightly job marks it `EXPIRED` and ends each booking still active
+  with `assignmentEndedReason` `VACANCY_ENDED` (a cancelled vacancy's bookings end with `VACANCY_CANCELLED` once its
+  kept day is over). Show `EXPIRED` with a neutral "finished" badge. An `EXPIRED` vacancy can't be edited: hide Edit.
+- **An ended vacancy can't be extended.** Once the end date has passed, the edit refuses a later end date (422).
+  Hide or disable the end date field on a vacancy whose end date is before today.
+- **One booking per worker per day.** Direct assign refuses a worker already booked on another vacancy that shares a
+  day with this one (422, the message names the other vacancy and its dates). Show the message as it comes.
+- **Festivals count as days off** in the trial-fit check, the "working day left" check on assign and the
+  Cancellation Compensation's first removed day. Nothing to build: the messages say "week-off and festival days".
+
+No new endpoint and no new permission. Details: [docs/vacancy-api.md](docs/vacancy-api.md) (the note at the top,
+§3.1, §5.1 `GET /` and `PUT /{id}` item 6, §5.2). The decisions: [docs/payroll-redesign-plan.md](docs/payroll-redesign-plan.md) §18 BC.
+
 ---
 
 ## 2. Environments, Swagger and Postman
@@ -1355,7 +1377,7 @@ The mockups may show these with a "Coming later" badge. Build none of them: no b
 | Nothing left from Phase 2's payslip work | Payslip rounding lines are built since step 2c, on Azure dev since 30 Dec 2026, revision 0000096: 1.10. (Arrears for a late-notice statutory change are built since step 2a-3 and run on Azure dev since 26 Dec 2026: 1.4. The Fixed month-days adjustment is built in step 2b, on Azure dev since 26 Dec 2026, revision 0000085: 1.5. The statutory change impact counts and notices to companies are built in step 2d, on Azure dev since 27 Dec 2026, revision 0000087: 1.6) |
 | The festival calendar and Festival Pay (`FESTIVAL_WORK`) | Phase 2. The pay options already list Festival Pay as editable: hide it on the vacancy form and leave it out of `payValues`, so the server uses the default (decided 23 Dec). (Corrections, `CORRECTION`, are built since step 2a-2: 1.3) |
 | Billing the Cancellation Compensation and paying it to workers, minimum-wage top-up billing, invoice data | Later, with billing. The charge, its pending list and the cancel / shorten are built since step 2h (1.12) |
-| Completing a vacancy, the receipt email to the company on a cancel | Later. `COMPLETED` exists as a status, but nothing sets it |
+| The receipt email to the company on a cancel | Later. (Completing a vacancy is built since 2 Jan 2027: the nightly job sets `EXPIRED` and ends its bookings; the list shows finished vacancies under `scope=HISTORY`, `docs/vacancy-api.md` §3.1 and §5.1) |
 | The company portal and the worker portal (their own logins) | Not scheduled. Every endpoint today is for ATW admins |
 | A worker applying to a vacancy | Not built: admins assign workers directly |
 | The wallet's later parts: the worker's own wallet in a worker app, automatic bank payouts, SMS, a bulk bank file, withdrawal limits and holds, uniform charges from the wallet | Later. Wallet v1 is built (1.11): Released pay can be withdrawn through a withdrawal an admin asks for and finance pays by hand |

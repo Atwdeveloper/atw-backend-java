@@ -241,8 +241,8 @@ final class SalaryReleaseTestFixture {
     }
 
     /**
-     * Moves the vacancy's end date later through the real update (every other field sent back unchanged), which is
-     * what reopens payroll for its running assignments.
+     * Moves the vacancy's end date later through the real update (every other field sent back unchanged). It runs
+     * on today's clock, so it refuses a vacancy whose end date has passed (plan §18 BC-1).
      */
     void extendVacancy(UUID vacancyId, LocalDate newEndDate) {
         VacancyView v = vacancyService.get(vacancyId);

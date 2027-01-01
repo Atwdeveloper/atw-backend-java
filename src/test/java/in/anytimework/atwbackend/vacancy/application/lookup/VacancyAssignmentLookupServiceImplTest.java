@@ -366,8 +366,5 @@ class VacancyAssignmentLookupServiceImplTest {
         assertThat(service().get(applicationId).payrollSettledAt()).isEqualTo(settledAt);
         assertThat(service().getAll(List.of(applicationId)).get(applicationId).payrollSettledAt()).isEqualTo(settledAt);
 
-        // An end-date extension clears the marker (VacancyService.update): the summary then says "not settled".
-        application.clearPayrollSettled();
-        assertThat(service().get(applicationId).payrollSettledAt()).isNull();
     }
 }

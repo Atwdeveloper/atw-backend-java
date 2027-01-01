@@ -103,8 +103,8 @@ public record VacancyAssignmentSummary(
          * When payroll settled this assignment (the application's {@code payroll_settled_at}, V75: every employed day
          * credited, no held unpaid-trial credit left); null while it isn't settled. Attendance refuses manual entries and
          * units for any day of a settled assignment (plan §18 AP-1); a day already credited is changed only by a
-         * correction request, which a settled assignment still allows (payroll redesign step 2a-2, AS-14). Extending
-         * the vacancy's end date clears it again for an assignment that hasn't ended, and the refusal lifts with it.
+         * correction request, which a settled assignment still allows (payroll redesign step 2a-2, AS-14). It is never
+         * cleared: a vacancy whose end date has passed can't be extended (plan §18 BC-1).
          */
         Instant payrollSettledAt
 ) {

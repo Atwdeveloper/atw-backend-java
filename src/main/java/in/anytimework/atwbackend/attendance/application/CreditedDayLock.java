@@ -43,8 +43,8 @@ import java.util.UUID;
  * </ul>
  *
  * <p><b>Settled assignments</b> (plan §18 AP-1): {@link #requireNotSettled} refuses manual entries and units for any day
- * of an assignment whose pay is settled, right after the assignment is read and before every time rule. An end-date
- * extension clears the settled mark, and the refusal lifts with it. A correction of a day already credited never calls
+ * of an assignment whose pay is settled, right after the assignment is read and before every time rule. A settled
+ * assignment stays settled: its vacancy's end date has passed, so it can't be extended (plan §18 BC-1). A correction of a day already credited never calls
  * it: corrections are allowed on a settled assignment (AS-14). Known and accepted race: the check reads the assignment
  * without any lock the settlement takes, so an entry racing the settlement by milliseconds can still be saved; its day
  * is then credited by its own event (on an unpaid trial that credit stays HELD, because the release or forfeit has

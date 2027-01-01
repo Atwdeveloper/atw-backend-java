@@ -15,6 +15,7 @@ import in.anytimework.atwbackend.shared.exception.ConflictException;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
 import in.anytimework.atwbackend.vacancy.application.ConfirmCancellationCommand;
 import in.anytimework.atwbackend.vacancy.application.VacancyApplicationService;
+import in.anytimework.atwbackend.vacancy.application.VacancyWorkingDays;
 import in.anytimework.atwbackend.vacancy.application.VacancyCancellationQuoteView;
 import in.anytimework.atwbackend.vacancy.application.VacancyCancellationResultView;
 import in.anytimework.atwbackend.vacancy.application.VacancyCancellationService;
@@ -41,11 +42,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -110,6 +113,8 @@ class VacancyCancellationIntegrationTest {
     private LeaveOnDayLookup leaveOnDay;
     @Autowired
     private WorkerLookupService workerLookup;
+    @Autowired
+    private VacancyWorkingDays workingDays;
     @Autowired
     private VacancyApplicationService applicationService;
     @Autowired
@@ -258,7 +263,7 @@ class VacancyCancellationIntegrationTest {
         assertThatThrownBy(() -> afterMidnight.preview(a.vacancyId(), CancellationAction.CANCEL, null))
                 .isInstanceOf(BusinessRuleException.class).hasMessageContaining("already cancelled");
         assertThatThrownBy(() -> fx.extendVacancy(a.vacancyId(), NOV_30)).as("never edited or reopened (BB-9)")
-                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("CANCELLED vacancy can't be edited");
+                .isInstanceOf(BusinessRuleException.class).hasMessageContaining("(CANCELLED), so it can't be edited");
     }
 
     /**
@@ -317,6 +322,33 @@ class VacancyCancellationIntegrationTest {
         assertThat(fromSaturday.total()).isEqualByComparingTo("0");
     }
 
+    /**
+     * Plan §18 BC-8: a festival is a day off, like a week-off. Shortened to Sunday 15 Nov (a week-off) with Monday 16 Nov
+     * a company festival, the first removed working day is Tuesday 17 Nov: at 20:00 on the Sunday that is 37 hours
+     * away, outside every window, so nothing is charged (without the festival it would be Monday, 13 hours away: 25%).
+     */
+    @Test
+    void aFestivalOnTheFirstRemovedDayIsSkipped_likeAWeekOff() {
+        CreditTestFixture.Company company = fx.newCompany();
+        Assignment a = fx.assign(fx.newWorker(), company, VacancyType.DAILY, DAY_RATE, NOV_2, NOV_30, false, null,
+                null, false);
+        vacancyIds.add(a.vacancyId());
+        LocalDate sunday = LocalDate.of(2026, 11, 15);
+        UUID festival = UUID.randomUUID();
+        jdbc.update("INSERT INTO payroll_festival (id, company_id, festival_date, name, multiplier, scope) "
+                + "VALUES (?, ?, ?, 'Test festival', 2, 'ALL')", festival, company.id(), sunday.plusDays(1));
+        try {
+            VacancyCancellationQuoteView quote = serviceAt(sunday, EIGHT_PM)
+                    .preview(a.vacancyId(), CancellationAction.SHORTEN, sunday);
+
+            assertThat(quote.firstRemovedDay()).isEqualTo(sunday.plusDays(2));
+            assertThat(quote.hoursBefore()).isEqualByComparingTo("37.00");
+            assertThat(quote.total()).isEqualByComparingTo("0");
+        } finally {
+            jdbc.update("DELETE FROM payroll_festival WHERE id = ?", festival);
+        }
+    }
+
     /** A Salary vacancy's one-day wage is the salary ÷ the days in that month: ₹30,000 ÷ 30 in November. */
     @Test
     void aSalaryVacancysOneDayWage_isTheSalaryOverTheDaysInTheMonth() {
@@ -359,20 +391,25 @@ class VacancyCancellationIntegrationTest {
      */
     @Test
     void aRemovedLeaveDayThatAnExtensionBringsBack_drawsItsEarnedLeaveAgain() {
-        Assignment a = assign(VacancyType.SALARY, new BigDecimal("30000.00"), NOV_2, NOV_30);
-        LocalDate removed = NOV_10.plusDays(2);
+        // Future dates: the extension goes through the real update, which runs on today's clock and extends only a
+        // vacancy whose end date hasn't passed (plan §18 BC-1). A Monday to a Monday four weeks on.
+        LocalDate start = LocalDate.now(IST).plusDays(7).with(TemporalAdjusters.next(DayOfWeek.MONDAY));
+        LocalDate end = start.plusDays(28);
+        LocalDate shortenedTo = start.plusDays(8);      // a Tuesday
+        LocalDate removed = shortenedTo.plusDays(2);    // a Thursday
+        Assignment a = assign(VacancyType.SALARY, new BigDecimal("30000.00"), start, end);
         fx.elLeaveDay(a, removed);
         jdbc.update("INSERT INTO worker_el_balance (id, worker_id, company_id, el_days_accrued, el_days_used) "
                 + "VALUES (?, ?, ?, 5, 1)", UUID.randomUUID(), a.workerId(), a.companyId());
-        VacancyCancellationService service = serviceAt(NOV_10, EIGHT_PM);
-        VacancyCancellationQuoteView quote = service.preview(a.vacancyId(), CancellationAction.SHORTEN, NOV_10);
-        confirm(service, a.vacancyId(), CancellationAction.SHORTEN, NOV_10, quote.fingerprint(), UUID.randomUUID());
+        VacancyCancellationService service = serviceAt(shortenedTo, EIGHT_PM);
+        VacancyCancellationQuoteView quote = service.preview(a.vacancyId(), CancellationAction.SHORTEN, shortenedTo);
+        confirm(service, a.vacancyId(), CancellationAction.SHORTEN, shortenedTo, quote.fingerprint(), UUID.randomUUID());
         await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(100)).until(() ->
                 !elApplied(a, removed));
         assertThat(elReturnedForRemovedDay(a, removed)).isTrue();
         assertThat(elDaysUsed(a)).isEqualByComparingTo("0");
 
-        fx.extendVacancy(a.vacancyId(), NOV_30);
+        fx.extendVacancy(a.vacancyId(), end);
 
         await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(100)).until(() ->
                 elApplied(a, removed));
@@ -494,7 +531,7 @@ class VacancyCancellationIntegrationTest {
         when(admin.id()).thenReturn(Optional.of(fx.adminId()));
         when(admin.email()).thenReturn(Optional.of("cancel-test@example.com"));
         return new VacancyCancellationService(vacancies, vacancyApplications, statusHistory, refillSignals,
-                compensation, settings, payTerms, leaveOnDay, workerLookup, context, admin,
+                compensation, settings, payTerms, leaveOnDay, workerLookup, workingDays, context, admin,
                 Clock.fixed(date.atTime(time).atZone(IST).toInstant(), IST));
     }
 

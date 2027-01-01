@@ -15,6 +15,21 @@ endings feed.
   **Admin - Vacancy Cancellation** (cancel or shorten, §5.4).
 - **Content type:** `application/json` for every request and response in this module (no file uploads here).
 
+> **Vacancy hardening (2 Jan 2027, V102): the lists, a new status, and new refusals.** Plan
+> `docs/payroll-redesign-plan.md` §18 BC.
+> - **`COMPLETED` is now `EXPIRED`** and is written: a nightly step expires a published vacancy once its end date
+>   has passed, its last shift's check-out has closed and payroll has settled every booking, and ends its workers'
+>   bookings (`VACANCY_ENDED`) (§3.1).
+>   An `EXPIRED` vacancy can't be edited, like a cancelled one.
+> - **`GET /` lists only current vacancies by default.** New `scope`: `CURRENT` (DRAFT and PUBLISHED, the
+>   default when neither `scope` nor `status` is sent), `HISTORY` (EXPIRED and CANCELLED) or `ALL` (§5.1 `GET /`).
+>   A screen that relied on seeing every status with no filter must now send `scope=ALL`.
+> - **`PUT /{id}`** refuses extending a vacancy whose end date has passed (item 6).
+> - **Direct assign** refuses a worker who already has an active booking sharing a day with this vacancy, and
+>   counts company festivals as days off in the "working day left" check (§5.2).
+> - **Festivals are days off** in the trial-fit check (Publish, step 4; `PUT /{id}`, item 3) and in the
+>   cancellation's first removed day (§5.4). The trial message now says "(week-off and festival days not counted)".
+
 > **Payroll redesign step 1e (21 Dec 2026): breaking changes.** A vacancy's pay now comes from its type's
 > **Pay Structure** (`docs/payroll-api.md` §6.10 and §6.12). Removed from requests and responses:
 > `overtimeRateMultiplier`, `overtimeMinimumHours`, `overtimeBase`, `bonusPercent`, `elAmount`,
@@ -178,14 +193,22 @@ guarded; its role grants went with it (they cascade on delete). The new read-onl
 
 ```
 DRAFT -> PUBLISHED -> CANCELLED
-                   -> COMPLETED
+                   -> EXPIRED
 ```
 
 **`DRAFT -> PUBLISHED`** is §5.1 `POST /{id}/publish`. **`PUBLISHED -> CANCELLED`** (since step 2h) is §5.4's
 confirm with `action` `CANCEL`: a cancelled vacancy takes no new workers, can't be edited and is never reopened
-(create a new one). `COMPLETED` is still never written: a vacancy that reaches its end date stays `PUBLISHED`; the
-payroll sweep credits and settles its workers' pay, and their bookings keep `assignmentEndedAt` empty
-(`VACANCY_ENDED` isn't written yet). A `DRAFT` vacancy that is abandoned is hard-deleted outright (§5.1
+(create a new one). **`PUBLISHED -> EXPIRED`** (since 2 Jan 2027) is written by the nightly job, never by an
+endpoint: once the end date has passed **and** the check-out of the last shift has closed (the shift end on the end
+date plus the forgotten-check-out window; a night shift that ends after midnight waits one more night), the vacancy
+becomes `EXPIRED` with a status-history row whose `changedBy` is empty (the system), and every booking still active
+ends with `assignmentEndedReason` `VACANCY_ENDED` (`headcountFilled` goes down; no refill signal is raised). It also
+waits until the payroll walk has settled every booking (every day credited, the last absences and a day-1 no-show
+recorded): a day still waiting for attendance or an approval keeps the vacancy `PUBLISHED` until the walk settles it.
+The walk has by then already released their pay up to the end date. An `EXPIRED` vacancy can't be edited and is
+never reopened (create a new one), and its end date can't be extended. A `CANCELLED` vacancy that kept a started day
+(§5.4) has its remaining bookings ended the same way once that day is over, with `VACANCY_CANCELLED`; it stays
+`CANCELLED`. A `DRAFT` vacancy that is abandoned is hard-deleted outright (§5.1
 `DELETE /{id}`); a published one is cancelled, never deleted.
 
 ### 3.2 Field-locking tiers — the single most important concept for building the edit screen
@@ -336,7 +359,7 @@ Returned by **five** different endpoints in §5.1 (list, get, create, update, pu
   "companyAddressId": "uuid",
   "designation": { "id": "uuid", "name": "Security Guard" },
   "vacancyType": "DAILY",            // SALARY | DAILY | HOURLY | PIECE_RATE
-  "status": "DRAFT",                 // DRAFT | PUBLISHED | CANCELLED | COMPLETED
+  "status": "DRAFT",                 // DRAFT | PUBLISHED | CANCELLED | EXPIRED
   "headcountRequired": 5, "headcountFilled": 0,
   "payRate": 650.00,
   "startDate": "2026-12-01", "endDate": "2027-05-31",
@@ -500,6 +523,7 @@ Query params (all optional and independent):
 | `companyId` | `UUID` | Single-valued — exactly one company, not a set. |
 | `designationId` | `Set<UUID>` | OR within this filter. |
 | `search` | `String` | Case-insensitive **substring match against `vacancyCode` only** — not company/designation name. |
+| `scope` | `VacancyListScope` | `CURRENT` (`DRAFT` and `PUBLISHED`), `HISTORY` (`EXPIRED` and `CANCELLED`) or `ALL`. Left out: `CURRENT` when no `status` is sent, otherwise `ALL` (a `status` filter alone searches every vacancy). Both sent: both apply (`status=EXPIRED&scope=CURRENT` finds nothing). Use it for a "Current" and a "History" tab. |
 | `page`, `size`, `sort` | standard Spring `Pageable` | Default sort `createdAt,desc` when omitted. Allowed `sort` values: `vacancyCode`, `status`, `vacancyType`, `payRate`, `startDate`, `endDate`, `createdAt` — anything else is rejected (see errors). |
 
 Every non-empty filter is **ANDed** with the others.
@@ -511,7 +535,7 @@ Every non-empty filter is **ANDed** with the others.
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | An unsupported `sort` property name (the allowlist above is enforced server-side; the message names the allowed fields). |
-| `VALIDATION_ERROR` | 400 | A `status`/`vacancyType` value that isn't a real enum constant, or `companyId`/a `designationId` entry that isn't a valid UUID — these are query *parameters*, so a type mismatch is a `MethodArgumentTypeMismatchException`, not a JSON body error. |
+| `VALIDATION_ERROR` | 400 | A `status`/`vacancyType`/`scope` value that isn't a real enum constant, or `companyId`/a `designationId` entry that isn't a valid UUID — these are query *parameters*, so a type mismatch is a `MethodArgumentTypeMismatchException`, not a JSON body error. |
 
 #### GET `/{id}`
 
@@ -631,7 +655,7 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
    (past both the old start and today) leaves fewer days for a trial that can no longer shrink. So Publish's
    trial-fit rule (Publish, step 4) runs again on the new dates, counting an `endDate` extended in the same
    request. A trial no worker could pass is refused with `422` and nothing changes, e.g. *"The trial (2 days)
-   doesn't fit this vacancy: from 2027-01-07 to 2027-01-08 it has 2 working days (week-off days not counted), and
+   doesn't fit this vacancy: from 2027-01-07 to 2027-01-08 it has 2 working days (week-off and festival days not counted), and
    a worker passes a trial only by working longer than it. Choose an earlier start date or extend the end date (the
    trial can't change once published)."* A start moved earlier, or to a day that is still not after today, is
    never checked: it takes away no day a worker could still work.
@@ -649,13 +673,19 @@ maintained, §3.4); `startDate` is `@NotNull` here (it already was on Create too
 5. **Does not** re-validate that a changed `designationId`/`companyAddressId` pair (only possible while
    `DRAFT`) still belong together — relies on a composite database foreign key to make a mismatched pair
    structurally impossible. A violation here is not a clean `400` (see errors below).
+6. **An ended vacancy can't be extended** (since 2 Jan 2027). Once `endDate` is before today, moving it later is
+   refused with `422` and nothing changes: *"This vacancy ended on 2026-12-30, so its end date can't be extended
+   any more. Create a new vacancy for the new dates."* An `EXPIRED` or `CANCELLED` vacancy can't be edited at all:
+   *"This vacancy is expired (EXPIRED), so it can't be edited. Create a new vacancy instead."* An end date still
+   today or later can be extended as before (item 4). Before item 4 checks the workers' other bookings, it takes
+   each worker's booking lock (§5.2, item 4), so a direct assign of the same worker can't slip in between.
 
 | Code | HTTP | Why |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Bean Validation failures, as Create; while `DRAFT`, the trial in the wrong unit (Create, item 4). |
 | `MALFORMED_REQUEST` | 400 | An unknown enum literal in the body, or a plain `boolean` or `int` field left out of it, as Create. |
 | `RESOURCE_NOT_FOUND` | 404 | Unknown vacancy id. |
-| `BUSINESS_RULE_VIOLATION` | 422 | An actual change to any Tier 1/Tier 2 field (§3.2), `payValues` and the trial included; `payRate` decreased, `headcountRequired` decreased (or set below `headcountFilled`, in any status), or `endDate` moved earlier, once published; once published, a `startDate` moved later that leaves the trial no room (item 3); while `DRAFT`: trial-period cap exceeded (see Create), a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`). |
+| `BUSINESS_RULE_VIOLATION` | 422 | An actual change to any Tier 1/Tier 2 field (§3.2), `payValues` and the trial included; `payRate` decreased, `headcountRequired` decreased (or set below `headcountFilled`, in any status), or `endDate` moved earlier, once published; once published, a `startDate` moved later that leaves the trial no room (item 3); `endDate` moved later after it has passed, or any edit of an `EXPIRED` or `CANCELLED` vacancy (item 6); while `DRAFT`: trial-period cap exceeded (see Create), a pay pick refused by payroll, or `overtimeAllowed: true` without an active Overtime Pay (with `fieldErrors`). |
 | `PAYROLL_RATE_NOT_CONFIGURED` | 500 | Same trial-cap rate-missing condition as Create (while `DRAFT` only — on Update a published vacancy's trial is never re-checked against its cap; the fit re-check on a later start reads no setting). |
 | `CONFLICT` | 409 | **Plausible but not runtime-verified in this review:** changing `designationId`/`companyAddressId` to a mismatched pair while `DRAFT` would violate the composite database foreign key; `GlobalExceptionHandler` maps any such `DataIntegrityViolationException` to `409`, but this exact path wasn't exercised against a live database for this document (see §8, Open Question 4). |
 
@@ -707,7 +737,7 @@ populates `warnings`. **Status: 200 OK.**
    `trialPeriodHours`, counting working days × the shift's paid time per day (the quote's `payableHours`: the
    shift minus an unpaid lunch), compared in whole minutes (so a 7 h 40 min shift is exact). A trial no worker
    could pass is refused with `422`, e.g. *"The trial (2 days) doesn't fit this vacancy: from 2026-12-05 to
-   2026-12-07 it has 2 working days (week-off days not counted), and a worker passes a trial only by working
+   2026-12-07 it has 2 working days (week-off and festival days not counted), and a worker passes a trial only by working
    longer than it. Shorten the trial or extend the vacancy."* or *"The trial (4 hours) doesn't fit this vacancy:
    on 2026-12-01 it has 3 h of paid work (1 working day x 3 h), and a worker passes a trial only by working longer
    than it. Shorten the trial or extend the vacancy."* (paid time reads like `7 h 40 min`). When a worker joining
@@ -858,11 +888,20 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
    (`headcountFilled < headcountRequired`); the worker must exist and currently be `ACTIVE`; the worker
    must not already be actively assigned to this same vacancy (§3.3); and (since the 23 Dec follow-up) a
    worker assigned now must have a working day left. Their day 1 would be the first shift still open now (§3.7),
-   and the first working day from it (week-off days skipped) must not be after `endDate`. Otherwise `422` and
+   and the first working day from it (week-off days and, since 2 Jan 2027, company festivals skipped) must not be
+   after `endDate`. Otherwise `422` and
    nothing changes: *"This vacancy has no working day left: a worker assigned now could first work on
    2026-11-28, after its end date (2026-11-27). Extend the vacancy's end date first."* (assigned at 18:00 on
    27 Nov, the last day of a 09:00–17:00 vacancy), or, when every day of the week is a week-off, *"This vacancy
-   has no working day: every day of the week is a week-off."*
+   has no working day: every day of the week is a week-off."*, or, when every working day left is a festival,
+   *"This vacancy has no working day left: every working day from 2026-11-30 to its end date (2026-12-01) is a
+   festival. Extend the vacancy's end date first."*
+   **One booking per worker per day** (since 2 Jan 2027): the worker must have no other active booking that shares
+   a day with this vacancy. The other booking runs from its day 1 (§3.7) to its vacancy's `endDate`; this one from
+   the first working day left to `endDate`. Only dates are compared, not shift times. Otherwise `422` and nothing
+   changes: *"This worker is already booked on vacancy VAC0000001 from 2026-11-25 to 2026-12-05, which shares days
+   with this vacancy (from 2026-12-01 to 2026-12-31). A worker can have only one booking on any day: end the other
+   booking first, or choose another worker."*
 2. On success: increments `headcountFilled`, and — **only the first time** this vacancy ever gets an
    accepted application — stamps `firstApplicantAt` (unlocks Tier 2 field locks, §3.2/§3.4).
 3. Also **unconditionally closes** any currently-`OPEN` auto-refill signal for this vacancy (§5.3) — a
@@ -870,12 +909,14 @@ Places a worker into this vacancy **immediately** — arrives already-decided (`
    open slot. A no-op if no signal is currently `OPEN`.
 4. Runs under one pessimistic lock on the **parent vacancy row**, held for the whole transaction — this,
    not the headcount check alone, is what prevents a vacancy from ever being overfilled by two concurrent
-   assigns racing each other.
+   assigns racing each other. It also takes the **worker's booking lock** (a database advisory lock per worker), so
+   two admins booking the same worker onto two different vacancies at the same moment take turns: the second sees
+   the first booking and is refused.
 
 | Code | HTTP | Why |
 |---|---|---|
 | `RESOURCE_NOT_FOUND` | 404 | Unknown `vacancyId`. |
-| `BUSINESS_RULE_VIOLATION` | 422 | Vacancy isn't currently `PUBLISHED`; no open slot (`headcountFilled` already equals `headcountRequired`); the worker is already actively assigned to this same vacancy; no working day left before `endDate`, or every day of the week is a week-off (item 1). |
+| `BUSINESS_RULE_VIOLATION` | 422 | Vacancy isn't currently `PUBLISHED`; no open slot (`headcountFilled` already equals `headcountRequired`); the worker is already actively assigned to this same vacancy; the worker has another active booking that shares a day with this vacancy; no working day left before `endDate` (week-offs and festivals skipped), or every day of the week is a week-off (item 1). |
 | `VALIDATION_ERROR` | 400 | `workerId` doesn't exist, is soft-deleted, or isn't currently `ACTIVE` ("Unknown or inactive worker."), or is missing/null from the body (Bean Validation). |
 | `MALFORMED_REQUEST` | 400 | Body missing or unparseable JSON. |
 
@@ -1006,14 +1047,15 @@ company owes its booked workers (read it in `docs/payroll-api.md` §6.17). **Per
 - **`CANCEL`** keeps every started day and ends the vacancy after the last one: `endDate` moves to `lastKeptDay` and
   the vacancy becomes `CANCELLED` at once (no new workers, no edits, never reopened); its workers finish that day and
   the payroll sweep credits and settles their pay after it, as for any vacancy that reached its end date. Their
-  bookings keep `assignmentEndedAt` empty (`VACANCY_ENDED` isn't written yet): a booking on a `CANCELLED` vacancy
-  whose `endDate` has passed is finished. A cancel **before the first day** keeps no day: every booking ends at once
+  bookings stay active until that day's check-out has closed; then the nightly job ends them with
+  `assignmentEndedReason` `VACANCY_CANCELLED` (since 2 Jan 2027, §3.1). A cancel **before the first day** keeps no day: every booking ends at once
   (`assignmentEndedReason` `VACANCY_CANCELLED`) and `endDate` stays as it was. Nothing left to cancel (every day
   started) → 422.
 - **`SHORTEN`** moves `endDate` earlier to `newEndDate` (≥ the last started day, ≥ `startDate`, < the current end
-  date). The vacancy stays `PUBLISHED`; it can be extended again later (free, `PUT /{id}`) or shortened again
-  (charged again).
-- **The charge:** only the **first removed working day** (week-offs skipped) is charged, for each worker booked that
+  date). The vacancy stays `PUBLISHED`; it can be extended again later (free, `PUT /{id}`) while its new end date
+  hasn't passed, or shortened again (charged again). Once the new end date has passed it can't be extended any
+  more, and the nightly job expires it (§3.1).
+- **The charge:** only the **first removed working day** (week-offs and, since 2 Jan 2027, company festivals skipped) is charged, for each worker booked that
   day, except those on approved leave that day (and those whose booking already ended): one-day wage × the
   Cancellation window's % for the hours left before that day's shift (more than 24 h 0%, within 24 h 25%, within
   12 h 50%, within 3 h 100% by default), to the paisa. The confirm works it out again: **409** when it differs from
@@ -1053,7 +1095,7 @@ Body:
 |---|---|
 | `lastKeptDay` | the vacancy's last day after the change; left out for a cancel before the first day |
 | `newStatus` | `CANCELLED` for a cancel, `PUBLISHED` for a shorten |
-| `firstRemovedDay`, `shiftStartsAt`, `hoursBefore` | the day charged and how far away its shift is (whole minutes, 2dp, rounded down); left out when only week-offs are removed |
+| `firstRemovedDay`, `shiftStartsAt`, `hoursBefore` | the day charged and how far away its shift is (whole minutes, 2dp, rounded down); left out when only week-offs or festivals are removed |
 | `windowPercent`, `oneDayWage` | the window's % (4dp, as set in Payroll Settings) and one worker's one-day wage (Daily = day rate; Hourly = rate × the shift's paid hours; Salary = salary ÷ days in that month; Piece Rate = the setting) |
 | `workersBooked`, `workersOnLeave` | booked that day (leave not counted); on approved leave that day (not charged for) |
 | `shares[]`, `total` | one share per worker charged, by name; empty when there is no charge. `total` is what the company will owe |
@@ -1110,12 +1152,12 @@ Body:
 
 | Enum | Values | Where it's used |
 |---|---|---|
-| `VacancyStatus` | `DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED` | `status`. `DRAFT → PUBLISHED` (§5.1) and, since step 2h, `PUBLISHED → CANCELLED` (§5.4) are implemented; `COMPLETED` is never written (§3.1). |
+| `VacancyStatus` | `DRAFT`, `PUBLISHED`, `CANCELLED`, `EXPIRED` | `status`. `DRAFT → PUBLISHED` (§5.1), since step 2h `PUBLISHED → CANCELLED` (§5.4), and since 2 Jan 2027 `PUBLISHED → EXPIRED` (the nightly job, §3.1). `EXPIRED` replaced the never-written `COMPLETED`. |
 | `VacancyType` | `SALARY`, `DAILY`, `HOURLY`, `PIECE_RATE` | `vacancyType`. Picks the Pay Structure (same names as payroll's `PayStructureType`) and so how the quote and the minimum-wage check work (`docs/payroll-api.md` §6.12). Also gates the gross-pay-cap check (`SALARY`/`DAILY` only), and picks the payout frequency (§4.5) and the trial unit (`SALARY` days, the others hours). Tier 1 locked once published. |
 | `PayoutFrequency` | `DAILY`, `MONTHLY` | `payoutFrequency` on `VacancyResponse` and `VacancyTypeRuleResponse` — never a request field. Set by the server from the type's rule (§4.5: `SALARY` → `MONTHLY`, the others → `DAILY`); fixed from publish on. `WEEKLY` was removed in step 1g (and there is no `FORTNIGHTLY`). |
 | `VacancyApplicationStatus` | `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` | `status` on `VacancyApplicationResponse`. Only `ACCEPTED` is ever written by any endpoint in this document — see §3.6. |
 | `ApplicationSource` | `WORKER_APPLIED`, `ADMIN_ASSIGNED` | `source`. Only `ADMIN_ASSIGNED` is ever produced by any endpoint here. |
-| `AssignmentEndedReason` | `AUTO_EXIT_ABSENCE`, `DAY1_NO_SHOW`, `COMPANY_REMOVAL`, `VACANCY_ENDED`, `VACANCY_CANCELLED`, `EXTENSION_CONFLICT` | `assignmentEndedReason` / refill signal `triggeredReason`. Of the six, this document's own endpoints write exactly two: `COMPANY_REMOVAL` (§5.2 remove) and `EXTENSION_CONFLICT` (§5.1 `PUT /{id}`, end-date extension). `AUTO_EXIT_ABSENCE`/`DAY1_NO_SHOW` are written by the attendance module (out of scope here). `VACANCY_ENDED`/`VACANCY_CANCELLED` have no writer anywhere yet. |
+| `AssignmentEndedReason` | `AUTO_EXIT_ABSENCE`, `DAY1_NO_SHOW`, `COMPANY_REMOVAL`, `VACANCY_ENDED`, `VACANCY_CANCELLED`, `EXTENSION_CONFLICT` | `assignmentEndedReason` / refill signal `triggeredReason`. Of the six, this document's own endpoints write exactly two: `COMPANY_REMOVAL` (§5.2 remove) and `EXTENSION_CONFLICT` (§5.1 `PUT /{id}`, end-date extension). `AUTO_EXIT_ABSENCE`/`DAY1_NO_SHOW` are written by the attendance module (out of scope here). `VACANCY_CANCELLED` is written by a cancel before the first day (§5.4) and, for a cancel that kept a started day, by the nightly job once that day is over; `VACANCY_ENDED` is written by the nightly job when the vacancy expires (§3.1). Neither raises a refill signal. |
 | `WorkerRemovalReason` | `PERFORMANCE`, `MISCONDUCT`, `ROLE_ENDED`, `OTHER` | `removalReason` on a `COMPANY_REMOVAL` removal (§5.2) — required unless `companyCaused=true`. |
 | `VacancyRefillSignalStatus` | `OPEN`, `CLOSED` | `status` on a refill signal (§5.3). `GET /refill-signals` only ever returns `OPEN` rows. |
 

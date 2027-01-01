@@ -61,14 +61,14 @@ import java.util.UUID;
  * force on that day, as attendance opens it) is kept: workers already on their way finish it and are paid normal
  * wages. So a cancel keeps every started day and ends the vacancy after the last one (its end date moves there; it is
  * marked CANCELLED at once, so nobody new joins); after that day the payroll sweep credits and settles the workers'
- * pay as for any vacancy that reached its end date (their bookings keep no end reason: {@code VACANCY_ENDED} isn't
- * wired yet). A cancel before the vacancy's first day keeps none: every booking ends now ({@code VACANCY_CANCELLED}).
+ * pay as for any vacancy that reached its end date, and once that day's check-out has closed the nightly expiry ends
+ * their bookings with {@code VACANCY_CANCELLED} (plan §18 BC-5). A cancel before the vacancy's first day keeps none: every booking ends now ({@code VACANCY_CANCELLED}).
  * A shorten moves the end date earlier, never before the last started day. Known limit: check-in takes no vacancy
  * lock, so a check-in in the very second a window opens, while a confirm is committing, can still land on a removed
  * day; that day is past the end date and is not paid.</p>
  *
- * <p><b>The charge.</b> Only the first removed working day (week-offs skipped) is charged, at the window's % for the
- * hours left before its shift start, for each worker still booked that day; a worker on approved leave that day is
+ * <p><b>The charge.</b> Only the first removed working day (week-offs and festivals skipped, plan §18 BC-8) is
+ * charged, at the window's % for the hours left before its shift start, for each worker still booked that day; a worker on approved leave that day is
  * left out. A worker whose booking already ended (an auto-exit, a removal) is not booked, so a no-show is never paid
  * for. The confirm works the charge out again under the vacancy's row lock and refuses (409) when it differs from the
  * preview the admin saw (a window edge passed, a worker joined or left, a setting changed); the same {@code requestId}
@@ -93,6 +93,7 @@ public class VacancyCancellationService {
     private final VacancyPayTermsService payTerms;
     private final LeaveOnDayLookup leaveOnDay;
     private final WorkerLookupService workerLookup;
+    private final VacancyWorkingDays workingDays;
     private final ApplicationEventPublisher events;
     private final CurrentAdmin currentAdmin;
     private final Clock clock;
@@ -102,8 +103,8 @@ public class VacancyCancellationService {
                                       VacancyRefillSignalService refillSignals,
                                       CancellationCompensationService compensation, PayrollSettingLookup settings,
                                       VacancyPayTermsService payTerms, LeaveOnDayLookup leaveOnDay,
-                                      WorkerLookupService workerLookup, ApplicationEventPublisher events,
-                                      CurrentAdmin currentAdmin, Clock clock) {
+                                      WorkerLookupService workerLookup, VacancyWorkingDays workingDays,
+                                      ApplicationEventPublisher events, CurrentAdmin currentAdmin, Clock clock) {
         this.vacancies = vacancies;
         this.applications = applications;
         this.statusHistory = statusHistory;
@@ -113,6 +114,7 @@ public class VacancyCancellationService {
         this.payTerms = payTerms;
         this.leaveOnDay = leaveOnDay;
         this.workerLookup = workerLookup;
+        this.workingDays = workingDays;
         this.events = events;
         this.currentAdmin = currentAdmin;
         this.clock = clock;
@@ -189,7 +191,7 @@ public class VacancyCancellationService {
         List<VacancyApplication> active = applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancy.getId(), VacancyApplicationStatus.ACCEPTED);
         for (VacancyApplication application : active) {
-            application.recordAttendanceDrivenEnd(now, AssignmentEndedReason.VACANCY_CANCELLED);
+            application.recordVacancyEnd(now, AssignmentEndedReason.VACANCY_CANCELLED);
             vacancy.decrementHeadcountFilled();
         }
         applications.saveAll(active);
@@ -246,7 +248,8 @@ public class VacancyCancellationService {
             lastKeptDay = newEndDate;
         }
 
-        LocalDate firstRemoved = firstWorkingDay(vacancy, lastKeptDay == null ? start : lastKeptDay.plusDays(1), end);
+        LocalDate firstRemoved = workingDays.firstWorkingDay(vacancy, lastKeptDay == null ? start : lastKeptDay.plusDays(1),
+                end);
         Instant shiftStartsAt = firstRemoved == null ? null
                 : firstRemoved.atTime(vacancy.getShiftStartTime()).atZone(zone).toInstant();
         List<VacancyApplication> active = applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(
@@ -307,20 +310,6 @@ public class VacancyCancellationService {
         return reason.length() <= HISTORY_REASON_MAX ? reason : reason.substring(0, HISTORY_REASON_MAX - 1) + "…";
     }
 
-    /** The first day from {@code from} to {@code to} that isn't one of the vacancy's week-offs; {@code null} if none. */
-    private static LocalDate firstWorkingDay(Vacancy vacancy, LocalDate from, LocalDate to) {
-        Set<DayOfWeek> weekOffs = new HashSet<>();
-        for (String day : vacancy.getWeekOffDays()) {
-            weekOffs.add(DayOfWeek.valueOf(day));
-        }
-        for (LocalDate day = from; !day.isAfter(to); day = day.plusDays(1)) {
-            if (!weekOffs.contains(day.getDayOfWeek())) {
-                return day;
-            }
-        }
-        return null;
-    }
-
     /** What the admin saw: every fact the charge depends on, so a confirm on different facts is refused. */
     private static String fingerprint(CancellationAction action, LocalDate end, LocalDate lastKeptDay,
                                       CancellationQuoteRequest facts, CancellationQuote quote, Set<UUID> onLeave) {
@@ -374,7 +363,7 @@ public class VacancyCancellationService {
             notes.add("The vacancy hasn't started, so every booking ends now.");
         }
         if (facts.firstRemovedDay() == null) {
-            notes.add("Only week-offs are removed, so there is no charge.");
+            notes.add("Only week-offs and festivals are removed, so there is no charge.");
             return notes;
         }
         notes.add("The day charged is " + facts.firstRemovedDay() + ", the first removed working day; its shift "

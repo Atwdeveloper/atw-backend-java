@@ -190,7 +190,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         UUID noPerms = createStaffWithPermissions();
 
         actingAs(noPerms, () -> assertThatThrownBy(
-                () -> controller.list(null, null, null, null, null, PageRequest.of(0, 20)))
+                () -> controller.list(null, null, null, null, null, null, PageRequest.of(0, 20)))
                 .isInstanceOf(AccessDeniedException.class));
     }
 
@@ -279,7 +279,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         UUID withPerm = createStaffWithPermissions("vacancy.view");
 
         assertThatCode(() -> actingAs(withPerm,
-                () -> controller.list(null, null, null, null, null, PageRequest.of(0, 20))))
+                () -> controller.list(null, null, null, null, null, null, PageRequest.of(0, 20))))
                 .doesNotThrowAnyException();
     }
 
@@ -299,7 +299,7 @@ class AdminVacancyAuthorizationIntegrationTest {
         UUID superAdmin = createSuperAdminActor();
 
         assertThatCode(() -> actingAs(superAdmin,
-                () -> controller.list(null, null, null, null, null, PageRequest.of(0, 20))))
+                () -> controller.list(null, null, null, null, null, null, PageRequest.of(0, 20))))
                 .doesNotThrowAnyException();
     }
 }

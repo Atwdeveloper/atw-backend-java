@@ -61,8 +61,8 @@ public interface VacancyAssignmentLookupService {
      * payroll is not settled yet ({@code payroll_settled_at} is null), ordered by id. That is every active assignment,
      * plus every finished one (ended, or its vacancy's end date has passed) that may still have days to credit or an
      * unpaid-trial credit to release or forfeit. Once the sweep has finished with an assignment it calls
-     * {@link VacancyAssignmentEndingService#markPayrollSettled}, which drops it from this list; extending the
-     * vacancy's end date puts a not-ended assignment back. Served by the V75 partial index
+     * {@link VacancyAssignmentEndingService#markPayrollSettled}, which drops it from this list for good (a vacancy
+     * whose end date has passed can't be extended, plan §18 BC-1). Served by the V75 partial index
      * {@code idx_vacancy_application_to_sweep}, so it stays fast however many settled assignments pile up.
      * Unbounded/unpaginated like {@link #findActiveAssignmentIds}: a background job's list, not a screen.
      */

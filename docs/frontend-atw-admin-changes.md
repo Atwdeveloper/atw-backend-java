@@ -450,6 +450,22 @@ company portal), see the Cancellation Compensation first, confirm it with who as
 No new permission code: `vacancy.cancel` (V47) is used for the first time, granted to no role; the reads use
 `payroll.view_reports`; Void is Super Admin only.
 
+### 1.14 Vacancy hardening: current and history lists, EXPIRED, one booking per day (V102)
+
+Built and tested 2 Jan 2027 (plan §18 BC). `docs/frontend-api-changes.md` §1.19 lists what is new;
+`docs/vacancy-api.md` is the contract. **One change can affect a current screen: the vacancy list now shows only
+current vacancies (`DRAFT`, `PUBLISHED`) when no status filter is chosen.**
+
+| Screen | What changes |
+|---|---|
+| Vacancy list | Two tabs: **Current** (no `scope`) and **History** (`scope=HISTORY`: expired and cancelled). A status filter alone still searches every vacancy |
+| Vacancy status badge and filter | `COMPLETED` is now `EXPIRED` ("Expired", neutral badge) |
+| Vacancy detail and edit | An `EXPIRED` vacancy is read-only (hide Edit, Cancel, Shorten). A vacancy whose end date has passed can't get a later end date: disable that field |
+| Assign worker dialog | Show the new 422 as it comes: the worker is already booked on another vacancy on shared days (the message names it), or every working day left is a festival |
+| Booking end reason labels | `VACANCY_ENDED` ("Vacancy ended") and `VACANCY_CANCELLED` ("Vacancy cancelled") now appear in live data |
+
+No new endpoint and no new permission.
+
 ---
 
 ## 2. Checklist

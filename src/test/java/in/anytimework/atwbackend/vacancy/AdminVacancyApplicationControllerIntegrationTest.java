@@ -514,7 +514,7 @@ class AdminVacancyApplicationControllerIntegrationTest {
     }
 
     @Test
-    void payrollSettled_onlyAFinishedAssignmentIsSettled_andMovingTheEndDateLaterReopensIt() {
+    void payrollSettled_onlyAFinishedAssignmentIsSettled_andItsEndedVacancyCanNoLongerBeExtended() {
         PublishedVacancyFixture fixture = createAndPublishVacancy(5);
         UUID vacancyId = fixture.vacancy().id();
         WorkerResponse worker = createActiveWorker(fixture.designationId());
@@ -546,17 +546,14 @@ class AdminVacancyApplicationControllerIntegrationTest {
         assignmentEnding.markPayrollSettled(applicationId, today.minusDays(10)); // a repeat call changes nothing
         assertThat(payrollSettledAt(applicationId)).isEqualTo(settledAt);
 
-        // Moving the end date later (here to another past date) reopens it, in one UPDATE that bumps the row version.
+        // Plan §18 BC-1: the end date has passed, so the vacancy can't be extended: the assignment stays settled.
         long versionBefore = rowVersion(applicationId);
-        vacancyService.update(vacancyId, sameTermsWithEndDate(vacancyController.get(vacancyId).data(), today.minusDays(3)));
-
-        assertThat(payrollSettledAt(applicationId)).isNull();
-        assertThat(rowVersion(applicationId)).isEqualTo(versionBefore + 1);
-        assertThat(assignmentLookup.findAssignmentIdsToSweep()).contains(applicationId);
-
-        // The sweep settles it again once the added days are credited (this also leaves no unsettled row behind).
-        assignmentEnding.markPayrollSettled(applicationId, today.minusDays(3));
-        assertThat(payrollSettledAt(applicationId)).isNotNull();
+        assertThatThrownBy(() -> vacancyService.update(vacancyId,
+                sameTermsWithEndDate(vacancyController.get(vacancyId).data(), today.minusDays(3))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("can't be extended any more");
+        assertThat(payrollSettledAt(applicationId)).isEqualTo(settledAt);
+        assertThat(rowVersion(applicationId)).isEqualTo(versionBefore);
         assertThat(assignmentLookup.findAssignmentIdsToSweep()).doesNotContain(applicationId);
     }
 }
