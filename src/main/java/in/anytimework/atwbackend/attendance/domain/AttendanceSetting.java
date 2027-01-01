@@ -17,12 +17,13 @@ import java.util.UUID;
  * versioned history like {@code payroll.settings.domain.PayrollSetting} (see this class's own
  * Javadoc below for the judgment call and why).
  *
- * <p><strong>Judgment call - why this is a LIGHTER effective-dated shape than PayrollRate/PayrollSetting,
- * not a full copy of it.</strong> The governing spec requires exactly one thing: a change a company makes
+ * <p><strong>Judgment call - why this is a LIGHTER effective-dated shape than the payroll settings (the old
+ * PayrollRate, dropped by V70, and today's Payroll Settings),
+ * not a full copy of them.</strong> The governing spec requires exactly one thing: a change a company makes
  * to its own grace/approval-mode setting must take effect "from the next day only" - today's (and every
  * already-elapsed day's) attendance computations must keep using whatever was in force when that day
  * happened, even after the company saves a change. That alone requires SOME notion of "effective as of
- * date X", which a single mutable row with no history could not express. But PayrollRate/PayrollSetting's
+ * date X", which a single mutable row with no history could not express. But the payroll settings'
  * fuller shape exists to support a DIFFERENT, ADDITIONAL need this table never has: an admin picking an
  * ARBITRARY historical/future {@code effectiveFrom} date, and a separate {@code ACTIVE}/{@code INACTIVE}
  * toggle so a past correction can be deactivated without deleting it. Here, {@code effectiveFrom} is NEVER

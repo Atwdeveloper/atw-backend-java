@@ -4,7 +4,8 @@ import java.math.BigDecimal;
 
 /**
  * The dated legal limits the Pay Structure rules compare with (design D2, D3), as of the date the check is about.
- * The settings reader fills them from {@code payroll_rate}; the rules never read settings themselves (spec §0.2: no
+ * {@link PayStructureSettingsReader#legalLimits} fills them from the Payroll Settings ({@code payroll_setting}); the
+ * rules never read settings themselves (spec §0.2: no
  * typed-in law numbers in code).
  *
  * <p>Each value may be {@code null}, meaning "no value on that date". The rules never throw for that: Activate shows

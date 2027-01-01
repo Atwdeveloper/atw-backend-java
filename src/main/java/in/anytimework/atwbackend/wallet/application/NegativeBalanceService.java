@@ -139,7 +139,7 @@ public class NegativeBalanceService {
     }
 
     private BigDecimal available(UUID workerId) {
-        return earnings.totals(workerId).released().subtract(outgoing(workerId));
+        return WalletBalance.available(earnings.totals(workerId).released(), outgoing(workerId));
     }
 
     /** Each listed worker's balance in batches; then, in the lock order, every row whose balance moved is refreshed. */
@@ -153,8 +153,8 @@ public class NegativeBalanceService {
         Map<UUID, BigDecimal> outgoing = outgoing(ids);
         listed.stream()
                 .filter(row -> {
-                    BigDecimal available = released.getOrDefault(row.getWorkerId(), ZERO)
-                            .subtract(outgoing.getOrDefault(row.getWorkerId(), ZERO));
+                    BigDecimal available = WalletBalance.available(released.getOrDefault(row.getWorkerId(), ZERO),
+                            outgoing.getOrDefault(row.getWorkerId(), ZERO));
                     return available.compareTo(row.getLastBalance()) != 0;
                 })
                 .map(NegativeBalanceRepository.ListedWorker::getWorkerId)

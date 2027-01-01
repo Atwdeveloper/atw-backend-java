@@ -45,13 +45,6 @@ public record WorkerMonthFigures(UUID workerId, UUID companyId, YearMonth payrol
         deductions = List.copyOf(deductions);
     }
 
-    /** The same figures with another status (a frozen month read back is FINAL). */
-    public WorkerMonthFigures withStatus(MonthFiguresStatus newStatus) {
-        return new WorkerMonthFigures(workerId, companyId, payrollMonth, newStatus, netRounding, earnings, statutory,
-                deductions, gross, workerStatutory, companyStatutory, toFunds, deductionTotal, netBeforeRounding,
-                roundOff, net, exactNet, roundingAmount);
-    }
-
     /**
      * One earnings row.
      *

@@ -13,7 +13,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -55,13 +54,6 @@ public class FestivalLookupImpl implements FestivalLookup {
             }
         }
         return Collections.unmodifiableMap(byDate);
-    }
-
-    @Override
-    public Optional<FestivalDay> festival(UUID festivalId) {
-        return festivals.findById(Objects.requireNonNull(festivalId, "festivalId"))
-                .filter(PayrollFestival::isActive)
-                .map(FestivalLookupImpl::toDay);
     }
 
     static FestivalDay toDay(PayrollFestival festival) {

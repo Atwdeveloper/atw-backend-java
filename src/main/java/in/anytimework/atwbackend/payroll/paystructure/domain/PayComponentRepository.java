@@ -5,7 +5,6 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -15,9 +14,6 @@ public interface PayComponentRepository extends JpaRepository<PayComponent, UUID
 
     /** Every identity of one structure (a few dozen rows at most). */
     List<PayComponent> findByPayStructureId(UUID payStructureId);
-
-    /** Identities by id, in one query. */
-    List<PayComponent> findByIdIn(Collection<UUID> ids);
 
     /**
      * Deletes the structure's identities that no version row uses any more (design §5 "Orphan identities"), e.g. the

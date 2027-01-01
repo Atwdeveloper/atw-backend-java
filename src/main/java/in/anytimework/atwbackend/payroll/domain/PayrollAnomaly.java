@@ -32,7 +32,8 @@ import java.util.UUID;
  * {@link #periodMonth} (the 1st of the month; null on every other kind). It names the credit whose posting took the
  * month below zero, and it is raised with {@link PayrollAnomalyRepository#raiseMonthNetOnce}: at most one open per
  * worker and month, by a partial unique index. It resolves by itself, with no admin, once the month's net is back at
- * zero or more ({@link #resolveAutomatically}); an admin never resolves it by hand ({@link #resolve} refuses).</p>
+ * zero or more ({@link PayrollAnomalyRepository#resolveOpenMonthNet}); an admin never resolves it by hand
+ * ({@link #resolve} refuses).</p>
  *
  * <p>{@link PayrollAnomalyType#ARREARS_NOT_AUTOMATIC} (plan §18 AT-2) names the credit whose late-notice arrears payroll
  * couldn't work out and the late notice, by {@link #statutoryCategoryVersionId} (null on every other kind). A notice
@@ -173,26 +174,5 @@ public class PayrollAnomaly extends BaseEntity {
         this.resolvedByAdminId = resolvedByAdminId;
         this.resolvedAt = resolvedAt;
         this.resolutionNote = resolutionNote;
-    }
-
-    /**
-     * Resolves a {@link PayrollAnomalyType#MONTH_NET_NEGATIVE} by itself, once the month's net is back at zero or more
-     * (plan §18 AS-62): no admin is recorded, and the note says why. The month-net check makes the same change with one
-     * UPDATE ({@link PayrollAnomalyRepository#resolveOpenMonthNet}), so that two postings resolving the same row at
-     * once never fail on its version; this is that transition on a loaded row.
-     *
-     * @throws IllegalStateException for any other kind (an admin resolves those), or if already resolved
-     */
-    public void resolveAutomatically(Instant now, String note) {
-        if (anomalyType != PayrollAnomalyType.MONTH_NET_NEGATIVE) {
-            throw new IllegalStateException("Only a MONTH_NET_NEGATIVE anomaly resolves by itself.");
-        }
-        if (resolved) {
-            throw new IllegalStateException("This anomaly is already resolved.");
-        }
-        this.resolved = true;
-        this.resolvedByAdminId = null;
-        this.resolvedAt = now;
-        this.resolutionNote = fitText(note);
     }
 }

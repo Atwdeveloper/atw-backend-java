@@ -44,11 +44,6 @@ public class PayStructureQueryService {
         return views.summaries(structures.findGlobalInTypeOrder());
     }
 
-    /** One structure's list row. */
-    public PayStructureSummaryView summary(UUID structureId) {
-        return views.summaries(List.of(require(structureId))).get(0);
-    }
-
     /** #2: everything the dialog and Try it need for one vacancy type (design D26). */
     public PayStructureFormRulesView formRules(PayStructureType vacancyType) {
         Objects.requireNonNull(vacancyType, "vacancyType");

@@ -13,10 +13,10 @@ import java.time.LocalDate;
 
 /**
  * An effective-dated, admin-adjustable uniform-program threshold (see {@link UniformSettingType}) -
- * modeled byte-for-byte on {@code payroll.domain.PayrollRate}'s proven shape (see that class's own
- * Javadoc for the full reasoning): immutable once created, a correction is always a NEW row with its own
+ * modeled byte-for-byte on the old {@code payroll.domain.PayrollRate}'s proven shape (that class and its
+ * {@code payroll_rate} table were dropped by V70, when Payroll Settings replaced them): immutable once created, a correction is always a NEW row with its own
  * {@code effectiveFrom}, never an edit. {@code settingValue} is a plain {@code INTEGER} (not
- * {@code PayrollRate}'s generous {@code NUMERIC(14,4)}) - both {@link UniformSettingType} values are
+ * the old {@code PayrollRate}'s generous {@code NUMERIC(14,4)}) - both {@link UniformSettingType} values are
  * whole-number counts (days, units), never a percentage or rupee amount.
  *
  * <p>Deliberately its OWN small table rather than two more {@code PayrollRateType} constants - the

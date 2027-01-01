@@ -15,7 +15,7 @@ import java.util.UUID;
 
 /**
  * "From {@link #effectiveFrom} on, this partner earns under commission rule X." Effective-dated like
- * {@code PayrollRate}: the partner's rule on a date D is the latest ACTIVE row with
+ * the old {@code PayrollRate} (dropped by V70): the partner's rule on a date D is the latest ACTIVE row with
  * {@code effectiveFrom <= D}, so a future change simply starts applying on its date - no scheduled job.
  *
  * <p>Rows are never edited or deleted. A change that has not started yet can be cancelled

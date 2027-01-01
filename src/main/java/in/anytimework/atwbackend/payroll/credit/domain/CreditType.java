@@ -64,14 +64,6 @@ public enum CreditType {
         return engineKind;
     }
 
-    /**
-     * Whether this is a month line, never a day of its own: a {@link #MONTH_END_ADJUSTMENT} or a {@link #ROUNDING}. The
-     * day-level reads leave these out.
-     */
-    public boolean monthLine() {
-        return this == MONTH_END_ADJUSTMENT || this == ROUNDING;
-    }
-
     /** Whether this is an Extra Pay credit (paid on top of the day's own credit). */
     public boolean extraPay() {
         return this == OVERTIME || this == WEEK_OFF_WORK || this == FESTIVAL_WORK;

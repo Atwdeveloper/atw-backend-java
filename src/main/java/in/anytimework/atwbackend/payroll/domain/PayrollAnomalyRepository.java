@@ -91,8 +91,7 @@ public interface PayrollAnomalyRepository extends JpaRepository<PayrollAnomaly, 
     /**
      * Resolves the open MONTH_NET_NEGATIVE of one worker's payroll month by itself (plan §18 AS-62): no admin, the note
      * says why. One UPDATE that also moves the row's version on, so two postings resolving it at once never fail on the
-     * version (the second finds nothing open); the same transition as {@link PayrollAnomaly#resolveAutomatically}. A
-     * row already loaded in this persistence context keeps its old state in memory: don't change it afterwards. 1 when
+     * version (the second finds nothing open). A row already loaded in this persistence context keeps its old state in memory: don't change it afterwards. 1 when
      * one was resolved, 0 when none was open.
      *
      * @param periodMonth the month, as its 1st day
@@ -105,13 +104,6 @@ public interface PayrollAnomalyRepository extends JpaRepository<PayrollAnomaly, 
             nativeQuery = true)
     int resolveOpenMonthNet(@Param("workerId") UUID workerId, @Param("periodMonth") LocalDate periodMonth,
                             @Param("resolvedAt") Instant resolvedAt, @Param("note") String note);
-
-    /** The open MONTH_NET_NEGATIVE of one worker's payroll month ({@code periodMonth} = its 1st day), if any. */
-    @Query("select a from PayrollAnomaly a where a.workerId = :workerId and a.periodMonth = :periodMonth "
-            + "and a.anomalyType = in.anytimework.atwbackend.payroll.domain.PayrollAnomalyType.MONTH_NET_NEGATIVE "
-            + "and a.resolved = false")
-    Optional<PayrollAnomaly> findOpenMonthNet(@Param("workerId") UUID workerId,
-                                              @Param("periodMonth") LocalDate periodMonth);
 
     /**
      * The worker-months the nightly month-net step re-checks (plan §18 AS-62), each once, oldest month first: every

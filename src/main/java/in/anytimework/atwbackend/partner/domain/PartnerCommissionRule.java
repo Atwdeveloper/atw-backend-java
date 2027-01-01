@@ -17,7 +17,8 @@ import java.math.BigDecimal;
  * optionally capped per company per month (spec section 12.3 / 12.7).
  *
  * <p><b>The commercial terms are immutable</b> - there is deliberately no setter for the two percentages
- * or the cap, the same "a change is always a new row" philosophy as {@code payroll.domain.PayrollRate}.
+ * or the cap, the same "a change is always a new row" philosophy as the old {@code payroll.domain.PayrollRate}
+ * (dropped by V70; today's Payroll Settings keep it).
  * Changing terms means creating a new rule and making it the default and/or assigning it to partners from
  * a future date, so this row doubles as its own snapshot: a commission computed with it can always be
  * re-explained later. Only the labels ({@link #updateDetails}) and the lifecycle flags (default, status)
