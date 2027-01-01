@@ -2074,7 +2074,7 @@ Until step 2f is built, Festival Pay is hidden on the vacancy form, and a lock b
 
 Also still to come in Phase 2 (no step number):
 
-- **Cancelling or completing a vacancy.** The CANCELLED and COMPLETED statuses exist, but nothing sets them yet.
+- ~~**Cancelling or completing a vacancy.**~~ Done: cancel and shorten in step 2h; since 2 Jan 2027 the nightly job sets EXPIRED (it replaced COMPLETED) and ends the bookings.
 - **Orderly worker release when a company is suspended.** It should end the assignments and release Pending Salary at exit. Today suspending a company ends none.
 
 Step 2e follow-ups (not scheduled). Backend tests still to write: the QUOTE_REFUSED, OTHER_STRUCTURE and NOT_RUNNING skips; AW-2's "no Overtime Pay" and "out of reach" blocks; a type move; a lock-break save and the 409 through HTTP; and an ENDED period in the pay terms view.

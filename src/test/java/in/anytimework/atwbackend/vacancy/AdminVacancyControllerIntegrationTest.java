@@ -46,6 +46,7 @@ import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyPayValueRequest;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyStatusHistoryResponse;
 import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeRuleResponse;
+import in.anytimework.atwbackend.vacancy.application.VacancyListScope;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.VacancyStatus;
 import in.anytimework.atwbackend.vacancy.domain.VacancyType;
@@ -366,12 +367,43 @@ class AdminVacancyControllerIntegrationTest {
         VacancyResponse draft = controller.create(createRequest).data();
 
         PageResponse<VacancyResponse> draftMatches = controller.list(Set.of(VacancyStatus.DRAFT), null, null, null,
-                draft.vacancyCode(), PageRequest.of(0, 20)).data();
+                draft.vacancyCode(), null, PageRequest.of(0, 20)).data();
         assertThat(draftMatches.content()).extracting(VacancyResponse::id).containsExactly(draft.id());
 
         PageResponse<VacancyResponse> publishedMatches = controller.list(Set.of(VacancyStatus.PUBLISHED), null, null, null,
-                draft.vacancyCode(), PageRequest.of(0, 20)).data();
+                draft.vacancyCode(), null, PageRequest.of(0, 20)).data();
         assertThat(publishedMatches.content()).isEmpty();
+    }
+
+    // ---- list: current and history (plan §18 BC-4) ---------------------------------------------------
+
+    @Test
+    void list_withNoScopeOrStatus_showsOnlyCurrentVacancies_andHistoryShowsTheExpiredAndCancelledOnes() {
+        CompanyFixture company = createActiveCompanyWithAddress();
+        UUID designationId = createDesignation(null);
+        CreateVacancyRequest createRequest = draftRequest(company.companyId(), company.addressId(), designationId,
+                VacancyType.DAILY, new BigDecimal("650.00"), List.of());
+        UUID draft = controller.create(createRequest).data().id();
+        UUID expired = controller.create(createRequest).data().id();
+        UUID cancelled = controller.create(createRequest).data().id();
+        jdbc.update("UPDATE vacancy SET status = 'EXPIRED' WHERE id = ?", expired);
+        jdbc.update("UPDATE vacancy SET status = 'CANCELLED' WHERE id = ?", cancelled);
+
+        assertThat(listIds(company.companyId(), null, null)).as("default: current only").containsExactly(draft);
+        assertThat(listIds(company.companyId(), null, VacancyListScope.CURRENT)).containsExactly(draft);
+        assertThat(listIds(company.companyId(), null, VacancyListScope.HISTORY))
+                .containsExactlyInAnyOrder(expired, cancelled);
+        assertThat(listIds(company.companyId(), null, VacancyListScope.ALL))
+                .containsExactlyInAnyOrder(draft, expired, cancelled);
+        assertThat(listIds(company.companyId(), Set.of(VacancyStatus.EXPIRED), null))
+                .as("a status filter alone searches every vacancy").containsExactly(expired);
+        assertThat(listIds(company.companyId(), Set.of(VacancyStatus.EXPIRED), VacancyListScope.CURRENT))
+                .as("both given: both apply").isEmpty();
+    }
+
+    private List<UUID> listIds(UUID companyId, Set<VacancyStatus> status, VacancyListScope scope) {
+        return controller.list(status, null, companyId, null, null, scope, PageRequest.of(0, 20)).data().content()
+                .stream().map(VacancyResponse::id).toList();
     }
 
     // ---- update while DRAFT: every field freely editable -----------------------------------------

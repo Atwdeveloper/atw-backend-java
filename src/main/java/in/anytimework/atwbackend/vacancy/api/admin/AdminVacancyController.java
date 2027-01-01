@@ -13,6 +13,7 @@ import in.anytimework.atwbackend.vacancy.api.admin.dto.VacancyTypeRuleResponse;
 import in.anytimework.atwbackend.vacancy.application.CreateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.UpdateVacancyCommand;
 import in.anytimework.atwbackend.vacancy.application.VacancyCostPreviewView;
+import in.anytimework.atwbackend.vacancy.application.VacancyListScope;
 import in.anytimework.atwbackend.vacancy.application.VacancySearchCriteria;
 import in.anytimework.atwbackend.vacancy.application.VacancyService;
 import in.anytimework.atwbackend.vacancy.application.VacancyStatusHistoryView;
@@ -199,10 +200,20 @@ public class AdminVacancyController {
             exactly like Designation's own precedent). Default sort is `createdAt,desc`. Allowed `sort` \
             values: `vacancyCode`, `status`, `vacancyType`, `payRate`, `startDate`, `endDate`, `createdAt`.
 
+            **Current and history:** by default the list shows only drafts and published vacancies. A vacancy \
+            leaves it when it is cancelled, or when it expires: the night after its end date, once the last \
+            shift's check-out has closed and payroll has settled every booking. Pass `scope=HISTORY` for the expired and cancelled vacancies, or \
+            `scope=ALL` for every vacancy.
+
             **Filters** - every one is optional and independent; a non-empty multiselect filter matches \
             ANY of its own values (an OR within that filter), and every non-empty filter is ANDed \
             together with the others.""")
-    @Parameter(name = "status", description = "Filter by one or more lifecycle statuses. Omit for every status.")
+    @Parameter(name = "scope", description = """
+            Which vacancies to list: `CURRENT` (drafts and published vacancies), `HISTORY` (expired and cancelled \
+            vacancies) or `ALL`. Combined with `status` as an AND. When omitted: `CURRENT`, unless `status` is given, \
+            which then applies alone (so `?status=CANCELLED` lists every cancelled vacancy).""")
+    @Parameter(name = "status", description = "Filter by one or more lifecycle statuses: DRAFT, PUBLISHED, CANCELLED, "
+            + "EXPIRED. Combined with `scope`.")
     @Parameter(name = "vacancyType", description = "Filter by one or more pay-structure types. Omit for every type.")
     @Parameter(name = "companyId", description = "Filter to exactly one company's postings. Omit for every company.")
     @Parameter(name = "designationId", description = "Filter by one or more designations. Omit for every designation.")
@@ -215,8 +226,10 @@ public class AdminVacancyController {
             @RequestParam(required = false) UUID companyId,
             @RequestParam(required = false) Set<UUID> designationId,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) VacancyListScope scope,
             @SortDefault(sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        VacancySearchCriteria criteria = new VacancySearchCriteria(status, vacancyType, companyId, designationId, search);
+        VacancySearchCriteria criteria = new VacancySearchCriteria(status, vacancyType, companyId, designationId, search,
+                scope);
         return ApiResponse.ok(mapPage(vacancyService.list(criteria, pageable), AdminVacancyController::toResponse));
     }
 
@@ -284,7 +297,9 @@ public class AdminVacancyController {
               otherwise; extending `endDate` in the same request counts).
             - **Directional once `PUBLISHED` (freely bidirectional while `DRAFT`):** `payRate` \
               (increase-only), `headcountRequired` (increase-only, and never below the number of workers \
-              already filled, in every status), `endDate` (extend-only, never moved earlier).
+              already filled, in every status), `endDate` (extend-only, never moved earlier; moving it earlier \
+              is a shorten, `POST /{id}/cancellation`). Once `endDate` has passed it can't be extended any \
+              more (422): create a new vacancy. An `EXPIRED` or `CANCELLED` vacancy can't be edited at all.
 
             While `DRAFT`, `payValues`, `overtimeAllowed` and the trial are checked against the (submitted) \
             vacancy type exactly as on Create, and `payoutFrequency` follows the type's rule; from publish on \

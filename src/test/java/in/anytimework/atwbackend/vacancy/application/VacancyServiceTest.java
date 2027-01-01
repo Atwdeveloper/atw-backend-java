@@ -5,6 +5,7 @@ import in.anytimework.atwbackend.company.application.lookup.CompanySummary;
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationLookupService;
 import in.anytimework.atwbackend.masterdata.application.lookup.DesignationSummary;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.NightShiftWindow;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollSettingLookup;
 import in.anytimework.atwbackend.payroll.application.lookup.VacancyPayFacts;
@@ -62,8 +63,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -110,7 +113,9 @@ class VacancyServiceTest {
     /** The service with its clock at {@code at}: for the tests that depend on the time of day. */
     private VacancyService service(Clock at) {
         return new VacancyService(vacancies, statusHistory, applications, companyLookup, designationLookup,
-                payrollSettingLookup, payTerms, typeRules, adminActorLookup, assignmentLookup, assignmentEndingService,
+                payrollSettingLookup, payTerms, typeRules, adminActorLookup,
+                new WorkerBookings(applications, vacancies, assignmentLookup, at),
+                new VacancyWorkingDays(mock(FestivalLookup.class)), assignmentEndingService,
                 currentAdmin, events, at);
     }
 
@@ -943,7 +948,7 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service().update(UUID.randomUUID(), withStartDate(vacancy, LocalDate.of(2027, 1, 7))))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2027-01-07 to 2027-01-08 it has 2 "
-                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "working days (week-off and festival days not counted), and a worker passes a trial only by working longer "
                         + "than it. Choose an earlier start date or extend the end date (the trial can't change once "
                         + "published).");
         assertThat(vacancy.getStartDate()).isEqualTo(LocalDate.of(2027, 1, 4));
@@ -1437,6 +1442,32 @@ class VacancyServiceTest {
     }
 
     @Test
+    void update_endDateExtension_takesEveryBookedWorkersLock_afterTheVacancyLock_inIdOrder_beforeCheckingTheirBookings() {
+        // Plan §18 BC-7: the same per-worker lock a direct assign takes, so neither can slip in between the other's
+        // check and its write. Taken once per worker, sorted by id (a fixed order, so two extensions can't deadlock).
+        Vacancy vacancy = draftVacancy();
+        publishFixture(vacancy);
+        LocalDate extended = vacancy.getEndDate().plusDays(10);
+        UUID vacancyId = UUID.randomUUID();
+        UUID workerA = UUID.fromString("00000000-0000-0000-0000-00000000000a");
+        UUID workerB = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+        stubNamesHappyPath();
+        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
+                .thenReturn(List.of(activeApplicationOn(vacancyId, workerB), activeApplicationOn(vacancyId, workerA)));
+
+        service().update(vacancyId, withEndDate(vacancy, extended));
+
+        InOrder order = inOrder(vacancies, applications, assignmentLookup);
+        order.verify(vacancies).findByIdForUpdate(vacancyId);
+        order.verify(applications).lockWorkerBookings(WorkerBookings.lockKey(workerA));
+        order.verify(applications).lockWorkerBookings(WorkerBookings.lockKey(workerB));
+        order.verify(assignmentLookup, atLeastOnce()).applicationIdsForWorker(any());
+        verify(applications, times(2)).lockWorkerBookings(anyLong());
+    }
+
+    @Test
     void update_endDateExtension_otherAssignmentAcceptedBeforeItsVacancyStarts_countsFromThatStart_noFalseConflict() {
         // Plan §18 AO-Q4: the other booking's days start on its day 1 - its vacancy's start date, 15 Jan 2027, after the
         // extended window (1 to 10 Jan 2027) - not on the day the worker was accepted for it (26 Nov 2026).
@@ -1482,9 +1513,50 @@ class VacancyServiceTest {
                 otherActiveAssignmentAcceptedAt(UUID.randomUUID(), workerId, Instant.parse("2026-11-25T18:00:00Z"),
                         LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 25))));
 
-        service().update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 12, 10)));
+        // On its end date (20 Nov): an extension after it is refused (plan §18 BC-1).
+        service(Clock.fixed(Instant.parse("2026-11-20T06:00:00Z"), ZoneOffset.UTC))
+                .update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 12, 10)));
 
         verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
+    }
+
+    @Test
+    void update_extendingAVacancyWhoseEndDateHasPassed_isRefused_andChangesNothing() {
+        // Plan §18 BC-1: the vacancy ended on 20 Nov and today is 27 Nov. Extending it would leave 21-26 Nov unbooked
+        // days that the close-out marks absent for every booked worker (and auto-exits them), so it is refused.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), null,
+                null);
+        publishFixture(vacancy);
+        UUID vacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 12, 10))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy ended on 2026-11-20, so its end date can't be extended any more. Create a new "
+                        + "vacancy for the new dates.");
+
+        assertThat(vacancy.getEndDate()).isEqualTo(LocalDate.of(2026, 11, 20));
+        verify(vacancies, never()).save(any());
+        verify(applications, never()).lockWorkerBookings(anyLong());
+        verify(events, never()).publishEvent(any());
+    }
+
+    @Test
+    void update_anExpiredVacancy_isRefused() {
+        // Plan §18 BC-5: an expired vacancy, like a cancelled one, is never edited; the company gets a new one.
+        Vacancy vacancy = withDatesAndTrial(draftVacancy(), LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), null,
+                null);
+        publishFixture(vacancy);
+        vacancy.expire();
+        UUID vacancyId = UUID.randomUUID();
+        stubVacancyId(vacancy, vacancyId);
+        stubForUpdate(vacancy);
+
+        assertThatThrownBy(() -> service().update(vacancyId, withEndDate(vacancy, LocalDate.of(2026, 11, 20))))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy is expired (EXPIRED), so it can't be edited. Create a new vacancy instead.");
+        verify(vacancies, never()).save(any());
     }
 
     @Test
@@ -1501,76 +1573,7 @@ class VacancyServiceTest {
         verify(assignmentEndingService, never()).endAssignment(any(), any(), any());
     }
 
-    // ---- update(): an end date moved later reopens payroll on the running assignments (payroll redesign step 1f).
-    // The payroll sweep stops visiting an assignment once its payroll is settled; the added days must still be paid. --
-
-    @Test
-    void update_endDateMovedLater_clearsPayrollSettledOnTheVacancysRunningAssignments_inOneUpdate() {
-        Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy);
-        UUID vacancyId = UUID.randomUUID();
-        stubVacancyId(vacancy, vacancyId);
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-
-        service().update(vacancyId, withEndDate(vacancy, vacancy.getEndDate().plusDays(10)));
-
-        verify(applications, times(1)).clearPayrollSettledOfRunningAssignments(
-                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
-    }
-
-    @Test
-    void update_endDateMovedLater_clearsPayrollSettledOnlyAfterEndingTheConflictingWorkers() {
-        // A worker ended for EXTENSION_CONFLICT keeps his old end date, so his payroll must stay settled: the clear
-        // runs after his ending (the repository flushes it first) and only touches assignments that haven't ended.
-        Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy);
-        LocalDate originalEnd = vacancy.getEndDate();
-        UUID vacancyId = UUID.randomUUID();
-        UUID workerId = UUID.randomUUID();
-        UUID otherApplicationId = UUID.randomUUID();
-        stubVacancyId(vacancy, vacancyId);
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-        when(applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(any(), eq(VacancyApplicationStatus.ACCEPTED)))
-                .thenReturn(List.of(activeApplicationOn(vacancyId, workerId)));
-        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
-        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
-                otherActiveAssignment(UUID.randomUUID(), workerId, originalEnd.plusDays(3), originalEnd.plusDays(20))));
-
-        service().update(vacancyId, withEndDate(vacancy, originalEnd.plusDays(10)));
-
-        InOrder order = inOrder(assignmentEndingService, applications);
-        order.verify(assignmentEndingService).endAssignment(vacancyId, workerId, AssignmentEndedReason.EXTENSION_CONFLICT);
-        order.verify(applications).clearPayrollSettledOfRunningAssignments(
-                vacancyId, VacancyApplicationStatus.ACCEPTED, clock.instant());
-    }
-
-    @Test
-    void update_endDateUnchanged_neverClearsPayrollSettled() {
-        Vacancy vacancy = draftVacancy();
-        publishFixture(vacancy);
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-
-        service().update(UUID.randomUUID(), updateCommandFrom(vacancy));
-
-        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
-    }
-
-    @Test
-    void update_endDateMovedEarlierWhileDraft_neverClearsPayrollSettled() {
-        // Only a LATER end date adds days to pay; an earlier one (allowed while DRAFT) reopens nothing.
-        Vacancy vacancy = draftVacancy();
-        stubForUpdate(vacancy);
-        stubNamesHappyPath();
-        LocalDate earlier = vacancy.getEndDate().minusDays(5);
-
-        service().update(UUID.randomUUID(), withEndDate(vacancy, earlier));
-
-        assertThat(vacancy.getEndDate()).isEqualTo(earlier);
-        verify(applications, never()).clearPayrollSettledOfRunningAssignments(any(), any(), any());
-    }
+    // ---- update(): unknown vacancy -------------------------------------------------------------------------------
 
     @Test
     void update_unknownVacancy_throwsResourceNotFound() {
@@ -1643,8 +1646,8 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("The trial (2 days) doesn't fit this vacancy: on 2026-12-01 it has 1 working day (week-off "
-                        + "days not counted), and a worker passes a trial only by working longer than it. Shorten the "
-                        + "trial or extend the vacancy.");
+                        + "and festival days not counted), and a worker passes a trial only by working longer than it. "
+                        + "Shorten the trial or extend the vacancy.");
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
         verify(statusHistory, never()).save(any());
     }
@@ -1664,7 +1667,7 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2026-12-05 to 2026-12-07 it has 2 "
-                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "working days (week-off and festival days not counted), and a worker passes a trial only by working longer "
                         + "than it. Shorten the trial or extend the vacancy.");
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
     }
@@ -1821,7 +1824,7 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service().publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("The trial (2 days) doesn't fit this vacancy: from 2026-11-27 to 2026-11-28 it has 2 "
-                        + "working days (week-off days not counted), and a worker passes a trial only by working longer "
+                        + "working days (week-off and festival days not counted), and a worker passes a trial only by working longer "
                         + "than it. Shorten the trial or extend the vacancy.");
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
     }
@@ -1874,8 +1877,8 @@ class VacancyServiceTest {
         assertThatThrownBy(() -> service(evening).publish(UUID.randomUUID()))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("The trial (1 day) doesn't fit this vacancy: on 2026-11-28 it has 1 working day (week-off "
-                        + "days not counted), and a worker passes a trial only by working longer than it. Shorten the "
-                        + "trial or extend the vacancy.");
+                        + "and festival days not counted), and a worker passes a trial only by working longer than it. "
+                        + "Shorten the trial or extend the vacancy.");
         assertThat(vacancy.getStatus()).isEqualTo(VacancyStatus.DRAFT);
     }
 
@@ -2202,7 +2205,7 @@ class VacancyServiceTest {
     // ---- list(): batch company/designation name resolution --------------------------------------------
 
     private VacancySearchCriteria noFilters() {
-        return new VacancySearchCriteria(null, null, null, null, null);
+        return new VacancySearchCriteria(null, null, null, null, null, null);
     }
 
     private void stubVacancyPage(Vacancy vacancy) {

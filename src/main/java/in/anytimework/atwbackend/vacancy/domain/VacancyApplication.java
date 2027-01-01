@@ -88,9 +88,9 @@ public class VacancyApplication extends BaseEntity {
      * sweep still has work to do here. The sweep sets it, through
      * {@code VacancyAssignmentEndingService#markPayrollSettled}, once a FINISHED assignment (ended, or its vacancy's
      * end date has passed) has every employed day credited and no held unpaid-trial credit left; from then on the
-     * sweep stops visiting it. {@code VacancyService.update} clears it again when the vacancy's end date moves later
-     * and this assignment has not ended, so the added days get credited too. A payroll bookkeeping marker only: it
-     * never changes {@code status} or whether the assignment is active (see this class's Javadoc).
+     * sweep stops visiting it. It is never cleared: once the end date has passed the vacancy can't be extended (plan
+     * §18 BC-1), and the nightly expiry ends a booking only after it is set (BC-5). A payroll bookkeeping marker only:
+     * it never changes {@code status} or whether the assignment is active (see this class's Javadoc).
      */
     @Column(name = "payroll_settled_at")
     private Instant payrollSettledAt;
@@ -175,20 +175,27 @@ public class VacancyApplication extends BaseEntity {
     }
 
     /**
+     * Records an ending caused by the vacancy itself: {@link AssignmentEndedReason#VACANCY_ENDED} (it expired, plan §18
+     * BC-5) or {@link AssignmentEndedReason#VACANCY_CANCELLED} (it was cancelled, step 2h). Like
+     * {@link #recordAttendanceDrivenEnd} it carries no removal reason, rating or admin, never changes {@code status} and
+     * publishes nothing: the caller publishes {@code VacancyAssignmentEndedEvent} with the same {@code endedAt}.
+     *
+     * @throws IllegalArgumentException for any other reason
+     */
+    public void recordVacancyEnd(Instant endedAt, AssignmentEndedReason reason) {
+        if (reason != AssignmentEndedReason.VACANCY_ENDED && reason != AssignmentEndedReason.VACANCY_CANCELLED) {
+            throw new IllegalArgumentException("Not an ending caused by the vacancy: " + reason);
+        }
+        this.assignmentEndedAt = Objects.requireNonNull(endedAt, "endedAt");
+        this.assignmentEndedReason = reason;
+    }
+
+    /**
      * Records that payroll has finished with this assignment (see the {@code payrollSettledAt} field's Javadoc).
      * A "dumb setter" like the rest of this entity: whether the assignment is really finished is checked by the
      * caller ({@code VacancyAssignmentLookupServiceImpl#markPayrollSettled}), which knows the vacancy's end date.
      */
     public void markPayrollSettled(Instant at) {
         this.payrollSettledAt = Objects.requireNonNull(at, "at");
-    }
-
-    /**
-     * Reopens this assignment for the payroll sweep (the marker goes back to null). The single-row form of
-     * {@code VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}, which {@code VacancyService.update}
-     * uses to reopen every running assignment of a vacancy in one statement when its end date moves later.
-     */
-    public void clearPayrollSettled() {
-        this.payrollSettledAt = null;
     }
 }

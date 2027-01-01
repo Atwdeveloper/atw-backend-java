@@ -15,24 +15,23 @@ import org.springframework.modulith.NamedInterface;
  * {@code vacancy.domain.VacancyType}'s identical annotation - see those enums' own Javadoc for the full
  * reasoning. Without this, {@code ApplicationModules.verify()} fails.
  *
- * <p><strong>Four reasons have real callers</strong>: {@link #COMPANY_REMOVAL} ({@code VacancyApplicationService#removeWorker}),
- * {@link #EXTENSION_CONFLICT} ({@code VacancyService#update}'s end-date-extension overlap check), and
+ * <p><strong>Every reason has a real caller</strong>: {@link #COMPANY_REMOVAL} ({@code VacancyApplicationService#removeWorker}),
+ * {@link #EXTENSION_CONFLICT} ({@code VacancyService#update}'s end-date-extension overlap check),
  * {@link #AUTO_EXIT_ABSENCE} and {@link #DAY1_NO_SHOW} (the attendance module's close-out, and a rejected manual
- * entry for the auto-exit); every one but {@code removeWorker} goes through
- * {@code VacancyAssignmentLookupServiceImpl#endAssignment}. {@link #VACANCY_ENDED} and {@link #VACANCY_CANCELLED}
- * are defined now, as the governing spec's own terminology for endings later work will wire, so that it needs no
- * further schema change to adopt them - same "define the name now, wire the caller later" precedent as
- * {@link ApplicationSource}:
+ * entry for the auto-exit; both through {@code VacancyAssignmentLookupServiceImpl#endAssignment}),
+ * {@link #VACANCY_CANCELLED} ({@code VacancyCancellationService}, a cancel before the first day) and
+ * {@link #VACANCY_ENDED} / {@link #VACANCY_CANCELLED} ({@code VacancyExpiryServiceImpl}, the nightly expiry, plan §18
+ * BC-5); the last two go through {@code VacancyApplication#recordVacancyEnd}:
  * <ul>
  *   <li>{@link #AUTO_EXIT_ABSENCE} - the attendance module's 3-consecutive-unannounced-absence rule
  *       ({@code PayrollSettingKey.AUTO_EXIT_ABSENCE_DAYS}).</li>
  *   <li>{@link #DAY1_NO_SHOW} - a worker's very first scheduled day with no show at all (an immediate
  *       exit per the governing spec, not subject to the 3-day rule above).</li>
- *   <li>{@link #VACANCY_ENDED} - the vacancy itself reached its {@code endDate} (still not wired this
- *       round either - a future scheduled sweep's job, not {@code VacancyService#update}'s: that method
- *       only ever EXTENDS {@code endDate}, it never reaches it).</li>
- *   <li>{@link #VACANCY_CANCELLED} - the vacancy itself was cancelled (the not-yet-built cancel / shorten
- *       flow - see {@code docs/payroll-redesign-plan.md} §4.7, Cancellation Compensation, Phase 2).</li>
+ *   <li>{@link #VACANCY_ENDED} - the vacancy itself ran to its {@code endDate}: the nightly expiry ends every
+ *       booking still active once the last shift's check-out has closed and payroll has settled every booking, and
+ *       marks the vacancy EXPIRED.</li>
+ *   <li>{@link #VACANCY_CANCELLED} - the vacancy itself was cancelled (step 2h): at once for a cancel before the
+ *       first day, or by the nightly expiry once a kept (started) day is over.</li>
  *   <li>{@link #EXTENSION_CONFLICT} - <strong>new this phase</strong>: a worker's vacancy was extended,
  *       but this SAME worker already has another currently-active assignment elsewhere whose own dates
  *       would overlap the newly-extended period - per the governing spec ("a worker whose extended days
@@ -46,10 +45,11 @@ import org.springframework.modulith.NamedInterface;
  *
  * <p><strong>Every ending publishes {@code VacancyAssignmentEndedEvent}</strong> (plan §18 AO-Q3), which the
  * attendance module uses to flag the worker's open day as a forgotten check-out:
- * {@code VacancyApplicationService#removeWorker} publishes it for {@link #COMPANY_REMOVAL}, and
- * {@code VacancyAssignmentLookupServiceImpl#endAssignment} for every other reason. So the future
- * {@link #VACANCY_ENDED}/{@link #VACANCY_CANCELLED} endings must go through {@code endAssignment}, never set
- * {@code assignment_ended_at} on their own: an ending that skips the event leaves the worker's open day open.</p>
+ * {@code VacancyApplicationService#removeWorker} publishes it for {@link #COMPANY_REMOVAL},
+ * {@code VacancyAssignmentLookupServiceImpl#endAssignment} for the attendance reasons and the extension conflict, and
+ * {@code VacancyCancellationService} and {@code VacancyExpiryServiceImpl} for the ones they write. A new ending must
+ * publish it too, never set {@code assignment_ended_at} on its own: an ending that skips the event leaves the
+ * worker's open day open and its Salary pay unreleased at the exit.</p>
  */
 @NamedInterface("api")
 public enum AssignmentEndedReason {

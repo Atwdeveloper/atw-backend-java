@@ -30,7 +30,7 @@ Two controllers share the `/admin/vacancies` base path with no routing conflict:
 
 ### The lifecycle: DRAFT → PUBLISHED
 
-`VacancyStatus` has four values (`DRAFT`, `PUBLISHED`, `CANCELLED`, `COMPLETED`), but **only `DRAFT → PUBLISHED` is actually implemented**. `Vacancy.java` has exactly one lifecycle mutator besides its constructor: `publish()`. There is no cancel or complete endpoint anywhere in the codebase yet, even though the enum, and the field-locking rules, already assume `PUBLISHED` won't always be final. Build the status filter/badge UI to show all four values, but don't build a "Cancel vacancy" button — there's nothing for it to call.
+`VacancyStatus` has four values (`DRAFT`, `PUBLISHED`, `CANCELLED`, `EXPIRED`), and every one is written (2 Jan 2027): `DRAFT → PUBLISHED` by Publish, `PUBLISHED → CANCELLED` by the cancel flow (step 2h, `docs/vacancy-api.md` §5.4), and `PUBLISHED → EXPIRED` by the nightly job once the end date has passed, the last shift's check-out has closed and payroll has settled every booking (`EXPIRED` replaced the never-written `COMPLETED`). Build the status filter/badge UI for all four. The vacancy list shows only `DRAFT` and `PUBLISHED` unless you send `scope=HISTORY` (`EXPIRED` and `CANCELLED`) or `scope=ALL`: build a "Current" and a "History" tab on it.
 
 #### Creating a draft (`POST /admin/vacancies`, `vacancy.create`)
 
@@ -81,7 +81,7 @@ A business-rule failure here is `422 BUSINESS_RULE_VIOLATION`; a genuinely *unco
 
 #### Deleting a draft (`DELETE /admin/vacancies/{id}`, `vacancy.delete`)
 
-Hard SQL delete — `Vacancy` has no soft-delete column. Only works while `DRAFT` (`422` otherwise); once published, there is no delete path (cancellation isn't built). Only show a delete action for `DRAFT` rows.
+Hard SQL delete — `Vacancy` has no soft-delete column. Only works while `DRAFT` (`422` otherwise); once published, there is no delete path (cancel it instead, `docs/vacancy-api.md` §5.4). Only show a delete action for `DRAFT` rows.
 
 #### Status history and vacancy type rules
 
@@ -103,7 +103,7 @@ So "application" and "assignment" are the same database row and the same `Vacanc
 
 **Removing a worker** (`POST /admin/vacancies/{vacancyId}/applications/remove`, `vacancy_application.remove`) ends the worker's currently-active row: `assignmentEndedAt`/`assignmentEndedReason` (always `COMPANY_REMOVAL` on this path) are stamped, but **`status` itself never changes away from `ACCEPTED`** — status (the decision outcome) and "is this still active" are deliberately independent facts, read instead from `assignmentEndedAt == null`. `removalReason` (`PERFORMANCE`/`MISCONDUCT`/`ROLE_ENDED`/`OTHER`) and `exitRating` (1–5) are both required **unless** `companyCaused=true` (the company itself ended it, not the worker's fault) — build the form to make these two fields conditionally required based on a `companyCaused` toggle, not always-required. This decrements `headcountFilled` and may raise an auto-refill signal; it does **not** search for or notify a replacement worker — nothing in this codebase does. If the worker is checked in at that moment, the attendance module flags their open day as a forgotten check-out shortly after the removal is saved, pre-filled at the removal time (or at the shift end if that came first), for an approver to confirm. Every other ending does the same (AO follow-up; see Attendance → "Day 1 and the end of an assignment").
 
-`AssignmentEndedReason` has two more values with real callers elsewhere in this same module (not this controller): `AUTO_EXIT_ABSENCE`/`DAY1_NO_SHOW` are stamped by the attendance module's 3-consecutive-absence / day-1-no-show rules (see Attendance below), and `EXTENSION_CONFLICT` by the `endDate`-extension overlap check above. `VACANCY_ENDED`/`VACANCY_CANCELLED` are defined but have no caller anywhere — don't expect to see them yet.
+`AssignmentEndedReason` has two more values with real callers elsewhere in this same module (not this controller): `AUTO_EXIT_ABSENCE`/`DAY1_NO_SHOW` are stamped by the attendance module's 3-consecutive-absence / day-1-no-show rules (see Attendance below), and `EXTENSION_CONFLICT` by the `endDate`-extension overlap check above. `VACANCY_ENDED` is written by the nightly job when a vacancy expires, and `VACANCY_CANCELLED` by a cancel (at once before the first day, or by the nightly job once a kept day is over).
 
 `GET /admin/vacancies/{vacancyId}/applications` (`vacancy_application.view`) returns **every** row ever recorded against this vacancy, not filtered to active ones — tell "still active" apart from "history" purely by `assignmentEndedAt == null` in your row rendering, same as the backend does.
 
@@ -538,9 +538,9 @@ These exact export names could not be verified against an installed `lucide-reac
 | `DRAFT` | `neutral` | `FileEdit` | Freely editable, nothing public yet — a plain "in progress" draft, not a judgment call |
 | `PUBLISHED` | `success` | `CircleDot` | The vacancy is live and workers can apply/be assigned — the healthy, working-as-intended state |
 | `CANCELLED` | `danger` | `Ban` | Admin-initiated stop — a genuinely terminal negative outcome |
-| `COMPLETED` | `neutral` | `CheckCircle2` | Ran its course normally — a good but archival outcome, so it reads as "settled," not "actively good" |
+| `EXPIRED` | `neutral` | `CheckCircle2` | Ran its course normally — a good but archival outcome, so it reads as "settled," not "actively good" |
 
-Build this, but know the limit of what's live today: per `VacancyStatus`'s own Javadoc (`vacancy/domain/VacancyStatus.java`), only `DRAFT → PUBLISHED` has a real transition this phase (`Vacancy#publish`). `CANCELLED` and `COMPLETED` are modeled and safe to build the badge for, but no backend flow writes them yet — don't expect to exercise those two rows against live data.
+All four rows appear in live data: `CANCELLED` from the cancel flow, `EXPIRED` from the nightly job (both only in the History list, `scope=HISTORY`).
 
 #### 3.2 Vacancy applications & assignments — `vacancy.domain.VacancyApplicationStatus`
 
@@ -696,7 +696,7 @@ These describe *how* or *why* something happened, not whether it's good or bad. 
 | | `ADMIN_ASSIGNED` | `UserCog` | Direct-assign path |
 | `vacancy.domain.AssignmentEndedReason` | `COMPANY_REMOVAL` | `UserMinus` | Has a real caller this phase (`VacancyApplicationService#removeWorker`) |
 | | `EXTENSION_CONFLICT` | `RefreshCw` | New this phase — the worker's own assignment ends early so the extended vacancy can look for a replacement with a full runway; nobody's "fault" |
-| | `AUTO_EXIT_ABSENCE` / `DAY1_NO_SHOW` / `VACANCY_ENDED` / `VACANCY_CANCELLED` | `UserX` / `UserX` / `CalendarCheck2` / `Ban` | `AUTO_EXIT_ABSENCE` and `DAY1_NO_SHOW` are written by the attendance close-out, which the payroll sweep runs first (since step 1f) — expect them in live data after a sweep (every night since step 1h-4). `VACANCY_ENDED` and `VACANCY_CANCELLED` have **no writer yet** (a vacancy reaching its end date finishes its assignments for payroll without ending them) |
+| | `AUTO_EXIT_ABSENCE` / `DAY1_NO_SHOW` / `VACANCY_ENDED` / `VACANCY_CANCELLED` | `UserX` / `UserX` / `CalendarCheck2` / `Ban` | `AUTO_EXIT_ABSENCE` and `DAY1_NO_SHOW` are written by the attendance close-out, which the payroll sweep runs first (since step 1f) — expect them in live data after a sweep (every night since step 1h-4). `VACANCY_ENDED` is written by the nightly job when the vacancy expires, and `VACANCY_CANCELLED` by a cancel (at once before the first day, or by the nightly job once a kept day is over) |
 | `vacancy.domain.WorkerRemovalReason` | `PERFORMANCE` | `TrendingDown` | Sub-reason shown only alongside `COMPANY_REMOVAL` |
 | | `MISCONDUCT` | `ShieldAlert` | |
 | | `ROLE_ENDED` | `CheckCircle2` | Normal/expected, despite appearing alongside a "removal" |
@@ -784,7 +784,7 @@ Every question below comes directly from reading the relevant controller, reques
 
 ### Vacancy
 
-- **No cancellation/completion flow for vacancies.** `VacancyStatus.CANCELLED`/`COMPLETED` and `AssignmentEndedReason.VACANCY_ENDED`/`VACANCY_CANCELLED` are defined in enums with no implementing transition anywhere — don't build UI entry points for them yet.
+- **No "complete now" action for vacancies.** A vacancy expires by itself the night after its end date (no button); a cancel or shorten goes through the Cancellation Compensation preview and confirm (`docs/vacancy-api.md` §5.4).
 - **`VacancyCancellationEventType` (resolved, 23 Dec 2026).** The enum was removed on 19 Dec 2026 (commit bd6e47f) with the unused `vacancy_cancellation` tables (V67). Cancellation comes with the payroll redesign's Phase 2 Cancellation Compensation; there is nothing to build for it now.
 - **Vacancy's worker-application flow (`WORKER_APPLIED`/`PENDING`) is entirely unused scaffolding.** If product requirements still describe a future worker self-apply screen, that's new backend work, not something partially built to extend.
 - **Stale in-code documentation on `headcountFilled`/`firstApplicantAt`.** `Vacancy.java`'s own comments and `VacancyResponse`'s `@Schema` text describe both as effectively inert ("always 0"/"always null this phase") — verified stale, since `AdminVacancyApplicationController`'s direct-assign/remove-worker endpoints are live and do mutate them. Worth a quick doc fix in the codebase; no functional bug, but anyone reading only the Swagger text (rather than the code) would be misled.

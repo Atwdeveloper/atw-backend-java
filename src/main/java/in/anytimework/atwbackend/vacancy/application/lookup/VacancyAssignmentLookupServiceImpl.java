@@ -125,16 +125,11 @@ class VacancyAssignmentLookupServiceImpl implements VacancyAssignmentLookupServi
      * <p><strong>Concurrency.</strong> Locks the PARENT vacancy row first ({@link VacancyRepository#findByIdForUpdate}),
      * the same order as every other writer in this module (vacancy row, then application row - see
      * {@code VacancyApplicationService}'s class Javadoc), so it never deadlocks with them. The lock serializes this with
-     * {@code VacancyService.update} extending the vacancy's end date (update holds the same lock until it commits): an
-     * extension that commits first is read here with its new end date (today or later makes the assignment unfinished
-     * again, and this refuses), and an extension that commits after this clears the marker again. Without the lock,
-     * this could read the old end date and settle the assignment just after the extension cleared it, and the added
-     * days would never be credited. The application's vacancy id is read as a plain value first, so the application
-     * row itself is loaded only after the lock is held, never as a copy read before it.</p>
-     *
-     * <p>Known limit (rare): this method cannot know which end date the caller walked to. If an extension moves an
-     * end date that has passed to a later date that has ALSO passed, while the sweep is between reading the
-     * assignment and calling this, the assignment still counts as finished and is settled without the added days.</p>
+     * {@code VacancyService.update} changing the end date: an extension that commits first is read here with its new
+     * end date (today or later makes the assignment unfinished again, and this refuses). An extension can't come after
+     * this: a running assignment is settled only once its vacancy's end date has passed, and from then on the end date
+     * can't be extended (plan §18 BC-1). The application's vacancy id is read as a plain value first, so the
+     * application row itself is loaded only after the lock is held, never as a copy read before it.</p>
      */
     @Override
     @Transactional

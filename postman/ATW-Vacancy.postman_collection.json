@@ -31,7 +31,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/vacancies?status=DRAFT&status=PUBLISHED&vacancyType=DAILY&companyId={{companyId}}&designationId={{designationId}}&search=VAC&sort=createdAt,desc",
+              "raw": "{{baseUrl}}/api/v1/admin/vacancies?status=DRAFT&status=PUBLISHED&vacancyType=DAILY&companyId={{companyId}}&designationId={{designationId}}&search=VAC&scope=CURRENT&sort=createdAt,desc",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -67,12 +67,18 @@
                   "value": "VAC"
                 },
                 {
+                  "key": "scope",
+                  "value": "CURRENT",
+                  "description": "CURRENT (DRAFT and PUBLISHED; the default when no scope and no status is sent), HISTORY (EXPIRED and CANCELLED) or ALL.",
+                  "disabled": true
+                },
+                {
                   "key": "sort",
                   "value": "createdAt,desc"
                 }
               ]
             },
-            "description": "**Permission:** `vacancy.view`.\n\nPaginated, multiselect-filterable (`status`, `vacancyType`, `designationId`), single-valued-filterable (`companyId`), free-text-searchable (`search` matches `vacancyCode`, case-insensitive substring) list, returned as the same `VacancyResponse` the single-GET endpoint uses (this codebase's locked list-vs-view DTO rule - `company`/`designation` names are cheap to batch-resolve for a whole page, so there is no separate summary shape). Default sort is `createdAt,desc`.\n\n**Filters** (all optional, all independent, repeat a query param for multiselect e.g. `?status=DRAFT&status=PUBLISHED`): a non-empty multiselect filter matches ANY of its own values (OR within the filter); every non-empty filter is ANDed together with the others. `companyId` is single-valued (not repeatable) - a tenant-scope filter, unlike every other filter here.\n\n**Pagination/sort:** standard Spring pagination (`page`, `size`, `sort`). `sort` only accepts real, directly-queryable columns: `vacancyCode`, `status`, `vacancyType`, `payRate`, `startDate`, `endDate`, `createdAt`.\n\n**Known limitation:** `company.companyCode` in every response is always `null` this phase - see Get Vacancy's description for why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
+            "description": "**Permission:** `vacancy.view`.\n\nPaginated, multiselect-filterable (`status`, `vacancyType`, `designationId`), single-valued-filterable (`companyId`), free-text-searchable (`search` matches `vacancyCode`, case-insensitive substring) list, returned as the same `VacancyResponse` the single-GET endpoint uses (this codebase's locked list-vs-view DTO rule - `company`/`designation` names are cheap to batch-resolve for a whole page, so there is no separate summary shape). Default sort is `createdAt,desc`.\n\n**Current and history (2 Jan 2027):** with no `scope` and no `status`, only `DRAFT` and `PUBLISHED` vacancies are listed. `scope=HISTORY` lists `EXPIRED` and `CANCELLED`; `scope=ALL` lists every status. A `status` filter alone searches every vacancy; both given, both apply.\n\n**Filters** (all optional, all independent, repeat a query param for multiselect e.g. `?status=DRAFT&status=PUBLISHED`): a non-empty multiselect filter matches ANY of its own values (OR within the filter); every non-empty filter is ANDed together with the others. `companyId` is single-valued (not repeatable) - a tenant-scope filter, unlike every other filter here.\n\n**Pagination/sort:** standard Spring pagination (`page`, `size`, `sort`). `sort` only accepts real, directly-queryable columns: `vacancyCode`, `status`, `vacancyType`, `payRate`, `startDate`, `endDate`, `createdAt`.\n\n**Known limitation:** `company.companyCode` in every response is always `null` this phase - see Get Vacancy's description for why.\n\n**Errors**\n\n| Condition | Code | HTTP |\n|---|---|---|\n| Unsupported `sort` property | `VALIDATION_ERROR` | 400 |"
           },
           "event": [
             {

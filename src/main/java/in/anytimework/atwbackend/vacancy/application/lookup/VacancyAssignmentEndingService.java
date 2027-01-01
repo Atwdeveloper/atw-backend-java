@@ -40,7 +40,8 @@ public interface VacancyAssignmentEndingService {
      * Records that payroll has finished with a FINISHED assignment ({@code payroll_settled_at = now}), so the payroll
      * sweep stops visiting it. The sweep calls this once every employed day of the assignment is credited and no held
      * unpaid-trial credit is left. "Finished" means the assignment has ended, or its vacancy's end date is before
-     * today (a vacancy reaching its end date finishes its assignments for payroll without ending them). Runs in its
+     * today (payroll finishes a vacancy's assignments the night after its end date; the nightly expiry then ends them,
+     * plan §18 BC-5). Runs in its
      * own transaction. Calling it again for an already-settled assignment changes nothing.
      *
      * <p>The sweep passes the vacancy end date it walked to. If an admin changed the end date in the meantime (the

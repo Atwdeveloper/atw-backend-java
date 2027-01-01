@@ -63,7 +63,8 @@ public class AdminPayrollSweepController {
             **Settled assignments:** an assignment is finished once it has ended, or its vacancy's end date has \
             passed. Before it is settled, its whole employed window is checked again from day 1. When every employed \
             day is credited (or pays nothing) and no HELD credit is left it is settled (`assignmentsSettled`) and \
-            later runs skip it. Extending the vacancy's end date reopens it.
+            later runs skip it; it is never reopened (a vacancy whose end date has passed can't be extended). The \
+            nightly Expire step then ends the booking (`VACANCY_ENDED`).
 
             **Waiting:** a day that isn't final yet doesn't stop the walk: the final days after it are still \
             credited, and the assignment is listed in `waiting` with its **first** waiting day and the reason: \

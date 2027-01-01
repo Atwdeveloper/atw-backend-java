@@ -1,10 +1,13 @@
 package in.anytimework.atwbackend.vacancy.application;
 
 import in.anytimework.atwbackend.identity.application.lookup.AdminActorLookupService;
+import in.anytimework.atwbackend.payroll.application.lookup.FestivalLookup;
 import in.anytimework.atwbackend.shared.exception.BusinessRuleException;
 import in.anytimework.atwbackend.shared.exception.ResourceNotFoundException;
 import in.anytimework.atwbackend.shared.exception.ValidationException;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
 import in.anytimework.atwbackend.vacancy.domain.PayoutFrequency;
 import in.anytimework.atwbackend.vacancy.domain.Vacancy;
@@ -34,6 +37,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,6 +74,8 @@ class VacancyApplicationServiceTest {
     private final AdminActorLookupService adminActorLookup = mock(AdminActorLookupService.class);
     private final VacancyRefillSignalService refillSignalService = mock(VacancyRefillSignalService.class);
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+    private final FestivalLookup festivals = mock(FestivalLookup.class);
+    private final VacancyAssignmentLookupService assignmentLookup = mock(VacancyAssignmentLookupService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-27T06:00:00Z"), ZoneOffset.UTC);
 
     private final UUID vacancyId = UUID.randomUUID();
@@ -86,6 +92,7 @@ class VacancyApplicationServiceTest {
     /** The service with its clock at {@code at}: for the tests that depend on the time of day. */
     private VacancyApplicationService service(Clock at) {
         return new VacancyApplicationService(applications, vacancies, workerLookup, adminActorLookup, refillSignalService,
+                new VacancyWorkingDays(festivals), new WorkerBookings(applications, vacancies, assignmentLookup, at),
                 events, at);
     }
 
@@ -266,6 +273,161 @@ class VacancyApplicationServiceTest {
 
         verify(vacancies).findByIdForUpdate(vacancyId);
         verify(vacancies, never()).findById(any());
+    }
+
+    // ---- directAssign: one booking per worker per day (plan §18 BC-7) ------------------------------------------
+
+    @Test
+    void directAssign_aWorkerBookedOnAnotherVacancyOnSharedDays_isRefused_namingIt_andChangesNothing() {
+        // Today 27 Nov; this vacancy runs 1-31 Dec. The worker's other booking runs 25 Nov to 5 Dec: 1-5 Dec are shared.
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        UUID otherVacancyId = stubOtherBooking(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 12, 5));
+
+        assertThatThrownBy(() -> service().directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This worker is already booked on vacancy VAC0000001 from 2026-11-25 to 2026-12-05, which "
+                        + "shares days with this vacancy (from 2026-12-01 to 2026-12-31). A worker can have only one "
+                        + "booking on any day: end the other booking first, or choose another worker.");
+        InOrder order = inOrder(vacancies, applications);
+        order.verify(vacancies).findByIdForUpdate(vacancyId);
+        order.verify(applications).lockWorkerBookings(WorkerBookings.lockKey(workerId));
+        verify(vacancies).findById(otherVacancyId);
+        verify(applications, never()).save(any());
+        verify(vacancies, never()).save(any());
+        assertThat(vacancy.getHeadcountFilled()).isZero();
+    }
+
+    @Test
+    void directAssign_aWorkerWhoseOtherBookingEndsTheDayBefore_isAssigned_underTheWorkersLock() {
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+        stubOtherBooking(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 11, 30));
+
+        service().directAssign(vacancyId, workerId, adminActorId);
+
+        verify(applications).lockWorkerBookings(WorkerBookings.lockKey(workerId));
+        assertThat(vacancy.getHeadcountFilled()).isEqualTo(1);
+    }
+
+    @Test
+    void directAssign_whenDayOneIsAWeekOff_thisBookingStartsOnTheFirstWorkingDay_soAnotherEndingThatDayIsNoClash() {
+        // Today Fri 27 Nov; this vacancy starts on Sun 29 Nov, its week-off, so the worker first works Mon 30 Nov. The
+        // other booking ends on Sun 29 Nov: no shared working day.
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 29), LocalDate.of(2026, 12, 31), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+        stubOtherBooking(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 11, 29));
+
+        service().directAssign(vacancyId, workerId, adminActorId);
+
+        assertThat(vacancy.getHeadcountFilled()).isEqualTo(1);
+    }
+
+    @Test
+    void directAssign_anOtherBookingReachingThisVacancysFirstWorkingDay_isAClash_namingThatDay() {
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 29), LocalDate.of(2026, 12, 31), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        stubOtherBooking(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 11, 30));
+
+        assertThatThrownBy(() -> service().directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("which shares days with this vacancy (from 2026-11-30 to 2026-12-31)");
+        verify(applications, never()).save(any());
+    }
+
+    @Test
+    void directAssign_anEndedBookingElsewhere_isNoClash() {
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), "SUNDAY");
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+        UUID otherApplicationId = UUID.randomUUID();
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherBooking(UUID.randomUUID(), LocalDate.of(2026, 11, 25), LocalDate.of(2026, 12, 20), false)));
+
+        service().directAssign(vacancyId, workerId, adminActorId);
+
+        assertThat(vacancy.getHeadcountFilled()).isEqualTo(1);
+    }
+
+    @Test
+    void lockKeys_differPerWorker_andNeverEqualTheWalletsWorkerLock() {
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        assertThat(WorkerBookings.lockKey(a)).isNotEqualTo(WorkerBookings.lockKey(b));
+        // The wallet folds the id the same way with its own salt ("WALLET"); the salts differ, so the keys do too.
+        long walletKey = (a.getMostSignificantBits() ^ a.getLeastSignificantBits()) ^ 0x57414C4C4554L;
+        assertThat(WorkerBookings.lockKey(a)).isNotEqualTo(walletKey);
+    }
+
+    // ---- directAssign: festivals are days off (plan §18 BC-8) ----------------------------------------------------
+
+    @Test
+    void directAssign_whenEveryWorkingDayLeftIsAFestival_isRefused() {
+        // Today 27 Nov; the vacancy runs Mon 30 Nov to Tue 1 Dec, and both days are company festivals.
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 1), "SUNDAY");
+        ReflectionTestUtils.setField(vacancy, "id", vacancyId);
+        stubVacancyForUpdate(vacancy);
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(festivals.festivals(eq(companyId), eq(vacancyId), eq(companyAddressId), any(), any())).thenReturn(Map.of(
+                LocalDate.of(2026, 11, 30), festival(LocalDate.of(2026, 11, 30)),
+                LocalDate.of(2026, 12, 1), festival(LocalDate.of(2026, 12, 1))));
+
+        assertThatThrownBy(() -> service().directAssign(vacancyId, workerId, adminActorId))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("This vacancy has no working day left: every working day from 2026-11-30 to its end date "
+                        + "(2026-12-01) is a festival. Extend the vacancy's end date first.");
+        verify(applications, never()).save(any());
+    }
+
+    @Test
+    void directAssign_whenOneWorkingDayLeftIsNotAFestival_isAssigned() {
+        Vacancy vacancy = publishedVacancyRunning(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 1), "SUNDAY");
+        ReflectionTestUtils.setField(vacancy, "id", vacancyId);
+        stubVacancyForUpdate(vacancy);
+        stubApplicationSaveEchoesArgument();
+        when(workerLookup.isActive(workerId)).thenReturn(true);
+        when(workerLookup.getAll(any())).thenReturn(Map.of(workerId, activeWorker(workerId)));
+        when(festivals.festivals(eq(companyId), eq(vacancyId), eq(companyAddressId), any(), any())).thenReturn(Map.of(
+                LocalDate.of(2026, 11, 30), festival(LocalDate.of(2026, 11, 30))));
+
+        service().directAssign(vacancyId, workerId, adminActorId);
+
+        assertThat(vacancy.getHeadcountFilled()).isEqualTo(1);
+    }
+
+    /** The worker's other active booking, on a vacancy coded VAC0000001 running {@code start} to {@code end}. */
+    private UUID stubOtherBooking(LocalDate start, LocalDate end) {
+        UUID otherApplicationId = UUID.randomUUID();
+        UUID otherVacancyId = UUID.randomUUID();
+        when(assignmentLookup.applicationIdsForWorker(workerId)).thenReturn(List.of(otherApplicationId));
+        when(assignmentLookup.getAll(List.of(otherApplicationId))).thenReturn(Map.of(otherApplicationId,
+                otherBooking(otherVacancyId, start, end, true)));
+        when(vacancies.findById(otherVacancyId)).thenReturn(Optional.of(draftVacancy(1)));
+        return otherVacancyId;
+    }
+
+    /** A 09:00-17:00 booking accepted on 20 Nov, before its vacancy starts on {@code start}. */
+    private VacancyAssignmentSummary otherBooking(UUID otherVacancyId, LocalDate start, LocalDate end, boolean active) {
+        return new VacancyAssignmentSummary(UUID.randomUUID(), otherVacancyId, workerId, UUID.randomUUID(), active,
+                Instant.parse("2026-11-20T06:00:00Z"), VacancyType.DAILY, LocalTime.of(9, 0), LocalTime.of(17, 0),
+                Set.of(), new BigDecimal("600.00"), false, PayoutFrequency.DAILY, null, null, false, true, end, null,
+                null, start, active ? null : Instant.parse("2026-11-26T06:00:00Z"),
+                active ? null : AssignmentEndedReason.COMPANY_REMOVAL, 30, true, null);
+    }
+
+    private FestivalLookup.FestivalDay festival(LocalDate date) {
+        return new FestivalLookup.FestivalDay(UUID.randomUUID(), companyId, date, "Festival", BigDecimal.valueOf(2));
     }
 
     // ---- directAssign: a worker assigned now must have a working day left (plan §18 AO-Q4) -------------------

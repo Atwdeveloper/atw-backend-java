@@ -71,18 +71,22 @@ public class VacancyApplicationService {
     private final WorkerLookupService workerLookup;
     private final AdminActorLookupService adminActorLookup;
     private final VacancyRefillSignalService refillSignalService;
+    private final VacancyWorkingDays workingDays;
+    private final WorkerBookings workerBookings;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public VacancyApplicationService(VacancyApplicationRepository applications, VacancyRepository vacancies,
                                      WorkerLookupService workerLookup, AdminActorLookupService adminActorLookup,
-                                     VacancyRefillSignalService refillSignalService, ApplicationEventPublisher events,
-                                     Clock clock) {
+                                     VacancyRefillSignalService refillSignalService, VacancyWorkingDays workingDays,
+                                     WorkerBookings workerBookings, ApplicationEventPublisher events, Clock clock) {
         this.applications = applications;
         this.vacancies = vacancies;
         this.workerLookup = workerLookup;
         this.adminActorLookup = adminActorLookup;
         this.refillSignalService = refillSignalService;
+        this.workingDays = workingDays;
+        this.workerBookings = workerBookings;
         this.events = events;
         this.clock = clock;
     }
@@ -102,8 +106,10 @@ public class VacancyApplicationService {
      *       {@link BusinessRuleException} (a clean, deliberate check ahead of
      *       {@code uq_vacancy_application_vacancy_worker_accepted}, rather than letting a concurrent
      *       duplicate attempt fail as a raw database constraint violation).</li>
-     *   <li>A worker assigned now has a working day left (plan §18 AO-Q4, {@link #requireWorkingDayLeft}) - otherwise
-     *       {@link BusinessRuleException}.</li>
+     *   <li>A worker assigned now has a working day left (plan §18 AO-Q4, {@link #requireWorkingDayLeft}; week-offs and
+     *       festivals are days off, BC-8) - otherwise {@link BusinessRuleException}.</li>
+     *   <li>The worker has no active booking on another vacancy sharing a day with this one (plan §18 BC-7,
+     *       {@link WorkerBookings}), checked under the worker's booking lock - otherwise {@link BusinessRuleException}.</li>
      * </ol>
      * On success: increments {@code headcountFilled}, and - only the very first time this vacancy ever
      * gets an accepted application - calls {@link Vacancy#markFirstApplicant}. Both the new application
@@ -130,7 +136,14 @@ public class VacancyApplicationService {
         }
 
         Instant now = clock.instant();
-        requireWorkingDayLeft(vacancy, now);
+        LocalDate firstWorkingDay = requireWorkingDayLeft(vacancy, now);
+        workerBookings.lock(List.of(workerId));
+        workerBookings.overlapElsewhere(workerId, vacancyId, firstWorkingDay, vacancy.getEndDate()).ifPresent(other -> {
+            throw new BusinessRuleException("This worker is already booked on vacancy " + other.vacancyCode() + " from "
+                    + other.from() + " to " + other.to() + ", which shares days with this vacancy (from " + firstWorkingDay
+                    + " to " + vacancy.getEndDate() + "). A worker can have only one booking on any day: end the other "
+                    + "booking first, or choose another worker.");
+        });
         VacancyApplication application = applications.save(new VacancyApplication(vacancyId, workerId, adminActorId, now));
 
         boolean isFirstEverAcceptedApplication = vacancy.getFirstApplicantAt() == null;
@@ -149,23 +162,33 @@ public class VacancyApplicationService {
      * shift whose check-in window is still open at {@code acceptedAt} ({@link ShiftCalendar#firstEmployedDay}: today's,
      * the next day's once today's shift has ended, or the vacancy's start date when that is later); {@code acceptedAt}
      * is the instant saved as the application's {@code respondedAt}, so the check and the assignment agree. The first
-     * working day from day 1 (week-off days skipped) must not be after the vacancy's end date: otherwise the assignment
-     * would take a slot while no day of it could ever be worked or paid. Runs under the vacancy-row lock
-     * {@link #directAssign} holds.
+     * working day from day 1 (week-offs and festivals skipped, plan §18 BC-8) must not be after the vacancy's end date:
+     * otherwise the assignment would take a slot while no day of it could ever be worked or paid. Runs under the
+     * vacancy-row lock {@link #directAssign} holds.
+     *
+     * @return the first day the worker could work here: day 1, or the first day after it that is neither a week-off
+     *         nor a festival (the start of this booking in the one-booking-per-day check, BC-7)
      */
-    private void requireWorkingDayLeft(Vacancy vacancy, Instant acceptedAt) {
+    private LocalDate requireWorkingDayLeft(Vacancy vacancy, Instant acceptedAt) {
         LocalDate dayOne = ShiftCalendar.firstEmployedDay(acceptedAt, vacancy.getStartDate(), vacancy.getShiftStartTime(),
                 vacancy.getShiftEndTime(), clock.getZone());
-        LocalDate firstWorkingDay = ShiftCalendar.firstWorkingDayOnOrAfter(dayOne,
+        LocalDate firstAfterWeekOffs = ShiftCalendar.firstWorkingDayOnOrAfter(dayOne,
                 VacancyService.toWeekOffDaySet(vacancy.getWeekOffDays()));
-        if (firstWorkingDay == null) {
+        if (firstAfterWeekOffs == null) {
             throw new BusinessRuleException("This vacancy has no working day: every day of the week is a week-off.");
         }
-        if (firstWorkingDay.isAfter(vacancy.getEndDate())) {
+        if (firstAfterWeekOffs.isAfter(vacancy.getEndDate())) {
             throw new BusinessRuleException("This vacancy has no working day left: a worker assigned now could first work on "
-                    + firstWorkingDay + ", after its end date (" + vacancy.getEndDate()
+                    + firstAfterWeekOffs + ", after its end date (" + vacancy.getEndDate()
                     + "). Extend the vacancy's end date first.");
         }
+        LocalDate firstWorkingDay = workingDays.firstWorkingDay(vacancy, dayOne, vacancy.getEndDate());
+        if (firstWorkingDay == null) {
+            throw new BusinessRuleException("This vacancy has no working day left: every working day from " + dayOne
+                    + " to its end date (" + vacancy.getEndDate() + ") is a festival. Extend the vacancy's end date "
+                    + "first.");
+        }
+        return firstWorkingDay;
     }
 
     /**

@@ -28,6 +28,26 @@ public interface VacancyRepository extends JpaRepository<Vacancy, UUID>, JpaSpec
     Optional<Vacancy> findByIdForUpdate(@Param("id") UUID id);
 
     /**
+     * The vacancies the nightly expiry looks at (plan §18 BC-5): every published vacancy whose end date is before
+     * {@code today}, and every cancelled one whose end date is before {@code today} that still has an active booking (a
+     * cancel keeps the started day, and its bookings end once that day is over). Whether each one's last check-out has
+     * closed is checked per vacancy, under its row lock. Oldest end date first; unpaged: a background job's list.
+     * The published part reads {@code idx_vacancy_published_end_date} (V102).
+     */
+    @Query(value = """
+            SELECT v.id
+            FROM vacancy v
+            WHERE v.end_date < :today
+              AND (v.status = 'PUBLISHED'
+                   OR (v.status = 'CANCELLED'
+                       AND EXISTS (SELECT 1 FROM vacancy_application a
+                                   WHERE a.vacancy_id = v.id AND a.status = 'ACCEPTED'
+                                     AND a.assignment_ended_at IS NULL)))
+            ORDER BY v.end_date, v.id
+            """, nativeQuery = true)
+    List<UUID> findIdsToExpire(@Param("today") LocalDate today);
+
+    /**
      * The published vacancies that allow overtime and end on or after {@code date}, by code: backs payroll's
      * {@code PublishedOvertimeVacancyLookup} (the Payroll Settings change warning, payroll redesign step 1h-4).
      */

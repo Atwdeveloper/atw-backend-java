@@ -23,7 +23,6 @@ import in.anytimework.atwbackend.shared.persistence.Specifications;
 import in.anytimework.atwbackend.shared.security.jwt.CurrentAdmin;
 import in.anytimework.atwbackend.vacancy.application.lookup.ShiftCalendar;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndingService;
-import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentLookupService;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentSummary;
 import in.anytimework.atwbackend.vacancy.application.lookup.VacancyDaysAddedEvent;
 import in.anytimework.atwbackend.vacancy.domain.AssignmentEndedReason;
@@ -57,6 +56,7 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -123,7 +123,8 @@ public class VacancyService {
     private final VacancyPayTermsService payTerms;
     private final VacancyTypeRuleService typeRules;
     private final AdminActorLookupService adminActorLookup;
-    private final VacancyAssignmentLookupService assignmentLookup;
+    private final WorkerBookings workerBookings;
+    private final VacancyWorkingDays workingDays;
     private final VacancyAssignmentEndingService assignmentEndingService;
     private final CurrentAdmin currentAdmin;
     /** Announces an end date moved later on a published vacancy (step 2h, BB-9: Earned Leave drawn again). */
@@ -134,8 +135,9 @@ public class VacancyService {
                           VacancyApplicationRepository applications, CompanyLookupService companyLookup,
                           DesignationLookupService designationLookup, PayrollSettingLookup payrollSettingLookup,
                           VacancyPayTermsService payTerms, VacancyTypeRuleService typeRules,
-                          AdminActorLookupService adminActorLookup, VacancyAssignmentLookupService assignmentLookup,
-                          VacancyAssignmentEndingService assignmentEndingService, CurrentAdmin currentAdmin,
+                          AdminActorLookupService adminActorLookup, WorkerBookings workerBookings,
+                          VacancyWorkingDays workingDays, VacancyAssignmentEndingService assignmentEndingService,
+                          CurrentAdmin currentAdmin,
                           ApplicationEventPublisher events, Clock clock) {
         this.vacancies = vacancies;
         this.statusHistory = statusHistory;
@@ -146,7 +148,8 @@ public class VacancyService {
         this.payTerms = payTerms;
         this.typeRules = typeRules;
         this.adminActorLookup = adminActorLookup;
-        this.assignmentLookup = assignmentLookup;
+        this.workerBookings = workerBookings;
+        this.workingDays = workingDays;
         this.assignmentEndingService = assignmentEndingService;
         this.currentAdmin = currentAdmin;
         this.events = events;
@@ -173,6 +176,10 @@ public class VacancyService {
         List<Specification<Vacancy>> predicates = new ArrayList<>();
         if (criteria.statuses() != null && !criteria.statuses().isEmpty()) {
             predicates.add(VacancySpecifications.hasStatus(criteria.statuses()));
+        }
+        VacancyListScope scope = criteria.effectiveScope();
+        if (scope != VacancyListScope.ALL) {
+            predicates.add(VacancySpecifications.hasStatus(scope.statuses()));
         }
         if (criteria.vacancyTypes() != null && !criteria.vacancyTypes().isEmpty()) {
             predicates.add(VacancySpecifications.hasVacancyType(criteria.vacancyTypes()));
@@ -275,8 +282,10 @@ public class VacancyService {
      * {@link #resolveExtensionConflicts}</strong> - see that private method's own Javadoc for the full
      * "a worker whose extended days overlap another booking keeps his old end date" rule.</p>
      *
-     * <p><strong>Payroll redesign step 1f: an {@code endDate} moved later also reopens payroll</strong> on the
-     * vacancy's running assignments ({@link #reopenPayrollOfRunningAssignments}), so the added days get credited.</p>
+     * <p><strong>An extension only while the vacancy runs (plan §18 BC-1):</strong> once the end date has passed the
+     * vacancy can't be extended, so the unbooked days in between are never marked absent. This also means a running
+     * assignment is never settled by payroll while it can still be extended (payroll settles it only once the end date
+     * has passed), so an extension has no settled marker to reopen: the step 1f reopen was removed with BC-1.</p>
      *
      * <p><strong>Step 1g:</strong> while DRAFT the trial, the pay values and "overtime allowed" are checked exactly as
      * on {@link #create}, and the payout frequency follows the (possibly changed) type's rule. Once published the trial
@@ -289,10 +298,11 @@ public class VacancyService {
     @Transactional
     public VacancyView update(UUID id, UpdateVacancyCommand command) {
         Vacancy vacancy = findForUpdateOrThrow(id);
-        if (vacancy.getStatus() == VacancyStatus.CANCELLED || vacancy.getStatus() == VacancyStatus.COMPLETED) {
-            // Step 2h (plan §18 BB-9): a cancelled vacancy is never edited or reopened; the company gets a new one.
-            throw new BusinessRuleException("A " + vacancy.getStatus() + " vacancy can't be edited. Create a new "
-                    + "vacancy instead.");
+        if (vacancy.getStatus() == VacancyStatus.CANCELLED || vacancy.getStatus() == VacancyStatus.EXPIRED) {
+            // Step 2h (plan §18 BB-9) and BC-5: a cancelled or expired vacancy is never edited or reopened; the company
+            // gets a new one.
+            throw new BusinessRuleException("This vacancy is " + vacancy.getStatus().name().toLowerCase(Locale.ROOT)
+                    + " (" + vacancy.getStatus() + "), so it can't be edited. Create a new vacancy instead.");
         }
         LocalDate today = LocalDate.now(clock);
         boolean tier1Locked = vacancy.getStatus() != VacancyStatus.DRAFT;
@@ -342,6 +352,12 @@ public class VacancyService {
                         + "earlier (current: " + vacancy.getEndDate() + ", requested: " + command.endDate() + "). "
                         + "To end it earlier, shorten it (POST /api/v1/admin/vacancies/{id}/cancellation/preview).");
             }
+            if (command.endDate().isAfter(vacancy.getEndDate()) && vacancy.getEndDate().isBefore(today)) {
+                // Plan §18 BC-1: the days between the old end date and today were never booked, so an extension would
+                // mark every booked worker absent for them (and auto-exit them). A finished vacancy is not extended.
+                throw new BusinessRuleException("This vacancy ended on " + vacancy.getEndDate() + ", so its end date "
+                        + "can't be extended any more. Create a new vacancy for the new dates.");
+            }
         }
         // Absolute floor, in every status (not only once published) - headcountFilled represents
         // workers genuinely already placed into the role. Always 0 in Phase 1 (no mutator exists yet -
@@ -380,10 +396,6 @@ public class VacancyService {
         if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
             resolveExtensionConflicts(vacancy, previousEndDate, command.endDate());
         }
-        // Deliberately AFTER the conflict endings above - see reopenPayrollOfRunningAssignments.
-        if (command.endDate().isAfter(previousEndDate)) {
-            reopenPayrollOfRunningAssignments(vacancy);
-        }
         if (tier1Locked && command.endDate().isAfter(previousEndDate)) {
             // Step 2h (BB-9): leave days an earlier cancel or shorten removed draw Earned Leave again once back.
             events.publishEvent(new VacancyDaysAddedEvent(id, previousEndDate.plusDays(1),
@@ -392,28 +404,6 @@ public class VacancyService {
 
         vacancies.save(vacancy);
         return toView(vacancy);
-    }
-
-    /**
-     * Payroll redesign step 1f: an end date moved LATER gives the vacancy's running assignments new days to be paid
-     * for, so this clears their "payroll settled" marker ({@code vacancy_application.payroll_settled_at}) and the
-     * payroll credit sweep visits them again and credits the added days. The sweep sets that marker once a FINISHED
-     * assignment (for a running one: its vacancy's end date had passed) has every day credited, and never comes back
-     * to a settled assignment - without this clear the added days would never be paid.
-     *
-     * <p>Only ACCEPTED assignments that have NOT ended are reopened: an ended assignment's last day does not move
-     * with the vacancy. That includes a worker this same update has just ended for
-     * {@link AssignmentEndedReason#EXTENSION_CONFLICT} (the worker keeps the old end date), which is why this runs after
-     * {@link #resolveExtensionConflicts}: the repository flushes those endings first, so the UPDATE skips them.
-     * Credits already made are untouched - a forfeited unpaid-trial credit stays forfeited; the sweep only adds the
-     * days that are still missing. One UPDATE for the whole vacancy
-     * ({@link VacancyApplicationRepository#clearPayrollSettledOfRunningAssignments}); it runs under the vacancy row
-     * lock this method already holds, which the sweep's {@code markPayrollSettled} also takes, so a settle can never
-     * slip in between this clear and its commit.</p>
-     */
-    private void reopenPayrollOfRunningAssignments(Vacancy vacancy) {
-        applications.clearPayrollSettledOfRunningAssignments(vacancy.getId(), VacancyApplicationStatus.ACCEPTED,
-                clock.instant());
     }
 
     /**
@@ -427,7 +417,8 @@ public class VacancyService {
      * re-request a row lock it already holds; it is never a self-deadlock).
      *
      * <p>For every worker CURRENTLY actively assigned to this vacancy, resolves their OTHER
-     * currently-active assignments (if any, on a different vacancy) via {@link VacancyAssignmentLookupService}
+     * currently-active assignments (if any, on a different vacancy) via {@link WorkerBookings} (under each worker's
+     * booking lock, plan §18 BC-7)
      * and checks whether any of them overlaps the newly-ADDED period only (from the day after the OLD end
      * date through the NEW end date - the days already covered before this extension were never in
      * question). "Overlaps" is judged against that other assignment's own effective working window -
@@ -454,33 +445,14 @@ public class VacancyService {
         LocalDate extendedPeriodStart = previousEndDate.plusDays(1);
         List<VacancyApplication> activeOnThisVacancy = applications.findByVacancyIdAndStatusAndAssignmentEndedAtIsNull(
                 vacancy.getId(), VacancyApplicationStatus.ACCEPTED);
+        // Plan §18 BC-7: under each worker's booking lock, so a direct assign elsewhere can't slip in between.
+        workerBookings.lock(activeOnThisVacancy.stream().map(VacancyApplication::getWorkerId).toList());
         for (VacancyApplication application : activeOnThisVacancy) {
-            if (hasConflictingBookingElsewhere(application.getWorkerId(), vacancy.getId(), extendedPeriodStart, newEndDate)) {
+            if (workerBookings.overlapElsewhere(application.getWorkerId(), vacancy.getId(), extendedPeriodStart,
+                    newEndDate).isPresent()) {
                 assignmentEndingService.endAssignment(vacancy.getId(), application.getWorkerId(), AssignmentEndedReason.EXTENSION_CONFLICT);
             }
         }
-    }
-
-    private boolean hasConflictingBookingElsewhere(UUID workerId, UUID thisVacancyId, LocalDate windowStart, LocalDate windowEnd) {
-        List<UUID> otherApplicationIds = assignmentLookup.applicationIdsForWorker(workerId);
-        if (otherApplicationIds.isEmpty()) {
-            return false;
-        }
-        Map<UUID, VacancyAssignmentSummary> summaries = assignmentLookup.getAll(otherApplicationIds);
-        for (VacancyAssignmentSummary summary : summaries.values()) {
-            if (!summary.active() || summary.vacancyId().equals(thisVacancyId)) {
-                continue;
-            }
-            LocalDate otherAssignmentStart = summary.firstEmployedDay(clock.getZone());
-            LocalDate otherAssignmentEnd = summary.vacancyEndDate();
-            if (otherAssignmentStart.isAfter(otherAssignmentEnd)) {
-                continue; // accepted after that vacancy's last shift ended: it books no day
-            }
-            if (!windowStart.isAfter(otherAssignmentEnd) && !otherAssignmentStart.isAfter(windowEnd)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -807,8 +779,9 @@ public class VacancyService {
      * work, {@code from} to {@code to} (both included): at {@link #publish} from day 1 of a worker accepted now
      * ({@link ShiftCalendar#firstEmployedDay}, plan §18 AO-Q4: the later of {@code startDate} and today, or the next day
      * once that day's shift has ended - nobody can join before publish, so a shift already over never counts), and on
-     * {@link #update} from a start date moved later. Its working days are those dates minus the week-off days (an overnight shift counts on the day
-     * it starts). A trial is passed only by working LONGER than it (attendance's {@code isTrialPassed}: for a 4-hour
+     * {@link #update} from a start date moved later. Its working days are those dates minus the week-off days and the
+     * festivals known today (plan §18 BC-8, {@link VacancyWorkingDays}; an overnight shift counts on the day it starts).
+     * A trial is passed only by working LONGER than it (attendance's {@code isTrialPassed}: for a 4-hour
      * trial 4h00m is not yet passed, 4h01m is), so the window must offer more than the trial: a Salary trial needs more
      * working days than its days; any other type's trial needs more paid time than its hours, counting working days x
      * one shift's paid time (the shift minus an unpaid lunch, payroll's figure, plan §18 AJ-7). Paid time is compared
@@ -821,20 +794,20 @@ public class VacancyService {
      * @param paidMinutesPerShift one shift's paid minutes; {@code null} skips an hours trial (a Salary trial counts days)
      * @param fix                 the refusal's last sentence: what the admin can still change at this point
      */
-    private static void checkTrialFits(Vacancy vacancy, LocalDate from, LocalDate to, Long paidMinutesPerShift,
-                                       String fix) {
-        Set<DayOfWeek> weekOffs = toWeekOffDaySet(vacancy.getWeekOffDays());
+    private void checkTrialFits(Vacancy vacancy, LocalDate from, LocalDate to, Long paidMinutesPerShift,
+                                String fix) {
         if (vacancy.getVacancyType() == VacancyType.SALARY) {
             Integer trialDays = vacancy.getTrialPeriodDays();
             if (trialDays == null || trialDays == 0) {
                 return;
             }
             rejectIfEnded(plural(trialDays, "day"), from, to);
-            long workingDays = workingDays(from, to, weekOffs, trialDays + 1L);
+            long workingDays = this.workingDays.countWorkingDays(vacancy, from, to, trialDays + 1L);
             if (workingDays <= trialDays) {
                 throw new BusinessRuleException("The trial (" + plural(trialDays, "day") + ") doesn't fit this vacancy: "
                         + window(from, to) + " it has " + plural(workingDays, "working day")
-                        + " (week-off days not counted), and a worker passes a trial only by working longer than it. "
+                        + " (week-off and festival days not counted), and a worker passes a trial only by working "
+                        + "longer than it. "
                         + fix);
             }
             return;
@@ -851,7 +824,7 @@ public class VacancyService {
         long trialMinutes = trialHours * 60L;
         // The fewest working days with MORE paid time than the trial.
         long daysNeeded = trialMinutes / paidMinutesPerShift + 1;
-        long workingDays = workingDays(from, to, weekOffs, daysNeeded);
+        long workingDays = this.workingDays.countWorkingDays(vacancy, from, to, daysNeeded);
         if (workingDays * paidMinutesPerShift <= trialMinutes) {
             throw new BusinessRuleException("The trial (" + plural(trialHours, "hour") + ") doesn't fit this vacancy: "
                     + window(from, to) + " it has " + duration(workingDays * paidMinutesPerShift) + " of paid work ("
@@ -915,20 +888,6 @@ public class VacancyService {
         return vacancy.getVacancyType() == VacancyType.SALARY ? null
                 : payTerms.paidMinutesPerShift(vacancy.getShiftStartTime(), vacancy.getShiftEndTime(),
                         vacancy.getLunchDurationMinutes(), vacancy.isLunchPaid());
-    }
-
-    /** The days from {@code from} to {@code to} (both included) that are not week-off days, counting no further than {@code enough}. */
-    private static long workingDays(LocalDate from, LocalDate to, Set<DayOfWeek> weekOffs, long enough) {
-        if (weekOffs.size() == DayOfWeek.values().length) {
-            return 0;
-        }
-        long count = 0;
-        for (LocalDate day = from; !day.isAfter(to) && count < enough; day = day.plusDays(1)) {
-            if (!weekOffs.contains(day.getDayOfWeek())) {
-                count++;
-            }
-        }
-        return count;
     }
 
     private static void rejectIfChanged(String fieldName, Object currentValue, Object newValue, String reason) {

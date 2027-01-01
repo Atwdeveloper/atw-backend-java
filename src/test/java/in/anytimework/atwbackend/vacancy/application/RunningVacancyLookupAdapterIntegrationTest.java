@@ -232,7 +232,7 @@ class RunningVacancyLookupAdapterIntegrationTest {
         UUID cancelled = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
         UUID completed = publishedDaily(today.plusDays(7), today.plusDays(60), 1, List.of());
         jdbc.update("UPDATE vacancy SET status = 'CANCELLED' WHERE id = ?", cancelled);
-        jdbc.update("UPDATE vacancy SET status = 'COMPLETED' WHERE id = ?", completed);
+        jdbc.update("UPDATE vacancy SET status = 'EXPIRED' WHERE id = ?", completed);
 
         assertThat(ownIds(lookup.findPublishedRunningOnOrAfter(today))).as("before any has started")
                 .containsExactly(first, second, endsOnDay20);

@@ -11,6 +11,7 @@ import in.anytimework.atwbackend.payroll.application.lookup.SalaryReleaseRun;
 import in.anytimework.atwbackend.payroll.settings.domain.PayrollSettingKey;
 import in.anytimework.atwbackend.shared.exception.ApplicationException;
 import in.anytimework.atwbackend.shared.scheduling.ScheduledJobRunner;
+import in.anytimework.atwbackend.vacancy.application.lookup.VacancyExpiryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -42,7 +43,10 @@ import java.util.function.Supplier;
  *       by the system (AL-7); then the payroll walk ({@link PayrollCreditSweepService#runSweep}): the close-out
  *       (absences, day-1 no-show, auto-exit), Salary week-offs, trial release and forfeit, the release of a departed
  *       Salary worker's pay, crediting what the events left behind, settling. That is everything "retry now" did by
- *       hand. Then the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
+ *       hand. Then the expiry (2 Jan 2027 hardening, plan §18 BC-5; {@link VacancyExpiryService#expireDue}): every
+ *       vacancy past its end date whose last check-out has closed, and whose bookings the walk just settled, becomes
+ *       EXPIRED and its bookings end (a cancelled
+ *       one's bookings end once its kept day is over). Then the Salary release (payroll redesign step 1i, plan §18 AJ-20, AR-8;
  *       {@link PayrollSalaryReleaseService#releaseDue}): from billing day on, last month is released for every
  *       company whose month nobody has released yet, and any older month still holding Pending pay too. Then the
  *       month-net re-check (payroll redesign step 2a-2, plan §18 AS-62; {@link PayrollMonthNetCheckService#recheck}):
@@ -78,8 +82,11 @@ public class AttendanceJobs {
     /** How long the billing-day approvals' lease lasts when the copy running them is killed. */
     static final Duration BILLING_DAY_APPROVALS_LEASE = Duration.ofHours(2);
 
-    /** The longest step failure message kept in the night's summary; the log has all of it. */
-    static final int MAX_FAILURE_MESSAGE = 300;
+    /**
+     * The longest step failure message kept in the night's summary; the log has all of it. With seven steps all
+     * failing, the summary stays under the job row's 2,000 characters.
+     */
+    static final int MAX_FAILURE_MESSAGE = 250;
 
     /** A month as the summaries name it, for example {@code November 2026}. */
     private static final DateTimeFormatter MONTH_NAME = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
@@ -98,6 +105,7 @@ public class AttendanceJobs {
     private final PayrollSalaryReleaseService salaryReleaseService;
     private final PayrollMonthNetCheckService monthNetCheckService;
     private final PayrollLateNoticeArrearsService lateNoticeArrears;
+    private final VacancyExpiryService vacancyExpiry;
     private final PayrollSettingLookup payrollSettingLookup;
     private final ScheduledJobRunner runner;
     private final Clock clock;
@@ -106,8 +114,8 @@ public class AttendanceJobs {
                           LeaveApplicationService leaveService, AttendanceApprovalService approvalService,
                           PayrollCreditSweepService sweepService, PayrollSalaryReleaseService salaryReleaseService,
                           PayrollMonthNetCheckService monthNetCheckService,
-                          PayrollLateNoticeArrearsService lateNoticeArrears, PayrollSettingLookup payrollSettingLookup,
-                          ScheduledJobRunner runner, Clock clock) {
+                          PayrollLateNoticeArrearsService lateNoticeArrears, VacancyExpiryService vacancyExpiry,
+                          PayrollSettingLookup payrollSettingLookup, ScheduledJobRunner runner, Clock clock) {
         this.attendances = attendances;
         this.attendanceService = attendanceService;
         this.leaveService = leaveService;
@@ -116,6 +124,7 @@ public class AttendanceJobs {
         this.salaryReleaseService = salaryReleaseService;
         this.monthNetCheckService = monthNetCheckService;
         this.lateNoticeArrears = lateNoticeArrears;
+        this.vacancyExpiry = vacancyExpiry;
         this.payrollSettingLookup = payrollSettingLookup;
         this.runner = runner;
         this.clock = clock;
@@ -161,7 +170,7 @@ public class AttendanceJobs {
      * the whole night again. Every step is safe to repeat.</p>
      *
      * @return the summary line saved on the job's row, for example
-     *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Salary release: ...
+     *         {@code Leave: 2 silently approved. Billing day: not yet (day 5). Walk: ... Expire: ... Salary release: ...
      *         Month net: ... Arrears: no late notice waiting}
      * @throws IllegalStateException when a step failed; the other steps have run
      */
@@ -172,11 +181,14 @@ public class AttendanceJobs {
                 () -> leaveService.resolveSilentApprovals(today.minusDays(1)) + " silently approved.");
         String billing = runStep("Billing day", failures, () -> billingDayApprovals(today));
         String walk = runStep("Walk", failures, () -> walkSummary(sweepService.runSweep()));
+        // Right after the walk (plan §18 BC-5): the walk has closed out and settled the last days as running bookings.
+        String expire = runStep("Expire", failures, () -> expirySummary(vacancyExpiry.expireDue()));
         String release = runStep("Salary release", failures, () -> salaryRelease(today));
         String monthNet = runStep("Month net", failures, () -> monthNet(clock.instant()));
         // Last (plan §18 AT-5): a long arrears run never delays the Salary release.
         String arrears = runStep("Arrears", failures, lateNoticeArrears::runPending);
-        String summary = leave + " " + billing + " " + walk + " " + release + " " + monthNet + " " + arrears;
+        String summary = leave + " " + billing + " " + walk + " " + expire + " " + release + " " + monthNet + " "
+                + arrears;
         if (!failures.isEmpty()) {
             IllegalStateException failure = new IllegalStateException(summary);
             failures.forEach(failure::addSuppressed);
@@ -205,6 +217,11 @@ public class AttendanceJobs {
         String message = e.getMessage();
         String text = message == null || message.isBlank() ? e.getClass().getSimpleName() : message.strip();
         return text.length() <= MAX_FAILURE_MESSAGE ? text : text.substring(0, MAX_FAILURE_MESSAGE - 1) + "…";
+    }
+
+    private static String expirySummary(VacancyExpiryService.ExpiryRun run) {
+        return run.expired() + " vacancy(ies) expired, " + run.bookingsEnded() + " booking(s) ended, " + run.waiting()
+                + " waiting for the last check-out or for payroll.";
     }
 
     private static String walkSummary(PayrollSweepResult sweep) {
