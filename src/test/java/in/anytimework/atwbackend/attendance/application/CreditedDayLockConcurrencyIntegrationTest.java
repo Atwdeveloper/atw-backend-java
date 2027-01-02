@@ -3,7 +3,7 @@ package in.anytimework.atwbackend.attendance.application;
 import in.anytimework.atwbackend.attendance.CreditPublications;
 import in.anytimework.atwbackend.attendance.application.AttendanceDayCreditor.AssignmentPayContext;
 import in.anytimework.atwbackend.attendance.application.AttendanceDayCreditor.DayCredit;
-import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollSweepResult.WaitingReason;
 import in.anytimework.atwbackend.company.application.CompanyAddressInput;
 import in.anytimework.atwbackend.company.application.CompanyService;
 import in.anytimework.atwbackend.company.application.CompanyView;

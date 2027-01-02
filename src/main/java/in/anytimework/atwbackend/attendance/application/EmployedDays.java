@@ -9,6 +9,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Optional;
+import in.anytimework.atwbackend.attendance.leave.application.LeaveApplicationService;
 
 /**
  * Which dates an assignment employs its worker on: the days payroll walks (step 1h-2, plan §18 AO-18, AO-Q4). Day 1
@@ -20,7 +21,7 @@ import java.util.Optional;
  * ({@code AttendanceService#requireEmployedOn}, with this class's reason as the message), and a leave approval draws no
  * Earned Leave for one ({@code LeaveApplicationService}, step 1h-4 review: there is no working day to fill).</p>
  */
-final class EmployedDays {
+public final class EmployedDays {
 
     private static final DateTimeFormatter TIME_ON_DATE =
             DateTimeFormatter.ofPattern("HH:mm 'on' d MMM yyyy", Locale.ENGLISH);
@@ -36,7 +37,7 @@ final class EmployedDays {
      *
      * @param zone the business zone dates are read in (the clock's)
      */
-    static Optional<String> notEmployedReason(VacancyAssignmentSummary assignment, LocalDate date, ZoneId zone) {
+    public static Optional<String> notEmployedReason(VacancyAssignmentSummary assignment, LocalDate date, ZoneId zone) {
         Instant endedAt = assignment.assignmentEndedAt();
         if (!assignment.active() && endedAt == null) {
             return Optional.of("This application was never accepted, so it has no working days to record.");

@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollSweepResult.WaitingReason;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
@@ -33,10 +33,10 @@ import java.util.List;
  * @param weekOffWorkPending  a creditable day whose current {@code WEEK_OFF_WORK} decision is still pending
  * @param weekOffWorkRejected a creditable day whose current {@code WEEK_OFF_WORK} decision was rejected
  */
-record DayPayStatus(WaitingReason waiting, boolean creditable, boolean paidDayOff, boolean overtimePending,
+public record DayPayStatus(WaitingReason waiting, boolean creditable, boolean paidDayOff, boolean overtimePending,
                     boolean weekOffWorkPending, boolean weekOffWorkRejected) {
 
-    DayPayStatus {
+    public DayPayStatus {
         if (waiting != null && (creditable || paidDayOff)) {
             throw new IllegalArgumentException("A day waiting for " + waiting + " has nothing to credit yet");
         }
@@ -73,7 +73,7 @@ record DayPayStatus(WaitingReason waiting, boolean creditable, boolean paidDayOf
      * @param pieceRate whether the assignment's vacancy is Piece Rate
      * @param salary    whether the assignment is paid by Salary (only an unworked week-off's pay depends on it)
      */
-    static DayPayStatus of(Attendance row, List<AttendanceApproval> current, boolean pieceRate, boolean salary) {
+    public static DayPayStatus of(Attendance row, List<AttendanceApproval> current, boolean pieceRate, boolean salary) {
         if (AttendanceApprovals.dayHeld(current)) {
             return waitingFor(WaitingReason.APPROVAL_PENDING);
         }
@@ -100,7 +100,7 @@ record DayPayStatus(WaitingReason waiting, boolean creditable, boolean paidDayOf
     }
 
     /** Whether the day has a credit to make now: its worked-day credit, or a Salary paid day off. */
-    boolean hasCredit() {
+    public boolean hasCredit() {
         return creditable || paidDayOff;
     }
 

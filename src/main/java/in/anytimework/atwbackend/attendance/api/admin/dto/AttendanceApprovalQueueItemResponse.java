@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
+import in.anytimework.atwbackend.attendance.correction.api.admin.dto.CorrectionRequestResponse;
 
 @Schema(description = "One request in the attendance approvals queue: the decision and the day it is about.")
 public record AttendanceApprovalQueueItemResponse(

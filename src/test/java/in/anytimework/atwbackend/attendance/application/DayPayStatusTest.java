@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollSweepResult.WaitingReason;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;

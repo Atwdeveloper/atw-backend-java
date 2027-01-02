@@ -5,12 +5,12 @@ import in.anytimework.atwbackend.attendance.application.AttendanceApprovalServic
 import in.anytimework.atwbackend.attendance.application.AttendanceApprovalView;
 import in.anytimework.atwbackend.attendance.application.AttendanceDetailView;
 import in.anytimework.atwbackend.attendance.application.AttendanceService;
-import in.anytimework.atwbackend.attendance.application.LeaveApplicationService;
+import in.anytimework.atwbackend.attendance.leave.application.LeaveApplicationService;
 import in.anytimework.atwbackend.attendance.application.ManualAttendanceService;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApprovalRepository;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
-import in.anytimework.atwbackend.attendance.domain.LeaveApplicationRepository;
+import in.anytimework.atwbackend.attendance.leave.domain.LeaveApplicationRepository;
 import in.anytimework.atwbackend.identity.domain.AdminUser;
 import in.anytimework.atwbackend.identity.domain.AdminUserRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.PublishedOvertimeVacancyLookup;

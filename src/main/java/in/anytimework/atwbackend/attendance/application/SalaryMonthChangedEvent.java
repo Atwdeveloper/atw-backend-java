@@ -6,6 +6,8 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.Objects;
 import java.util.UUID;
+import in.anytimework.atwbackend.attendance.correction.application.AttendanceCorrectionService;
+import in.anytimework.atwbackend.attendance.leave.application.LeaveApplicationService;
 
 /**
  * A fact of a past day of a Salary assignment's month changed after the payroll walk may have checked the month, so
@@ -54,7 +56,8 @@ public record SalaryMonthChangedEvent(UUID eventId, UUID vacancyApplicationId, L
      * @throws IllegalArgumentException for a cause other than {@code CORRECTION} or {@code EL_DRAW} (the walk and the
      *                                  day-final event check a month directly, never through this event)
      */
-    static SalaryMonthChangedEvent of(UUID vacancyApplicationId, YearMonth workMonth, MonthEndAdjustmentTrigger cause) {
+    public static SalaryMonthChangedEvent of(UUID vacancyApplicationId, YearMonth workMonth,
+                                             MonthEndAdjustmentTrigger cause) {
         Objects.requireNonNull(workMonth, "workMonth");
         Objects.requireNonNull(cause, "cause");
         if (cause != MonthEndAdjustmentTrigger.CORRECTION && cause != MonthEndAdjustmentTrigger.EL_DRAW) {

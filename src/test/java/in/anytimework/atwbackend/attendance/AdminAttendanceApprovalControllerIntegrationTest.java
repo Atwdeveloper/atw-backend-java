@@ -2,21 +2,21 @@ package in.anytimework.atwbackend.attendance;
 
 import in.anytimework.atwbackend.attendance.api.admin.AdminAttendanceApprovalController;
 import in.anytimework.atwbackend.attendance.api.admin.AdminAttendanceApprovalQueueController;
-import in.anytimework.atwbackend.attendance.api.admin.AdminLeaveApplicationController;
-import in.anytimework.atwbackend.attendance.api.admin.dto.AdjustElBalanceRequest;
-import in.anytimework.atwbackend.attendance.api.admin.dto.ApplyLeaveRequest;
+import in.anytimework.atwbackend.attendance.leave.api.admin.AdminLeaveApplicationController;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.AdjustElBalanceRequest;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.ApplyLeaveRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.ApproveAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceApprovalResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.AttendanceReportRowResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.BulkRecordManualAttendanceRequest;
-import in.anytimework.atwbackend.attendance.api.admin.dto.DecideLeaveRequest;
-import in.anytimework.atwbackend.attendance.api.admin.dto.LeaveApplicationResponse;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.DecideLeaveRequest;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.LeaveApplicationResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.ManualAttendanceResponse;
 import in.anytimework.atwbackend.attendance.api.admin.dto.RecordManualAttendanceRequest;
 import in.anytimework.atwbackend.attendance.api.admin.dto.RecordUnitsCompletedRequest;
-import in.anytimework.atwbackend.attendance.api.admin.dto.WorkerElBalanceResponse;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.WorkerElBalanceResponse;
 import in.anytimework.atwbackend.attendance.application.DayCreditedException;
-import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollCreditSweepService;
 import in.anytimework.atwbackend.attendance.domain.ApprovalStatus;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.AttendanceStatus;
@@ -187,7 +187,7 @@ class AdminAttendanceApprovalControllerIntegrationTest {
     @Autowired
     private AdminLeaveApplicationController leaveController;
     @Autowired
-    private in.anytimework.atwbackend.attendance.application.LeaveLookup leaveLookup;
+    private in.anytimework.atwbackend.attendance.leave.application.LeaveLookup leaveLookup;
     @Autowired
     private AdminVacancyApplicationController vacancyApplicationController;
     @Autowired

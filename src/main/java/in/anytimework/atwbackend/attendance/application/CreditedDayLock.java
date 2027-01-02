@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import in.anytimework.atwbackend.attendance.correction.application.AttendanceCorrectionService;
 
 /**
  * The credited-day lock (payroll redesign step 1h-3, plan §18 AJ-16, AO-1, AO-6, AP-1, AP-6): the ONE place attendance
@@ -118,7 +119,7 @@ import java.util.UUID;
  * credited, read under the same locks.</p>
  */
 @Component
-class CreditedDayLock {
+public class CreditedDayLock {
 
     /** Mixed into {@link #dayLockKey} ("ATTDAY"), so the day lock never shares a key with payroll's locks of the same id. */
     private static final long DAY_LOCK_SALT = 0x415454444159L;
@@ -130,7 +131,7 @@ class CreditedDayLock {
     private final PayrollCreditIngestionService payroll;
     private final AttendanceRepository attendances;
 
-    CreditedDayLock(PayrollCreditIngestionService payroll, AttendanceRepository attendances) {
+    public CreditedDayLock(PayrollCreditIngestionService payroll, AttendanceRepository attendances) {
         this.payroll = payroll;
         this.attendances = attendances;
     }
@@ -139,7 +140,7 @@ class CreditedDayLock {
      * Takes the assignment's day lock until the transaction ends (first in the global lock order; never while holding a
      * row lock or a payroll lock). Call it inside a transaction: outside one it would be released at once.
      */
-    void lockDays(UUID vacancyApplicationId) {
+    public void lockDays(UUID vacancyApplicationId) {
         attendances.lockAssignmentDays(dayLockKey(vacancyApplicationId));
     }
 
@@ -166,7 +167,7 @@ class CreditedDayLock {
     }
 
     /** Whether payroll holds any credit for the day: the read side, for views (no lock needed to show it). */
-    boolean isCredited(UUID vacancyApplicationId, LocalDate date) {
+    public boolean isCredited(UUID vacancyApplicationId, LocalDate date) {
         return payroll.hasCreditOn(vacancyApplicationId, date);
     }
 

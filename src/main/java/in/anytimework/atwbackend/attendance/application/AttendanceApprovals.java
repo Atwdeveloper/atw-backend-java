@@ -88,7 +88,7 @@ public class AttendanceApprovals {
      * cancelled, a decided one kept as history). When {@code selfApprove}, the maker approves it at once: no other
      * admin could (MS §7.4; the caller checked {@link #otherApproverExists}).
      */
-    AttendanceApproval open(AttendanceApproval request, boolean selfApprove) {
+    public AttendanceApproval open(AttendanceApproval request, boolean selfApprove) {
         approvals.findByAttendanceIdAndSubjectAndSupersededAtIsNull(request.getAttendanceId(), request.getSubject())
                 .ifPresent(old -> {
                     old.supersede(request.getRequestedAt());
@@ -103,7 +103,7 @@ public class AttendanceApprovals {
     }
 
     /** {@link #open(AttendanceApproval, boolean)} without self-approval: a worker's punch, the system or a flag asked. */
-    AttendanceApproval open(AttendanceApproval request) {
+    public AttendanceApproval open(AttendanceApproval request) {
         return open(request, false);
     }
 
@@ -111,7 +111,7 @@ public class AttendanceApprovals {
      * Supersedes the day's current decisions of these subjects (cancelling the pending ones): the request no longer
      * applies, for example the day was entered again or rejected.
      */
-    void supersede(UUID attendanceId, Collection<ApprovalSubject> subjects, Instant at) {
+    public void supersede(UUID attendanceId, Collection<ApprovalSubject> subjects, Instant at) {
         boolean changed = false;
         for (AttendanceApproval approval : current(attendanceId)) {
             if (subjects.contains(approval.getSubject())) {
@@ -128,14 +128,14 @@ public class AttendanceApprovals {
      * Whether an admin other than the maker could approve: another ACTIVE super-admin, or another ACTIVE admin holding
      * {@value #APPROVE_PERMISSION}. When none can, a maker's request is self-approved at entry (MS §7.4).
      */
-    boolean otherApproverExists(UUID makerAdminId) {
+    public boolean otherApproverExists(UUID makerAdminId) {
         return adminActorLookup.existsOtherAdminWithPermission(makerAdminId, APPROVE_PERMISSION);
     }
 
     // ------------------------------------------------------------------------------------------- reading rules
 
     /** The current decision of {@code subject} among a day's current decisions, if any. */
-    static Optional<AttendanceApproval> currentOf(List<AttendanceApproval> current, ApprovalSubject subject) {
+    public static Optional<AttendanceApproval> currentOf(List<AttendanceApproval> current, ApprovalSubject subject) {
         return current.stream().filter(a -> a.getSubject() == subject && a.isCurrent()).findFirst();
     }
 
@@ -161,7 +161,7 @@ public class AttendanceApprovals {
      * these waits, at submit and again at approval (plan §18 AS-49), because a correction posted while, say, an overtime
      * decision waits could pay the same minutes twice. Oldest request first.
      */
-    static List<AttendanceApproval> pendingOtherThanCorrection(List<AttendanceApproval> current) {
+    public static List<AttendanceApproval> pendingOtherThanCorrection(List<AttendanceApproval> current) {
         return current.stream()
                 .filter(a -> a.isCurrent() && a.isPending() && !a.isCorrection())
                 .sorted(OLDEST_FIRST)
@@ -174,12 +174,12 @@ public class AttendanceApprovals {
     }
 
     /** Whether a Piece Rate day's units are recorded and decided: approved (perhaps fewer) or rejected (0 paid). */
-    static boolean unitsDecided(List<AttendanceApproval> current) {
+    public static boolean unitsDecided(List<AttendanceApproval> current) {
         return currentOf(current, ApprovalSubject.UNITS).filter(a -> !a.isPending()).isPresent();
     }
 
     /** The units a decided Piece Rate day pays: the approved count, or 0 when rejected (plan §18 AN-4). */
-    static BigDecimal paidUnits(List<AttendanceApproval> current) {
+    public static BigDecimal paidUnits(List<AttendanceApproval> current) {
         AttendanceApproval units = currentOf(current, ApprovalSubject.UNITS)
                 .filter(a -> !a.isPending())
                 .orElseThrow(() -> new IllegalStateException("The day's units aren't decided"));

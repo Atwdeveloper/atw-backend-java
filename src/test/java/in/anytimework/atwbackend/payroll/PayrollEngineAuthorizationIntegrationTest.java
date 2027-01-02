@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.payroll;
 
-import in.anytimework.atwbackend.attendance.api.admin.AdminPayrollSweepController;
+import in.anytimework.atwbackend.attendance.jobs.api.admin.AdminPayrollSweepController;
 import in.anytimework.atwbackend.identity.api.role.dto.AdminRoleResponse;
 import in.anytimework.atwbackend.identity.api.role.dto.CreateAdminRoleRequest;
 import in.anytimework.atwbackend.identity.api.staff.dto.AdminStaffResponse;

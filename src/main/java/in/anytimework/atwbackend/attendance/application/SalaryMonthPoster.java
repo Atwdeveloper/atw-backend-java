@@ -4,8 +4,8 @@ import in.anytimework.atwbackend.attendance.application.AttendanceDayCreditor.As
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
 import in.anytimework.atwbackend.attendance.domain.AttendanceRepository;
-import in.anytimework.atwbackend.attendance.domain.LeaveApplication;
-import in.anytimework.atwbackend.attendance.domain.LeaveApplicationRepository;
+import in.anytimework.atwbackend.attendance.leave.domain.LeaveApplication;
+import in.anytimework.atwbackend.attendance.leave.domain.LeaveApplicationRepository;
 import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentResult;
 import in.anytimework.atwbackend.payroll.application.lookup.MonthEndAdjustmentTrigger;
 import in.anytimework.atwbackend.payroll.application.lookup.PayrollCreditIngestionService;
@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollCreditSweepService;
 
 /**
  * Checks the Fixed-mode month-end adjustment of one Salary assignment-month (payroll redesign step 2b, plan §18 AU-8,
@@ -69,7 +70,7 @@ import java.util.stream.Collectors;
  * propagates: the walk then fails like a failing day, and an event's listener rethrows it for the outbox to resend.</p>
  */
 @Component
-class SalaryMonthPoster {
+public class SalaryMonthPoster {
 
     private static final Logger log = LoggerFactory.getLogger(SalaryMonthPoster.class);
 
@@ -116,7 +117,7 @@ class SalaryMonthPoster {
      * @throws in.anytimework.atwbackend.shared.exception.BusinessRuleException when payroll refuses to post (its
      *         safety check: a date counted as an unpaid absence still has a paying Salary day); nothing is saved then
      */
-    MonthEndAdjustmentResult post(AssignmentPayContext ctx, YearMonth month, MonthEndAdjustmentTrigger trigger) {
+    public MonthEndAdjustmentResult post(AssignmentPayContext ctx, YearMonth month, MonthEndAdjustmentTrigger trigger) {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(month, "month");
         Objects.requireNonNull(trigger, "trigger");

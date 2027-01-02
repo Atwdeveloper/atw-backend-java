@@ -88,6 +88,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import in.anytimework.atwbackend.attendance.correction.application.AttendanceCorrectionService;
 
 /**
  * Pure unit tests (no Spring context, no database) for {@link AttendanceApprovalService}, the attendance approvals
