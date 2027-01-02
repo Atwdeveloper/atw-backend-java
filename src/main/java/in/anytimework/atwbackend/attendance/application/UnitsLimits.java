@@ -11,13 +11,13 @@ import java.math.BigDecimal;
  * refused - so the service refuses exactly what the API refuses, also for callers that don't come through HTTP (plan
  * §18 AO-20). Without this check the database would round a third decimal away.
  */
-final class UnitsLimits {
+public final class UnitsLimits {
 
     private UnitsLimits() {
     }
 
     /** Throws a {@link ValidationException} naming {@code field} when {@code units} doesn't fit its column. */
-    static void require(BigDecimal units, String field) {
+    public static void require(BigDecimal units, String field) {
         if (units.scale() > 2 || units.precision() - units.scale() > 8) {
             throw new ValidationException(field + " can have at most 8 digits before the decimal point and 2 after it.");
         }

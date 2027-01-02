@@ -32,7 +32,7 @@ import java.util.UUID;
  * once the date has started.
  */
 @Component
-class FestivalCalendar {
+public class FestivalCalendar {
 
     private static final Logger log = LoggerFactory.getLogger(FestivalCalendar.class);
 
@@ -43,7 +43,7 @@ class FestivalCalendar {
     private final PayrollCreditIngestionService payroll;
     private final Clock clock;
 
-    FestivalCalendar(FestivalLookup festivals, PayrollCreditIngestionService payroll, Clock clock) {
+    public FestivalCalendar(FestivalLookup festivals, PayrollCreditIngestionService payroll, Clock clock) {
         this.festivals = festivals;
         this.payroll = payroll;
         this.clock = clock;
@@ -59,7 +59,7 @@ class FestivalCalendar {
     }
 
     /** The festival that covers the assignment's vacancy on {@code date}, if any. */
-    Optional<FestivalDay> on(VacancyAssignmentSummary assignment, LocalDate date) {
+    public Optional<FestivalDay> on(VacancyAssignmentSummary assignment, LocalDate date) {
         return Optional.ofNullable(between(assignment, date, date).get(date));
     }
 
@@ -84,7 +84,7 @@ class FestivalCalendar {
      * either (AY-7: when day 1 is a festival, the day-1 check waits for the next working day); {@code null} when there
      * is none before the vacancy's end.
      */
-    LocalDate firstWorkingDay(VacancyAssignmentSummary assignment) {
+    public LocalDate firstWorkingDay(VacancyAssignmentSummary assignment) {
         ZoneId zone = clock.getZone();
         LocalDate day = assignment.firstWorkingDay(zone);
         if (day == null) {

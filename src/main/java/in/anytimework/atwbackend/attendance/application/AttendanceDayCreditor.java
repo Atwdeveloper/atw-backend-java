@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.attendance.application;
 
-import in.anytimework.atwbackend.attendance.application.PayrollSweepResult.WaitingReason;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollSweepResult.WaitingReason;
 import in.anytimework.atwbackend.attendance.domain.ApprovalSubject;
 import in.anytimework.atwbackend.attendance.domain.Attendance;
 import in.anytimework.atwbackend.attendance.domain.AttendanceApproval;
@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.function.Supplier;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollCreditSweepService;
 
 /**
  * The ONE routine that turns an attendance day into payroll credits (payroll redesign step 1h-3, plan §18 AP-4, AJ-10,
@@ -105,7 +106,7 @@ import java.util.function.Supplier;
  * plan §18 AP-2).</p>
  */
 @Component
-class AttendanceDayCreditor {
+public class AttendanceDayCreditor {
 
     private static final Logger log = LoggerFactory.getLogger(AttendanceDayCreditor.class);
 
@@ -126,7 +127,7 @@ class AttendanceDayCreditor {
      */
     private final TransactionTemplate dayTransaction;
 
-    AttendanceDayCreditor(AttendanceRepository attendances, AttendanceApprovals approvals,
+    public AttendanceDayCreditor(AttendanceRepository attendances, AttendanceApprovals approvals,
                           AttendanceService attendanceService, VacancyAssignmentLookupService assignmentLookup,
                           PayrollCreditIngestionService payroll, CreditedDayLock creditedDayLock,
                           SalaryMonthPoster salaryMonthPoster, FestivalCalendar festivalCalendar, Clock clock,
@@ -194,7 +195,7 @@ class AttendanceDayCreditor {
      * clock ({@link AttendanceService#isTrialPassed}), whose REPEATABLE READ snapshot a surrounding transaction would
      * silently replace. The caller has checked that the assignment was accepted.
      */
-    AssignmentPayContext contextFor(VacancyAssignmentSummary assignment) {
+    public AssignmentPayContext contextFor(VacancyAssignmentSummary assignment) {
         return context(assignment, true);
     }
 
@@ -205,7 +206,7 @@ class AttendanceDayCreditor {
      * corrects (step 2a-1). So this context is safe inside the transaction that previews, submits or approves a
      * correction, where {@link #contextFor} is not (it would read the trial clock inside that transaction).
      */
-    AssignmentPayContext correctionContextFor(VacancyAssignmentSummary assignment) {
+    public AssignmentPayContext correctionContextFor(VacancyAssignmentSummary assignment) {
         return context(assignment, false);
     }
 
@@ -226,7 +227,8 @@ class AttendanceDayCreditor {
      * Whether a day that a correction makes worked on a week-off needs its Week-off Work decision opened (step 2f, plan
      * §18 AY-8): on a festival only when the week-off extra pays more ({@link FestivalCalendar#weekOffWorkNeedsApproval}).
      */
-    boolean weekOffWorkNeedsApproval(AssignmentPayContext ctx, LocalDate date, UUID attendanceId, Instant checkInAt) {
+    public boolean weekOffWorkNeedsApproval(AssignmentPayContext ctx, LocalDate date, UUID attendanceId,
+                                            Instant checkInAt) {
         return ctx.festivalId(date) == null
                 || festivalCalendar.weekOffWorkNeedsApproval(ctx.assignment(), date, attendanceId, checkInAt);
     }
@@ -254,7 +256,7 @@ class AttendanceDayCreditor {
      * @throws in.anytimework.atwbackend.shared.exception.BusinessRuleException when payroll can't credit the day as set
      *         up (for example a missing Payroll Setting); nothing is saved for the day then
      */
-    DayCredit creditDay(UUID attendanceId, AssignmentPayContext ctx) {
+    public DayCredit creditDay(UUID attendanceId, AssignmentPayContext ctx) {
         return credit(attendanceId, ctx, true);
     }
 
@@ -282,7 +284,7 @@ class AttendanceDayCreditor {
      * @throws IllegalArgumentException when the assignment isn't paid by Salary or {@code date} isn't one of its week-off
      *                                  days: only those are paid days off
      */
-    DayCredit creditPaidDayOff(LocalDate date, AssignmentPayContext ctx) {
+    public DayCredit creditPaidDayOff(LocalDate date, AssignmentPayContext ctx) {
         if (!ctx.salary() || !ctx.dayOff(date)) {
             throw new IllegalArgumentException("Only a Salary assignment's week-off or festival is a paid day off, not "
                     + date + " (" + date.getDayOfWeek() + ") of a " + ctx.type() + " assignment");
@@ -321,7 +323,7 @@ class AttendanceDayCreditor {
      * released by the check that follows it (see the class Javadoc). Nothing to do without an unpaid trial, or with
      * nothing held.
      */
-    void releaseHeldCreditsIfTrialPassed(AssignmentPayContext ctx) {
+    public void releaseHeldCreditsIfTrialPassed(AssignmentPayContext ctx) {
         if (!ctx.trialOn() || ctx.assignment().trialPeriodPaid()) {
             return; // only an unpaid trial ever holds a credit
         }
@@ -414,7 +416,8 @@ class AttendanceDayCreditor {
      * @throws IllegalStateException for a worked day that isn't creditable as it stands (a decision about the day still
      *                               pending, Piece Rate units not decided): the correction service refuses those first
      */
-    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, Attendance row, List<AttendanceApproval> current) {
+    public PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, Attendance row,
+                                                    List<AttendanceApproval> current) {
         return correctedRequest(ctx, row.getId(), row, current);
     }
 
@@ -423,7 +426,7 @@ class AttendanceDayCreditor {
      * the day, with the corrected facts written to it, and {@code current} the decisions the approval would leave: a
      * correction's preview, which writes nothing, hands payroll exactly the day its approval will (plan §18 AS-44).
      */
-    PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, UUID attendanceId, Attendance facts,
+    public PayrollIngestionRequest correctedRequest(AssignmentPayContext ctx, UUID attendanceId, Attendance facts,
                                              List<AttendanceApproval> current) {
         LocalDate date = facts.getAttendanceDate();
         if (facts.getStatus() != AttendanceStatus.PRESENT) {
@@ -464,7 +467,8 @@ class AttendanceDayCreditor {
      *
      * @param current the day's current decisions
      */
-    Integer paidOvertimeMinutes(VacancyAssignmentSummary assignment, Attendance row, List<AttendanceApproval> current) {
+    public Integer paidOvertimeMinutes(VacancyAssignmentSummary assignment, Attendance row,
+                                       List<AttendanceApproval> current) {
         Optional<AttendanceApproval> decision = AttendanceApprovals.currentOf(current, ApprovalSubject.OVERTIME);
         Integer recorded;
         if (decision.isEmpty()) {
@@ -566,11 +570,11 @@ class AttendanceDayCreditor {
      * @param festivals        the company festivals that cover the vacancy, by date (step 2f), from day 1 to the last
      *                         employed day or tomorrow ({@link FestivalCalendar#forCrediting})
      */
-    record AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
+    public record AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
                                 LocalDate firstEmployedDay, LocalDate lastEmployedDay, boolean ended, boolean trialOn,
                                 boolean trialPassed, LocalDate trialWindowEnd, Map<LocalDate, FestivalDay> festivals) {
 
-        AssignmentPayContext {
+        public AssignmentPayContext {
             Objects.requireNonNull(assignment, "assignment");
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(shift, "shift");
@@ -582,7 +586,7 @@ class AttendanceDayCreditor {
         }
 
         /** A context with no festival. */
-        AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
+        public AssignmentPayContext(VacancyAssignmentSummary assignment, PayStructureType type, Shift shift,
                              LocalDate firstEmployedDay, LocalDate lastEmployedDay, boolean ended, boolean trialOn,
                              boolean trialPassed, LocalDate trialWindowEnd) {
             this(assignment, type, shift, firstEmployedDay, lastEmployedDay, ended, trialOn, trialPassed,
@@ -596,7 +600,7 @@ class AttendanceDayCreditor {
         }
 
         /** Whether {@code date} is a day off: one of the vacancy's week-off days, or a festival (step 2f). */
-        boolean dayOff(LocalDate date) {
+        public boolean dayOff(LocalDate date) {
             return weekOff(date) || festivals.containsKey(date);
         }
 
@@ -610,15 +614,15 @@ class AttendanceDayCreditor {
             return Day.absent(date, weekOff(date), festivalId(date), attendanceId);
         }
 
-        UUID vacancyApplicationId() {
+        public UUID vacancyApplicationId() {
             return assignment.vacancyApplicationId();
         }
 
-        boolean pieceRate() {
+        public boolean pieceRate() {
             return type == PayStructureType.PIECE_RATE;
         }
 
-        boolean salary() {
+        public boolean salary() {
             return type == PayStructureType.SALARY;
         }
 
@@ -654,12 +658,12 @@ class AttendanceDayCreditor {
      *                       credit being made ({@code waiting} is then {@code APPROVAL_PENDING}): the day is credited,
      *                       so it is locked (plan §18 AP-6) and can no longer turn into an absence
      */
-    record DayCredit(int creditsCreated, WaitingReason waiting, boolean onlyExtraWaits) {
+    public record DayCredit(int creditsCreated, WaitingReason waiting, boolean onlyExtraWaits) {
 
         /** Nothing made and nothing to wait for: the day pays nothing, or it isn't there any more. */
-        static final DayCredit NOTHING = new DayCredit(0, null);
+        public static final DayCredit NOTHING = new DayCredit(0, null);
 
-        DayCredit {
+        public DayCredit {
             if (creditsCreated < 0) {
                 throw new IllegalArgumentException("creditsCreated must not be negative, not " + creditsCreated);
             }
@@ -669,7 +673,7 @@ class AttendanceDayCreditor {
         }
 
         /** A day that is settled ({@code waiting} empty), or that still waits as a whole for {@code waiting}. */
-        DayCredit(int creditsCreated, WaitingReason waiting) {
+        public DayCredit(int creditsCreated, WaitingReason waiting) {
             this(creditsCreated, waiting, false);
         }
 
@@ -679,7 +683,7 @@ class AttendanceDayCreditor {
         }
 
         /** Whether the day is settled: nothing on it waits any more. */
-        boolean settled() {
+        public boolean settled() {
             return waiting == null;
         }
 
@@ -687,7 +691,7 @@ class AttendanceDayCreditor {
          * Whether the day still waits as a whole (not only for an extra): what it waits for may still change what the
          * day is - a working day whose manual entry is rejected becomes an absence (plan §18 AN-2).
          */
-        boolean holdsTheDay() {
+        public boolean holdsTheDay() {
             return waiting != null && !onlyExtraWaits;
         }
     }

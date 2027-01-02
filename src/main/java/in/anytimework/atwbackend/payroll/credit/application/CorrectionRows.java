@@ -12,8 +12,9 @@ import java.util.UUID;
  * monthly wage ceiling, how much such a row takes in a month, the row's name for the ceiling's note, the rate row a
  * correction line names, and the category versions the correction credit records as the law it was priced under.
  *
- * <p><b>Why an interface.</b> The month rule, the AS-20 ceiling cut and the posting are written once, in
- * {@code PayrollCorrectionServiceImpl}, and both kinds of correction go through them: an attendance correction takes
+ * <p><b>Why an interface.</b> The month rule, the AS-20 ceiling cut and the posting are written once (since plan §18
+ * BC-10 in {@code CorrectionChangeCalculator} and {@code CorrectionCreditStore}, split out of
+ * {@code PayrollCorrectionServiceImpl}), and both kinds of correction go through them: an attendance correction takes
  * its rows from the law the day is replayed under ({@link CreditReplayLoader.ReplayRules}: the law the day was last
  * priced under, plan §18 AT-7), the arrears of a late government notice from the notice's own rows (plan §18 AT-3). So
  * the two can never drift apart on the money rules.</p>

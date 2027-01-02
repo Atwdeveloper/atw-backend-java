@@ -57,6 +57,8 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import in.anytimework.atwbackend.attendance.correction.application.AttendanceCorrectionService;
+import in.anytimework.atwbackend.attendance.correction.application.CorrectionRequestView;
 
 /**
  * The attendance approvals queue (payroll redesign step 1h-2, plan §18 AL-2, AJ-14, AN-1..AN-4): lists the decisions
@@ -615,7 +617,7 @@ public class AttendanceApprovalService {
      * One request's queue item, from its day and assignment already read (under the caller's locks). Package-private
      * for {@link AttendanceCorrectionService}, which answers a submitted correction request with it (step 2a-2).
      */
-    AttendanceApprovalQueueItem queueItem(AttendanceApproval decision, Attendance day,
+    public AttendanceApprovalQueueItem queueItem(AttendanceApproval decision, Attendance day,
                                           VacancyAssignmentSummary assignment) {
         return queueItems(List.of(decision), Map.of(day.getId(), day),
                 Map.of(assignment.vacancyApplicationId(), assignment)).getFirst();

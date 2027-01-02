@@ -600,7 +600,7 @@ A signal is append-only history (never deleted, only closed) per its own Javadoc
 | `UNITS` | `Package` | A Piece Rate units figure — always maker-checker |
 | `CORRECTION` | `RotateCcw` | **New in payroll step 2a-2.** A correction of a day already credited to payroll: approved on its own with the fingerprint of a fresh preview (never in bulk, never on billing day); show prior → corrected and the previewed gross and net change |
 
-#### 3.5 Leave applications — `attendance.domain.LeaveApplicationStatus`
+#### 3.5 Leave applications — `attendance.leave.domain.LeaveApplicationStatus`
 
 | Value | Token | Icon | Why |
 |---|---|---|---|

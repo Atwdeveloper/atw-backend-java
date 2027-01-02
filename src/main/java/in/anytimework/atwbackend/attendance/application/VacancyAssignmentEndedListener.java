@@ -16,9 +16,21 @@ import org.springframework.stereotype.Component;
  * (the {@code event_publication} table). A failure is logged and rethrown, so the publication is marked failed and the
  * outbox job delivers it again (step 1h-4); the flagging is safe to repeat. A day opened after this ran (a check-in or
  * manual entry racing the ending) is flagged by the hourly job.</p>
+ *
+ * <p><b>Its id is a stored contract.</b> Until 2 Jan 2027 it had no {@code id}, so Spring Modulith derived one from the
+ * class and method names and stored it in {@code event_publication.listener_id}. {@link #ID} freezes that derived
+ * value (plan §18 BC-10), so a publication still waiting under it is delivered even after this class moves or is
+ * renamed. Never change it.</p>
  */
 @Component
 class VacancyAssignmentEndedListener {
+
+    /**
+     * This listener's id in {@code event_publication.listener_id}: the name Spring Modulith derived before the id was
+     * fixed, kept as it was so the stored publications still match.
+     */
+    static final String ID = "in.anytimework.atwbackend.attendance.application.VacancyAssignmentEndedListener.on("
+            + "in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent)";
 
     private static final Logger log = LoggerFactory.getLogger(VacancyAssignmentEndedListener.class);
 
@@ -28,7 +40,7 @@ class VacancyAssignmentEndedListener {
         this.attendanceService = attendanceService;
     }
 
-    @ApplicationModuleListener
+    @ApplicationModuleListener(id = ID)
     void on(VacancyAssignmentEndedEvent event) {
         try {
             int flagged = attendanceService.flagForgottenCheckouts(event.vacancyApplicationId());

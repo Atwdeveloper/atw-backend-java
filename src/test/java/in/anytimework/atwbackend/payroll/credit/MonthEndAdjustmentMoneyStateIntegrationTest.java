@@ -1,7 +1,7 @@
 package in.anytimework.atwbackend.payroll.credit;
 
-import in.anytimework.atwbackend.attendance.application.PayrollCreditSweepService;
-import in.anytimework.atwbackend.attendance.application.SweepOutcome;
+import in.anytimework.atwbackend.attendance.jobs.application.PayrollCreditSweepService;
+import in.anytimework.atwbackend.attendance.jobs.application.SweepOutcome;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseService;
 import in.anytimework.atwbackend.payroll.application.PayrollMonthCloseView;
 import in.anytimework.atwbackend.payroll.application.PayrollReportService;

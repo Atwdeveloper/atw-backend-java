@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import in.anytimework.atwbackend.attendance.correction.application.AttendanceCorrectionService;
 
 /**
  * The rules a day entered by hand must pass, with their messages: a manual entry's ({@link ManualAttendanceService},
@@ -26,18 +27,18 @@ import java.util.UUID;
  * <p>Not a bean: each service makes its own over the beans it already has, so neither's constructor changes. It keeps
  * no state of its own.</p>
  */
-final class ManualEntryRules {
+public final class ManualEntryRules {
 
     private final AttendanceService attendanceService;
     private final AttendanceRepository attendances;
 
-    ManualEntryRules(AttendanceService attendanceService, AttendanceRepository attendances) {
+    public ManualEntryRules(AttendanceService attendanceService, AttendanceRepository attendances) {
         this.attendanceService = attendanceService;
         this.attendances = attendances;
     }
 
     /** No time still to come: refused with a {@link ValidationException} (400), like the request's own checks. */
-    static void requireNotInTheFuture(Instant checkInAt, Instant checkOutAt, Instant now) {
+    public static void requireNotInTheFuture(Instant checkInAt, Instant checkOutAt, Instant now) {
         if (checkInAt.isAfter(now) || (checkOutAt != null && checkOutAt.isAfter(now))) {
             throw new ValidationException("Attendance can't be recorded for a time still to come.");
         }
@@ -47,7 +48,7 @@ final class ManualEntryRules {
      * Nobody works after the ending: e.g. an auto-exit recorded just after midnight ends the assignment before that
      * day's shift (plan §18 AO-18).
      */
-    void requireCheckInBeforeTheEnding(VacancyAssignmentSummary summary, Instant checkInAt) {
+    public void requireCheckInBeforeTheEnding(VacancyAssignmentSummary summary, Instant checkInAt) {
         Instant endedAt = summary.assignmentEndedAt();
         if (endedAt != null && !checkInAt.isBefore(endedAt)) {
             throw new BusinessRuleException("The assignment ended at " + attendanceService.timeText(endedAt)
@@ -61,7 +62,7 @@ final class ManualEntryRules {
      * check still lets in a check-in from earlier that day. Read to the minute, as the app shows both times: a check-in
      * typed as 17:30 for an acceptance at 17:30:40 is not "before" it.
      */
-    void requireCheckInAfterTheAcceptance(VacancyAssignmentSummary summary, Instant checkInAt) {
+    public void requireCheckInAfterTheAcceptance(VacancyAssignmentSummary summary, Instant checkInAt) {
         Instant acceptedAt = summary.assignmentStartedAt();
         if (checkInAt.isBefore(acceptedAt.truncatedTo(ChronoUnit.MINUTES))) {
             throw new BusinessRuleException("The worker was accepted at " + attendanceService.timeText(acceptedAt)
@@ -71,7 +72,7 @@ final class ManualEntryRules {
     }
 
     /** The check-in inside the check-in window of the shift of {@code date} (AN-1, the window a punch uses). */
-    void requireCheckInInsideTheWindow(VacancyAssignmentSummary summary, LocalDate date, Instant checkInAt) {
+    public void requireCheckInInsideTheWindow(VacancyAssignmentSummary summary, LocalDate date, Instant checkInAt) {
         if (!attendanceService.inCheckInWindow(summary, date, checkInAt)) {
             throw new BusinessRuleException("The check-in must be inside the check-in window of the shift of "
                     + AttendanceService.DATE.format(date) + " ("
@@ -86,7 +87,7 @@ final class ManualEntryRules {
      * one whose next check-in opens by then) still takes its full shift by hand, as a forgotten check-out pre-filled
      * there would. An ended assignment's cap can come first: the limit that binds is named (plan §18 AO-Q3).
      */
-    void requireCheckOutWhileTaken(VacancyAssignmentSummary summary, LocalDate date, Instant checkOutAt) {
+    public void requireCheckOutWhileTaken(VacancyAssignmentSummary summary, LocalDate date, Instant checkOutAt) {
         Instant closesAt = attendanceService.checkOutClosesAt(date, summary);
         Instant shiftEnd = attendanceService.shiftEndAt(date, summary);
         if (checkOutAt.isAfter(shiftEnd) && !checkOutAt.isBefore(closesAt)) {
@@ -106,7 +107,7 @@ final class ManualEntryRules {
      * plan §18 AO-Q3 - the punch takes none at all): the moment it ended, or the day's shift end when an extension clash
      * ended it earlier (the worker keeps the old end date and finishes that shift).
      */
-    void requireCheckOutByTheEnding(LocalDate date, Instant checkOutAt, VacancyAssignmentSummary summary) {
+    public void requireCheckOutByTheEnding(LocalDate date, Instant checkOutAt, VacancyAssignmentSummary summary) {
         Instant cap = attendanceService.endingCap(date, summary);
         if (cap == null || !checkOutAt.isAfter(cap)) {
             return;
@@ -129,7 +130,7 @@ final class ManualEntryRules {
      *
      * @param checkOutAt the check-out the day would get; {@code null} keeps the one on file (none, after a rejection)
      */
-    void requireWithinForgottenCheckoutLimit(Attendance attendance, Instant checkOutAt,
+    public void requireWithinForgottenCheckoutLimit(Attendance attendance, Instant checkOutAt,
                                              VacancyAssignmentSummary summary) {
         if (!attendance.isCheckOutPrefilled()) {
             return;
@@ -172,7 +173,7 @@ final class ManualEntryRules {
      * Whether two times are the same as the app shows them, to the minute: a face-verified punch sent back that way is
      * that same punch, and is kept to the second (plan §18 AO-17, AS-46). False when either is missing.
      */
-    static boolean sameMinute(Instant first, Instant second) {
+    public static boolean sameMinute(Instant first, Instant second) {
         return first != null && second != null
                 && first.truncatedTo(ChronoUnit.MINUTES).equals(second.truncatedTo(ChronoUnit.MINUTES));
     }
@@ -185,7 +186,8 @@ final class ManualEntryRules {
      *
      * @param current the day's current decisions
      */
-    static boolean opensWeekOffWork(VacancyAssignmentSummary summary, LocalDate date, AttendanceSettingView settings,
+    public static boolean opensWeekOffWork(VacancyAssignmentSummary summary, LocalDate date,
+                                           AttendanceSettingView settings,
                                     List<AttendanceApproval> current) {
         return summary.weekOffDays().contains(date.getDayOfWeek())
                 && settings.weekOffWorkApprovalMode() == ApprovalMode.MANUAL

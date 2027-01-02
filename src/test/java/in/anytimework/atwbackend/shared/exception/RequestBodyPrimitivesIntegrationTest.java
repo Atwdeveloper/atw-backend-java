@@ -1,6 +1,6 @@
 package in.anytimework.atwbackend.shared.exception;
 
-import in.anytimework.atwbackend.attendance.api.admin.dto.DecideLeaveRequest;
+import in.anytimework.atwbackend.attendance.leave.api.admin.dto.DecideLeaveRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreateBulkDeductionRequest;
 import in.anytimework.atwbackend.payroll.api.admin.dto.CreateDeductionRequest;
 import org.junit.jupiter.api.Test;

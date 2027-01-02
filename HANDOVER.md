@@ -1870,6 +1870,15 @@ type(s) this version doesn't have are given up: [...]`, or `Outbox: 1 failed eve
 can't read are given up, to be dead-lettered: [...]`), and the ERROR line then counts it as 8 tries.
 Sending such an event back only helps once a version that can read it runs.
 
+**Every attendance listener id is fixed (2 Jan 2027, plan §18 BC-10).** The last one without an `id`,
+the listener that flags an ended assignment's open days, now names the id Spring Modulith had derived
+for it:
+`in.anytimework.atwbackend.attendance.application.VacancyAssignmentEndedListener.on(in.anytimework.atwbackend.vacancy.application.lookup.VacancyAssignmentEndedEvent)`.
+So its stored rows still match after the attendance package was split into `attendance.leave`,
+`attendance.jobs` and `attendance.correction`. Nothing to do on deploy. The two stored event classes,
+`AttendanceDayFinalizedEvent` and `SalaryMonthChangedEvent`, stayed in `attendance.application`, as
+`event_type` keeps their full class names.
+
 To list them:
 
 ```sql
